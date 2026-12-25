@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { ownsSendBranch, sendBranch, steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
 import { queuedFilesReady, queuedHasAttachments, snapshotQueuedAttachments } from "@/lib/chat/send/queued-attachments";
@@ -274,7 +275,7 @@ function QueueRow({ row, sessionId, movable, onMove }: {
       </button>
       <div className={styles.actions}>
         <span className="message-timestamp">
-          {new Date(row.queuedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          {dateText(text, row.queuedAt, "time")}
         </span>
         {canSteer && <RowAction label={steerLabel}
           disabled={row.injecting || (!!row.steerCommand && !row.steerError)}

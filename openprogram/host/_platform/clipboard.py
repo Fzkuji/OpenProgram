@@ -7,6 +7,8 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 
+from openprogram.host._platform.language import Both
+
 _TIMEOUT_SECONDS = 5.0
 
 
@@ -44,11 +46,12 @@ def support(platform: str | None = None, which: Callable[[str], str | None] | No
     if copy_command(platform, which, environ) is not None:
         return {"available": True, "reason": ""}
     if platform == "darwin":
-        return {"available": False, "reason": "pbcopy is not on PATH."}
+        return {"available": False, "reason": Both("pbcopy is not on PATH.", "PATH 中没有 pbcopy。")}
     if platform == "win32":
-        return {"available": False, "reason": "clip.exe is not on PATH."}
+        return {"available": False, "reason": Both("clip.exe is not on PATH.", "PATH 中没有 clip.exe。")}
     return {"available": False,
-            "reason": "Copying needs a Wayland session with wl-copy, or an X11 session with xclip or xsel."}
+            "reason": Both("Copying needs a Wayland session with wl-copy, or an X11 session with xclip or xsel.",
+                           "复制需要带有 wl-copy 的 Wayland 桌面会话，或带有 xclip 或 xsel 的 X11 桌面会话。")}
 
 
 def copy(text: str) -> bool:

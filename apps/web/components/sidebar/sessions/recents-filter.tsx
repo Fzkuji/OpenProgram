@@ -44,8 +44,9 @@ import { machineSections } from "@/lib/projects/machine-sections";
 import type { MoveTarget } from "./list-context";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
+import { lastDays } from "@/lib/i18n/format";
 import { useSessionStore } from "@/lib/session-store";
-import { conversationTotals } from "@/lib/session-store/conversation-views";
+import { stateWords } from "@/lib/session-store/conversation-state";
 import { GalleryVerticalEndIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { HEADER_ACTION_BUTTON } from "./activity-header";
 import {
@@ -94,9 +95,7 @@ export function RecentsFilter({
   const [open, setOpen] = useState(false);
   const iconRef = useRef<AnimatedNavIconHandle>(null);
 
-  const loadedArchived = useSessionStore((s) => conversationTotals(s.conversations).archived);
-  const storeArchivedCount = useSessionStore((s) => s.archivedCount);
-  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
+  const archivedCount = useSessionStore((s) => s.counts?.archived ?? 0);
   const machines = useMachines((s) => s.items);
   const projectOptions = useMemo<Option<string>[]>(() => {
     const parentOf = (id: string) => parents?.get(id) ?? "";
@@ -111,8 +110,6 @@ export function RecentsFilter({
         ])),
     ];
   }, [projects, parents, machines, t]);
-
-  const archivedCount = archivedLoaded ? loadedArchived : Math.max(storeArchivedCount, loadedArchived);
 
   // A filter that hides conversations lights the trigger so it is visible
   // without opening the menu. Grouping and sort order only arrange the list,
@@ -161,9 +158,9 @@ export function RecentsFilter({
           value={view.show}
           options={[
             ["all", t("sidebar.filter_all")],
-            ["running", t("sidebar.running")],
-            ["attention", text("Needs you", "需要处理")],
-            ["unread", t("sidebar.unread")],
+            ["running", stateWords("working", text)],
+            ["attention", text("Needs you", "需要你处理")],
+            ["unread", stateWords("unread", text)],
           ]}
           onPick={(show) => setRecentsView({ show })}
         />
@@ -201,8 +198,8 @@ export function RecentsFilter({
           options={[
             ["all", t("sidebar.activity_all")],
             ["1d", t("sidebar.activity_1d")],
-            ["7d", t("sidebar.activity_7d")],
-            ["30d", t("sidebar.activity_30d")],
+            ["7d", lastDays(text, 7)],
+            ["30d", lastDays(text, 30)],
           ]}
           onPick={(lastActivity) => setRecentsView({ lastActivity })}
         />
@@ -265,7 +262,7 @@ export function RecentsFilter({
           <>
             <DropdownMenuSeparator className={MENU_SEPARATOR} />
             <DropdownMenuItem onSelect={onArchiveOldChats} className={rowCls}>
-              <MenuRow glyph="archive" label={text("Archive old chats…", "归档旧会话…")} />
+              <MenuRow glyph="archive" label={text("Archive old chats…", "归档旧对话…")} />
             </DropdownMenuItem>
           </>
         ) : null}

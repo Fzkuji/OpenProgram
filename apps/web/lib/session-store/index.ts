@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { rowTextChanged, subscribeRowText } from "./row-text";
 import { sameData } from "./same-data";
-import { totalsAfter, writeConversations, type ConversationTable } from "./conversation-table";
+import { writeConversations, type ConversationTable } from "./conversation-table";
 import { createWithEqualityFn } from "zustand/traditional";
 
 import {
@@ -42,7 +42,6 @@ export type {
   AskOne,
   AssistantBlock,
   ChatMsg,
-  ChatToolCall,
   Citation,
   ComposerSettings,
   ConvSummary,
@@ -61,6 +60,7 @@ import type {
   AgenticFunction,
   ChatMsg,
   ComposerSettings,
+  ConversationCounts,
   ConvSummary,
   PendingDecision,
   RunningTask,
@@ -95,7 +95,7 @@ import { getPendingUserMessageId } from '@/lib/chat/send/pending-user-text';
 export type SessionsListMetaPatch = Partial<
   Pick<
     ConvState,
-    "archivedCount" | "totalActive" | "archivedLoaded" | "hasMoreSessions" | "nextSessionsCursor" | "loadingMoreSessions"
+    "counts" | "archivedLoaded" | "hasMoreSessions" | "nextSessionsCursor" | "loadingMoreSessions"
   >
 > & {
   projectPage?: { projectId: string; hasMore: boolean; nextCursor: number | null };
@@ -143,12 +143,9 @@ interface ConvState {
   /** The conversations held, changed in place: select one of its rows
    *  (`s.conversations[id]`), or read more through conversation-views.ts. */
   conversations: ConversationTable;
-  /** Incremented only when conversation IDs are added or removed (not on title/timestamp updates). */
-  membershipVersion: number;
-  /** Server-reported archived session count (accurate even when archived rows are not yet loaded). */
-  archivedCount: number;
-  /** Server-reported total active (unarchived) session count across all pages. */
-  totalActive: number;
+  /** How many conversations there are, held here or not, as the server last
+   *  said. Shown as they are, never calculated; null before the first answer. */
+  counts: ConversationCounts | null;
   /** Whether a list of conversations has come from the server. Until it
    *  has, an empty list is still loading, not empty (the sidebar shows
    *  placeholder rows, not "No conversations yet"). */
@@ -247,15 +244,12 @@ interface ConvState {
   setConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
   mergeConversations: (list: ConvSummary[], meta?: SessionsListMetaPatch) => void;
   upsertConversation: (c: ConvSummary) => void;
-  batchPatchConversations: (ids: string[], patch: Partial<ConvSummary>) => void;
   removeConversation: (id: string) => void;
-  batchRemoveConversations: (ids: string[]) => void;
-  clearConversations: () => void;
   setSessionsListMeta: (
     meta: Partial<
       Pick<
         ConvState,
-        "archivedCount" | "totalActive" | "archivedLoaded" | "hasMoreSessions" | "nextSessionsCursor" | "loadingMoreSessions"
+        "counts" | "archivedLoaded" | "hasMoreSessions" | "nextSessionsCursor" | "loadingMoreSessions"
       >
     >,
   ) => void;
@@ -823,12 +817,13 @@ function withoutSessionViews<T>(views: Record<string, T>, session: string): Reco
 }
 
 /** The state after the server listed conversations: what a list says about itself, and which page it was. */
-function listedConversations(s: ConvState, membership: boolean, meta: SessionsListMetaPatch | undefined): Partial<ConvState> {
-  const { projectPage, ...restMeta } = meta ?? {};
+function listedConversations(s: ConvState, meta: SessionsListMetaPatch | undefined): Partial<ConvState> {
+  const { projectPage, counts, ...restMeta } = meta ?? {};
   return {
     sessionsListed: true,
-    membershipVersion: s.membershipVersion + Number(membership),
     ...restMeta,
+    // The same counts again are no change to who shows them.
+    ...(counts && !sameData(s.counts, counts) ? { counts } : {}),
     ...(projectPage
       ? {
           loadedProjects: {
@@ -879,9 +874,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
   setChannelHealth: (h) => set({ channelHealth: h }),
   conversations: {},
   sessionsListed: false,
-  membershipVersion: 0,
-  archivedCount: 0,
-  totalActive: 0,
+  counts: null,
   archivedLoaded: false,
   hasMoreSessions: false,
   nextSessionsCursor: null,
@@ -948,28 +941,19 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
     set((s) => {
       const listed = new Set(list.map((c) => c.id));
       const gone = Object.keys(s.conversations).filter((id) => !listed.has(id));
-      return listedConversations(s, writeConversations(s.conversations, list, gone).membership, meta);
+      writeConversations(s.conversations, list, gone);
+      // The pages of a project are counted from this list on.
+      return { loadedProjects: {}, ...listedConversations(s, meta) };
     }),
 
   mergeConversations: (list, meta) =>
     set((s) => {
       if (!list.length && !meta) return s;
-      return listedConversations(s, writeConversations(s.conversations, list).membership, meta);
+      writeConversations(s.conversations, list);
+      return listedConversations(s, meta);
     }),
 
-  upsertConversation: (c) =>
-    set((s) => {
-      const totals = totalsAfter(s, [c]);
-      const { changed, membership } = writeConversations(s.conversations, [c]);
-      return changed ? { ...totals, membershipVersion: s.membershipVersion + Number(membership) } : s;
-    }),
-
-  batchPatchConversations: (ids, patch) =>
-    set((s) => {
-      const rows = ids.flatMap((id) => s.conversations[id] ? [{ ...s.conversations[id], ...patch, id }] : []);
-      const totals = totalsAfter(s, rows);
-      return writeConversations(s.conversations, rows).changed ? totals : s;
-    }),
+  upsertConversation: (c) => set((s) => writeConversations(s.conversations, [c]) ? {} : s),
 
   setSessionsListMeta: (meta) => set(meta),
 
@@ -978,23 +962,17 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       loadedProjects: { ...s.loadedProjects, [projectId]: state },
     })),
 
-  removeConversation: (id) => useSessionStore.getState().batchRemoveConversations([id]),
-
-  batchRemoveConversations: (ids) => {
-    if (!ids.length) return;
-    for (const id of ids) {
-      forgetTakeLatestSession(id);
-      dropSessionStore(id);
-    }
-    // What the conversations were doing goes with them: left behind, the
+  removeConversation: (id) => {
+    forgetTakeLatestSession(id);
+    dropSessionStore(id);
+    // What the conversation was doing goes with it: left behind, the
     // sidebar's "something is running" kept counting a deleted chat.
-    useAppActivity.getState().merge(ids.map((id) => ({ id })));
-    useOtherBranchRuns.getState().forget(ids);
+    useAppActivity.getState().merge([{ id }]);
+    useOtherBranchRuns.getState().forget([id]);
     set((s) => {
-      const totals = totalsAfter(s, [], ids);
-      const { membership } = writeConversations(s.conversations, [], ids);
-      const gone = removedConversations(s, new Set(ids));
-      if (!membership && !Object.keys(gone).length) return s;
+      const held = writeConversations(s.conversations, [], [id]);
+      const gone = removedConversations(s, new Set([id]));
+      if (!held && !Object.keys(gone).length) return s;
       const { composerDrafts, composerSettingsBySession, pendingProjectsByChat } = gone;
       if (composerDrafts || composerSettingsBySession || pendingProjectsByChat) {
         updateSessionDraftState((state) => ({
@@ -1004,49 +982,9 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
           ...(pendingProjectsByChat ? { pendingProjectsByChat } : {}),
         }));
       }
-      return { ...gone, ...totals, membershipVersion: s.membershipVersion + Number(membership) };
+      return gone;
     });
   },
-
-  clearConversations: () =>
-    set((s) => {
-      for (const id of Object.keys(s.messageOrder)) forgetTakeLatestSession(id);
-      // Clear persisted conversations without deleting independent unsent tabs.
-      const nextDrafts = Object.fromEntries(
-        Object.entries(s.composerDrafts).filter(([key]) =>
-          key === COMPOSER_NEW_KEY || key.startsWith("local_"),
-        ),
-      );
-      const nextPendingProjects = Object.fromEntries(
-        Object.entries(s.pendingProjectsByChat).filter(([key]) =>
-          key.startsWith("local_"),
-        ),
-      );
-      persistComposerDrafts(nextDrafts);
-      updateSessionDraftState((state) => ({
-        ...state,
-        pendingProjectsByChat: nextPendingProjects,
-      }));
-      return {
-        conversations: {},
-        membershipVersion: Object.keys(s.conversations).length ? s.membershipVersion + 1 : s.membershipVersion,
-        archivedCount: 0,
-        totalActive: 0,
-        hasMoreSessions: false,
-        nextSessionsCursor: null,
-        loadedProjects: {},
-        rowsByView: {},
-        overlaysByView: {},
-        heldFramesByView: {},
-              executionUpdateOrders: {},
-        messageOrder: {},
-        currentSessionId: null,
-        activeChatKey:
-          s.activeChatKey?.startsWith("local_") ? s.activeChatKey : null,
-        composerDrafts: nextDrafts,
-        pendingProjectsByChat: nextPendingProjects,
-      };
-    }),
 
   setCurrentConv: (id) =>
     set((s) => switchChat(s, id ?? COMPOSER_NEW_KEY, id)),
@@ -1319,9 +1257,6 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
   pendingDecisions: [],
   enqueueDecision: (d) =>
     set((state) => {
-      // A list fetched before the run ended must not bring its card back:
-      // no later frame would take it down again.
-      if (d.executionId && state.executionUpdateOrders[d.executionId]?.terminal) return {};
       const previous = state.pendingDecisions.find((p) => p.id === d.id);
       const task = state.runningTasks[d.sessionId];
       if (!d.anchorId && !previous?.anchorId && task?.reply_id && task.execution_id === d.executionId) {

@@ -400,8 +400,9 @@ def test_worker_clears_job_context_after_execution(store_fixture, fake_worker,
 
 
 def test_session_cancel_clears_inbox_with_sender_notice(store_fixture):
-    """Session-level cancel drops queued messages and notifies senders."""
+    """Session-level cancel gives queued messages back to their senders."""
     from openprogram.runtime.conversation.peer_agents import inbox
+    from openprogram.runtime.jobs import notices
 
     inbox.enqueue(
         "p2",
@@ -415,15 +416,13 @@ def test_session_cancel_clears_inbox_with_sender_notice(store_fixture):
     )
     assert inbox.pending_count("p2") == 1
 
-    cleared = inbox.clear("p2", reason="the target session was stopped by the user")
+    cleared = inbox.clear("p2")
     assert cleared == 1
     assert inbox.pending_count("p2") == 0
 
-    # Sender session got a runtime-display notice, head untouched.
-    msgs = store_fixture.get_messages("p1") or []
-    notices = [m for m in msgs if "discarded" in (m.get("content") or "")]
-    assert len(notices) == 1
-    assert "queued while busy" in notices[0]["content"]
+    # Nothing is written into the sender's conversation: its notice turn says it.
+    (entry,) = notices._load(notices._path("p1"))[0]
+    assert (entry["reason_code"], entry["message"]) == ("delivery.stopped", "queued while busy")
     assert (store_fixture.get_session("p1") or {}).get("head_id") == "a_p1"
 
     # Idempotent: clearing an empty inbox is a no-op.

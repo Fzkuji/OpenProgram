@@ -91,7 +91,7 @@ export function HiddenSecretsChip({ given }: { given: ConversationSecrets | null
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <HoverTip label={<TipBody title={title}
-        detail={text("The provider gets a placeholder. Files, commands and this chat keep the real value.", "服务商收到的是占位符。文件、命令和这个会话里仍是真实值。")} />}>
+        detail={text("The provider gets a placeholder. Files, commands and this chat keep the real value.", "服务商收到的是占位符。文件、命令和这个对话里仍是真实值。")} />}>
         <PopoverTrigger asChild>
           <button type="button" className={cn(buttonVariants({ variant: "elevated", size: "sm" }), "status-badge")}
             aria-label={`${title}: ${label}`} data-hidden-secrets={view.enabled ? hidden : 0}>
@@ -105,7 +105,7 @@ export function HiddenSecretsChip({ given }: { given: ConversationSecrets | null
           <div className={GROUP_LABEL}>{title}</div>
           <div className={cn(MENU_NOTE, "max-w-none whitespace-normal")}>
             {view.enabled
-              ? text("The provider gets a placeholder. Files, commands and this chat keep the real value.", "服务商收到的是占位符。文件、命令和这个会话里仍是真实值。")
+              ? text("The provider gets a placeholder. Files, commands and this chat keep the real value.", "服务商收到的是占位符。文件、命令和这个对话里仍是真实值。")
               : text("Redaction is off now: new requests hold the real values.", "隐去密钥现已关闭：新的请求包含真实值。")}
           </div>
           {view.secrets.map((row) => (

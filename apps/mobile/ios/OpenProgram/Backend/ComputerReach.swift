@@ -110,6 +110,15 @@ enum ComputerReach {
         return URLSession(configuration: config)
     }()
 
+    /// A request with the credential for a computer, which names the language
+    /// its sentences are read in.
+    static func request(_ url: URL, token: String, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(AppLanguage.name, forHTTPHeaderField: "Accept-Language")
+        return request
+    }
+
     private enum Answer {
         case accepted, revoked, unproven, none
         /// The time for a better way is over.
@@ -192,8 +201,7 @@ enum ComputerReach {
         guard let url = URL(string: route.base + "/api/auth/session") else {
             return (route, .none)
         }
-        var request = URLRequest(url: url, timeoutInterval: limit)
-        request.setValue("Bearer \(route.token)", forHTTPHeaderField: "Authorization")
+        let request = self.request(url, token: route.token, timeout: limit)
         guard let (_, response) = try? await self.session.data(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode else {
             return (route, .none)
@@ -212,9 +220,8 @@ enum ComputerReach {
                 guard let url = URL(string: route.base + "/api/auth/devices/" + device) else {
                     return false
                 }
-                var request = URLRequest(url: url, timeoutInterval: self.limits.remote)
+                var request = self.request(url, token: route.token, timeout: self.limits.remote)
                 request.httpMethod = "DELETE"
-                request.setValue("Bearer \(route.token)", forHTTPHeaderField: "Authorization")
                 let status = ((try? await self.session.data(for: request))?.1 as? HTTPURLResponse)?.statusCode
                 done = done && (status == 204 || status == 404)
             }

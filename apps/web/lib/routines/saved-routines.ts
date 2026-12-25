@@ -18,7 +18,7 @@ export function savedRoutine(result: string | undefined): SavedRoutine | null {
 export function savedRoutines(blocks: AssistantBlock[] | undefined): SavedRoutine[] {
   const found = new Map<string, SavedRoutine>();
   for (const block of blocks ?? []) {
-    const saved = block.type === "tool" && block.tool === "save_routine" && !block.is_error ? savedRoutine(block.result) : null;
+    const saved = block.type === "tool" && block.tool === "save_routine" && block.state === "done" ? savedRoutine(block.result) : null;
     // Saved and then corrected in one reply, it is a new routine still.
     if (saved) found.set(saved.slug, { slug: saved.slug, updated: saved.updated && found.get(saved.slug)?.updated !== false });
   }

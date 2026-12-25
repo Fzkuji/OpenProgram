@@ -22,7 +22,7 @@ from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING
 
-from openprogram.state.store.record.database import WAIT, Deleted, StoreError
+from openprogram.state.store.record.database import WAIT, Deleted, StoreError, close_here
 from openprogram.state.store.record.record import RECORD, open_record
 from .. import change_notices
 from ..session_store.shared import UnfinishedRewindError
@@ -124,7 +124,12 @@ def refresh_in_child(
     change_notices.forbid_writes()
     if _child_store is None or (root is not None and str(_child_store.root_path) != root):
         _child_store = SessionStore(root and Path(root), read_only=True)
-    return refresh(_child_store, changed, deleted, seconds=seconds, starting=starting)
+    try:
+        return refresh(_child_store, changed, deleted, seconds=seconds, starting=starting)
+    finally:
+        # Windows moves no folder with an open file, and the Worker deletes a conversation by moving its folder.
+        for session_id in changed:
+            close_here(str(_child_store._session_dir(session_id) / RECORD))
 
 
 def refresh_here(

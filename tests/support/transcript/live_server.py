@@ -22,6 +22,7 @@ import pytest
 
 from openprogram.interfaces.server import ws_delivery
 from openprogram.interfaces.server.transcript import publisher, turn_index
+from tests.support.claims import owners
 
 SESSION_ID = "transcript-recording"
 _API_NAME = "transcript-recording-api"
@@ -256,13 +257,8 @@ class LiveChat:
 
     def wait_finished(self) -> None:
         wait_until(self._settled, what="the run settling")
-        with self.server._running_tasks_lock:
-            running = self.server._running_tasks.get(self.session_id)
-            thread = running.get("thread") if isinstance(running, dict) else None
-        if thread is not None:
-            thread.join(_WAIT_SECONDS)
-        # A stop frees the run's slot while its thread still applies the ending,
-        # and an ending another thread applies is put off here until it is done.
+        wait_until(lambda: not owners(self.session_id), what="the last work of the run")
+        # An ending another thread applies is put off here until it is done.
         wait_until(lambda: not self.effects.effects.drain(), what="the ending being applied")
 
     def wait_frame(self, frame_type: str) -> None:

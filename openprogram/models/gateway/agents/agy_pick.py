@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import Both, tr
+
 from .agy_accounts import SwitchRefused, TurnUnderWay
 
 _log = logging.getLogger(__name__)
@@ -80,19 +82,23 @@ class Running(SwitchRefused):
         self.app = app
         self.pids = list(pids or [])
         self.acp = list(acp or [])
-        super().__init__(self._said())
+        super().__init__(self._said(), zh=self._said_zh())
 
     def none(self) -> bool:
         return not self.app and not self.pids
 
-    def names(self) -> list[str]:
-        out = ["the Antigravity app"] if self.app else []
-        out += [f"agy (pid {pid})" for pid in self.pids]
+    def names(self, say: Callable[[str, str], str] = lambda en, _zh: en) -> list[str]:
+        out = [say("the Antigravity app", "Antigravity 应用")] if self.app else []
+        out += [say(f"agy (pid {pid})", f"agy（PID {pid}）") for pid in self.pids]
         return out
 
     def _said(self) -> str:
         return (f"quit {', '.join(self.names())} first: while it runs it keeps the account it started on, and "
                 "writes it back over a switch; nothing was changed")
+
+    def _said_zh(self) -> str:
+        return (f"请先退出 {'、'.join(self.names(lambda _en, zh: zh))}：它在运行时一直使用启动时的账号，"
+                "并会把该账号写回，覆盖切换结果；未作更改")
 
 
 class Unlisted(SwitchRefused):
@@ -219,7 +225,8 @@ def quit_first() -> None:
         found = running_now()
     except OSError as exc:
         raise Unlisted(f"OpenProgram couldn't tell whether agy or the Antigravity app is running ({exc}); nothing "
-                       "was changed") from exc
+                       "was changed",
+                       zh=f"OpenProgram 无法判断 agy 或 Antigravity 应用是否在运行（{exc}）；未作更改") from exc
     if not found.none():
         raise found
 
@@ -292,12 +299,12 @@ def _mac_quit() -> Callable[[], None]:
     done = subprocess.run(["osascript", "-e", f'tell application id "{APP.bundle_id}" to quit'],
                           capture_output=True, timeout=30)
     if done.returncode != 0:
-        raise OSError("the Antigravity app didn't take the request to quit")
+        raise OSError(Both("the Antigravity app didn't take the request to quit", "Antigravity 应用没有接受退出请求"))
     pattern = re.escape(str(run.bundle) + "/Contents/")
     deadline = time.monotonic() + APP_QUIT_WAIT
     while app_procs(list_running(pattern), str(run.exe)):
         if time.monotonic() > deadline:
-            raise OSError("the Antigravity app is still open; it may be asking something in its window")
+            raise OSError(Both("the Antigravity app is still open; it may be asking something in its window", "Antigravity 应用仍在运行，可能在窗口中等待回答"))
         time.sleep(POLL)
     bundle = run.bundle
 
@@ -329,13 +336,13 @@ def _win_quit() -> Callable[[], None]:
         if time.monotonic() >= deadline:
             left = _win_app()
             if running.win_shown([p.pid for p in left]):
-                raise OSError("the Antigravity app is still open; it may be asking something in its window")
+                raise OSError(Both("the Antigravity app is still open; it may be asking something in its window", "Antigravity 应用仍在运行，可能在窗口中等待回答"))
             # in the tray: its windows closed, the app kept running
             running.win_end(main.pid)
             end = time.monotonic() + running.CLOSE_WAIT
             while _win_app():
                 if time.monotonic() >= end:
-                    raise OSError("the Antigravity app is still running")
+                    raise OSError(Both("the Antigravity app is still running", "Antigravity 应用仍在运行"))
                 time.sleep(running.WIN_POLL)
             break
         time.sleep(running.WIN_POLL)
@@ -345,7 +352,7 @@ def _win_quit() -> Callable[[], None]:
         end = time.monotonic() + APP_BACK_WAIT
         while not _win_app():
             if time.monotonic() >= end:
-                raise OSError("the Antigravity app didn't open again")
+                raise OSError(Both("the Antigravity app didn't open again", "Antigravity 应用没有重新打开"))
             time.sleep(running.WIN_POLL)
     return reopen
 
@@ -387,12 +394,15 @@ class Pick:
 
     def said(self) -> str:
         if self.restarted:
-            back = "opened it again" if self.reopened else "it didn't open again: open it yourself"
-            return f"OpenProgram quit the idle Antigravity app, signed agy in to {self.to} and {back}."
-        what = (["the turn under way"] if self.turn else []) + Running(self.app, self.pids).names()
-        held = ", ".join(what) or "what runs on agy's sign-in"
-        then = " (the Antigravity app is quit and opened again then)" if self.quits and self.app else ""
-        return f"OpenProgram signs agy in to {self.to} once {held} has finished{then}."
+            back = tr("opened it again", "并重新打开了它") if self.reopened else tr("it didn't open again: open it yourself", "但它没有重新打开，请自行打开")
+            return tr(f"OpenProgram quit the idle Antigravity app, signed agy in to {self.to} and {back}.",
+                      f"OpenProgram 退出了空闲的 Antigravity 应用，让 agy 登录 {self.to}，{back}。")
+        what = ([tr("the turn under way", "正在进行的一轮")] if self.turn else []) + Running(self.app, self.pids).names(tr)
+        held = tr(", ", "、").join(what) or tr("what runs on agy's sign-in", "使用 agy 登录的程序")
+        then = tr(" (the Antigravity app is quit and opened again then)",
+                  "（届时会退出并重新打开 Antigravity 应用）") if self.quits and self.app else ""
+        return tr(f"OpenProgram signs agy in to {self.to} once {held} has finished{then}.",
+                  f"等{held}结束后，OpenProgram 会让 agy 登录 {self.to}{then}。")
 
 
 _pending: dict[str, Any] = {"to": "", "running": Running(), "turn": False, "picked": False}
@@ -498,7 +508,9 @@ def _hold(user: str, found: Running, turn: bool, still_open: bool) -> Pick:
         # made later it would reach macOS' keychain, and may put its prompt up, with nobody asking
         what = (["the turn under way"] if turn else []) + found.names()
         raise SwitchRefused(f"agy stays on the account it has while {', '.join(what) or 'agy runs'} goes on: pick "
-                            f"{user} again once that has finished")
+                            f"{user} again once that has finished",
+                            zh=(f"{'、'.join((['正在进行的一轮'] if turn else []) + found.names(lambda _en, zh: zh)) or 'agy'}结束之前，"
+                                f"agy 仍使用现在的账号：请在结束后再次选择 {user}"))
     with _pending_lock:
         if not _pending["picked"] or _pending["to"].lower() != user.lower():
             what = (["the turn under way"] if turn else []) + found.names()

@@ -42,6 +42,7 @@ from typing import Any, Iterable, Optional
 MODULE = "openprogram.models.gateway.agents.claude_statusline"
 #: What the switch's one choice says before it is made.
 NOTE = "the 5h and 7d use of the subscriptions OpenProgram serves, under Claude Code's prompt"
+NOTE_ZH = "在 Claude Code 的输入框下方显示 OpenProgram 所用订阅的 5 小时和 7 天用量"
 #: Limits that are no usage window: per-minute headroom and balances.
 _NOT_WINDOWS = frozenset({"rpm", "tpm", "tpm_in", "tpm_out", "balance", "key_limit", "credits"})
 #: Window names as the line shortens them (magpie's "5h", "7d").

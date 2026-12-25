@@ -12,8 +12,8 @@ export type MachineSection<T> = { machine: string; name?: string; members: T[] }
  *  kept by the same one. */
 export const projectKeeper = (projectId: string): string => /^@([^/]+)\//.exec(projectId)?.[1] ?? "";
 
-/** The same for a chat. `home` is the project that lists it; a chat no project
- *  lists has only the computer on its row, which also names an SSH host. */
+/** The same for a chat. `home` is the project its row names; a chat that names
+ *  none has only the computer on its row, which also names an SSH host. */
 export function chatKeeper(home: string | undefined, machineId: string | undefined, projects: readonly { id: string }[]): string {
   if (home) return projectKeeper(home);
   return machineId && projects.some(({ id }) => projectKeeper(id) === machineId) ? machineId : "";

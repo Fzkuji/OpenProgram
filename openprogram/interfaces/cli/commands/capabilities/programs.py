@@ -14,6 +14,9 @@ import os
 import sys
 from pathlib import Path
 from openprogram.host._platform.filesystem import remove_tree, replace_file
+from openprogram.host._platform.language import read, said, tr
+from openprogram.interfaces.cli.commands.capabilities._words import word
+from openprogram.interfaces.cli.terminal import fit
 
 
 def _get_runtime(provider=None, model=None):
@@ -28,30 +31,30 @@ def _cmd_configure(provider: str | None):
 
     catalog = configuration.list_providers()
     if not catalog:
-        print("No provider configuration is currently registered.")
+        print(tr("No provider configuration is currently registered.", "目前没有可以配置的服务商。"))
         return
 
     if provider is None:
-        print("Available providers to configure:\n")
+        print(tr("Available providers to configure:\n", "可以配置的服务商：\n"))
         for i, p in enumerate(catalog, 1):
             print(f"  {i}. {p['id']:15s}  {p['label']}")
             if p.get("description"):
                 print(f"     {p['description']}")
         print()
-        choice = input(f"Pick one [1-{len(catalog)}] (default 1): ").strip() or "1"
+        choice = input(tr(f"Pick one [1-{len(catalog)}] (default 1): ", f"请选择 [1-{len(catalog)}]（默认 1）：")).strip() or "1"
         try:
             provider = catalog[int(choice) - 1]["id"]
         except (ValueError, IndexError):
-            print(f"Invalid choice: {choice}")
+            print(tr(f"Invalid choice: {choice}", f"选择无效：{choice}"))
             return
 
     entry = configuration.get_provider(provider)
     if entry is None:
-        print(f"Unknown provider: {provider}")
-        print(f"Available: {', '.join(p['id'] for p in catalog)}")
+        print(tr(f"Unknown provider: {provider}", f"没有服务商 {provider}"))
+        print(tr(f"Available: {', '.join(p['id'] for p in catalog)}", f"可用：{'、'.join(p['id'] for p in catalog)}"))
         return
 
-    print(f"\nConfiguring: {entry['label']}")
+    print(tr(f"\nConfiguring: {entry['label']}", f"\n正在配置：{entry['label']}"))
     if entry.get("description"):
         print(f"  {entry['description']}")
     print()
@@ -62,7 +65,7 @@ def _cmd_configure(provider: str | None):
             result = configuration.run_step(provider, step["id"], ctx)
             status = result["status"]
             if status == "ok":
-                print(f"  [ok] {step['label']}: {result['message']}")
+                print(tr(f"  [ok] {step['label']}: {result['message']}", f"  [ok] {step['label']}：{result['message']}"))
                 break
             elif status == "needs_input":
                 print(f"  [?]  {result['message']}")
@@ -70,16 +73,16 @@ def _cmd_configure(provider: str | None):
                 default = result.get("default")
                 if options:
                     for i, opt in enumerate(options, 1):
-                        marker = " (default)" if opt["value"] == default else ""
+                        marker = tr(" (default)", "（默认）") if opt["value"] == default else ""
                         print(f"       {i}. {opt['value']:18s} {opt.get('desc', '')}{marker}")
-                    pick = input(f"       Pick [1-{len(options)}]: ").strip()
+                    pick = input(tr(f"       Pick [1-{len(options)}]: ", f"       请选择 [1-{len(options)}]：")).strip()
                     if not pick and default is not None:
                         value = default
                     else:
                         try:
                             value = options[int(pick) - 1]["value"]
                         except (ValueError, IndexError):
-                            print(f"       Invalid choice: {pick}")
+                            print(tr(f"       Invalid choice: {pick}", f"       选择无效：{pick}"))
                             continue
                 else:
                     value = input("       > ").strip()
@@ -88,17 +91,19 @@ def _cmd_configure(provider: str | None):
                 ctx[result["input_key"]] = value
                 continue
             else:  # error
-                print(f"  [x]  {step['label']}: {result['message']}")
+                print(tr(f"  [x]  {step['label']}: {result['message']}", f"  [x]  {step['label']}：{result['message']}"))
                 fix = result.get("fix")
                 if fix:
-                    print(f"       Fix with: {fix}")
-                    retry = input("       Retry this step after running the fix? [Y/n]: ").strip().lower()
+                    print(tr(f"       Fix with: {fix}", f"       修复方法：{fix}"))
+                    retry = input(tr("       Retry this step after running the fix? [Y/n]: ",
+                                     "       修复后重试这一步？[Y/n]：")).strip().lower()
                     if retry in ("", "y", "yes"):
                         continue
-                print("Aborted.")
+                print(tr("Aborted.", "已中止。"))
                 return
 
-    print("\nAll steps complete. You can now run agentic commands without specifying --provider.")
+    print(tr("\nAll steps complete. You can now run agentic commands without specifying --provider.",
+             "\n所有步骤已完成。现在运行 Agent 命令无需指定 --provider。"))
 
 
 # ---------------------------------------------------------------------------
@@ -166,14 +171,14 @@ def program_rows() -> list[dict]:
         state = "disabled" if not enabled else ("loaded" if loaded else "error")
         entries = program_tools(owner)
         # Same wording as the Applications page's built-in group.
-        note = "built in" if entries or not loaded else "built in; registers no tools"
+        note = tr("built in", "内置") if entries or not loaded else tr("built in; registers no tools", "内置；没有注册工具")
         rows.append(row(name, "application", owner, state,
                         os.path.join(_builtin_applications_root(), name), enabled,
                         entries=entries, note=note))
 
     for status in package_statuses():
         rows.append(row(status["name"], "package", status["name"], status["state"], status["path"],
-                        entries=status["entries"], note=status["error"] or status["note"]))
+                        entries=status["entries"], note=read(status, "error") or read(status, "note")))
 
     recorded = set()
     for definition in catalog.installed():
@@ -198,10 +203,12 @@ def program_rows() -> list[dict]:
             continue
         if catalog.needs_trust(definition):
             rows.append(row(definition["id"], "application", f"application:{definition['id']}", "needs trust",
-                            directory, False, note=f"Review it, then run `openprogram programs install {directory} --trust`."))
+                            directory, False, note=tr(f"Review it, then run `openprogram programs install {directory} --trust`.",
+                                                      f"检查内容后运行 `openprogram programs install {directory} --trust`。")))
         else:
             rows.append(row(definition["id"], "application", f"application:{definition['id']}", "not recorded",
-                            directory, True, note="The worker records it the next time it scans " + str(programs_root()) + "."))
+                            directory, True, note=tr(f"The worker records it the next time it scans {programs_root()}.",
+                                                     f"Worker 下次扫描 {programs_root()} 时会登记它。")))
 
     for name, root in _iter_external_harness_dirs():
         from openprogram.programs._host.registry import _find_python_package
@@ -210,8 +217,19 @@ def program_rows() -> list[dict]:
         owner = f"external:{package_name}"
         state = "loaded" if program_tools(owner) else ("error" if package is None else "installed")
         rows.append(row(name, "harness", owner, state, root, True, program_tools(owner),
-                        "" if package else "No package with agentics/__init__.py."))
+                        "" if package else tr("No package with agentics/__init__.py.", "没有包含 agentics/__init__.py 的包。")))
     return rows
+
+
+_STATES = {
+    "loaded": ("loaded", "已加载"), "enabled": ("enabled", "已启用"), "disabled": ("disabled", "已禁用"),
+    "installed": ("installed", "已安装"), "error": ("error", "出错"), "pending": ("pending", "等待加载"),
+    "needs trust": ("needs trust", "需要信任"), "not recorded": ("not recorded", "未登记"),
+}
+_KINDS = {
+    "tool": ("Tools", "工具"), "application": ("Applications", "应用"), "package": ("Packages", "包"),
+    "harness": ("Harnesses", "Harness"),
+}
 
 
 def _cmd_list(*, as_json: bool = False) -> int:
@@ -224,23 +242,22 @@ def _cmd_list(*, as_json: bool = False) -> int:
         print(json.dumps({"root": str(programs_root()), "programs": rows, "load_errors": load_errors()},
                          ensure_ascii=False, sort_keys=True))
         return 0
-    order = {"tool": 0, "application": 1, "package": 2, "harness": 3}
-    titles = {"tool": "Tools", "application": "Applications", "package": "Packages", "harness": "Harnesses"}
-    for kind in sorted({r["kind"] for r in rows}, key=order.get):
+    for kind in sorted({r["kind"] for r in rows}, key=list(_KINDS).index):
         group = [r for r in rows if r["kind"] == kind]
-        print(f"{titles[kind]} ({len(group)}):")
+        title = word(_KINDS, kind)
+        print(tr(f"{title} ({len(group)}):", f"{title}（{len(group)}）："))
         for r in group:
             detail = r["directory"] if kind != "tool" else r["tiers"].get(r["name"], "")
-            print(f"  {r['name']:<32} {r['state']:<13} {r['owner']:<34} {detail}")
+            print(f"  {r['name']:<32} {fit(word(_STATES, r['state']), 13)} {r['owner']:<34} {detail}")
             if kind != "tool" and r["entries"] and r["entries"] != [r["name"]]:
                 shown = ", ".join(f"{e} ({r['tiers'][e]})" for e in r["entries"])
-                print(f"  {'':<32} entries: {shown}")
+                print(f"  {'':<32} {tr('entries: ', '条目：')}{shown}")
             elif kind != "tool" and r["entries"]:
-                print(f"  {'':<32} tier: {r['tiers'][r['name']]}")
+                print(f"  {'':<32} {tr('tier: ', '暴露层级：')}{r['tiers'][r['name']]}")
             if r["note"]:
                 print(f"  {'':<32} {r['note']}")
         print()
-    print(f"Your Programs directory: {programs_root()}")
+    print(tr(f"Your Programs directory: {programs_root()}", f"你的 Program 目录：{programs_root()}"))
     return 0
 
 
@@ -257,13 +274,14 @@ def _one_line_refusal():
     try:
         yield
     except RequestRefused as exc:
-        raise SystemExit(f"error: {exc}") from None
+        raise SystemExit(tr(f"error: {exc}", f"错误：{exc}")) from None
     except OwnerAuthError as exc:
-        raise SystemExit(f"error: {_no_worker(exc)}") from None
+        raise SystemExit(tr("error: ", "错误：") + _no_worker(exc)) from None
 
 
 def _no_worker(exc: Exception) -> str:
-    return f"no OpenProgram worker answers ({exc}). Start it with `openprogram worker start`."
+    return tr(f"no OpenProgram worker answers ({exc}). Start it with `openprogram worker start`.",
+              f"OpenProgram Worker 没有响应（{exc}）。启动：`openprogram worker start`。")
 
 
 def _cmd_run_operation(app_id: str, operation: str, input_json: str, *, project: str = "",
@@ -272,7 +290,7 @@ def _cmd_run_operation(app_id: str, operation: str, input_json: str, *, project:
     try:
         value = json.loads(input_json)
     except ValueError as exc:
-        raise SystemExit(f"--input is not JSON: {exc}") from None
+        raise SystemExit(tr(f"--input is not JSON: {exc}", f"--input 不是 JSON：{exc}")) from None
     with _one_line_refusal():
         result = applications.run(app_id, operation, value, project_id=project, request_key=request_key)
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -297,36 +315,39 @@ def _cmd_check(directory: str, *, message: str = "", as_json: bool = False) -> i
     except CheckFailed as exc:
         report = exc.report
     except (OSError, RuntimeError, ValueError) as exc:
-        report = {"ok": False, "problems": [f"{type(exc).__name__}: {exc}"]}
+        report = {"ok": False, "problems": [f"{type(exc).__name__}: {exc}"], "problems_zh": [f"{type(exc).__name__}: {said(exc)}"]}
     if as_json:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0 if report.get("ok") else 1
     if not report.get("ok"):
-        for problem in report.get("problems") or []:
-            print(f"error: {problem}", file=sys.stderr)
+        for problem in read(report, "problems") or []:
+            print(tr(f"error: {problem}", f"错误：{problem}"), file=sys.stderr)
         if report.get("traceback"):
             print(report["traceback"].rstrip(), file=sys.stderr)
         tests = report.get("tests") or {}
         if tests.get("ran") and not tests.get("passed"):
-            print(tests.get("output", "").rstrip(), file=sys.stderr)
-            print("Tests failed; nothing was committed.", file=sys.stderr)
+            print(read(tests, "output").rstrip(), file=sys.stderr)
+            print(tr("Tests failed; nothing was committed.", "测试失败，没有提交任何内容。"), file=sys.stderr)
         return 1
     application = report.get("application")
     if application:
-        trust = " It needs trust: install it with --trust after reviewing it." if application["needs_trust"] else ""
-        operations = ", ".join(application["agent_operations"]) or "none"
-        print(f"Application {application['id']} {application['version']} is valid; "
-              f"Agent-visible operations: {operations}.{trust}")
+        trust = tr(" It needs trust: install it with --trust after reviewing it.",
+                   "它需要信任：检查内容后用 --trust 安装。") if application["needs_trust"] else ""
+        operations = ", ".join(application["agent_operations"]) or tr("none", "无")
+        print(tr(f"Application {application['id']} {application['version']} is valid; "
+                 f"Agent-visible operations: {operations}.{trust}",
+                 f"应用 {application['id']} {application['version']} 有效；Agent 可见的操作：{operations}。{trust}"))
     if "package" in report.get("kinds", []):
         tests = report.get("tests") or {}
         if tests.get("ran"):
-            where = "in the OS sandbox" if tests.get("sandboxed") else "without a sandbox"
-            print(f"Tests passed {where}.")
+            print(tr("Tests passed in the OS sandbox.", "测试已在系统沙箱中通过。") if tests.get("sandboxed")
+                  else tr("Tests passed without a sandbox.", "测试已通过，没有使用沙箱。"))
         else:
-            print("No tests in tests/.")
+            print(tr("No tests in tests/.", "tests/ 中没有测试。"))
         entries = ", ".join(report.get("entries") or [])
-        action = "Committed" if report.get("committed") else "Already committed"
-        print(f"{action} {report['program']} at {report['revision'][:12]}; entries: {entries}")
+        action = tr("Committed", "已提交") if report.get("committed") else tr("Already committed", "此前已提交")
+        print(tr(f"{action} {report['program']} at {report['revision'][:12]}; entries: {entries}",
+                 f"{action} {report['program']}，版本 {report['revision'][:12]}；条目：{entries}"))
     return 0
 
 
@@ -361,15 +382,14 @@ def _install_dependencies(dest: str, label: str) -> None:
 
     try:
         requirements = dependencies.declared(Path(dest))
-        found = dependencies.problems(requirements)
-        if found:
-            raise dependencies.DependencyError(" ".join(found))
+        dependencies.require_installable(requirements)
         if not requirements:
             return
         by_owner = {**dependencies.program_declarations(exclude=Path(dest).name), Path(dest).name: requirements}
         dependencies.publish(dependencies.build(by_owner))
     except dependencies.DependencyError as exc:
-        print(f"[!] {label}: cloned, but its Python packages were not installed: {exc}")
+        print(tr(f"[!] {label}: cloned, but its Python packages were not installed: {exc}",
+                 f"[!] {label}：已克隆，但没有安装它的 Python 包：{said(exc)}"))
 
 
 def _record_application(directory: str, *, replace: bool = False, trust: bool = False) -> dict:
@@ -422,10 +442,10 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
     root.mkdir(parents=True, exist_ok=True)
     url = _normalize_git_ref(ref)
     staging = root / f".install-{uuid.uuid4().hex}"
-    print(f"[install] {url}")
+    print(tr(f"[install] {url}", f"[安装] {url}"))
     if subprocess.call([*git, "clone", "--depth", "1", url, str(staging)]) != 0:
         remove_tree(staging, ignore_errors=True)
-        print(f"[x] git clone of {url} failed.")
+        print(tr(f"[x] git clone of {url} failed.", f"[x] 无法用 git clone 克隆 {url}。"))
         sys.exit(1)
     name = _clone_name(url, str(staging))
     dest = root / name
@@ -433,24 +453,28 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
         # A development link: verify and record it, never touch its target.
         remove_tree(staging, ignore_errors=True)
         if not _find_python_package(str(dest)):
-            print(f"[x] {name}: the link at {dest} has no package with agentics/__init__.py; not recorded.")
+            print(tr(f"[x] {name}: the link at {dest} has no package with agentics/__init__.py; not recorded.",
+                     f"[x] {name}：链接 {dest} 中没有包含 agentics/__init__.py 的包；未登记。"))
             sys.exit(1)
         record_program_source(str(dest), source=url, kind="git-symlink", base=str(root))
-        print(f"[ok] {name}: recorded the development link at {dest}; its target is unchanged.")
+        print(tr(f"[ok] {name}: recorded the development link at {dest}; its target is unchanged.",
+                 f"[ok] {name}：已登记开发链接 {dest}；链接的目标没有改动。"))
         return
     if dest.exists():
         remove_tree(staging, ignore_errors=True)
         if not (dest / ".git").exists():
-            print(f"[x] {name}: {dest} exists but is not a git clone; refusing to touch it.")
+            print(tr(f"[x] {name}: {dest} exists but is not a git clone; refusing to touch it.",
+                     f"[x] {name}：{dest} 已存在，但不是 git 克隆；不会改动它。"))
             sys.exit(1)
         if not upgrade:
-            print(f"[ok] {name}: already in {dest} (re-run with --upgrade to pull the latest).")
+            print(tr(f"[ok] {name}: already in {dest} (re-run with --upgrade to pull the latest).",
+                     f"[ok] {name}：已在 {dest} 中（加 --upgrade 重新运行可拉取最新版本）。"))
         elif subprocess.call([*git, "-C", str(dest), "pull", "--ff-only"]) != 0:
-            print(f"[x] {name}: git pull failed.")
+            print(tr(f"[x] {name}: git pull failed.", f"[x] {name}：git pull 失败。"))
             sys.exit(1)
     else:
         replace_file(staging, dest)
-        print(f"[ok] cloned into {dest}")
+        print(tr(f"[ok] cloned into {dest}", f"[ok] 已克隆到 {dest}"))
 
     def answer(*args: str) -> tuple[int, str]:
         done = subprocess.run([*git, "-C", str(dest), *args], capture_output=True, text=True,
@@ -463,26 +487,31 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
     if harness and "package" not in kinds:
         _install_dependencies(str(dest), name)
         record_program_source(str(dest), source=url, kind="git", base=str(root))
-        print(f"[ok] {name}: harness package {os.path.basename(harness)} recorded; it loads on the next scan.")
+        print(tr(f"[ok] {name}: harness package {os.path.basename(harness)} recorded; it loads on the next scan.",
+                 f"[ok] {name}：已登记 Harness 包 {os.path.basename(harness)}；下次扫描时加载。"))
     if "package" in kinds:
         from openprogram.programs._host.packages import name_problem
         problem = name_problem(name, dest)
-        print(f"[!] {name}: {problem}" if problem else
-              f"[ok] {name}: package; it loads once `openprogram programs check` has passed.")
+        print(tr(f"[!] {name}: {problem[0]}", f"[!] {name}：{problem[1]}") if problem else
+              tr(f"[ok] {name}: package; it loads once `openprogram programs check` has passed.",
+                 f"[ok] {name}：包；通过 `openprogram programs check` 后加载。"))
     if "application" in kinds:
         try:
             result = _record_application(str(dest), replace=replace or upgrade, trust=trust)
         except (OSError, ValueError) as exc:
-            print(f"[!] {name}: application not recorded: {exc}")
+            print(tr(f"[!] {name}: application not recorded: {exc}", f"[!] {name}：应用未登记：{exc}"))
         except OwnerAuthError as exc:
             # The checkout stays; the same command records it.
-            print(f"[!] {name}: application not recorded: {_no_worker(exc)} Then repeat this command.")
+            print(tr(f"[!] {name}: application not recorded: {_no_worker(exc)} Then repeat this command.",
+                     f"[!] {name}：应用未登记：{_no_worker(exc)}然后重新运行此命令。"))
             sys.exit(1)
         else:
-            print(f"[ok] application {result['id']} recorded from {dest}")
+            print(tr(f"[ok] application {result['id']} recorded from {dest}", f"[ok] 已从 {dest} 登记应用 {result['id']}"))
     if not kinds and not harness:
-        print(f"[!] {name}: neither a package (__init__.py), an application (application.json) "
-              f"nor a harness (<package>/agentics/__init__.py); nothing will load from {dest}.")
+        print(tr(f"[!] {name}: neither a package (__init__.py), an application (application.json) "
+                 f"nor a harness (<package>/agentics/__init__.py); nothing will load from {dest}.",
+                 f"[!] {name}：既不是包（__init__.py）、应用（application.json），"
+                 f"也不是 Harness（<包>/agentics/__init__.py）；不会从 {dest} 加载任何内容。"))
 
 
 def _cmd_install(source: str, *, upgrade: bool = False, replace: bool = False, trust: bool = False) -> None:
@@ -496,25 +525,31 @@ def _cmd_install(source: str, *, upgrade: bool = False, replace: bool = False, t
         if "application" in kinds:
             with _one_line_refusal():
                 result = _record_application(str(local), replace=replace, trust=trust)
-            print(f"[ok] application {result['id']} recorded; it loads from {local.resolve()}")
+            print(tr(f"[ok] application {result['id']} recorded; it loads from {local.resolve()}",
+                     f"[ok] 已登记应用 {result['id']}；从 {local.resolve()} 加载"))
             return
         if "package" in kinds:
             if local.resolve().parent == programs_root().resolve():
-                print(f"[ok] {local.name} is already in {programs_root()}; "
-                      f"`openprogram programs check {local}` makes it callable.")
+                print(tr(f"[ok] {local.name} is already in {programs_root()}; "
+                         f"`openprogram programs check {local}` makes it callable.",
+                         f"[ok] {local.name} 已在 {programs_root()} 中；运行 `openprogram programs check {local}` 后即可调用。"))
                 return
             if not (local / ".git").exists():
-                print(f"[x] {local} is not a Git repository. Commit it first, or move it into "
-                      f"{programs_root()} and run `openprogram programs check`.")
+                print(tr(f"[x] {local} is not a Git repository. Commit it first, or move it into "
+                         f"{programs_root()} and run `openprogram programs check`.",
+                         f"[x] {local} 不是 Git 仓库。请先提交它，或把它移到 {programs_root()} "
+                         "再运行 `openprogram programs check`。"))
                 sys.exit(1)
             _install_git(str(local.resolve()), upgrade=upgrade, replace=replace, trust=trust)
             return
-        print(f"[x] {local} holds neither __init__.py nor application.json.")
+        print(tr(f"[x] {local} holds neither __init__.py nor application.json.",
+                 f"[x] {local} 中既没有 __init__.py，也没有 application.json。"))
         sys.exit(1)
     if _looks_like_git_ref(source):
         _install_git(source, upgrade=upgrade, replace=replace, trust=trust)
         return
-    print(f"Unknown Program source: {source!r}. Give a directory, a git URL or GitHub owner/repo.")
+    print(tr(f"Unknown Program source: {source!r}. Give a directory, a git URL or GitHub owner/repo.",
+             f"无法识别的 Program 来源：{source!r}。请提供目录、git URL 或 GitHub owner/repo。"))
     sys.exit(1)
 
 
@@ -547,7 +582,7 @@ def _cmd_uninstall(name: str) -> None:
     if row is not None:
         with _one_line_refusal():
             applications.request("/api/applications/" + quote(name, safe=""), method="DELETE")
-        print(f"[ok] application {name} unregistered; its data is kept.")
+        print(tr(f"[ok] application {name} unregistered; its data is kept.", f"[ok] 已注销应用 {name}；它的数据会保留。"))
         return
     directory = programs_root() / name
     if name and "/" not in name and not name.startswith(".") and (directory.is_dir() or directory.is_symlink()):
@@ -557,16 +592,19 @@ def _cmd_uninstall(name: str) -> None:
                 app_id = record["application"]["id"]
                 with _one_line_refusal():
                     applications.request("/api/applications/" + quote(app_id, safe=""), method="DELETE")
-                print(f"[ok] application {app_id} unregistered; its data is kept.")
+                print(tr(f"[ok] application {app_id} unregistered; its data is kept.", f"[ok] 已注销应用 {app_id}；它的数据会保留。"))
         remove_program_source(str(directory))
-        print(f"[ok] {name} moved to {_set_aside(str(directory))}")
+        moved = _set_aside(str(directory))
+        print(tr(f"[ok] {name} moved to {moved}", f"[ok] {name} 已移到 {moved}"))
         return
     for record in owner_controlled_program_sources():
         if os.path.basename(record["path"]) == name:
-            print(f"[x] {name} is a harness recorded at {record['path']}; it is outside "
-                  f"{programs_root()}, so remove that checkout yourself.")
+            print(tr(f"[x] {name} is a harness recorded at {record['path']}; it is outside "
+                     f"{programs_root()}, so remove that checkout yourself.",
+                     f"[x] {name} 是登记在 {record['path']} 的 Harness，不在 {programs_root()} 中，请自行删除该检出。"))
             sys.exit(1)
-    print(f"Unknown Program: {name!r}. `openprogram programs list` shows what is installed.")
+    print(tr(f"Unknown Program: {name!r}. `openprogram programs list` shows what is installed.",
+             f"没有 Program {name!r}。查看已安装的内容：`openprogram programs list`。"))
     sys.exit(1)
 
 
@@ -580,14 +618,17 @@ def _cmd_enable(app_id: str, enabled: bool) -> None:
     if catalog.record(app_id) is None and app_id not in builtin_application_names():
         from openprogram.programs._host.runtime import get
         if app_id in TOOL_PROGRAMS or get(app_id) is not None:
-            raise SystemExit(f"{app_id} is a tool; tools are always given to the Agent and "
-                             "cannot be enabled or disabled.")
-        raise SystemExit(f"No application {app_id!r}. Only applications can be enabled "
-                         "and disabled; a package loads whenever its checkout is clean.")
+            raise SystemExit(tr(f"{app_id} is a tool; tools are always given to the Agent and "
+                                "cannot be enabled or disabled.",
+                                f"{app_id} 是工具；工具始终提供给 Agent，不能启用或禁用。"))
+        raise SystemExit(tr(f"No application {app_id!r}. Only applications can be enabled "
+                            "and disabled; a package loads whenever its checkout is clean.",
+                            f"没有应用 {app_id!r}。只有应用可以启用和禁用；包的检出没有未提交的改动时就会加载。"))
     with _one_line_refusal():
         result = applications.request("/api/applications/" + quote(app_id, safe=""), method="PATCH",
                                       body={"enabled": enabled})
-    print(f"[ok] {app_id} {'enabled' if result.get('enabled') else 'disabled'}.")
+    print(tr(f"[ok] {app_id} {'enabled' if result.get('enabled') else 'disabled'}.",
+             f"[ok] {app_id} {'已启用' if result.get('enabled') else '已禁用'}。"))
 
 
 def _cmd_export(name: str, output: str, *, format: str | None = None, python: str = "auto",
@@ -598,13 +639,15 @@ def _cmd_export(name: str, output: str, *, format: str | None = None, python: st
         result = export(name, Path(output), format=format or ("app" if sys.platform == "darwin" else "dir"),
                         python=python)
     except (FileNotFoundError, FileExistsError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(tr(f"Error: {exc}", f"错误：{exc}"), file=sys.stderr)
         return 1
     if as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    how = "with its own Python" if result["python"] == "bundle" else f"using {sys.executable}"
-    print(f"Exported {result['application']} to {result['path']} ({result['size'] / 1e6:.0f} MB, {how})")
+    how = (tr("with its own Python", "自带 Python") if result["python"] == "bundle"
+           else tr(f"using {sys.executable}", f"使用 {sys.executable}"))
+    print(tr(f"Exported {result['application']} to {result['path']} ({result['size'] / 1e6:.0f} MB, {how})",
+             f"已将 {result['application']} 导出到 {result['path']}（{result['size'] / 1e6:.0f} MB，{how}）"))
     return 0
 
 
@@ -616,7 +659,8 @@ def _cmd_run(name, arg_list, provider=None, model=None):
         mod = resolve_function_module(name)
         loaded_func = getattr(mod, name)
     except (ImportError, AttributeError):
-        print(f"Error: no Program entry named {name!r}. `openprogram programs list` shows them.")
+        print(tr(f"Error: no Program entry named {name!r}. `openprogram programs list` shows them.",
+                 f"错误：没有名为 {name!r} 的 Program 条目。查看全部条目：`openprogram programs list`。"))
         sys.exit(1)
 
     unwrapped_func = loaded_func._fn if hasattr(loaded_func, "_fn") else loaded_func
@@ -639,7 +683,7 @@ def _cmd_run(name, arg_list, provider=None, model=None):
             k, v = a.split("=", 1)
             kwargs[k] = v
         else:
-            print(f"Error: argument must be key=value, got '{a}'")
+            print(tr(f"Error: argument must be key=value, got '{a}'", f"错误：参数必须写成 名称=值，当前为“{a}”"))
             sys.exit(1)
 
     from openprogram.runtime.agent.tool_defaults import host_tool_default

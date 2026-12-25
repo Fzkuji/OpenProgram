@@ -24,6 +24,8 @@ import logging
 import asyncio
 from typing import Optional
 
+from openprogram.host._platform.language import tr
+
 from ..provider_port import sign_in_steps, signed_in
 from ..types import AuthConfigError
 from ..types import Credential
@@ -43,18 +45,18 @@ async def run_login(
 ) -> Credential:
     """Run ``method`` for ``provider`` through ``ui`` and return the credential."""
     from openprogram.models.auth.provider_policy import (
-        UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED,
+        UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED, API_KEY_REQUIRED_ZH,
     )
     if provider in UNSUPPORTED_PROVIDERS or (provider == "anthropic" and method != "api_key"):
-        raise AuthConfigError(API_KEY_REQUIRED)
+        raise AuthConfigError(API_KEY_REQUIRED, zh=API_KEY_REQUIRED_ZH)
     from .credential_login import api_key_credential, import_from_cli
 
     if method == "api_key":
-        key = (api_key or "").strip() or (await ui.prompt("Paste the API key", secret=True)).strip()
+        key = (api_key or "").strip() or (await ui.prompt(tr("Paste the API key", "粘贴 API 密钥"), secret=True)).strip()
         cred = api_key_credential(provider, key)
 
     elif method == "import_from_cli":
-        await ui.show_progress(f"Importing your existing {provider} login…")
+        await ui.show_progress(tr(f"Importing your existing {provider} login…", f"正在导入现有的 {provider} 登录…"))
         cred = import_from_cli(provider)
 
     elif method == "pkce_oauth":
@@ -66,12 +68,12 @@ async def run_login(
     elif method == "paste_token":
         if provider == "xai-subscription":
             import_pasted_token = sign_in_steps(provider).import_pasted_token
-            prompt = "Paste the Grok access token"
+            prompt = tr("Paste the Grok access token", "粘贴 Grok 访问令牌")
         elif provider == "github-copilot":
             import_pasted_token = sign_in_steps(provider).import_pasted_token
-            prompt = "Paste a GitHub token"
+            prompt = tr("Paste a GitHub token", "粘贴 GitHub 令牌")
         else:
-            raise AuthConfigError(f"no paste-token login for {provider!r}")
+            raise AuthConfigError(f"no paste-token login for {provider!r}", zh=f"{provider} 不支持粘贴令牌登录")
         token = (api_key or "").strip() or (await ui.prompt(prompt, secret=True)).strip()
         cred = import_pasted_token(token)
 
@@ -79,7 +81,7 @@ async def run_login(
         cred = await _run_device_code(provider, ui)
 
     else:
-        raise AuthConfigError(f"unsupported login method: {method!r}")
+        raise AuthConfigError(f"unsupported login method: {method!r}", zh=f"不支持的登录方式：{method}")
 
     from ..account.account_labels import apply_account_label
 
@@ -104,14 +106,14 @@ def _pkce_config(provider: str):
     """Build the provider's supported PKCE configuration."""
     if provider in ("openai-codex", "xai-subscription", "gemini-subscription"):
         return sign_in_steps(provider).build_pkce_config()
-    raise AuthConfigError(f"no PKCE config registered for {provider!r}")
+    raise AuthConfigError(f"no PKCE config registered for {provider!r}", zh=f"{provider} 不支持浏览器登录（PKCE）")
 
 
 async def _run_device_code(provider: str, ui: LoginUi) -> Credential:
     """Device-code OAuth (GitHub Copilot today), run by the provider's own
     sign-in steps through ``ui``."""
     if provider != "github-copilot":
-        raise AuthConfigError(f"no device-code login for {provider!r}")
+        raise AuthConfigError(f"no device-code login for {provider!r}", zh=f"{provider} 不支持设备代码登录")
     return await sign_in_steps(provider).device_code_login(ui)
 
 

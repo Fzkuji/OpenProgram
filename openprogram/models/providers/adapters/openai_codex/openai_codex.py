@@ -80,12 +80,7 @@ def _is_permanent_failure(exc: Exception) -> bool:
     mid-stream break that's safe to salvage — the request was clearly
     accepted, since content came back."""
     from openprogram.models.providers.failures.errors import classify_error, ErrorReason
-    reason, _ = classify_error(
-        exc,
-        http_status=getattr(exc, "http_status", None),
-        error_text=getattr(exc, "error_text", "") or "",
-    )
-    return reason in (
+    return classify_error(exc)[0] in (
         ErrorReason.AUTHENTICATION,
         ErrorReason.AUTHORIZATION,
         ErrorReason.INVALID_REQUEST,

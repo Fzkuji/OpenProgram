@@ -3,6 +3,7 @@ import { Box, Text } from '../../runtime/index';
 import { useColors } from '../../theme/ThemeProvider.js';
 import type { ColorTheme } from '../../theme/themes.js';
 import { useKeybindings } from '../../keybindings/KeybindingsContext.js';
+import { callWords } from '../../../../web/lib/chat/transcript/model/call-state.ts';
 import type { ToolCall } from '../Turn.js';
 import { DiffRowView } from './DiffRowView.js';
 import { toolView, type Tone, type ViewLine } from './toolView.js';
@@ -80,7 +81,8 @@ export const ToolRow: React.FC<{ call: ToolCall }> = ({ call }) => {
   const expanded = useContext(ToolExpansionContext);
   const { label } = useKeybindings();
   const [frame, setFrame] = useState(0);
-  const running = call.status === 'running';
+  const running = call.state === 'running';
+  const { tone, heading } = callWords(call);
 
   useEffect(() => {
     if (!running) return;
@@ -89,10 +91,11 @@ export const ToolRow: React.FC<{ call: ToolCall }> = ({ call }) => {
   }, [running]);
 
   const view = toolView(call, { expanded, expandKey: label('app.toolsExpand') });
-  const glyph = running ? RUNNING_FRAMES[frame]! : call.status === 'error' ? '✗' : '●';
+  const glyph = running ? RUNNING_FRAMES[frame]! : tone === 'error' ? '✗' : '●';
   const glyphColor =
     running ? colors.tool.running
-    : call.status === 'error' ? colors.tool.error
+    : tone === 'error' ? colors.tool.error
+    : heading ? colors.muted
     : colors.tool.done;
   return (
     <Box flexDirection="column" paddingLeft={2}>

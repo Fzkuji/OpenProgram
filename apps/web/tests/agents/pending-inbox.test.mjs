@@ -16,11 +16,8 @@ installLoader({
 });
 
 const { groupPending, pendingInOrder } = await import("../../lib/agents/pending-inbox.ts");
-const { pendingWhen } = await import("../../components/tasks/inbox-format.ts");
 const { openingTab, coerceTasksTab } = await import("../../components/tasks/tasks-tabs.ts");
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-const en = (english) => english;
-const zh = (_english, chinese) => chinese;
 
 const item = (kind, at) => ({ kind, at, session_id: "c", report_id: `${kind}${at}`, title: "", body: "", agent_id: "a", agent_name: "A", session_title: "" });
 
@@ -30,14 +27,6 @@ test("decisions come before news, each keeping the server's newest-first order",
   assert.deepEqual(decide.map(row => row.at), [8, 6]);
   assert.deepEqual(news.map(row => row.at), [9, 7]);
   assert.deepEqual(pendingInOrder(items).map(row => row.at), [8, 6, 9, 7]);
-});
-
-test("ages read in plain words", () => {
-  const now = 100000;
-  assert.equal(pendingWhen(now - 10, en, now), "just now");
-  assert.equal(pendingWhen(now - 600, zh, now), "10 分钟前");
-  assert.equal(pendingWhen(now - 7200, en, now), "2 h ago");
-  assert.equal(pendingWhen(now - 3 * 86400, zh, now), "3 天前");
 });
 
 test("the page opens on a named tab, else on an Inbox with items, else on the last tab chosen", () => {

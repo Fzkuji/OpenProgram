@@ -17,6 +17,8 @@ import anyio
 from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import McpError
 
+from openprogram.host._platform.language import said
+from openprogram.runtime.execution.branch_holder import BranchTaken, take
 from openprogram.runtime.permissions.authority import (
     mcp_client_authority,
 )
@@ -296,8 +298,6 @@ def _execution_error() -> AgentToolResult:
 
 
 class MCPService:
-    _process_session_lock = threading.RLock()
-    _process_session_owners: dict[str, ActiveMCPRequest] = {}
 
     def __init__(
         self,
@@ -473,27 +473,12 @@ class MCPService:
             self._registered_requests.pop(record.request_id, None)
 
     def _remove_owned(self, record: ActiveMCPRequest) -> bool:
-        removed = False
         with self._active_lock:
             if self._active_by_request.get(record.request_id) is not record:
                 return False
             self._active_by_request.pop(record.request_id, None)
             if self._request_by_session.get(record.session_id) == record.request_id:
                 self._request_by_session.pop(record.session_id, None)
-            removed = True
-        if removed:
-            with self._process_session_lock:
-                if self._process_session_owners.get(record.session_id) is record:
-                    self._process_session_owners.pop(record.session_id, None)
-        return removed
-
-    @classmethod
-    def _claim_process_session(cls, record: ActiveMCPRequest) -> bool:
-        with cls._process_session_lock:
-            current = cls._process_session_owners.get(record.session_id)
-            if current is not None and current is not record:
-                return False
-            cls._process_session_owners[record.session_id] = record
             return True
 
     def _worker_finished(self, record: ActiveMCPRequest) -> None:
@@ -721,8 +706,6 @@ class MCPService:
                     self._session_db.create_session(
                         selected_session_id, "main", source="mcp"
                     )
-                    if not self._claim_process_session(record):
-                        raise RuntimeError("MCP session is already active")
                     registered = True
                     self._active_by_request[request_id] = record
                     self._request_by_session[selected_session_id] = request_id
@@ -769,10 +752,6 @@ class MCPService:
                     )
                 registered = True
                 if registered:
-                    if not self._claim_process_session(record):
-                        return json_result(
-                            {"error": "prompt execution failed"}, is_error=True
-                        )
                     self._active_by_request[request_id] = record
                     self._request_by_session[selected_session_id] = request_id
                     self._registered_requests[request_id] = record
@@ -812,6 +791,8 @@ class MCPService:
             with anyio.CancelScope(shield=True):
                 await self.cancel_request(request_id, reason="request_cancelled")
             raise
+        except BranchTaken as taken:
+            failure = json_result({"error": said(taken)}, is_error=True)
         except Exception:
             failure = json_result({"error": "prompt execution failed"}, is_error=True)
         finally:
@@ -826,8 +807,10 @@ class MCPService:
 
     def _run_worker(self, record: ActiveMCPRequest, request: Any) -> Any:
         registered = False
+        claim = None
         try:
             from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+            from openprogram.runtime.conversation.turn_admission.start_turn import run_turn
 
             try:
                 question_registry = self._question_registry_getter()
@@ -849,6 +832,7 @@ class MCPService:
                 turn_runner=_run_mcp_turn,
                 question_registry=question_registry,
             )
+            claim = take(record.session_id, owner=request.user_msg_id)
             admission = adapter.admit(
                 request,
                 trusted_actor=dict(self.context.authority),
@@ -880,7 +864,7 @@ class MCPService:
                 execution_id=record.execution_id,
             )
             registered = True
-            activated = asyncio.run(adapter.activate(admission))
+            activated = run_turn(adapter, admission, claim)
             # ``None``: a cancel reached the turn before it ran; no result.
             return activated[1] if activated is not None else None
         finally:
@@ -891,6 +875,8 @@ class MCPService:
                     record.thread_cancel,
                     execution_id=record.execution_id,
                 )
+            if claim is not None:
+                claim.release()
             self._worker_finished(record)
 
     def sessions_list(self) -> AgentToolResult:

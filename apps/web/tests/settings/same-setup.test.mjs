@@ -27,7 +27,8 @@ window.fetch = (...args) => globalThis.fetch(...args);
 globalThis.__asked = [];
 const { act, createElement: h } = await import("react");
 const { SameSetupSection } = await import("../../components/settings/devices/same-setup-section.tsx");
-const { errorWords, noticeWords, reasonWords, standingWords, useOwnComputers } = await import("../../lib/own-computers/own-computers.ts");
+const { notAskedWords } = await import("../../lib/own-computers/own-computers.ts");
+const { noticeWords, reasonWords, said, standingWords, useOwnComputers } = await import("../../lib/own-computers/own-computers.ts");
 const en = (english) => english;
 const zh = (_english, chinese) => chinese;
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -78,7 +79,7 @@ test("a computer nobody has said whose it is waits for that answer", async () =>
   await settle();
   assert.match(view.container.textContent, /Laptop.*Is it yours\? Answer the question above/);
   assert.equal(view.container.querySelectorAll("button").length, 0);
-  assert.match(errorWords("not_asked", null, "Laptop", zh), /Laptop 是你的吗/);
+  assert.match(notAskedWords("Laptop", zh), /Laptop 是你的吗/);
   assert.match(noticeWords("not_mine_there", "Laptop", en), /not among your devices on Laptop/);
 });
 
@@ -89,7 +90,7 @@ test("turning it on first shows what would change, and sends the choices", async
         row({ id: "commands/both.md", kind: "commands", label: "both.md", action: "choose" }),
         row({ id: "commands/plan.md", kind: "commands", label: "plan.md", action: "send", on_there: false }),
         row({ id: "commands/old.md", kind: "commands", label: "old.md", action: "fetch", on_there: false }),
-        row({ id: "commands/key.md", kind: "commands", label: "key.md", action: "stay", reason: "key_inside" }),
+        row({ id: "commands/key.md", kind: "commands", label: "key.md", action: "stay", reason: "key_inside", reason_text: "holds a key", reason_text_zh: "含有密钥" }),
       ],
     },
     "POST /machines/laptop/difference": { here: "mine", there: "yours" },
@@ -115,7 +116,7 @@ test("turning it on first shows what would change, and sends the choices", async
 
 test("turning it off, undoing a run, and a move that broke off", async () => {
   answers({
-    computers: [laptop({ on: true, waiting: 2, last: { at: 1, error: "offline", message: "x" } })],
+    computers: [laptop({ on: true, waiting: 2, last: { at: 1, error: "offline", message: "Laptop cannot be reached.", message_zh: "无法连接 Laptop。" } })],
     runs: [{ id: "r1", machine_id: "laptop", name: "Laptop", at: 1, undone: false, sent: 2, fetched: 1, from_there: false, items: [{ label: "plan.md" }] }],
     moves: [{ id: "m1", session_id: "s", machine_id: "laptop", name: "Laptop", way: "there", title: "Trip", state: "interrupted", stage: "sending", done: 1, total: 2, at: 1 }],
   }, { "POST /runs/r1/undo": { undone: 3, kept: [] } });
@@ -133,14 +134,14 @@ test("turning it off, undoing a run, and a move that broke off", async () => {
   assert.deepEqual(sent.at(-1), ["PATCH /machines/laptop", { on: false }]);
 });
 
-test("every reason and refusal has words in both languages", () => {
-  for (const code of ["key_inside", "program_missing", "apart", "changed", "name_taken"]) {
-    assert.notEqual(reasonWords(code, "", "Laptop", en), code);
-    assert.match(reasonWords(code, "", "Laptop", zh), /[\u4e00-\u9fff]/);
-  }
+test("a reason and a refusal are the Worker's sentences in the reader's language", () => {
+  const held = row({ reason: "program_missing", reason_text: "starts a program", reason_text_zh: "它启动的程序不存在", message: "/bin/x" });
+  assert.equal(reasonWords(held, en), "Starts a program: /bin/x");
+  assert.equal(reasonWords(held, zh), "它启动的程序不存在: /bin/x");
+  assert.equal(reasonWords(row({ reason: "of_a_newer_version", reason_text: "", reason_text_zh: "" }), zh), "of_a_newer_version");
   assert.match(noticeWords("unreadable_there:mcp", "Laptop", en), /MCP servers: the file on Laptop is damaged/);
-  for (const code of ["offline", "revoked", "old", "other_side", "running", "folder_taken", "arrived", "unpaired", "moving", "unknown", "changed"]) {
-    assert.match(errorWords(code, "", "Laptop", zh), /[\u4e00-\u9fff]/, code);
-  }
-  assert.match(standingWords(laptop({ last: { at: 1 } }), () => "now", en), /Off\. What was shared stays/);
+  const off = { message: "Laptop cannot be reached.", message_zh: "无法连接 Laptop。" };
+  assert.deepEqual([said(off, en), said(off, zh)], ["Laptop cannot be reached.", "无法连接 Laptop。"]);
+  assert.equal(said({ message: "OSError: x", message_zh: "" }, zh), "OSError: x");
+  assert.match(standingWords(laptop({ last: { at: 1 } }), en), /Off\. What was shared stays/);
 });

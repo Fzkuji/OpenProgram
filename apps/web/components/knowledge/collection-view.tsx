@@ -9,6 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import {
   cancelUpdate, documentCount, progressText, refusalText, removeCollection, restoreCollection, updateCollection, type Collection,
 } from "@/lib/knowledge/collections";
@@ -18,11 +19,6 @@ import { SourcesSection } from "./sources-section";
 import { CollectionBadge } from "./state-badge";
 import { UsesSection } from "./uses-section";
 
-const CHECKED = {
-  en: new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }),
-  zh: new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }),
-};
-
 /** One collection: its state and update, its sources, what was read, and who uses it. */
 export function CollectionView({ collection, keptDays, onChanged, onBack }: {
   collection: Collection;
@@ -31,7 +27,7 @@ export function CollectionView({ collection, keptDays, onChanged, onBack }: {
   onChanged: (next?: Collection) => void;
   onBack: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [editing, setEditing] = useState(false);
   const now = collection.running;
 
@@ -49,8 +45,7 @@ export function CollectionView({ collection, keptDays, onChanged, onBack }: {
     } catch (error) { showToast(refusalText(error, text), { tone: "error" }); }
   }
 
-  const checked = collection.checked_at
-    ? CHECKED[locale === "zh" ? "zh" : "en"].format(collection.checked_at * 1000) : "";
+  const checked = dateText(text, collection.checked_at, "full");
   const reading = now && (now.phase === "reading" || now.phase === "fetching") && now.total > 0;
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-8">
@@ -78,7 +73,7 @@ export function CollectionView({ collection, keptDays, onChanged, onBack }: {
         ) : collection.error ? (
           <p role="alert" className="text-fs-xs text-destructive">{collection.error.code === "disk_full"
             ? text("The disk is full. Free some space and update again.", "磁盘已满，请清理空间后重新更新。")
-            : text(`The update ended before everything was read: ${collection.error.message}`, `更新未读完全部内容就结束了：${collection.error.message}`)}</p>
+            : text(`The update ended before everything was read: ${collection.error.message}`, `更新未读完全部内容就结束了：${collection.error.message_zh}`)}</p>
         ) : collection.status === "interrupted" ? (
           <p role="status" className="text-fs-xs text-text-muted">{collection.stopped ? text(
             "The last update was stopped. What was read can be searched; Update reads the rest.",
@@ -97,7 +92,7 @@ export function CollectionView({ collection, keptDays, onChanged, onBack }: {
       <SettingsSection>
         <SettingsRow label={text("Remove this collection", "移除此知识库")} description={text(
           `Conversations stop using it. It can be restored for ${keptDays} days; your files are not touched.`,
-          `会话不再使用它。${keptDays} 天内可以恢复，你的文件不受影响。`,
+          `对话不再使用它。${keptDays} 天内可以恢复，你的文件不受影响。`,
         )}>
           <Button type="button" variant="destructive" onClick={() => void remove()}>{text("Remove", "移除")}</Button>
         </SettingsRow>

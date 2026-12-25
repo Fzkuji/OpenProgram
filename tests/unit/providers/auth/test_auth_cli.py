@@ -137,6 +137,20 @@ def test_list_marks_the_one_in_use(isolated):
     assert "sk-work" not in out
 
 
+def test_the_list_is_told_and_aligned_in_the_readers_language(isolated):
+    from openprogram.host._platform.language import speaking
+    from openprogram.interfaces.cli.terminal import cells
+    store, cap = isolated
+    _put(store, "工作", "sk-work-00001111")
+    _put(store, "Home", "sk-spare-0002222")
+    with speaking("zh"):
+        assert _run(["keys", "openai", "list"]) == 0
+    title, first, second, *_ = cap.readouterr().out.splitlines()
+    assert title == "openai：按顺序使用密钥"
+    assert "可用" in first and first.endswith("从未使用")
+    assert cells(first) == cells(second)
+
+
 def test_list_json_is_the_web_shape(isolated):
     from openprogram.models.listing.manage import provider_credentials
     store, cap = isolated

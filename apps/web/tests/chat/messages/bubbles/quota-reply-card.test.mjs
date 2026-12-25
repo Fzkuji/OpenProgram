@@ -85,7 +85,7 @@ globalThis.__queries = { [JSON.stringify(S.PICKER_QUERY_KEY)]: picker };
 test("the title names the provider and the limit; the line says when it resets and what else is left", () => {
   const html = renderToStaticMarkup(h(Fragment, null, h(QuotaIcon, { cause: codexCause }), h(QuotaCardHead, { cause: codexCause })));
   assert.match(html, /data-quota-title="true">OpenAI Codex 5h limit reached</);
-  assert.match(html, /data-quota-detail="true">Resets \d\d:\d\d · Week 71% left</);
+  assert.match(html, /data-quota-detail="true">Resets \d\d:\d\d( [AP]M)? · Week 71% left</);
   assert.match(html, /color:var\(--warning-soft\)/);
 });
 

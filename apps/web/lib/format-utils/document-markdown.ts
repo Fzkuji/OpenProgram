@@ -6,6 +6,7 @@ import { proseMarkdown } from "@/lib/markdown/prose";
 import { mathMarkdown } from "@/lib/markdown/math";
 import { markdownTokenDestination } from "@/lib/files/markdown-paths";
 import { obsidianExtensions, sectionKey } from "./obsidian-document";
+import { translateText } from "@/lib/i18n";
 
 function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -22,7 +23,7 @@ function escapeHtml(value: string): string {
 export function createDocumentMarkdown(resolveImage?: (src: string) => string | null, obsidian = false, remoteImages = true): Marked {
   const headings = new Set<string>();
   // Its types name the workspace root's older `marked`.
-  return new Marked(...proseMarkdown, mathMarkdown, markedFootnote({ backRefLabel: "Back to reference" }) as unknown as MarkedExtension, {
+  return new Marked(...proseMarkdown, mathMarkdown, markedFootnote({ backRefLabel: translateText("Back to reference", "返回引用处") }) as unknown as MarkedExtension, {
     hooks: { preprocess(source) { headings.clear(); return source; } },
     extensions: obsidian ? obsidianExtensions(resolveImage) ?? [] : [],
     renderer: {

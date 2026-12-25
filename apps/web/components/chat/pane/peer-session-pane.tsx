@@ -272,7 +272,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
                   blank: "start a conversation" would be untrue then. */}
               {readStatus === "error" || readStatus === "disconnected" || (sessionId && !historyLoaded)
                 ? null
-                : text("Send a message to start", "发送消息以开始会话")}
+                : text("Send a message to start", "发送消息以开始对话")}
             </div>
           ) : (
             <BotViewContext.Provider value={botContext}>

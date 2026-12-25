@@ -39,6 +39,7 @@ import re
 from typing import Any
 import urllib.parse
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.permissions import tool_profiles
 
 _log = logging.getLogger(__name__)
@@ -282,20 +283,6 @@ def sensitive_question(tool_name: str, args: Any, rules: Any, session_id: str | 
     return next((why for _, why in questions(tool_name, args, rules, session_id) if why in (SIGN_IN, PAYMENT)), "")
 
 
-def card_text(asked: Iterable[tuple[str, str]]) -> str:
-    """What the approval card says above the call: which site asks, and why."""
-    kinds = {SIGN_IN: ("a sign-in page", "登录页面"), PAYMENT: ("a payment page", "付款页面")}
-    english, chinese = [], []
-    for host, why in asked:
-        en, zh = kinds.get(why, ("set to ask", "设为询问"))
-        english.append(f"{host} ({en})")
-        chinese.append(f"{host}（{zh}）")
-    if not english:
-        return ""
-    return (f"Your website rules ask first: {', '.join(english)}.\n"
-            f"网站规则要求先询问：{'、'.join(chinese)}。")
-
-
 def answered_by(asked: Iterable[tuple[str, str]]) -> frozenset[str]:
     """What a yes to the questions ``asked`` covers: their hosts, and the rules that name one site."""
     return frozenset(name for host, why in asked for name in ((host, why) if _one_site(why) else (host,)))
@@ -413,7 +400,7 @@ def rule_host(text: Any) -> str:
             typed = ""
     typed = typed.rstrip(".").removeprefix("*.")
     if not typed or len(typed) > 253 or not _HOST_RE.match(typed):
-        raise ValueError("Enter a website such as example.com")
+        raise ValueError(Both("Enter a website such as example.com", "请输入网站，例如 example.com"))
     return typed
 
 
@@ -421,7 +408,7 @@ def with_site(rules: Mapping[str, Iterable[str]], host: str, behavior: str | Non
     """``rules`` with ``host`` in the list ``behavior`` names and in no other; ``None`` only takes it out."""
     out = {key: list(rules.get(key) or ()) for key in ("allow", "deny", "ask")}
     if behavior is not None and behavior not in out:
-        raise ValueError("Invalid permission rule")
+        raise ValueError(Both("Invalid permission rule", "权限规则无效"))
     texts = [rule_for(tool, host) for tool in TOOLS]
     for key, entries in out.items():
         out[key] = [rule for rule in entries if rule not in texts]
@@ -432,7 +419,7 @@ def with_site(rules: Mapping[str, Iterable[str]], host: str, behavior: str | Non
 
 __all__ = [
     "Gate", "PAYMENT", "SENSITIVE_SETTING", "SETTINGS_PLACE", "SIGN_IN", "Site", "SiteRules", "TOOLS",
-    "allowed_in_conversation", "answered_by", "asks_about_site", "asks_on_sensitive_pages", "card_text",
+    "allowed_in_conversation", "answered_by", "asks_about_site", "asks_on_sensitive_pages",
     "conversation_rule", "decided", "gates", "host_of", "is_domain", "matches", "not_answered",
     "page_kind", "questions", "rule_for", "rule_host", "sensitive_question", "sites_of", "with_site",
 ]

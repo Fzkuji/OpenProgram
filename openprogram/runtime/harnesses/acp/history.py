@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.harnesses.acp import agents, client
 from openprogram.runtime.harnesses.codex.client import AppServerError
 from openprogram.runtime.harnesses.deepseek.engine import _content_text
@@ -40,7 +41,7 @@ class HistoryError(RuntimeError):
     """Why an agent's conversations cannot be read; ``code``: ``unknown_harness``, ``not_installed``,
     ``not_supported``, ``not_signed_in`` or ``failed``."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: Both) -> None:
         super().__init__(message)
         self.code = code
 
@@ -49,20 +50,22 @@ class HistoryError(RuntimeError):
 def _server(agent_id: str) -> Iterator[Any]:
     agent = agents.find(agent_id)
     if agent is None:
-        raise HistoryError("unknown_harness", f"{agent_id} is not an ACP agent.")
+        raise HistoryError("unknown_harness", Both(f"{agent_id} is not an ACP agent.", f"{agent_id} 不是 ACP Agent。"))
     if client.binary_path(agent) is None:
-        raise HistoryError("not_installed", f"{agent.label} is not installed on this computer.")
+        raise HistoryError("not_installed", Both(f"{agent.label} is not installed on this computer.",
+                                                 f"这台电脑上没有安装 {agent.label}。"))
     try:
         server = client.start_acp_server(agent)
         try:
             if not (server.offers("list") and server.capabilities.get("loadSession")):
-                raise HistoryError("not_supported", f"{agent.label} does not list its conversations over ACP.")
+                raise HistoryError("not_supported", Both(f"{agent.label} does not list its conversations over ACP.",
+                                                         f"{agent.label} 不支持通过 ACP 列出它的对话。"))
             yield server
         finally:
             server.close()
     except AppServerError as exc:
         code = "not_signed_in" if exc.code == client.AUTH_REQUIRED else "failed"
-        raise HistoryError(code, str(exc)) from exc
+        raise HistoryError(code, Both.of(exc)) from exc
 
 
 def _time(value: Any) -> float:
@@ -149,7 +152,7 @@ def _read(server: Any, candidate: Any) -> Any:
     from openprogram.state.store.project.folder_trust import refused_elsewhere
 
     if candidate.cwd and (why := refused_elsewhere(candidate.cwd, f"{candidate.agent}-harness", server.label)):
-        raise PermissionError(why)    # it starts what the folder names as it opens the conversation
+        raise PermissionError(why["message"])    # it starts what the folder names as it opens the conversation
     updates: list[dict] = []
     came = threading.Event()
 

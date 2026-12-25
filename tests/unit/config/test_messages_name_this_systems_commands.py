@@ -31,17 +31,18 @@ def test_a_taken_callback_port_names_its_holder_and_how_to_end_it(monkeypatch, p
     taken = OSError(errno.EADDRINUSE, "in use")
     owner = ports.PortOwner(pids=[4242], kind="other", detail="PID 4242: codex login")
     monkeypatch.setattr(ports, "describe_port_owner", lambda _port: owner)
-    said = pkce_oauth._port_refused_reason(1455, taken)
-    assert "PID 4242: codex login" in said and f"`{end}`" in said
+    for said in pkce_oauth._port_refused_reason(1455, taken):  # in English and in Chinese
+        assert "PID 4242: codex login" in said and f"`{end}`" in said
 
     # The Worker holds the port for a sign-in started in the App: nothing tells the user to end it.
     worker = ports.PortOwner(pids=[4242], kind="openprogram", detail="PID 4242: python -m openprogram.host.worker.run")
     monkeypatch.setattr(ports, "describe_port_owner", lambda _port: worker)
-    said = pkce_oauth._port_refused_reason(1455, taken)
+    said, said_zh = pkce_oauth._port_refused_reason(1455, taken)
     assert "sign-in" in said and "PID 4242" in said and "kill" not in said
+    assert "PID 4242" in said_zh and "kill" not in said_zh
 
     monkeypatch.setattr(ports, "describe_port_owner", lambda _port: None)
-    assert find in pkce_oauth._port_refused_reason(1455, taken)
+    assert all(find in said for said in pkce_oauth._port_refused_reason(1455, taken))
 
 
 def test_a_port_windows_reserves_is_not_blamed_on_a_process(monkeypatch):
@@ -50,7 +51,7 @@ def test_a_port_windows_reserves_is_not_blamed_on_a_process(monkeypatch):
 
     monkeypatch.setattr(pkce_oauth.sys, "platform", "win32")
     monkeypatch.setattr(ports, "describe_port_owner", lambda _port: None)
-    said = pkce_oauth._port_refused_reason(1455, OSError(errno.EACCES, "forbidden"))
+    said, _said_zh = pkce_oauth._port_refused_reason(1455, OSError(errno.EACCES, "forbidden"))
     assert "excludedportrange" in said and "process is" not in said
 
 

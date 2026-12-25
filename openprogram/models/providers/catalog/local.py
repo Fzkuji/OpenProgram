@@ -5,6 +5,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from openprogram.host._platform.language import Both
+
 LOCAL_PROVIDERS = {
     "ollama": ("Ollama", 11434),
     "lmstudio": ("LM Studio", 1234),
@@ -62,4 +64,4 @@ def validate_local_url(url: str) -> None:
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or (port is not None and port <= 0):
             raise ValueError
     except ValueError:
-        raise ValueError("Local server URL must be an HTTP(S) URL without credentials, query or fragment") from None
+        raise ValueError(Both("Local server URL must be an HTTP(S) URL without credentials, query or fragment", "本地服务器的 URL 必须是 HTTP(S) URL，并且不含凭据、查询参数或片段")) from None

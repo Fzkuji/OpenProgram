@@ -34,7 +34,7 @@
 <tr><th scope="row">网络</th><td>models.dev、官方 <code translate="no">/v1/models</code></td><td>只用于浏览</td></tr>
 </tbody>
 </table>
-<p class="note">没有目录的供应商通过 models.dev 使用。<code translate="no">catalog/enabled_models.py</code> 是注册表，<code translate="no">settings/storage.py</code> 持久化配置，<code translate="no">settings/thinking_spec.py</code> 管思考，<code translate="no">models/listing/</code> 是各界面读取的层。其他东西不叫 catalog。</p>
+<p class="note">没有目录的服务商通过 models.dev 使用。<code translate="no">catalog/enabled_models.py</code> 是注册表，<code translate="no">settings/storage.py</code> 持久化配置，<code translate="no">settings/thinking_spec.py</code> 管思考，<code translate="no">models/listing/</code> 是各界面读取的层。其他东西不叫 catalog。</p>
 <h2><code translate="no">provider.json</code></h2>
 <p>每个字段都可选。机器能拿到的字段，人不写，所以没有模型列表。</p>
 <table class="stack">
@@ -46,13 +46,13 @@
 <tr><th scope="row"><code translate="no">model_overrides</code></th><td>每模型 headers、compat、<code translate="no">endpoint</code>、<code translate="no">key_prefix</code>；启用时并入规格</td><td>无</td></tr>
 </tbody>
 </table>
-<p class="note">目录用下划线（<code translate="no">amazon_bedrock/</code>），<code translate="no">id</code> 保留连字符。同一服务两种协议是一个供应商的两个端点。</p>
+<p class="note">目录用下划线（<code translate="no">amazon_bedrock/</code>），<code translate="no">id</code> 保留连字符。同一服务两种协议是一个服务商的两个端点。</p>
 <h2>浏览</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">列表</th><th scope="col">做法</th></tr></thead>
 <tbody>
-<tr><th scope="row">供应商列表</th><td>有 <code translate="no">provider.json</code> 的供应商加 models.dev 索引，只有名字和状态</td></tr>
-<tr><th scope="row">模型列表</th><td>针对单个供应商查询（<code translate="no">_browse_models_with_error</code>）：有凭据时用官方来源，models.dev 补全或顶替，否则为空。结果用短内存缓存</td></tr>
+<tr><th scope="row">服务商列表</th><td>有 <code translate="no">provider.json</code> 的服务商加 models.dev 索引，只有名字和状态</td></tr>
+<tr><th scope="row">模型列表</th><td>针对单个服务商查询（<code translate="no">_browse_models_with_error</code>）：有凭据时用官方来源，models.dev 补全或顶替，否则为空。结果用短内存缓存</td></tr>
 <tr><th scope="row">只有官方列表里有的模型</th><td>接受什么输入（图片、文件、工具）取自它的 id 所延伸的那个已收录模型，<code translate="no">grok-4.7-build-fast</code> 取自 <code translate="no">grok-4.7</code>，因为没有说明的一行就是纯文字。价格、上下文和名字不继承</td></tr>
 <tr><th scope="row">订阅目录</th><td>另存原子的最后完好副本：请求失败时可显示过期行，但只有非空的官方目录才能退役模型</td></tr>
 <tr><th scope="row">models.dev 目录</th><td>存在内存和磁盘里，一小时内算新。磁盘副本的新旧按文件时间算，因为每条命令都是新进程</td></tr>
@@ -68,13 +68,13 @@
 <tr><th scope="row">另一台电脑的 OpenProgram</th><td><code translate="no">catalog/remote_port.py</code> 的 <code translate="no">fetch_models</code>：它网关上已启用的模型，每个保留 <code translate="no">api</code>、<code translate="no">base_url</code> 和 <code translate="no">remote_via</code>；全部收入，本机关掉的除外（<a href="../../integrations/model-gateway.zh.html#remote">远程 OpenProgram</a>）</td></tr>
 </tbody>
 </table>
-<p class="note">接口不标准的供应商在目录里放 <code translate="no">list_models.py</code>，暴露 <code translate="no">fetch(provider_id, timeout)</code>；<code translate="no">_load_fetcher</code> 按目录名导入，不用集中修改。成功：带 id 和 name 的 <code translate="no">list[dict]</code>。失败：<code translate="no">{"error": …}</code>。<code translate="no">fetch_and_normalize</code> 是唯一的规范化点。</p>
+<p class="note">接口不标准的服务商在目录里放 <code translate="no">list_models.py</code>，暴露 <code translate="no">fetch(provider_id, timeout)</code>；<code translate="no">_load_fetcher</code> 按目录名导入，不用集中修改。成功：带 id 和 name 的 <code translate="no">list[dict]</code>。失败：<code translate="no">{"error": …}</code>。<code translate="no">fetch_and_normalize</code> 是唯一的规范化点。</p>
 <h2>启用、禁用、刷新</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row">启用（<code translate="no">toggle_model</code>）</th><td>浏览行、覆盖项、端点的 api 和 base_url、推导的思考档位写入 <code translate="no">providers.&lt;p&gt;.models</code>；注册表重载</td></tr>
-<tr><th scope="row">禁用</th><td>删除该行；手动行保留并置 <code translate="no">enabled: false</code>。订阅供应商把 id 记入 <code translate="no">disabled_models</code>。</td></tr>
+<tr><th scope="row">禁用</th><td>删除该行；手动行保留并置 <code translate="no">enabled: false</code>。订阅服务商把 id 记入 <code translate="no">disabled_models</code>。</td></tr>
 <tr><th scope="row">刷新</th><td>重新浏览已启用模型并覆盖规格</td></tr>
 <tr><th scope="row">手动添加</th><td>同一列表，<code translate="no">source: "manual"</code></td></tr>
 <tr><th scope="row">订阅目录</th><td>登录后、worker 启动且已过期时、每 6 小时、手动刷新：新 id 启用，变化更新，移除的退役，已禁用的保持。发生变化时广播 <code translate="no">provider_models_changed</code>；网页和桌面端重读，重连的客户端也一样。</td></tr>
@@ -85,14 +85,14 @@
 <thead class="sr"><tr><th scope="col">读取方</th><th scope="col">来源</th></tr></thead>
 <tbody>
 <tr><th scope="row">后端</th><td><code translate="no">ENABLED_MODELS</code>，键 <code translate="no">&lt;prefix&gt;/&lt;id&gt;</code>，经 <code translate="no">get_model</code>、<code translate="no">get_providers</code>、<code translate="no">get_models</code>；未命中时查别名</td></tr>
-<tr><th scope="row"><code translate="no">GET /api/providers/list</code></th><td>供应商列表</td></tr>
-<tr><th scope="row"><code translate="no">GET /api/providers/{name}/models</code></th><td>该供应商已缓存的浏览结果和启用标记；<code translate="no">POST …/fetch-models</code> 立即查询</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/providers/list</code></th><td>服务商列表</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/providers/{name}/models</code></th><td>该服务商已缓存的浏览结果和启用标记；<code translate="no">POST …/fetch-models</code> 立即查询</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>聊天选择器：<code translate="no">ENABLED_MODELS</code> 原样</td></tr>
 <tr><th scope="row"><code translate="no">runtime/harnesses/thinking_effort.py</code></th><td>来自已启用行的档位</td></tr>
 </tbody>
 </table>
 <p class="note">故障转移或代理引用未启用的模型是配置错误，提示指向设置页。旧会话保留历史，但不能继续用已删除的模型。</p>
-<p>未知 id 会被拒绝并给出最接近的（<code translate="no">catalog/suggestions.py</code>）："Unknown model 'openai-codex':'gpt6 sol'; did you mean openai-codex:gpt-6.1-sol, …?"。名称按词比较：显示名的词 4 分，id 的词 3 分；版本号和供应商 id 只有挨着这些词才计分。沿用 magpie（yetone/magpie，MIT）。</p>
+<p>未知 id 会被拒绝并给出最接近的（<code translate="no">catalog/suggestions.py</code>）："Unknown model 'openai-codex':'gpt6 sol'; did you mean openai-codex:gpt-6.1-sol, …?"。名称按词比较：显示名的词 4 分，id 的词 3 分；版本号和服务商 id 只有挨着这些词才计分。沿用 magpie（yetone/magpie，MIT）。</p>
 <h2 id="invariants">不变量</h2>
 <ol>
 <li>持久化的模型数据只有配置里的已启用规格，以及订阅目录的最后完好副本。</li>
@@ -105,10 +105,10 @@
 </ol>
 <details><summary>改动必须保持的</summary>
 <ul>
-<li>每个供应商的配置行经 <code translate="no">get_model</code> 解析出相同的 <code translate="no">Model</code>。</li>
+<li>每个服务商的配置行经 <code translate="no">get_model</code> 解析出相同的 <code translate="no">Model</code>。</li>
 <li><code translate="no">google-gemini-cli/*</code> 和 <code translate="no">gemini-subscription/*</code> 是不同的键，行里各带自己的。</li>
 <li><code translate="no">cost</code>、多模态 <code translate="no">input</code>、<code translate="no">headers</code>（copilot 依赖）和 <code translate="no">compat</code> 都随规格保存。</li>
-<li>多线路供应商，每种 <code translate="no">(api, base_url, headers, compat)</code> 各验证一次。</li>
+<li>多线路服务商，每种 <code translate="no">(api, base_url, headers, compat)</code> 各验证一次。</li>
 <li><code translate="no">test_provider_wire_invariants.py</code> 和 <code translate="no">test_model_fetch_routing.py</code> 保持通过。</li>
 </ul>
 </details>

@@ -21,6 +21,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
+from tests.support.claims import give_back, have, owners
 
 from tests.support.owner_client import OWNER_SCOPE
 
@@ -89,9 +90,7 @@ def held(tmp_path, monkeypatch):
                                "predecessor": "u1"})
     store.set_head(SID, "a1")
     yield SimpleNamespace(server=server, store=store, holding=holding, reached=reached, release=release)
-    with server._running_tasks_lock:
-        for key in [key for key in server._run_slots if key[0] == SID]:
-            server._run_slots.pop(key, None)
+    give_back(SID)
 
 
 def _hold(lock_factory, seconds: float,
@@ -170,7 +169,7 @@ def test_a_held_conversation_delays_only_its_own_request(held, monkeypatch, acti
     server = held.server
     monkeypatch.setattr(server, "refresh_context_stats", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_sessions", {
-        SID: {"id": SID, "messages": [], "head_id": "a1"},
+        SID: {"id": SID},
     })
     handler, cmd, answer = {
         "load_session": (handle_load_session, {"session_id": SID}, "session_loaded"),
@@ -219,19 +218,17 @@ def test_a_lock_taken_on_the_worker_loop_is_logged_once(held, monkeypatch, caplo
     assert "test_conversation_lock_off_loop.py" in notes[0].getMessage()
 
 
-def test_a_slot_waits_for_a_conversation_still_loading(held):
+def test_a_send_waits_for_a_conversation_still_loading(held):
     """A cold load holding the lock past the old 0.25 s is waited out: the
     send is admitted, not refused as if a reply were running."""
     from openprogram.state.store.session.files.session_lock import session_interprocess_lock
 
-    server = held.server
     holder, _ = _hold(lambda: session_interprocess_lock(SID), 0.6)
     try:
-        assert server._try_reserve_run(SID, "after-load")
+        assert have(SID, "after-load", at_once=False)
     finally:
         holder.join()
-    with server._running_tasks_lock:
-        assert server._running_tasks[SID]["msg_id"] == "after-load"
+    assert owners(SID) == ["after-load"]
 
 
 def test_a_lock_not_had_in_time_is_reported_as_locked(held, monkeypatch):
@@ -248,17 +245,18 @@ def test_a_lock_not_had_in_time_is_reported_as_locked(held, monkeypatch):
     holder, _ = _hold(lambda: session_interprocess_lock(SID, timeout=5), 30, release)
     try:
         with pytest.raises(SessionLockTimeout):
-            server._try_reserve_run(SID, "typed")
+            have(SID, "typed", at_once=False)
         with pytest.raises(SessionLockTimeout):
-            server._try_reserve_branch_run(SID, "side", "typed")
-        refusal = server.reserve_operation(SID, "compact", "compact-1")
+            have(SID, "typed", "side", at_once=False)
+        refusal, _ = server.reserve_operation(SID, "compact", "compact-1")
         assert refusal["code"] == "conversation_locked"
         assert refusal["retryable"] is True
-        refusal, owners = server.reserve_branches_operation(SID, ["b1"], "delete", "op")
-        assert refusal["code"] == "conversation_locked" and owners == []
+        refusal, held_branches = server.reserve_branches_operation(SID, ["b1"], "branch", "op")
+        assert refusal["code"] == "conversation_locked" and held_branches == []
 
         ws = _Socket()
-        req = SimpleNamespace(session_id=SID, side_branch_id=None, cmd={}, text="hello")
+        req = SimpleNamespace(session_id=SID, side_branch_id=None, cmd={}, text="hello", claim=None,
+                              client_request_fingerprint=None)
         assert asyncio.run(_reserve_run(ws, server, req)) is None
     finally:
         release.set()
@@ -267,28 +265,27 @@ def test_a_lock_not_had_in_time_is_reported_as_locked(held, monkeypatch):
     assert error["code"] == "conversation_locked"
     assert error["retry_query"] == "hello"
     # Nothing was taken while the lock was missing.
-    with server._running_tasks_lock:
-        assert SID not in server._running_tasks
+    assert not owners(SID)
     # Once it is free, the same send is admitted.
-    assert server._try_reserve_run(SID, "typed")
+    assert have(SID, "typed")
 
 
-def test_a_held_slot_is_still_run_active(held):
+def test_a_taken_branch_is_still_run_active(held):
     server = held.server
-    assert server._try_reserve_run(SID, "first")
-    assert not server._try_reserve_run(SID, "second")
-    assert server.reserve_operation(SID, "retry", "retry-1")["code"] == "run_active"
+    assert have(SID, "first")
+    assert not have(SID, "second")
+    assert server.reserve_operation(SID, "retry", "retry-1")[0]["code"] == "run_active"
 
 
 def test_a_function_run_waits_for_its_conversation_off_the_loop(held, monkeypatch):
-    """``POST /api/function/{name}`` takes the run slot (which waits the
+    """``POST /api/function/{name}`` takes the branch (which waits the
     store's budget) and writes the call's records: a held conversation
     delays that request, not the loop."""
     from fastapi import FastAPI
     from openprogram.interfaces.server.routes import chat as chat_routes
 
     def run_call(name, kwargs, session_id, **_options):
-        held.store.get_session(session_id)  # as the slot and the records do
+        held.store.get_session(session_id)  # as the claim and the records do
         return {"session_id": session_id, "msg_id": "m1"}
 
     monkeypatch.setattr(chat_routes, "run_agent_method_call", run_call)
@@ -323,7 +320,7 @@ def test_a_conversation_read_route_waits_off_the_loop(held, monkeypatch, path):
     from fastapi import FastAPI
     from openprogram.interfaces.server.routes.files import tree
 
-    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID, "head_id": "a1"}})
+    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID}})
     app = FastAPI()
     tree.register(app)
     [endpoint] = [route.endpoint for route in app.routes if getattr(route, "path", "") == path]
@@ -492,7 +489,7 @@ def test_every_conversation_handler_waits_off_the_loop(held, monkeypatch, tmp_pa
     server = held.server
     monkeypatch.setattr(server, "refresh_context_stats", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_sessions", {
-        SID: {"id": SID, "messages": [], "head_id": "a1"},
+        SID: {"id": SID},
     })
     monkeypatch.setattr(
         "openprogram.runtime.conversation.turn_runtime.trigger_compaction",
@@ -532,7 +529,7 @@ def test_every_conversation_route_waits_off_the_loop(held, monkeypatch, name):
     from openprogram.interfaces.server.routes import chat, chat_branches
     from openprogram.interfaces.server.routes.files import export
 
-    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID, "head_id": "a1"}})
+    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID}})
     call = {
         "chat_branch": lambda: _route(chat, "/api/chat/branch")(None, {"session_id": SID, "msg_id": "u1"}),
         "export": lambda: _route(export, "/api/sessions/{session_id}/export", "GET")(SID, SimpleNamespace(scope=OWNER_SCOPE), "md"),
@@ -758,13 +755,12 @@ def test_a_stop_reaches_a_running_owner_promptly_and_once(held, tmp_path, monkey
     assert all(latest.status.value == "cancelling" for _command, latest in answers)
 
 
-# --- Taking the run slot without waiting ------------------------------------
+# --- Taking the branch without waiting --------------------------------------
 
 
-def test_a_slot_taken_without_waiting_does_not_wait_for_the_lock(held):
-    """A room event takes the slot with ``lock_wait=0``: a held lock is
+def test_a_branch_taken_without_waiting_does_not_wait_for_the_lock(held):
+    """A room event takes the branch with ``at_once``: a held lock is
     reported at once (``SessionLockTimeout``), never waited out."""
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.state.store.session.files.session_lock import (
         SessionLockTimeout, session_interprocess_lock,
     )
@@ -774,12 +770,12 @@ def test_a_slot_taken_without_waiting_does_not_wait_for_the_lock(held):
     try:
         start = time.monotonic()
         with pytest.raises(SessionLockTimeout):
-            run_slot.reserve(SID, "room-event", lock_wait=0)
+            have(SID, "room-event")
         assert time.monotonic() - start < 0.2
     finally:
         release.set()
         holder.join()
-    assert run_slot.reserve(SID, "room-event", lock_wait=0)
+    assert have(SID, "room-event")
 
 
 def test_counting_a_conversations_context_does_not_hold_up_opening_it():

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.state.messages.call_state import state_of_block
+
 from .legacy import normalize_citations
 
 AGENTIC_TOOL_NAMES = {"gui_agent"}
@@ -55,6 +57,12 @@ def _owned(block: dict) -> dict:
     return {key: block[key] for key in ("task", "step") if isinstance(block.get(key), str) and block[key]}
 
 
+def _state(block: dict) -> dict:
+    """The state of a call as the record's reader put it on the block; read from the block where there is no record of it."""
+    found = block if "state" in block else state_of_block(block)
+    return {key: found[key] for key in ("state", "reason", "note") if key in found}
+
+
 def project_block(row_id: str, index: int, block: Any) -> tuple[dict | None, dict | None]:
     """One stored block as the wire carries it, and its entry of ``tools`` when it is a call that has one.
 
@@ -86,7 +94,7 @@ def project_block(row_id: str, index: int, block: Any) -> tuple[dict | None, dic
         "message_id": block.get("message_id") or (row_id if full_output else None),
         "node_id": block.get("node_id") or (call_id if full_output else None),
         "is_error": bool(block.get("is_error")), "outcome": block.get("outcome"),
-        **_owned(block),
+        **_state(block), **_owned(block),
     })
     if not block.get("tool_call_id"):
         drawn["id"] = f"tool:{index}"

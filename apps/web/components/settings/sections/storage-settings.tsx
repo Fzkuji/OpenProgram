@@ -20,6 +20,7 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import { STORAGE_URL } from "@/lib/settings/settings-urls";
@@ -32,15 +33,13 @@ import { ReadFailed } from "../read-failed";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 import { SchemaSettings } from "./schema-settings";
 
-const MEASURED_AT = { dateStyle: "medium", timeStyle: "short" } as const;
-const WHEN = { en: new Intl.DateTimeFormat(undefined, MEASURED_AT), zh: new Intl.DateTimeFormat("zh-CN", MEASURED_AT) };
 const FOLLOW_MS = 1000;
 
 const saidBy = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const codeOf = (error: unknown) => (error instanceof HttpError ? error.code : undefined);
 
 export function StorageSettings() {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const page = useSettingsData<StorageReply>(STORAGE_URL);
   const failure = useSettingsFailure(STORAGE_URL);
   const [question, setQuestion] = useState<StorageCategory | null>(null);
@@ -132,7 +131,7 @@ export function StorageSettings() {
                   <br />
                   {measuring ? <span role="status">{measuringText(measuring, text)}</span>
                     : failed ? <span role="alert" className="text-destructive">{measureFailureText(failed, text)}</span>
-                      : measuredAt !== null ? text(`Measured ${WHEN[locale].format(measuredAt * 1000)}`, `统计于 ${WHEN[locale].format(measuredAt * 1000)}`)
+                      : measuredAt !== null ? text(`Measured ${dateText(text, measuredAt, "full")}`, `统计于 ${dateText(text, measuredAt, "full")}`)
                         : text("Not measured yet.", "尚未统计。")}
                   {page.unreadable ? <><br />{text(`${page.unreadable} folders could not be read and are not counted.`, `有 ${page.unreadable} 个文件夹无法读取，未计入。`)}</> : null}
                 </>
@@ -176,7 +175,7 @@ export function StorageSettings() {
             </SettingsSection>
           ) : null}
 
-          {measuredAt !== null ? <ConversationsBySize measuredAt={measuredAt} formatDate={(seconds) => WHEN[locale].format(seconds * 1000)} /> : null}
+          {measuredAt !== null ? <ConversationsBySize measuredAt={measuredAt} /> : null}
           <SavedRecordingsSection onChanged={() => void refreshSettings(STORAGE_URL)} />
           <SchemaSettings group="Storage" title={text("Limits", "限制")} />
         </>
@@ -196,7 +195,7 @@ export function StorageSettings() {
   );
 }
 
-function ConversationsBySize({ measuredAt, formatDate }: { measuredAt: number; formatDate: (seconds: number) => string }) {
+function ConversationsBySize({ measuredAt }: { measuredAt: number }) {
   const { text } = useTranslation();
   const onSettings = usePathname()?.startsWith("/settings/storage") ?? true;
   const [question, setQuestion] = useState<MeasuredConversation | null>(null);
@@ -217,8 +216,8 @@ function ConversationsBySize({ measuredAt, formatDate }: { measuredAt: number; f
       await jsonFetch(`/api/sessions/${action}`, { method: "POST", body: JSON.stringify({ session_id: one.id }) });
       if (action === "delete") showToast(text(`Deleted "${nameOf(one)}".`, `已删除“${nameOf(one)}”。`), { tone: "info" });
     } catch (error) {
-      showToast(`${action === "delete" ? text("The conversation was not deleted: ", "未能删除会话：")
-        : text("The conversation was not changed: ", "未能更改会话：")}${saidBy(error)}`, { tone: "error", duration: 8000 });
+      showToast(`${action === "delete" ? text("The conversation was not deleted: ", "未能删除对话：")
+        : text("The conversation was not changed: ", "未能更改对话：")}${saidBy(error)}`, { tone: "error", duration: 8000 });
     }
     await list.refetch();
     if (action === "delete") void refreshSettings(STORAGE_URL);
@@ -229,16 +228,16 @@ function ConversationsBySize({ measuredAt, formatDate }: { measuredAt: number; f
   const total = list.data?.pages.at(-1)?.total ?? 0;
   return (
     <SettingsSection
-      title={text("Conversations by size", "按大小排列的会话")}
-      description={text("Archiving hides a conversation and frees no space.", "归档只会隐藏会话，不会释放空间。")}
+      title={text("Conversations by size", "按大小排列的对话")}
+      description={text("Archiving hides a conversation and frees no space.", "归档只会隐藏对话，不会释放空间。")}
     >
       {list.isError && !list.data ? (
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-          <p role="alert" className="text-fs-base text-text-primary">{text("Couldn't read the conversations: ", "无法读取会话：")}{saidBy(list.error)}</p>
+          <p role="alert" className="text-fs-base text-text-primary">{text("Couldn't read the conversations: ", "无法读取对话：")}{saidBy(list.error)}</p>
           <Button variant="elevated" onClick={() => void list.refetch()}>{text("Try again", "重试")}</Button>
         </div>
       ) : !list.data ? <DelayedLoading loading rows={3} />
-        : rows.length === 0 ? <p className="py-3 text-fs-base text-text-muted">{text("No conversations yet.", "还没有会话。")}</p>
+        : rows.length === 0 ? <p className="py-3 text-fs-base text-text-muted">{text("No conversations yet.", "还没有对话。")}</p>
           : rows.map((one) => (
             <SettingsRow
               key={one.id}
@@ -251,7 +250,7 @@ function ConversationsBySize({ measuredAt, formatDate }: { measuredAt: number; f
               description={[
                 sizeText(one.bytes),
                 one.attachments ? text(`${sizeText(one.attachments)} in files`, `其中文件 ${sizeText(one.attachments)}`) : null,
-                one.updated_at ? formatDate(one.updated_at) : null,
+                dateText(text, one.updated_at, "full"),
               ].filter(Boolean).join(" · ")}
             >
               <div className="flex items-center gap-1">
@@ -279,7 +278,7 @@ function ConversationsBySize({ measuredAt, formatDate }: { measuredAt: number; f
       ) : null}
       {question ? (
         <ConfirmDialog
-          title={text("Delete this conversation?", "删除这个会话？")}
+          title={text("Delete this conversation?", "删除这个对话？")}
           description={text(
             `"${nameOf(question)}" with its messages and files, ${sizeText(question.bytes)}. What runs in it is stopped. It cannot be brought back.`,
             `“${nameOf(question)}”及其消息和文件，${sizeText(question.bytes)}。正在其中运行的任务会被停止。删除后无法找回。`,

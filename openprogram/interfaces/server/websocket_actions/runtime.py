@@ -472,8 +472,8 @@ async def _handle_execution_control(ws, cmd: dict, operation: str) -> None:
     execution_data = execution.to_dict() if hasattr(execution, "to_dict") else dict(execution)
     if operation == "cancel" and execution_data.get("status") in {"cancelling", "cancelled"}:
         from openprogram.interfaces.server import server as _s
-        # Releasing reads the conversation's records under its lock: off the loop.
-        await run_for_conversation(execution_data.get("session_id"), _s._release_session_occupancy_for_execution, execution_data)
+        # Telling it reads the conversation's records under its lock: off the loop.
+        await run_for_conversation(execution_data.get("session_id"), _s._tell_stopped, execution_data)
 
 
 async def handle_execution_pause(ws, cmd: dict):

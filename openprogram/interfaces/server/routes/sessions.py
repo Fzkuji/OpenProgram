@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import Both, chinese_of, tr
 from openprogram.interfaces.server.caller import authority_of
 
 _log = logging.getLogger(__name__)
@@ -80,8 +81,39 @@ def validate_known_harness(harness_norm: str) -> str | None:
     known = set(HARNESS_IDS.values())
     if harness_norm not in known:
         choices = ", ".join((_OPENPROGRAM, *sorted(known)))
-        return f"Unknown harness {harness_norm!r}; choose from: {choices}"
+        return Both(f"Unknown harness {harness_norm!r}; choose from: {choices}", f"没有运行方式 {harness_norm!r}，可用：{choices}")
     return None
+
+
+def _not_found(target: str) -> Both:
+    return Both(f"Target {target!r} not found", f"没有目标 {target!r}")
+
+
+def _no_session(target: str) -> Both:
+    return Both(f"Session {target!r} not found", f"没有对话 {target!r}")
+
+
+def _no_directory(cwd: str) -> Both:
+    return Both(f"Working directory {cwd!r} does not exist or is not a directory", f"工作目录 {cwd!r} 不存在，或不是目录")
+
+
+def _unverified(what: str, what_zh: str) -> Both:
+    return Both(f"Cannot verify {what}", f"无法核实{what_zh}")
+
+
+_JOB = ("the requested Job", "所请求的任务")
+_EXECUTION = ("the requested execution", "所请求的执行")
+_ARGUMENT_NEEDED = Both("`target` is required", "需要 `target`")
+
+
+def _with_chinese(payload: dict[str, Any]) -> dict[str, Any]:
+    """``error_zh`` beside the ``error`` of an answer: the commands that ask look for words of the English one."""
+    zh = chinese_of(payload.get("error") or "")
+    return {**payload, "error_zh": zh} if zh and not payload.get("error_zh") else payload
+
+
+def _refused(error: str, status_code: int) -> JSONResponse:
+    return JSONResponse(_with_chinese({"error": error}), status_code=status_code)
 
 
 def _compact_workdir(raw: Any) -> str:
@@ -330,7 +362,7 @@ def resolve_session_by_id_or_title(
     """Resolve ``target`` (``SID``, ``SID:HEAD``, or exact case-insensitive title) to a session row."""
     needle = (target or "").strip()
     if not needle:
-        return None, "Target session is required"
+        return None, Both("Target session is required", "需要指定对话")
     sid_part = needle.partition(":")[0].strip() if ":" in needle else needle
     direct = _session_meta(db, sid_part)
     if direct is not None:
@@ -338,7 +370,7 @@ def resolve_session_by_id_or_title(
     from openprogram.runtime.conversation.peer_agents.addressing import literal_target
 
     if literal_target(needle):
-        return None, f"Session {target!r} not found"
+        return None, _no_session(target)
     listed = db.list_sessions(limit=10_000, include_archived=include_archived) or []
     folded = needle.casefold()
     matches = [
@@ -350,8 +382,9 @@ def resolve_session_by_id_or_title(
         return _session_meta(db, sid) or matches[0], None
     if len(matches) > 1:
         ids = ", ".join(str(m["id"]) for m in matches[:8])
-        return None, f"Multiple sessions match title {target!r}: {ids}; pass the exact session ID"
-    return None, f"Session {target!r} not found"
+        return None, Both(f"Multiple sessions match title {target!r}: {ids}; pass the exact session ID",
+                          f"有多个对话的标题是 {target!r}：{ids}；请使用准确的对话 ID")
+    return None, _no_session(target)
 
 
 def list_branches_summary(
@@ -366,7 +399,7 @@ def list_branches_summary(
 
     row, err = resolve_session_by_id_or_title(db, target, include_archived=True)
     if err or row is None:
-        return None, err or f"Session {target!r} not found"
+        return None, err or _no_session(target)
     sid = str(row["id"])
     active_head = str(row.get("head_id") or "")
 
@@ -416,7 +449,7 @@ def list_branches_summary(
                 turn_count = user_turns or len(chain)
             except Exception:  # noqa: BLE001
                 turn_count = 0
-            preview = _last_text(sid, head_id=head)
+            preview = tr(*_last_text(sid, head_id=head))
         is_active = bool(item.get("active")) if "active" in item else bool(head and head == active_head)
         enriched_branches.append({
             **item,
@@ -453,7 +486,8 @@ def build_branch_config_patch(
     if permission_mode is not None and permission_mode.strip():
         perm = permission_mode.strip()
         if perm not in VALID_PERMISSION:
-            return {}, f"Unknown permission_mode {perm!r}; choose from: {', '.join(sorted(VALID_PERMISSION))}"
+            modes = ", ".join(sorted(VALID_PERMISSION))
+            return {}, Both(f"Unknown permission_mode {perm!r}; choose from: {modes}", f"没有权限模式 {perm!r}，可用：{modes}")
         patch["permission_mode"] = perm
 
     prov_part: str | None = None
@@ -524,29 +558,13 @@ def build_branch_config_patch(
     return patch, None
 
 
-def _broadcast_session_events(
-    session_id: str,
-    row: dict[str, Any] | None = None,
-    *,
-    settings_changed: bool = False,
-    list_changed: bool = False,
-) -> None:
+def _agent_settings_changed(session_id: str) -> None:
     try:
         from openprogram.runtime import interface_link
 
-        if row is not None:
-            interface_link.broadcast({"type": "session_updated", "data": row})
-        if settings_changed:
-            interface_link.broadcast({"type": "agent_settings_changed", "data": {"session_id": session_id}})
+        interface_link.broadcast({"type": "agent_settings_changed", "data": {"session_id": session_id}})
     except Exception:  # noqa: BLE001
         _log.debug("interface_link broadcast skipped for %s", session_id, exc_info=True)
-    if list_changed:
-        try:
-            from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
-
-            broadcast_sessions_changed({session_id})
-        except Exception:  # noqa: BLE001
-            _log.debug("broadcast_sessions_changed skipped for %s", session_id, exc_info=True)
 
 
 def create_configured_session(
@@ -580,13 +598,13 @@ def create_configured_session(
     if resolved_project_id:
         proj = ps.get_project(resolved_project_id)
         if proj is None:
-            return None, f"Project {resolved_project_id!r} not found"
+            return None, Both(f"Project {resolved_project_id!r} not found", f"没有项目 {resolved_project_id!r}")
         if getattr(proj, "path", None) and not getattr(proj, "is_default", False):
             resolved_project_path = str(proj.path)
     elif cwd:
         expanded = Path(cwd).expanduser()
         if not expanded.is_dir():
-            return None, f"Working directory {cwd!r} does not exist or is not a directory"
+            return None, _no_directory(cwd)
         resolved_cwd = str(expanded.resolve())
         proj = ps.resolve_project(resolved_cwd)
         resolved_project_id = proj.id
@@ -614,13 +632,8 @@ def create_configured_session(
         db.update_branch_config(sid, row_doc.get("active_branch_id"), recomputed)
 
     created = _session_meta(db, sid) or {"id": sid, "agent_id": chosen_agent, "title": title}
-    if live_worker:
-        _broadcast_session_events(
-            sid,
-            created,
-            settings_changed=bool(branch_patch),
-            list_changed=True,
-        )
+    if live_worker and branch_patch:
+        _agent_settings_changed(sid)
     return created, None
 
 
@@ -644,23 +657,24 @@ def update_configured_session(
 
     row, err = resolve_session_by_id_or_title(db, target, include_archived=True)
     if err or row is None:
-        return None, err or f"Session {target!r} not found", 404
+        return None, err or _no_session(target), 404
     sid = str(row["id"])
 
     if title is not None and not title.strip():
-        return None, "Title cannot be empty", 400
+        return None, Both("Title cannot be empty", "标题不能为空"), 400
 
     resolved_cwd: str | None = None
     if cwd is not None and cwd.strip():
         expanded = Path(cwd.strip()).expanduser()
         if not expanded.is_dir():
-            return None, f"Working directory {cwd!r} does not exist or is not a directory", 400
+            return None, _no_directory(cwd), 400
         resolved_cwd = str(expanded.resolve())
         if live_worker:
             from openprogram.runtime.conversation.run_control import is_turn_running
 
             if is_turn_running(sid):
-                return None, f"Session {sid!r} has an active run; stop it before changing --cwd", 409
+                return None, Both(f"Session {sid!r} has an active run; stop it before changing --cwd",
+                                  f"对话 {sid!r} 正在运行；请先停止，再更改 --cwd"), 409
 
     current_cfg = config_for_branch(row, row.get("active_branch_id"))
     branch_patch, patch_err = build_branch_config_patch(
@@ -742,13 +756,8 @@ def update_configured_session(
         changes.append("archived")
 
     updated = _session_meta(db, sid) or row
-    if live_worker and changes:
-        _broadcast_session_events(
-            sid,
-            updated,
-            settings_changed=settings_changed,
-            list_changed=("archived" in changes or "cwd" in changes or "title" in changes),
-        )
+    if live_worker and settings_changed:
+        _agent_settings_changed(sid)
     return {**_target_fields(target, sid), "changes": changes, "session": updated}, None, 200
 
 
@@ -772,14 +781,15 @@ def resolve_cross_target(
 
     clean = (to or "").strip()
     if not clean:
-        return None, None, "Target address is required"
+        return None, None, Both("Target address is required", "需要目标地址")
     kind, _, _ = _parse_to(clean)
     if kind == "spawn_syntax":
-        return None, None, f"Invalid target {to!r}; use `sessions new` to create a session"
+        return None, None, Both(f"Invalid target {to!r}; use `sessions new` to create a session",
+                                f"目标 {to!r} 无效；请用 `sessions new` 新建对话")
 
     literal = literal_target(clean)
     if literal == "execution" or (literal == "session" and _session_meta(db, clean.partition(":")[0]) is None):
-        return None, None, f"Target {clean!r} not found"
+        return None, None, _not_found(clean)
     status, payload = resolve_existing_target(clean, caller_sid, allow_archived=allow_archived)
     if status == "ok":
         run_sid, branch_tip = payload  # type: ignore[misc]
@@ -793,9 +803,10 @@ def resolve_cross_target(
         direct = _session_meta(db, clean)
         if direct is not None:
             if direct.get("archived") and not allow_archived:
-                return None, None, f"Session {clean!r} is archived; unarchive it first"
+                return None, None, Both(f"Session {clean!r} is archived; unarchive it first",
+                                        f"对话 {clean!r} 已归档，请先取消归档")
             if not allow_archived and not addressable_conversation(direct):
-                return None, None, f"Session {clean!r} cannot accept messages"
+                return None, None, Both(f"Session {clean!r} cannot accept messages", f"对话 {clean!r} 不能接收消息")
             head = str(direct.get("head_id") or "")
             if not head:
                 return str(direct["id"]), "", None
@@ -814,7 +825,7 @@ def resolve_cross_target(
             row, r_err = resolve_session_by_id_or_title(db, clean, include_archived=True)
             if row is not None and r_err is None:
                 return str(row["id"]), str(row.get("head_id") or ""), None
-        return None, None, str(exc)
+        return None, None, Both.of(exc)
     except Exception:  # noqa: BLE001
         row, r_err = resolve_session_by_id_or_title(db, clean, include_archived=allow_archived)
         if row is not None and r_err is None:
@@ -865,8 +876,12 @@ def _execution_reply(db, store, execution) -> tuple[str, str] | None:
     return None
 
 
+_ACTIONS_ZH = {"Delivery": "发送", "Steering": "引导", "Stop": "停止", "Archive": "归档"}
+
+
 def _unconfirmed(action: str) -> tuple[dict[str, Any], int]:
-    return {"ok": False, "error": f"{action} outcome unconfirmed. Check the session before retrying."}, 503
+    return {"ok": False, "error": Both(f"{action} outcome unconfirmed. Check the session before retrying.",
+                                       f"无法确认{_ACTIONS_ZH[action]}的结果。重试之前请先检查对话。")}, 503
 
 
 def read_target_summary(
@@ -883,7 +898,7 @@ def read_target_summary(
     """Read a session transcript (``SID``, ``SID:HEAD``, title, branch name) or ``execution_id``."""
     ident = (target or "").strip()
     if not ident:
-        return None, "Target session or execution_id is required", 400
+        return None, Both("Target session or execution_id is required", "需要指定对话或 execution_id"), 400
 
     eff_head = (head_id or "").strip()
     if not eff_head and ":" not in ident and _session_meta(db, ident) is None:
@@ -895,7 +910,7 @@ def read_target_summary(
             job = get_runner().get_job(ident)
             if job is not None:
                 if not _same_job(job, ident):
-                    return None, "Cannot verify the requested Job", 503
+                    return None, _unverified(*_JOB), 503
                 done = is_terminal(job.status)
                 rendered = agent_result.render(job) if done else (job.result_text or "")
                 _, stop_reason = agent_result.status_of(job)
@@ -922,7 +937,7 @@ def read_target_summary(
             execution = default_store().get_execution(ident)
             if execution is not None:
                 if not _same_execution(execution, ident):
-                    return None, "Cannot verify the requested execution", 503
+                    return None, _unverified(*_EXECUTION), 503
                 return {
                     "ok": True,
                     "kind": "execution",
@@ -940,7 +955,7 @@ def read_target_summary(
 
     run_sid, resolved_tip, err = resolve_cross_target(db, ident, "", allow_archived=True)
     if err or not run_sid:
-        return None, err or f"Target {ident!r} not found", 404
+        return None, err or _not_found(ident), 404
     chosen_head = eff_head or resolved_tip or None
 
     eff_start = int(start_turn or 0)
@@ -957,7 +972,7 @@ def read_target_summary(
         return None, violation, 403
 
     if eff_head and not any(row.get("id") == eff_head for row in db.get_messages_by_id(run_sid, [eff_head])):
-        return None, "Requested head not found in this session", 404
+        return None, Both("Requested head not found in this session", "这个对话中没有所请求的分支末端"), 404
     transcript = render_session_transcript(
         run_sid,
         head_id=chosen_head,
@@ -1089,12 +1104,12 @@ async def _watch_execution(db, target: str, timeout: float, until_asked: bool) -
     while True:
         if is_job:
             if not _same_job(job, target, sid):
-                return JSONResponse({"error": "Cannot verify the requested Job"}, status_code=503)
+                return _refused(_unverified(*_JOB), 503)
             done = is_terminal(job.status)
         else:
             if (not _same_execution(execution, target, sid)
                     or execution.status == ExecutionStatus.RECONCILIATION_REQUIRED):
-                return JSONResponse({"error": "Cannot verify the requested execution"}, status_code=503)
+                return _refused(_unverified(*_EXECUTION), 503)
             done = execution.status in TERMINAL_EXECUTION_STATUSES
         if done or time.monotonic() >= deadline:
             break
@@ -1134,7 +1149,7 @@ async def _watch_execution(db, target: str, timeout: float, until_asked: bool) -
         if done and not failed:
             result = await asyncio.to_thread(_execution_reply, db, store, execution)
             if result is None:
-                return JSONResponse({"error": "Cannot verify the reply to this execution"}, status_code=503)
+                return _refused(_unverified("the reply to this execution", "这次执行的回复"), 503)
             payload["reply"], payload["head_id"] = result
     return JSONResponse(payload)
 
@@ -1151,7 +1166,7 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
             or (body.get("from_session") is not None and not isinstance(body.get("from_session"), str))
             or not isinstance(body.get("wait", True), bool) or not isinstance(body.get("steer", False), bool)
             or ("timeout" in body and type(body["timeout"]) is not int)):
-        return {"ok": False, "error": "Invalid session delivery arguments"}, 400
+        return {"ok": False, "error": Both("Invalid session delivery arguments", "发送的参数无效")}, 400
     to = str(body.get("to") or "").strip()
     message = str(body.get("message") or "")
     from_raw = str(body.get("from_session") or "").strip()
@@ -1160,19 +1175,19 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
     timeout = max(1, min(int(body.get("timeout") or 300), 3600))
 
     if not to:
-        return {"ok": False, "error": "`to` target is required"}, 400
+        return {"ok": False, "error": Both("`to` target is required", "需要目标 `to`")}, 400
     if not message.strip():
-        return {"ok": False, "error": "`message` cannot be empty"}, 400
+        return {"ok": False, "error": Both("`message` cannot be empty", "`message` 不能为空")}, 400
 
     caller_sid = _CLI_HEADLESS_SENDER
     caller_aid = _CLI_HEADLESS_TURN
     parent_agent: str | None = None
     if from_raw:
         if ":" in from_raw and _session_meta(db, from_raw.partition(":")[0]) is not None:
-            return {"ok": False, "error": "The sender must be a session ID or title"}, 400
+            return {"ok": False, "error": Both("The sender must be a session ID or title", "发送方必须是对话的 ID 或标题")}, 400
         caller_row, c_err = resolve_session_by_id_or_title(db, from_raw, include_archived=True)
         if c_err or caller_row is None:
-            return {"ok": False, "error": c_err or f"Caller session {from_raw!r} not found"}, 404
+            return {"ok": False, "error": c_err or Both(f"Caller session {from_raw!r} not found", f"没有发送方对话 {from_raw!r}")}, 404
         caller_sid = str(caller_row["id"])
         caller_aid = str(caller_row.get("head_id") or "ROOT")
         parent_agent = str(caller_row.get("agent_id") or "main")
@@ -1181,12 +1196,13 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
         db, to, caller_sid if from_raw else "", allow_archived=False
     )
     if t_err or not run_session:
-        return {"ok": False, "error": t_err or f"Target {to!r} not found"}, 404
+        return {"ok": False, "error": t_err or _not_found(to)}, 404
 
     if from_raw and run_session == caller_sid and (not target_tip or target_tip == caller_aid):
         return {
             "ok": False,
-            "error": "Target resolves to the caller session's own active head; choose another session or branch",
+            "error": Both("Target resolves to the caller session's own active head; choose another session or branch",
+                          "目标就是发送方对话当前的分支；请选择其他对话或分支"),
         }, 400
 
     target_row = _session_meta(db, run_session) or {}
@@ -1262,6 +1278,8 @@ def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict
         "reason": stop_reason or None,
         "failed": failed,
         "error": job.error if failed else None,
+        **({"error_zh": agent_result.not_delivered(agent_result.agent_name(job), job.reason_code)[1]}
+           if job.reason_code in agent_result.NOT_DELIVERED else {}),
         "head_id": job.head_id or target_tip or None,
         "output": rendered,
         "reply": None if failed else (job.result_text or rendered),
@@ -1390,12 +1408,12 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
     db = default_db()
     if not isinstance(body.get("target"), str) or not isinstance(body.get("archive", False), bool):
-        return {"ok": False, "error": "Invalid stop target or archive flag"}, 400
+        return {"ok": False, "error": Both("Invalid stop target or archive flag", "停止的目标或归档标志无效")}, 400
     target = body["target"].strip()
     archive = body.get("archive", False)
     reason = str(body.get("reason") or "").strip()
     if not target:
-        return {"ok": False, "error": "`target` is required"}, 400
+        return {"ok": False, "error": _ARGUMENT_NEEDED}, 400
 
     runner = get_runner()
     exec_store = default_store()
@@ -1430,11 +1448,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
             if archive:
                 if not db.set_archived(execution.session_id, True):
                     return _unconfirmed("Archive")
-                _broadcast_session_events(
-                    execution.session_id,
-                    _session_meta(db, execution.session_id),
-                    list_changed=True,
-                )
             return {
                 "ok": True,
                 "kind": "execution",
@@ -1450,9 +1463,9 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         sess_row, _ = resolve_session_by_id_or_title(db, target, include_archived=True)
         if sess_row is not None:
             sid = str(sess_row["id"])
+            discarded = inbox.clear(sid, detail=reason)
             cancelled = cancel_session_executions(sid)
             stopped_count = sum(_checked_cancellation(item, sid) for item in cancelled)
-            discarded = inbox.clear(sid, reason=reason or "stopped from CLI")
             if archive and not sess_row.get("archived"):
                 if not db.set_archived(sid, True):
                     return _unconfirmed("Archive")
@@ -1464,11 +1477,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
                     schedule_sync(sid, True)
                 except Exception:  # noqa: BLE001
                     _log.debug("harness archive sync skipped for %s", sid, exc_info=True)
-            _broadcast_session_events(
-                sid,
-                _session_meta(db, sid),
-                list_changed=bool(archive),
-            )
             return {
                 "ok": True,
                 "kind": "session",
@@ -1481,10 +1489,10 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     # 3. Target is a branch (`SID:HEAD` or branch/helper name).
     run_sid, tip, err = resolve_cross_target(db, target, "", allow_archived=True)
     if err or not run_sid:
-        return {"ok": False, "error": err or f"Target {target!r} not found"}, 404
+        return {"ok": False, "error": err or _not_found(target)}, 404
 
     if not tip:
-        return {"ok": False, "error": "A branch stop requires a branch head"}, 400
+        return {"ok": False, "error": Both("A branch stop requires a branch head", "停止分支需要指定分支末端")}, 400
     from openprogram.runtime.jobs.store import list_jobs
     from openprogram.runtime.jobs.types import branch_nodes
 
@@ -1509,7 +1517,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if archive:
         out = _archive_agent_impl(f"{run_sid}:{tip}", reason)
         archived_flag = out.startswith("[archive_agent]")
-        _broadcast_session_events(run_sid, _session_meta(db, run_sid), list_changed=True)
 
     return {
         "ok": True,
@@ -1539,9 +1546,10 @@ def register(app) -> None:
         if denied is not None:
             return denied
         if scope not in ("active", "archived", "all"):
-            return JSONResponse({"error": f"Invalid scope {scope!r}"}, status_code=400)
+            return _refused(Both(f"Invalid scope {scope!r}", f"范围 {scope!r} 无效"), 400)
         if status and status.strip().lower() not in ("busy", "idle"):
-            return JSONResponse({"error": f"Invalid status {status!r}; expected busy or idle"}, status_code=400)
+            return _refused(Both(f"Invalid status {status!r}; expected busy or idle",
+                                 f"状态 {status!r} 无效，应为 busy 或 idle"), 400)
         from openprogram.runtime.context.session_database import default_db
 
         payload = await asyncio.to_thread(
@@ -1574,7 +1582,7 @@ def register(app) -> None:
             archived=bool(archived),
         )
         if err or payload is None:
-            return JSONResponse({"error": err or "not_found"}, status_code=404)
+            return _refused(err or "not_found", 404)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sessions/cross/new")
@@ -1599,7 +1607,7 @@ def register(app) -> None:
             live_worker=True,
         )
         if err or created is None:
-            return JSONResponse({"error": err or "create_failed"}, status_code=400)
+            return _refused(err or "create_failed", 400)
         return JSONResponse(created)
 
     @app.post("/api/sessions/cross/send")
@@ -1609,7 +1617,7 @@ def register(app) -> None:
             return denied
         data = body if isinstance(body, dict) else {}
         payload, code = await asyncio.to_thread(_cross_send_sync, data, authority_of(request.scope))
-        return JSONResponse(payload, status_code=code)
+        return JSONResponse(_with_chinese(payload), status_code=code)
 
     @app.get("/api/sessions/cross/read")
     async def api_cross_sessions_read(
@@ -1639,7 +1647,7 @@ def register(app) -> None:
             max_chars=max_chars,
         )
         if err or payload is None:
-            return JSONResponse({"error": err or "not_found"}, status_code=code)
+            return _refused(err or "not_found", code)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sessions/cross/watch")
@@ -1654,7 +1662,7 @@ def register(app) -> None:
         # and say what it does now. Callers that do not ask see no new status.
         until_asked = data.get("until_needs_input") is True
         if not target:
-            return JSONResponse({"error": "`target` is required"}, status_code=400)
+            return _refused(_ARGUMENT_NEEDED, 400)
 
         async def asked(session_id: str) -> str:
             from openprogram.interfaces.server.websocket_actions.session.glance import _question
@@ -1667,7 +1675,9 @@ def register(app) -> None:
             if not until_asked:
                 return {}
             glance = await asyncio.to_thread(session_glance, db, session_id)
-            return {"tool": glance["tool"], "steps": glance["steps"]}
+            running = [block for block in glance["now"] or () if block.get("state") == "running"]
+            return {"tool": {"name": running[-1]["tool"], "input": running[-1]["input"]} if running else None,
+                    "steps": glance["steps"]}
 
         from openprogram.runtime.context.session_database import default_db
 
@@ -1687,7 +1697,7 @@ def register(app) -> None:
             resolve_cross_target, db, target, "", allow_archived=True
         )
         if err or not run_sid:
-            return JSONResponse({"error": err or f"Target {target!r} not found"}, status_code=404)
+            return _refused(err or _not_found(target), 404)
 
         deadline = time.monotonic() + timeout
         question = ""
@@ -1727,7 +1737,7 @@ def register(app) -> None:
             return denied
         data = body if isinstance(body, dict) else {}
         payload, code = await asyncio.to_thread(_cross_stop_sync, data)
-        return JSONResponse(payload, status_code=code)
+        return JSONResponse(_with_chinese(payload), status_code=code)
 
     @app.post("/api/sessions/cross/update")
     async def api_cross_sessions_update(request: Request, body: dict | None = None):
@@ -1751,7 +1761,7 @@ def register(app) -> None:
             live_worker=True,
         )
         if err or payload is None:
-            return JSONResponse({"error": err or "update_failed"}, status_code=code)
+            return _refused(err or "update_failed", code)
         return JSONResponse(payload)
 
     @app.post("/api/sessions/cross/merge")
@@ -1768,7 +1778,6 @@ def register(app) -> None:
 
         from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.websocket_actions.merge import (
-            _mirror_merge_head,
             _normalize_peers,
             _run as _run_merge,
         )
@@ -1779,7 +1788,7 @@ def register(app) -> None:
             resolve_session_by_id_or_title, db, raw_target, include_archived=True
         )
         if t_err or target_row is None:
-            return JSONResponse({"error": t_err or f"Unknown target session {raw_target!r}"}, status_code=404)
+            return _refused(t_err or Both(f"Unknown target session {raw_target!r}", f"没有目标对话 {raw_target!r}"), 404)
         target_session_id = str(target_row["id"])
 
         resolved_peers: list[dict[str, Any]] = []
@@ -1797,12 +1806,12 @@ def register(app) -> None:
                     resolve_cross_target, db, token, target_session_id, allow_archived=True
                 )
                 if p_err or not p_sid:
-                    return JSONResponse({"error": p_err or f"Unknown peer {token!r}"}, status_code=404)
+                    return _refused(p_err or Both(f"Unknown peer {token!r}", f"没有对等分支 {token!r}"), 404)
                 resolved_peers.append({"session_id": p_sid, "head_id": p_tip or None})
                 raw_peer_tokens.append(token)
 
         if not resolved_peers:
-            return JSONResponse({"error": "At least one peer branch is required"}, status_code=400)
+            return _refused(Both("At least one peer branch is required", "至少需要一个对等分支"), 400)
 
         base_peer: int | None = None
         if base_spec is not None and base_spec != "":
@@ -1822,16 +1831,12 @@ def register(app) -> None:
                     None,
                 )
                 if match_idx is None:
-                    return JSONResponse(
-                        {"error": f"--base {needle!r} does not match a peer index or peer address"},
-                        status_code=400,
-                    )
+                    return _refused(Both(f"--base {needle!r} does not match a peer index or peer address",
+                                         f"--base {needle!r} 不是对等分支的索引或地址"), 400)
                 base_peer = match_idx
             if base_peer is not None and not (0 <= base_peer < len(resolved_peers)):
-                return JSONResponse(
-                    {"error": f"--base index {base_peer} out of range (0..{len(resolved_peers) - 1})"},
-                    status_code=400,
-                )
+                return _refused(Both(f"--base index {base_peer} out of range (0..{len(resolved_peers) - 1})",
+                                     f"--base 索引 {base_peer} 超出范围（0..{len(resolved_peers) - 1}）"), 400)
 
         touched = {target_session_id} | {p["session_id"] for p in resolved_peers if p.get("session_id")}
         busy_sid = await asyncio.to_thread(
@@ -1839,15 +1844,15 @@ def register(app) -> None:
         )
         if busy_sid:
             return JSONResponse(
-                {
+                _with_chinese({
                     "session_id": target_session_id,
                     "target_assistant_id": None,
                     "merged_from": [],
                     "final_text": "",
                     "failed": True,
                     "code": "run_active",
-                    "error": getattr(_s, "RUN_ACTIVE_ERROR", f"Session {busy_sid} has an active run"),
-                },
+                    "error": _s.RUN_ACTIVE_ERROR,
+                }),
                 status_code=409,
             )
 
@@ -1872,10 +1877,6 @@ def register(app) -> None:
         except Exception:  # noqa: BLE001
             _log.debug("merge_branches_result broadcast failed", exc_info=True)
         if not payload.get("failed") and payload.get("target_assistant_id"):
-            try:
-                await asyncio.to_thread(_mirror_merge_head, _s, target_session_id, payload)
-            except Exception:  # noqa: BLE001
-                _log.warning("merge head not mirrored for session %s", target_session_id, exc_info=True)
             try:
                 from openprogram.interfaces.server.transcript import publisher
 

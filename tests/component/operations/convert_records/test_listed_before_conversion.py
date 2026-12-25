@@ -76,7 +76,7 @@ def test_all_of_them_are_listed_before_anything_is_converted(store: SessionStore
 def test_the_page_has_them_with_their_project(store: SessionStore) -> None:
     page = listing.build_sessions_page(local_only=True, limit=3)
     assert page["rows"][0]["project"] == "Notes" and {row["id"] for row in page["rows"]} >= {"rewound", "helpers"}
-    assert (page["archived_count"], page["total_active"]) == (1, 4)
+    assert (page["counts"]["archived"], page["counts"]["active"], page["counts"]["projects"]["p1"]) == (1, 4, 1)
     assert [row["id"] for row in listing.build_sessions_page(local_only=True, project_id="p1")["rows"]] == ["helpers", "copied"]
 
 
@@ -147,24 +147,17 @@ def test_a_refused_one_stays_in_the_list_with_the_reason_and_can_be_deleted(
     assert "helpers" not in {row["id"] for row in store.list_sessions(limit=None)}
 
 
-@pytest.mark.parametrize("way", ["one", "several", "all"])
+@pytest.mark.parametrize("way", ["one", "several"])
 def test_deleting_from_the_list_converts_none_and_takes_a_refused_one_too(
         store: SessionStore, state: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
-    from openprogram.interfaces.server.websocket_actions.session import batch, lifecycle
+    from openprogram.interfaces.server.websocket_actions.session import deletion
     refuse(monkeypatch, "helpers")
     convert_some(state, first=["helpers"], seconds=0)
     monkeypatch.setattr(conversion, "_one", lambda *args, **kwargs: pytest.fail("converted"))
     root = store.conversations_path
     monkeypatch.setattr("openprogram.state.store.record.record.conversations_root", lambda: Path(root))
-    sent: list[str] = []
-
-    async def send(text: str) -> None:
-        sent.append(text)
-    asked = {"one": lambda: lifecycle.delete_session_now("helpers"),
-             "several": lambda: batch.delete_sessions_batch(["helpers", "rewound"]),
-             "all": lambda: lifecycle.handle_clear_sessions(SimpleNamespace(send_text=send), {})}[way]
-    asyncio.run(asked())
-    gone = {"one": {"helpers"}, "several": {"helpers", "rewound"}, "all": set(INDEX)}[way]
+    gone = {"one": {"helpers"}, "several": {"helpers", "rewound"}}[way]
+    assert asyncio.run(deletion.delete_sessions(gone)) == dict.fromkeys(gone)
     assert {row["id"] for row in store.list_sessions(limit=None, include_archived=True)} == set(INDEX) - gone
     assert not any(folder(state, id).exists() for id in gone)
 
@@ -266,18 +259,6 @@ def test_a_terminal_says_why_one_cannot_be_read(store: SessionStore, state: Path
     with pytest.raises(SystemExit) as ended:
         application.main()
     assert ended.value.code == 1 and "its new form would differ" in capsys.readouterr().err
-
-
-def test_clearing_all_takes_those_that_are_in_no_list(store: SessionStore, state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from openprogram.interfaces.server.websocket_actions.session import lifecycle
-    monkeypatch.setattr("openprogram.state.store.record.record.conversations_root", lambda: Path(store.conversations_path))
-    assert "everything" not in {row["id"] for row in store.list_sessions(limit=None, include_archived=True)}
-
-    async def send(_text: str) -> None:
-        pass
-    asyncio.run(lifecycle.handle_clear_sessions(SimpleNamespace(send_text=send), {}))
-    convert_some(state)
-    assert store.list_sessions(limit=None, include_archived=True) == [] and not folder(state, "everything").exists()
 
 
 def test_to_open_a_copy_does_not_convert_what_it_was_copied_from(

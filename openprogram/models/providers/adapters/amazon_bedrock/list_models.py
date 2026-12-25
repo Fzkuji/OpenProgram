@@ -14,12 +14,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 
 def fetch(provider_id: str, timeout: float) -> Any:
     try:
         from .managed_client import bedrock_client
     except ImportError:
-        return {"error": "optional Bedrock provider unavailable"}
+        return {"error": tr("optional Bedrock provider unavailable", "没有可用的可选组件 Bedrock 服务商")}
     from openprogram.models.auth.env_api_keys import resolve_api_key_with_auth_store
 
     from ...shared.bedrock_auth import key_of

@@ -597,7 +597,7 @@ func run(_ command: [String: Any]) {
             return
         }
         let turns = chat.turns.sorted { $0.key < $1.key }.map { turn in
-            turn.value.map { ["role": $0.role, "text": $0.content, "files": $0.files.map(\.path),
+            turn.value.map { ["role": $0.role, "text": $0.content, "files": $0.files.map(\.path), "details": $0.blocks.compactMap { $0["detail"] as? String },
                               "steps": $0.blocks.filter { $0["type"] as? String == "tool" }.map { [$0["tool"] as? String ?? "", $0["result"] as? String ?? ""] }] as [String: Any] }
         }
         say(["event": "chat", "turns": turns, "waiting": chat.queuedSends.count, "running": chat.runActive, "draft": chat.draftText, "writing": chat.transcript.turns.last?.rows.last?.writing?.text ?? "", "local": chat.local, "unread": chat.unread, "title": chat.title, "pinned": chat.pinned, "known": world.files.known])

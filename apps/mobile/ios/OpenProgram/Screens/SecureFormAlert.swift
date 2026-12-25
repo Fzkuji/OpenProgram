@@ -21,7 +21,7 @@ enum SecureFormAlert {
             title = zh ? "\(site) 的受保护表单" : "Protected Form for \(site)"
         }
         var lines = command ? [form.command ?? "", form.asks ?? ""] : [form.address ?? ""]
-        let reason = form.reason.map { zh ? "智能体给出的原因：\($0)" : "The agent's reason: \($0)" } ?? ""
+        let reason = form.reason.map { zh ? "Agent 给出的原因：\($0)" : "The agent's reason: \($0)" } ?? ""
         let warnings = Self.warnings(of: form, isPlainConnection: isPlainConnection, zh: zh)
         if !warned, !warnings.isEmpty {
             let alert = UIAlertController(title: title, message: Self.text(lines + [reason] + warnings), preferredStyle: .alert)
@@ -37,7 +37,7 @@ enum SecureFormAlert {
         if warnings.isEmpty {
             lines.append(reason)
         }
-        lines.append(zh ? "内容只会填入这里，智能体和本对话都不会得到它，也不会保存。" : "It goes only there. The agent and this conversation do not get it, and it is not saved.")
+        lines.append(zh ? "内容只会填入这里，Agent 和本对话都不会得到它，也不会保存。" : "It goes only there. The agent and this conversation do not get it, and it is not saved.")
         let alert = UIAlertController(title: title, message: Self.text(lines), preferredStyle: .alert)
         let fields = form.fields ?? []
         for field in fields {
@@ -75,7 +75,7 @@ enum SecureFormAlert {
             warnings.append(zh ? "嵌入在此页面的框架中：\(around)" : "In a frame of: \(around)")
         }
         if form.local == true {
-            warnings.append(zh ? "这个页面由电脑上的程序提供，不是网站。你输入的内容会交给该程序，即使它是智能体启动的。" : "A program on the computer serves this page, not a website. It gets what you enter, also if the agent started it.")
+            warnings.append(zh ? "这个页面由电脑上的程序提供，不是网站。你输入的内容会交给该程序，即使它是 Agent 启动的。" : "A program on the computer serves this page, not a website. It gets what you enter, also if the agent started it.")
         }
         if form.insecure == true {
             warnings.append(zh ? "这个页面没有加密（http），同一网络中的其他人可能读到你输入的内容。" : "This page is not encrypted (http). Others on the network can read what you enter.")

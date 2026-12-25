@@ -97,20 +97,13 @@ def client(store, monkeypatch: pytest.MonkeyPatch, as_owner):
 
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.routes import chat as chat_routes
-    import openprogram.interfaces.server.websocket_actions.session.lifecycle as lifecycle
 
-    broadcasts: list[dict] = []
     monkeypatch.setattr(_s, "_sessions", {}, raising=False)
-    monkeypatch.setattr(_s, "_broadcast", lambda msg: broadcasts.append(json.loads(msg)), raising=False)
-    monkeypatch.setattr(_s, "_stop_session_work", lambda sid, *, reason: [])
-    monkeypatch.setattr(lifecycle, "_close_browser_tabs", lambda sid: None)
-    monkeypatch.setattr(lifecycle, "_remove_conversation_instances", lambda *sids: None)
+    monkeypatch.setattr(_s, "_stop_session_work", lambda sid: [])
 
     app = FastAPI()
     chat_routes.register(app)
-    c = as_owner(app)
-    c.broadcasts = broadcasts
-    return c
+    return as_owner(app)
 
 
 def test_delete_endpoint_removes_the_session_from_the_list(client, store) -> None:
@@ -119,7 +112,6 @@ def test_delete_endpoint_removes_the_session_from_the_list(client, store) -> Non
     assert r.status_code == 200
     assert r.json() == {"deleted": True, "session_id": "beta"}
     assert [x["id"] for x in store.list_sessions(include_archived=True)] == ["alpha"]
-    assert client.broadcasts == [{"type": "session_deleted", "session_id": "beta"}]
 
 
 def test_delete_endpoint_rejects_a_missing_or_unknown_session(client, store) -> None:

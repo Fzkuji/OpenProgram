@@ -88,6 +88,7 @@ export function ApiKey({
   return (
     <Field>
       <div className="flex items-center justify-between gap-2">
+        {/* one language: the term */}
         <FieldLabel htmlFor={id}>API Key</FieldLabel>
         <Badge variant={configured ? "success" : "secondary"} dot>
           {configured ? text("Configured", "已配置") : text("Not set", "未设置")}

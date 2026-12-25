@@ -203,20 +203,17 @@ async function checkFocusedRoutingAndCleanup() {
   testContext.hooks.buildMenu();
   const fileMenu = testContext.menuTemplate.find((entry) => entry.label === "File");
   // The menu in Chinese says the same: nothing it holds is left in English.
-  const { menuInLanguage } = require("../../../main/menu-language");
+  const { createAppLanguage } = require("../../../main/app-language");
+  const speak = (language) => createAppLanguage({ filePath: "", systemLocale: language });
   const chinese = (items) => items.flatMap((item) => [item, ...(item.submenu ? chinese(item.submenu) : [])]);
-  const update = ["Cancel Scheduled Update to 1.2", "Restart to Update to 1.2", "Update to 1.2 Now", "Update to 1.2",
-    "About OpenProgram", "Hide OpenProgram", "Quit OpenProgram"].map((label) => ({ label }));
-  for (const mac of [true, false]) {
-    const items = chinese(menuInLanguage([...testContext.menuTemplate, ...update], { chinese: true, mac }));
-    // The first menu of a Mac bears the name of the App, which has none.
-    for (const item of items.filter(({ type, label }) => type !== "separator" && label !== "OpenProgram")) {
-      testContext.assert.match(String(item.label), /[\u4e00-\u9fff]/, `${item.label ?? item.role} has a Chinese label`);
-    }
-    const reopen = items.find((item) => item.label === "重新打开关闭的标签页或窗口");
-    testContext.assert.equal(typeof reopen.click, "function");
+  speak("zh");
+  testContext.hooks.buildMenu();
+  // The first menu of a Mac bears the name of the App, which has none.
+  for (const item of chinese(testContext.menuTemplate).filter(({ type, label }) => type !== "separator" && label !== "OpenProgram")) {
+    testContext.assert.match(String(item.label), /[\u4e00-\u9fff]/, `${item.label ?? item.role} has a Chinese label`);
   }
-  testContext.assert.equal(menuInLanguage(testContext.menuTemplate, { chinese: false }), testContext.menuTemplate);
+  speak("en");
+  testContext.hooks.buildMenu();
   const newTab = fileMenu.submenu.find((entry) => entry.label === "New Tab");
   const closeTab = fileMenu.submenu.find((entry) => entry.label === "Close Tab");
   testContext.focusedWindow = winA;

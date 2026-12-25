@@ -217,22 +217,21 @@
 
 <details>
 <summary>What re-estimates, and the window</summary>
-<p><code translate="no">server.refresh_context_stats</code> re-estimates and broadcasts when the next request would change:</p>
+<p>A moved branch and an ended turn are counted without a call (<a href="occupancy-status.html#when">When it is counted</a>). A change of the next request that moves no message calls <code translate="no">server.refresh_context_stats</code>, which re-estimates and broadcasts:</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Change</th><th scope="col">Site, under <code translate="no">openprogram/interfaces/server/</code></th></tr></thead>
 <tbody>
 <tr><th scope="row">Compaction mid-turn</th><td><code translate="no">websocket_actions/chat/context_usage.py</code></td></tr>
 <tr><th scope="row">Model switch</th><td><code translate="no">routes/execution/runtime.py</code>, <code translate="no">websocket_actions/runtime.py</code></td></tr>
-<tr><th scope="row">Branch checkout, delete</th><td><code translate="no">websocket_actions/branch.py</code></td></tr>
-<tr><th scope="row">Sibling checkout</th><td><code translate="no">routes/chat_branches.py</code></td></tr>
+<tr><th scope="row">Manual compaction</th><td><code translate="no">websocket_actions/chat/commands.py</code></td></tr>
 </tbody>
 </table>
 <ul>
 <li>A measurement belongs to its branch; another head is re-estimated.</li>
 <li>Occupancy uses the last measured request, never the sum of a turn's requests. Empty terminal events keep the last measurement, as do a reply that ran provider-side tools (passes summed) and an implausible count. With none, the UI uses a local estimate. Usage in the older cumulative format is invalidated; cumulative billing totals are unchanged.</li>
 <li>Window: the window of the Model the request ran on, resolved each time and never read back from a saved record; a model that does not resolve has none, and the UI then shows tokens without a limit (<a href="occupancy-status.html#window">The window</a>).</li>
-<li>The WebSocket chat runner records each request's prompt size as it finishes, so ring and panel update between tool calls. At turn end it refreshes the branch head and persists the final measurement.</li>
-<li>Session loading recovers a newer provider usage record from an older turn that never broadcast, unless a later session edit superseded it.</li>
+<li>A turn of any kind (typed, edited, retried, merged, scheduled, continued after a restart) reports each request's prompt size as it finishes, so ring and panel update between tool calls. When it has ended, the final measurement is counted with the finished reply and stored.</li>
+<li>Session loading recovers a newer provider usage record of the shown branch from a turn that ran while the conversation was not open here, unless a later session edit superseded it.</li>
 </ul>
 </details>
 

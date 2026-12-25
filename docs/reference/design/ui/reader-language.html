@@ -1,6 +1,6 @@
 <title>The language of OpenProgram's own sentences: design</title>
 <meta name="description" content="How the Worker, the command line and the chat channels learn which language a person reads, and which texts never depend on it.">
-<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
+<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs apps/web/scripts/lint/rules/one-language.mjs apps/web/scripts/lint/texts.mjs apps/desktop/main/app-language.js apps/desktop/main/menu-language.js apps/desktop/tests/check-texts.js apps/cli/tests/rendering/translation.test.ts tests/contracts/repository/test_terms.py">
 <h1>The language of OpenProgram's own sentences: design</h1>
 <p>A sentence of the Worker is written in English and Chinese where it is used: <code translate="no">tr("Stopped.", "已停止。")</code>. Which one comes out depends on who asked, not on the process.</p>
 
@@ -10,28 +10,87 @@
 <tbody>
 <tr><th scope="row">Web page, desktop App</th><td>The cookie <code translate="no">agentic_locale</code>, written by the head script on every load and by a change; <code translate="no">language</code> on the first WebSocket frame, and <code translate="no">client_language</code> after a change</td></tr>
 <tr><th scope="row">Terminal interface</th><td><code translate="no">Accept-Language</code> with every request and the WebSocket handshake; <code translate="no">language</code> on the first command after a change</td></tr>
-<tr><th scope="row">Phone App, any HTTP client</th><td><code translate="no">Accept-Language</code></td></tr>
+<tr><th scope="row">Phone App</th><td><code translate="no">Accept-Language</code>, the language the App is set to, with every request and the WebSocket handshake (<code translate="no">ComputerReach.request</code>); <code translate="no">client_language</code> after a change</td></tr>
+<tr><th scope="row">Any other HTTP client</th><td><code translate="no">Accept-Language</code></td></tr>
 <tr><th scope="row">Command line</th><td>Decided once at the start: English unless stdout is a terminal that can show Chinese and no JSON is asked for; else <code translate="no">OPENPROGRAM_LANG</code>, the setting <code translate="no">interface.language</code>, the system</td></tr>
 <tr><th scope="row">Chat channel</th><td>The text of the message. A command or a word or two keeps the language seen last in the chat; after a restart the title of its conversation tells it; then the setting</td></tr>
 <tr><th scope="row">Another computer</th><td>The same header or field, forwarded with the request</td></tr>
 </tbody>
 </table>
 
-<h2>How it travels</h2>
+<h2 id="how-it-travels">How it travels</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">speaking(language)</code></th><td>A context variable around the work for one request, command or message. <code translate="no">asyncio.to_thread</code> copies it to its thread; <code translate="no">run_in_executor</code> does not, so such work is translated after it returns</td></tr>
 <tr><th scope="row"><code translate="no">use_for_process</code></th><td>For the command line, which serves one person. The Worker clears it, also when it is started from a terminal</td></tr>
 <tr><th scope="row">Agent run</th><td>Answers in English inside, whoever asked: what a tool returns is read by the model</td></tr>
-<tr><th scope="row">Kept text</th><td>Is stored in English with its Chinese beside it (<code translate="no">message_zh</code>, <code translate="no">content_zh</code>, <code translate="no">error_zh</code>); the client picks. An exception carries it as <code translate="no">zh</code></td></tr>
-<tr><th scope="row">Refused file action</th><td>Is classified by its English words and kept for a repeated request, so <code translate="no">files/reasons.py</code> translates it only as the answer is sent</td></tr>
+<tr><th scope="row">Kept text</th><td>Is stored in English with its Chinese beside it (<code translate="no">message_zh</code>, <code translate="no">content_zh</code>, <code translate="no">error_zh</code>, <code translate="no">failure_text_zh</code> of an attempt); the client picks. An exception carries it as <code translate="no">zh</code>, through every error that wraps it; a <a href="../providers/reliability/error-taxonomy-propagation.html#new-failure">failed reply</a> keeps both</td></tr>
+<tr><th scope="row">Refusal</th><td>Is <code translate="no">Both(en, zh)</code>, an English string with its Chinese as <code translate="no">zh</code>: <code translate="no">raise ValueError(Both(…))</code>, or the <code translate="no">error</code> a function returns. It is logged, compared and given to a model in English; <code translate="no">said()</code> words it where the answer is sent. A function that answers its asker directly uses <code translate="no">tr</code></td></tr>
+<tr><th scope="row">Refused file action</th><td>Names its code where it is refused (<code translate="no">Refusal</code>) and is kept in English for a repeated request; <code translate="no">files/reasons.py</code> looks up the Chinese by the sentence as the answer is sent. A new refusal is <code translate="no">Refusal(sentence, code)</code> and one line in that table; a sentence without one stays English, with the same code</td></tr>
+<tr><th scope="row">Sentence by a code</th><td>Is written once, on the Worker's side, in both languages. <code translate="no">SEND_REFUSALS</code> (a message) and <code translate="no">WAIT_REFUSALS</code> (an answer to an approval, a question or a protected form) are generated into the web page, the terminal interface and the phone App, because a refusal is told by its code; a new code is one entry there. The command line and the channels read the same tables. The answers about <a href="../integrations/own-computers.html">paired computers</a> bring <code translate="no">message_zh</code> and <code translate="no">reason_text_zh</code>, those about knowledge collections <code translate="no">reason_zh</code>. For these a client has no table of its own</td></tr>
 <tr><th scope="row">Post without a request</th><td>A question or a notice in a chat asks for the language of that chat</td></tr>
 </tbody>
 </table>
 
+<h2 id="both-languages">Both languages at the place of use</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Client</th><th scope="col">How it chooses</th><th scope="col">What reports a text in one language</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web page</th><td><code translate="no">text(en, zh)</code> of <code translate="no">useTranslation</code>; <code translate="no">translateText(en, zh)</code> outside a component</td><td>The lint rule <code translate="no">words/one-language</code></td></tr>
+<tr><th scope="row">Desktop App</th><td><code translate="no">text(en, zh)</code> of <code translate="no">apps/desktop/main/app-language.js</code>. The items a menu takes from Electron get their Chinese in <code translate="no">apps/desktop/main/menu-language.js</code></td><td><code translate="no">npm run check:texts</code></td></tr>
+<tr><th scope="row">Shell of the App</th><td><code translate="no">textFor(app)</code> of <code translate="no">apps/desktop/shell/store.js</code> and <code translate="no">apps/desktop/shell/page.js</code>. They read the same file, because an older shell can run newer code</td><td>The same check</td></tr>
+<tr><th scope="row">Terminal interface</th><td><code translate="no">tr(en, zh)</code> of <code translate="no">apps/cli/src/i18n.ts</code></td><td><code translate="no">apps/cli/tests/rendering/translation.test.ts</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>All three ask one finder, <code translate="no">apps/web/scripts/lint/texts.mjs</code>. The Chinese stands beside a text when it is the next argument or list element, the other branch of a condition, or <code translate="no">zh</code> of the same object.</li>
+<li>The web page and the desktop App are reported where a text certainly reaches a person: the text of an element, a label, title, tip, placeholder, description, message or error, and the argument of a call that shows it. The terminal interface is reported for every sentence, with a list of exceptions in its test.</li>
+<li>A text that is the same in every language has a comment with the reason on its line or the line above: <code translate="no">// one language: a product's name</code>. A file of such texts has <code translate="no">// one language in this file: names of browsers</code> once.</li>
+<li>A prompt of the command line tells its options apart by keys (<code translate="no">_choose_key</code> of <code translate="no">setup_sections/prompts.py</code>), because the label that comes back has a language.</li>
+</ul>
+
+<h2 id="terms">One Chinese word for one thing</h2>
+<p>Chinese has one word where the English texts have two for the same thing: a session and a conversation are both <code translate="no">对话</code>. <code translate="no">tests/contracts/repository/test_terms.py</code> reads this table and every pair of texts in the web page, the desktop App, the terminal interface, the phone App, the Worker and the help of the command line.</p>
+<table class="stack fixed" id="terms-table">
+<thead><tr><th scope="col">English</th><th scope="col">Chinese</th><th scope="col">Not</th></tr></thead>
+<tbody>
+<tr><th scope="row">conversation, chat, session</th><td><code translate="no">对话</code></td><td><code translate="no">会话</code></td></tr>
+<tr><th scope="row">agent</th><td>Agent</td><td><code translate="no">智能体</code>, <code translate="no">代理</code></td></tr>
+<tr><th scope="row">sub-agent, subagent</th><td><code translate="no">子 Agent</code></td><td><code translate="no">子智能体</code>, <code translate="no">子代理</code></td></tr>
+<tr><th scope="row">waiting for approval, waiting for an approval, asks for approval, ask for approval, approval required, pending approval, requires approval, requests approval</th><td><code translate="no">审批</code></td><td><code translate="no">批准</code></td></tr>
+<tr><th scope="row">thinking effort, reasoning effort</th><td><code translate="no">思考强度</code></td><td><code translate="no">思考力度</code>, <code translate="no">推理强度</code>, <code translate="no">推理力度</code></td></tr>
+<tr><th scope="row">provider</th><td><code translate="no">服务商</code></td><td><code translate="no">提供商</code>, <code translate="no">供应商</code></td></tr>
+<tr><th scope="row">need you, needs you, waiting for you</th><td><code translate="no">需要你处理</code></td><td><code translate="no">等待你处理</code>, <code translate="no">等你处理</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>Another thing keeps its own word: a proxy is <code translate="no">代理</code>, to approve is <code translate="no">批准</code>, and the session of a login, a desktop or a terminal is <code translate="no">登录会话</code>, <code translate="no">桌面会话</code> and <code translate="no">终端会话</code>.</li>
+<li>Words to search by, as in the command palette and the settings, name the other words too, because people type them.</li>
+</ul>
+
 <h2>Help of the command line</h2>
 <p>The parser holds its texts in English. Their Chinese comes from the catalogue of the reference pages, <code translate="no">scripts/docs_site/reference_zh.json</code>; <code translate="no">python -m scripts.generators.cli_help_zh</code> writes what the help needs into the package. A test fails on a text without Chinese. Lines are broken by terminal cells, because <code translate="no">argparse</code> counts characters.</p>
+
+<h2 id="dates">Dates, numbers and "ago"</h2>
+<p>One module words them for the web page and the terminal interface: <code translate="no">apps/web/lib/i18n/format.ts</code>. Its functions take <code translate="no">text</code>, the function that knows the reader's language, so a date follows the language of the page and not that of the browser. The command line has <code translate="no">ago</code> and <code translate="no">clock</code> of <code translate="no">terminal.py</code>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Function</th><th scope="col">What it writes</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">dateText</code></th><td>One of the named shapes: 14:30; Dec 25; Dec 25, 2026, 14:30</td></tr>
+<tr><th scope="row"><code translate="no">dayText</code></th><td>Today, Yesterday, Dec 20, Dec 25, 2025</td></tr>
+<tr><th scope="row"><code translate="no">untilText</code></th><td>When a wait or a limit ends: 14:30, Mon 14:30, Jan 9, 2027. A quota ring has no room for a day and a clock and shows Mon</td></tr>
+<tr><th scope="row"><code translate="no">agoText</code></th><td>just now, 5 min ago, 3 h ago, 2 d ago, 4 mo ago, 1 y ago, in whole units rounded down</td></tr>
+<tr><th scope="row"><code translate="no">lastDays</code></th><td>Last 7 days</td></tr>
+<tr><th scope="row"><code translate="no">countText</code></th><td>1,234.5; 1,234.50 for money; 312K where there is little room</td></tr>
+</tbody>
+</table>
+<ul>
+<li>English is the computer's own English. On a computer in another language it is British English, which keeps 24 hours and the day before the month.</li>
+<li>A time may be seconds, milliseconds or ISO text. A date without a clock is that day in every time zone.</li>
+<li>The lint rule <code translate="no">words/own-format</code> reports a formatter or a text that ends in "ago" anywhere else in the web page. It has no recorded exceptions.</li>
+<li>A duration is worded by <code translate="no">formatElapsed</code> (<code translate="no">lib/format-utils/elapsed-text.ts</code>). The time column of the Activity pages shows HH:MM in both languages, because it is no wider.</li>
+</ul>
 
 <h2>Choices</h2>
 <table class="stack fixed">
@@ -44,4 +103,5 @@
 </table>
 
 <h2>Implementation status</h2>
-<p>Implemented as described. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>
+<p>Implemented as described. An error thrown in the code of a client is not reported, and some of them are shown in English. Every answer of the <a href="../../../interfaces/cli.html#language">command line</a> comes in both languages, <code translate="no">openprogram setup</code> and the plain chat included. In English only: log lines, texts for models and JSON.</p>
+<p>Inside a Chinese answer some reasons are still English: why the update controller returned an update, what is malformed inside a published update file, refusals of the network of paired computers, and the details of system access.</p>

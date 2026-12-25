@@ -4,6 +4,7 @@ and a holder that died counts as cancelled and holds nothing."""
 from __future__ import annotations
 
 from openprogram.state.store.session import operations
+from tests.support.claims import give_back, have
 
 
 def test_a_rewind_held_by_another_process_refuses_operations_here(tmp_path, monkeypatch):
@@ -33,9 +34,9 @@ def test_a_rewind_held_by_another_process_refuses_operations_here(tmp_path, monk
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         assert proc.stdout.readline().strip() == "held"
-        refusal = server.reserve_operation("far-s1", "compact", "compact_far")
+        refusal, _ = server.reserve_operation("far-s1", "compact", "compact_far")
         assert (refusal["code"], refusal["kind"], refusal["op_id"]) == ("run_active", "rewind", "op_far")
-        assert not server._try_reserve_run("far-s1", "reply_far")
+        assert not have("far-s1", "reply_far")
     finally:
         proc.stdin.write("\n")
         proc.stdin.flush()
@@ -43,8 +44,8 @@ def test_a_rewind_held_by_another_process_refuses_operations_here(tmp_path, monk
     # The holder exited without finishing: it no longer holds.
     assert operations.workspace_hold("far-s1") is None
     assert [op["op_id"] for op in operations.interrupted_operations("far-s1")] == ["op_far"]
-    assert server.reserve_operation("far-s1", "compact", "compact_far") is None
-    server._release_run_reservation("far-s1", "compact_far")
+    assert server.reserve_operation("far-s1", "compact", "compact_far")[0] is None
+    give_back("far-s1", "compact_far")
     assert store._open("far-s1")[0].items("op") == {}
 
 

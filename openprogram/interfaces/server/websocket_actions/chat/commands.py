@@ -5,6 +5,8 @@ import asyncio
 import json
 import uuid
 
+from openprogram.host._platform.language import said, tr
+
 from .session_agent import _db_agent_id
 
 
@@ -33,7 +35,7 @@ async def handle_compact(ws, cmd: dict):
 
     session_id = cmd.get("session_id")
     if not session_id:
-        await _send_chat_error(ws, None, "invalid_request", "compact: missing session_id")
+        await _send_chat_error(ws, None, "invalid_request", tr("compact: missing session_id", "压缩：缺少 session_id"))
         return
 
     from openprogram.runtime.context.session_database import default_db
@@ -51,7 +53,8 @@ async def handle_compact(ws, cmd: dict):
         agent_id = None
     if agent_id is None:
         await _send_chat_error(
-            ws, session_id, "unknown_session", f"compact: unknown session {session_id}",
+            ws, session_id, "unknown_session",
+            tr(f"compact: unknown session {session_id}", f"压缩：没有对话 {session_id}"),
         )
         return
 
@@ -63,7 +66,7 @@ async def handle_compact(ws, cmd: dict):
             keep_recent_tokens = None
 
     reservation_id = "compact_" + uuid.uuid4().hex[:8]
-    refusal = await run_for_conversation(
+    refusal, claim = await run_for_conversation(
         session_id, _s.reserve_operation, session_id, "compact", reservation_id,
     )
     if refusal is not None:
@@ -77,26 +80,26 @@ async def handle_compact(ws, cmd: dict):
                 "msg_id": "compact",
                 "code": refusal.get("code") or "run_active",
                 "kind": refusal.get("kind"),
-                "error": refusal.get("error"),
+                "error": said(refusal["error"]),
                 "user_initiated": True,
             },
         }))
         return
 
     task = asyncio.create_task(_run_compaction(
-        _s, session_id, reservation_id, agent_id, keep_recent_tokens,
+        _s, session_id, claim, agent_id, keep_recent_tokens,
     ))
     _compact_tasks.add(task)
     task.add_done_callback(_compact_tasks.discard)
 
 
-async def _run_compaction(_s, session_id: str, reservation_id: str,
+async def _run_compaction(_s, session_id: str, claim,
                           agent_id: str, keep_recent_tokens) -> None:
     from openprogram.runtime.conversation.turn_runtime import trigger_compaction
 
-    # The frame that ends compaction goes out only after the slot is free:
+    # The frame that ends compaction goes out only after the branch is free:
     # a client reloads the conversation on it, and a load that still found
-    # the reservation would show the conversation as running.
+    # the claim would show the conversation as running.
     ending: list[dict] = []
 
     def _emit(envelope: dict) -> None:
@@ -108,17 +111,10 @@ async def _run_compaction(_s, session_id: str, reservation_id: str,
         if data.get("type") in ("compaction_finished", "compaction_failed"):
             ending.append(data)
             return
-        if data.get("type") == "compaction_started" and op_id:
+        if data.get("type") == "compaction_started":
             # The terminal's stop key names this operation (operation.cancel).
-            data = {**data, "op_id": op_id}
+            data = {**data, "op_id": claim.op_id}
         _s._broadcast_chat_response(session_id, "compact", data)
-
-    # A Stop of this operation (its op_id) ends the summary request.
-    from openprogram.interfaces.server.server_runtime.run_slots import cancel_event
-    with _s._running_tasks_lock:
-        slot = _s._running_tasks.get(session_id) or {}
-        op_id = slot.get("op_id") if slot.get("msg_id") == reservation_id else None
-    stop = cancel_event(op_id)
 
     # Compaction is a blocking sync call (it runs an LLM under the hood
     # via its own event loop), so it runs on a worker thread.
@@ -130,7 +126,7 @@ async def _run_compaction(_s, session_id: str, reservation_id: str,
             agent_id=agent_id,
             on_event=_emit,
             keep_recent_tokens=keep_recent_tokens,
-            cancel_event=stop,
+            cancel_event=claim.stop,  # a Stop of this operation (its op_id) ends the summary request
         )
         compacted = True
     except Exception as e:  # noqa: BLE001
@@ -141,13 +137,12 @@ async def _run_compaction(_s, session_id: str, reservation_id: str,
     finally:
         # The clear reads the selected branch under the conversation's lock.
         from openprogram.state.store.session.conversation_work import run_for_conversation
-        await run_for_conversation(
-            session_id, _s._release_run_reservation, session_id, reservation_id)
+        await run_for_conversation(session_id, claim.release)
         for data in ending:
             _s._broadcast_chat_response(session_id, "compact", data)
     if compacted:
         # Accounting reads the new history; it rewrites none, so it runs
-        # outside the slot and broadcasts its own context_stats frame.
+        # after the release and broadcasts its own context_stats frame.
         try:
             await asyncio.to_thread(_s.refresh_context_stats, session_id, "compact")
         except Exception as e:  # noqa: BLE001
@@ -158,8 +153,8 @@ async def handle_operation_cancel(ws, cmd: dict):
     """Stop one foreground operation by its ``op_id``.
 
     ``{action: "operation.cancel", session_id, op_id}``. An operation with
-    no execution (/compact, a rewind) ends through its cancel event and its
-    slot's clear; one that became a turn is stopped like any turn. Answers
+    no execution (/compact, a rewind) ends through its stop event and its
+    claim's clear; one that became a turn is stopped like any turn. Answers
     ``operation_cancel_result`` with ``ok`` or ``code: "not_found"`` for an
     operation that already ended.
     """
@@ -186,19 +181,22 @@ async def handle_sandbox(ws, cmd: dict):
         await ws.send_text(json.dumps({
             "type": "chat_response",
             "data": {"type": "status",
-                     "content": f"System sandbox not available ({reason})"},
+                     "content": tr(f"System sandbox not available ({reason})", f"系统沙箱不可用（{said(reason)}）")},
         }))
         return
     # Persisted through the config, because the agent turn runs in a bare
     # thread that this asyncio task's context never reaches.
     set_mode(not current)
-    state = "ON" if not current else "OFF"
-    msg = f"Sandbox: {state}"
-    if not current:
-        msg += (" — commands write only in the working directory and a temporary folder; "
-                "reading and the network are not limited" if limits_writing_only() else
-                " — bash writes confined to the working directory, "
-                "credential paths unreadable, no network")
+    if current:
+        msg = tr("Sandbox: OFF", "沙箱：关")
+    elif limits_writing_only():
+        msg = tr("Sandbox: ON — commands write only in the working directory and a temporary folder; "
+                 "reading and the network are not limited",
+                 "沙箱：开。命令只能写入工作目录和一个临时文件夹；读取和网络不受限制")
+    else:
+        msg = tr("Sandbox: ON — bash writes confined to the working directory, "
+                 "credential paths unreadable, no network",
+                 "沙箱：开。bash 只能写入工作目录，不能读取凭据路径，不能访问网络")
     await ws.send_text(json.dumps({
         "type": "chat_response",
         "data": {"type": "status", "content": msg},

@@ -2,13 +2,13 @@
 
 /** One thing the agent still owes the reader. */
 import { removeOpenWork, setOpenWorkStatus } from "@/lib/chat/conversation-work";
-import { updatedTime } from "../../debugger/debugger-presentation";
 import type { ActivityPageProps } from "./activity-page-types";
 import { CircleCheck, RotateCcw, Trash2 } from "lucide-react";
 import { activityGoneFrame, ActivityPageFrame } from "./activity-page";
 import { ActivityActionRow, ActivityDetail, ActivityKeyValue, ActivityNote } from "./activity-page-row";
 import { Glyph } from "../running-rows";
 import { when } from "../running-format";
+import { dateText } from "@/lib/i18n/format";
 
 /** Longer than a page head shows on one line, so the whole item is repeated below. */
 const LONG_ITEM = 32;
@@ -30,10 +30,10 @@ export function OpenWorkPage({ target, context }: ActivityPageProps<"work">) {
     <ActivityActionRow icon={Trash2} label={text("Remove", "删除")} note={text("Back to Activity afterwards", "删除后回到运行记录")}
       disabled={pendingKey !== null && pendingKey !== removeKey} busy={pendingKey === removeKey} onClick={() => void remove()} />
     <ActivityDetail>
-      <ActivityNote>{text("What the agent still owes you in this conversation. Open items are part of its instructions on every turn here.", "Agent 在这个会话里仍欠你的事。未完成的事项每一轮都写在它的指令里。")}</ActivityNote>
+      <ActivityNote>{text("What the agent still owes you in this conversation. Open items are part of its instructions on every turn here.", "Agent 在这个对话里仍欠你的事。未完成的事项每一轮都写在它的指令里。")}</ActivityNote>
       {item.text.length > LONG_ITEM ? <ActivityKeyValue label={text("Item", "事项")} value={item.text} /> : null}
       {item.note ? <ActivityKeyValue label={text("Note", "备注")} value={item.note} /> : null}
-      <ActivityKeyValue label={text("Created", "创建时间")} value={updatedTime(item.created_at)} />
+      <ActivityKeyValue label={text("Created", "创建时间")} value={dateText(text, item.created_at, "dayTime")} />
     </ActivityDetail>
   </ActivityPageFrame>;
 }

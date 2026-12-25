@@ -5,6 +5,7 @@ from functools import wraps
 from typing import Any
 
 from openprogram.host._platform.language import tr
+from openprogram.interfaces.cli import worker_client
 from openprogram.interfaces.cli.commands._output import emit_error
 from openprogram.runtime.conversation.peer_agents.addressing import literal_target
 
@@ -189,14 +190,16 @@ def _valid(action: str, p: dict, target: str, request: dict) -> bool:
 def checked(action: str, code: int, payload: Any, *, target: str = "", request: dict | None = None) -> dict:
     """A failed HTTP attempt never means the profile is offline."""
     error = payload.get("error") if isinstance(payload, dict) else None
+    told = tr(error, worker_client.problem(payload)) if error else error
     if code == 404 and action == "delete":
-        raise WorkerError(tr(f"Session {target!r} not found", f"没有会话 {target!r}"), code)
+        raise WorkerError(tr(f"Session {target!r} not found", f"没有对话 {target!r}"), code)
     if 400 <= code < 500 or (code == 200 and error and payload.get("ok") is False and not payload.get("failed")):
-        raise WorkerError(str(error or tr(f"Worker refused {action} (HTTP {code}).",
+        raise WorkerError(str(told or tr(f"Worker refused {action} (HTTP {code}).",
                                           f"Worker 拒绝了 {action}（HTTP {code}）。")), code)
     if code != 200 or not isinstance(payload, dict) or not _valid(action, payload, target.strip(), request or {}):
         detail = f" (HTTP {code})" if code else ""
-        reason = f" {error}" if code >= 500 and isinstance(error, str) and "unconfirmed" not in error else ""
+        reason = f" {told}" if code >= 500 and isinstance(error, str) and "unconfirmed" not in error else ""
         raise WorkerError(tr(f"Worker {action} outcome unconfirmed{detail}.{reason} Check the session before retrying.",
-                             f"无法确认 Worker 的 {action} 是否完成{detail}。{reason}重试之前请先查看会话。"), code)
+                             f"无法确认 Worker 的 {action} 是否完成{f'（HTTP {code}）' if code else ''}。"
+                             f"{reason.strip() + ' ' if reason else ''}重试之前请先查看对话。"), code)
     return payload

@@ -109,6 +109,8 @@ $env:USERPROFILE = $UserHome
 $env:HOME = $UserHome
 Remove-Item Env:OPENPROGRAM_WEB_PORT -ErrorAction SilentlyContinue
 Remove-Item Env:OPENPROGRAM_STATE_DIR -ErrorAction SilentlyContinue
+# The output of the command line is matched below, so it is read in English.
+$env:OPENPROGRAM_LANG = "en"
 
 # A company PC may allow only signed PowerShell scripts by Group Policy, which
 # -ExecutionPolicy Bypass cannot override. The App's installer runs under that

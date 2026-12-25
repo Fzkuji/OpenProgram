@@ -24,6 +24,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { useExecutionDebugger } from "@/lib/execution/use-execution-debugger";
@@ -41,6 +42,7 @@ import { navigate } from "@/lib/nav/navigate";
 import { showToast } from "@/lib/format-utils/toast";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { costOf } from "@/lib/chat/transcript/agent-card";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
@@ -54,7 +56,8 @@ import { AgentAvatarById, useConversationAgentShape } from "@/components/agents/
 import { goalStatusLabel, outcomeLabel, reportKindTag } from "@/components/agents/always-on-labels";
 import { copyText } from "@/lib/clipboard";
 import { openPendingItem, pendingInOrder, usePendingInbox, type PendingItem } from "@/lib/agents/pending-inbox";
-import { clock, ProgressBar, progressLook } from "./program-progress";
+import { formatElapsed } from "@/lib/format-utils/elapsed";
+import { ProgressBar, progressLook } from "./program-progress";
 import styles from "./running-panel.module.css";
 import { ActivityPage } from "./pages/activity-page";
 import { usePageSlide } from "./use-page-slide";
@@ -197,7 +200,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   // What was read draws, and a new read replaces it in place without a word;
   // a read that fails leaves it there and is tried again behind it.
 
-  if (!sessionId) return <SidebarNotice>{text("Select or start a conversation to view what it runs.", "选择或开始一个会话，查看它运行的内容。")}</SidebarNotice>;
+  if (!sessionId) return <SidebarNotice>{text("Select or start a conversation to view what it runs.", "选择或开始一个对话，查看它运行的内容。")}</SidebarNotice>;
 
   const agents = openAgents({
     executions: state.executions, programs: processes.items.filter(programLive), calls: processes.calls ?? [], facts: roster.agents,
@@ -211,7 +214,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     slide.enter();
     setOpened({ sessionId, target });
   };
-  const mainName = text("Main agent", "主代理");
+  const mainName = text("Main agent", "主 Agent");
   // ---- the main agent, one per branch -------------------------------------
   const readerBranches = conversationBranches.filter(branch => !branch.runtimeStarted);
   const scopes: ActivityScope[] = readerBranches.length > 1
@@ -287,13 +290,13 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
 
   // ---- rows ----------------------------------------------------------------
   function programRow(item: ManagedProcess): ReactNode {
-    const look = progressLook(item.progress);
+    const look = progressLook(item.progress, text);
     const active = programLive(item);
     // A running program always shows a bar (sweeping when the amount is
     // unknown); a finished one keeps its bar only if it reported progress.
     const bar = active || look?.fraction != null
       ? <span className="block m-[5px_0_2px]"><ProgressBar fraction={look?.fraction ?? null} tone={programBarTone(item, look)}
-        note={active ? look?.eta && text(`${look.eta} left`, `剩 ${look.eta}`) : item.ended_at != null ? clock(item.ended_at - item.started_at) : null} /></span>
+        note={active ? look?.eta && text(`${look.eta} left`, `剩 ${look.eta}`) : item.ended_at != null ? formatElapsed(item.ended_at - item.started_at, text) : null} /></span>
       : null;
     return <Row key={`program:${item.id}`} glyph={<Glyph name="code-square" tone="shell" large />} title={programTitle(item, text)}
       sub={commandLine(item)} status={programStatus(item, look, now, text)} tone={programTone(item)} extra={bar}
@@ -353,18 +356,19 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   // ---- second-level pages -------------------------------------------------------
   const scopeTitle: ActivityPanelContext["scopeTitle"] = scope => scope.head ? scope.name : conversationTitle || mainName;
   const waitingFor: ActivityPanelContext["waitingFor"] = item => {
-    const decision = item.status === "paused" ? decisionFor(item.execution_id) : undefined;
-    if (decision) {
+    const asked = item.status === "paused" ? decisionFor(item.execution_id) : undefined;
+    if (asked) {
+      const decision = inReadersLanguage(asked, text);
       const approval = decision.kind === "approval";
       return {
         answerLabel: approval ? text("Review in chat", "去聊天里授权") : text("Answer in chat", "去聊天里回答"),
         question: decision.prompt || decision.questions?.[0]?.prompt || "",
         choices: decision.options?.length ? decision.options : decision.questions?.[0]?.options ?? [],
-        waitLabel: approval ? text("Waiting for approval", "等你授权") : text("Waiting for your answer", "等你回答"),
+        waitLabel: waitWords(approval ? "approval" : "answer", text),
         approval,
       };
     }
-    if (item.status === "paused" && item.reason_code === "wait_open") return { answerLabel: "", question: "", choices: [], waitLabel: text("Waiting for your answer", "等你回答") };
+    if (item.status === "paused" && item.reason_code === "wait_open") return { answerLabel: "", question: "", choices: [], waitLabel: waitWords("answer", text) };
     return null;
   };
   const context: ActivityPanelContext = {
@@ -424,7 +428,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
       return {
         tip: [
           agent.name, status !== "idle" ? rosterBadgeWords(status, text) : "",
-          cost !== null ? fmtUsd(cost) : "", usageTip(facts, text),
+          cost !== null ? fmtUsd(cost, text) : "", usageTip(facts, text),
         ].filter(Boolean).join(" · "),
         waiting: agent.key ? Math.max(agents.waitsUnder(agent.key), rosterNeedsReader(status) ? 1 : 0) : 0,
         onOpen: agent.key
@@ -447,8 +451,8 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     return {
       tip: [
         scope.name, scope.head && scope.active ? text("Current", "当前") : "",
-        waiting > 0 ? text(`${waiting} waiting for you`, `${waiting} 项等你处理`) : "",
-        cost !== null ? text(`sub-agents ${fmtUsd(cost)}`, `子代理 ${fmtUsd(cost)}`) : "",
+        waiting > 0 ? text(`${waiting} waiting for you`, `${waiting} 项需要你处理`) : "",
+        cost !== null ? text(`sub-agents ${fmtUsd(cost, text)}`, `子 Agent ${fmtUsd(cost, text)}`) : "",
         files !== null ? text(`${files} ${files === 1 ? "file" : "files"} in worktree`, `worktree 中 ${files} 个文件`) : "",
       ].filter(Boolean).join(" · "),
       waiting,
@@ -463,7 +467,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     const { waiting, since, call } = holds.get(currentScope.key)!;
     const began = since ?? call?.started_at;
     const doing = !call ? text("Running", "正在运行")
-      : call.name === "agent" ? text("Waiting for a sub-agent", "等待子代理")
+      : call.name === "agent" ? text("Waiting for a sub-agent", "等待子 Agent")
         : `${text("Running", "正在运行")} ${call.description || call.name}`;
     const always = alwaysOn ? alwaysStatus() : null;
     // Resting, it says when it wakes next, else when the conversation was last used.
@@ -477,10 +481,10 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   };
   // Messages are sent from the branch the reader is on.
   const outgoing: OutgoingSend[] = roster.outgoing;
-  return <>{overviewShown ? <section ref={slide.under} className={styles.panel} aria-label={text("Conversation activity", "会话运行记录")} inert={Boolean(page)}>
+  return <>{overviewShown ? <section ref={slide.under} className={styles.panel} aria-label={text("Conversation activity", "对话运行记录")} inert={Boolean(page)}>
     <div ref={levelOneScroll} className={`${styles.scroll} ${hasChart ? "max-h-[50%] flex-none" : "flex-1"} min-h-0 overflow-y-auto p-[0_8px_8px]`}>
       {pendingInbox.items.length > 0 && section("pending",
-        text(`Waiting for you · ${pendingInbox.items.length}`, `等你处理 · ${pendingInbox.items.length}`),
+        text(`Waiting for you · ${pendingInbox.items.length}`, `需要你处理 · ${pendingInbox.items.length}`),
         pendingInOrder(pendingInbox.items).map(pendingRow))}
       {!hasChart && chartRead ? mainRow() : null}
       {outgoing.length > 0 && section("sent", text("Sent messages", "发出的消息"), outgoing.map(send => <RosterRow key={`out:${send.job_id}`} outgoing name={send.to} indent={0} text={text}

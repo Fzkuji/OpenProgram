@@ -127,7 +127,7 @@ export function DocumentsSection({ collection }: { collection: Collection }) {
   return (
     <SettingsSection title={text("Content", "内容")} description={text(
       "What was read, and what a conversation finds. Select a document to see its text.",
-      "已读取的文档，以及会话能搜索到的内容。选择文档可查看其文字。",
+      "已读取的文档，以及对话能搜索到的内容。选择文档可查看其文字。",
     )}>
       <div className="flex flex-col gap-3 pt-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -139,7 +139,7 @@ export function DocumentsSection({ collection }: { collection: Collection }) {
             </TabsList>
           </Tabs>
           <SearchInput className="min-w-40 flex-1" value={words} onChange={(value) => { setWords(value); setLimit(PAGE); }}
-            placeholder={view === "search" ? text("Search as a conversation does…", "按会话的方式搜索…") : text("Filter by name…", "按名称筛选…")}
+            placeholder={view === "search" ? text("Search as a conversation does…", "按对话的方式搜索…") : text("Filter by name…", "按名称筛选…")}
             aria-label={view === "search" ? text("Search the collection", "搜索知识库") : text("Filter documents", "筛选文档")} />
         </div>
         {failure ? <p role="alert" className="text-fs-xs text-destructive">{failure}</p> : null}
@@ -162,7 +162,7 @@ export function DocumentsSection({ collection }: { collection: Collection }) {
             <div>
               {rows.documents.map((document) => {
                 return <ManageRow key={document.id} icon={<FileText size={16} />} name={document.title}
-                  description={<span data-tip={document.path}>{document.reason ? reasonText(document.reason, text) : document.path}</span>}
+                  description={<span data-tip={document.path}>{document.reason ? reasonText(document, text) : document.path}</span>}
                   onClick={document.passages ? () => setOpened(document) : undefined}
                   actions={<OpenButton kind={kindOf(document.source)} path={document.path} place={{}} />} />;
               })}

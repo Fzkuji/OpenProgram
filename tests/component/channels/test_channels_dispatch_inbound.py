@@ -37,6 +37,7 @@ from openprogram.models.providers.types import (
     TextContent,
     Usage,
 )
+from tests.support.claims import give_back, have, owners
 
 
 def _stub_model() -> Model:
@@ -892,52 +893,20 @@ def test_a_reply_that_only_sends_a_file_is_not_reported_as_empty(
 
 
 # ---------------------------------------------------------------------------
-# The conversation's run slot, shared with turns typed in the App
+# The conversation's branch, shared with turns typed in the App
 # ---------------------------------------------------------------------------
 
 
-class _RunSlot:
-    """The server's slot rules: one holder, freed only by its owner."""
-
-    def __init__(self) -> None:
-        self.holder: str | None = None
-        self.reserve_calls = 0
-        self.activated: list[str] = []
-        self.finished: list[str] = []
-        self.allow_activate = True
-
-    def reserve(self, session_id: str, owner: str) -> bool:
-        self.reserve_calls += 1
-        if self.holder is not None:
-            return False
-        self.holder = owner
-        return True
-
-    def activate(self, session_id: str, owner: str, *, execution_id: str,
-                 status_version: int, runner) -> bool:
-        if not self.allow_activate or self.holder != owner:
-            return False
-        assert runner.is_alive()
-        self.activated.append(execution_id)
-        return True
-
-    def finish(self, session_id: str, owner: str, *, execution_id: str) -> None:
-        self.finished.append(execution_id)
-        if self.holder == owner:
-            self.holder = None
-
-    def release(self, session_id: str, owner: str) -> None:
-        if self.holder == owner:
-            self.holder = None
+def _conversation(peer_kind: str = "direct") -> str:
+    """The conversation the messages of :func:`_inbound` go to."""
+    return C._route("wechat", "a", {"kind": peer_kind, "id": "bob"}, rotate=False)[1]
 
 
 @pytest.fixture
-def run_slot_port(monkeypatch: pytest.MonkeyPatch) -> _RunSlot:
-    from openprogram.runtime.conversation.run_control import run_slot
-    port = _RunSlot()
-    monkeypatch.setattr(run_slot, "_port", port)
-    monkeypatch.setattr(C, "RUN_SLOT_POLL_SECONDS", 0.01)
-    return port
+def typed(stub_routing):
+    """A turn typed in the App has the branch of a conversation; the ones it took are given back."""
+    yield lambda peer_kind="direct": have(_conversation(peer_kind), "typed-in-app")
+    give_back()
 
 
 def _stream_replies(text: str = "done"):
@@ -960,26 +929,22 @@ def _inbound(**overrides) -> str | None:
 
 
 def test_inbound_during_an_app_turn_waits_then_says_busy(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
-    run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(C, "RUN_SLOT_WAIT_SECONDS", 0.05)
-    run_slot_port.holder = "typed-in-app"
+    assert typed()
     assert _inbound(progress_stream=True) == C.fixed_reply("busy")
-    assert run_slot_port.reserve_calls > 1
-    assert run_slot_port.holder == "typed-in-app"
+    assert owners(_conversation()) == ["typed-in-app"]
     assert tmp_db.list_sessions() == []
 
 
 def test_inbound_runs_once_the_app_turn_ends(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
-    run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import threading
     monkeypatch.setattr(C, "RUN_SLOT_WAIT_SECONDS", 5.0)
-    run_slot_port.holder = "typed-in-app"
-    timer = threading.Timer(0.05, run_slot_port.release,
-                            args=("", "typed-in-app"))
+    assert typed()
+    timer = threading.Timer(0.05, give_back, args=(_conversation(), "typed-in-app"))
     timer.start()
     with _stream_replies():
         assert _inbound() == "done"
@@ -987,66 +952,48 @@ def test_inbound_runs_once_the_app_turn_ends(
 
 
 def test_a_message_typed_during_a_channel_turn_is_refused(
-    tmp_db: SessionDB, stub_routing, run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed,
 ) -> None:
     typed_refused: list[bool] = []
     fake = make_text_stream("done")
     orig_run = D._run_loop_blocking
 
     def _wrapped(*, req, history, on_event, cancel_event, **_):
-        typed_refused.append(not run_slot_port.reserve(req.session_id, "typed"))
+        typed_refused.append(not have(req.session_id, "typed"))
         return orig_run(req=req, history=history, on_event=on_event,
                         cancel_event=cancel_event, stream_fn=fake)
 
     with patch.object(D, "_run_loop_blocking", _wrapped):
         assert _inbound() == "done"
     assert typed_refused == [True]
-    assert len(run_slot_port.activated) == 1
-    assert run_slot_port.finished == run_slot_port.activated
-    assert run_slot_port.holder is None
+    assert not owners(_conversation())
 
 
-def test_an_ambient_event_does_not_wait_for_the_slot(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
-    run_slot_port: _RunSlot,
+def test_an_ambient_event_does_not_wait_for_the_branch(
+    tmp_db: SessionDB, typed, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(C, "RUN_SLOT_WAIT_SECONDS", 60.0)
-    run_slot_port.holder = "typed-in-app"
+    assert typed("group")
     started = time.monotonic()
     assert _inbound(peer_kind="group", ambient=True) is None
     assert time.monotonic() - started < 5
-    assert run_slot_port.reserve_calls == 1
 
 
-def test_losing_the_slot_at_activation_says_busy_and_frees_it(
-    tmp_db: SessionDB, stub_routing, run_slot_port: _RunSlot,
-) -> None:
-    run_slot_port.allow_activate = False
-    with _stream_replies():
-        assert _inbound() == C.fixed_reply("busy")
-    assert run_slot_port.holder is None
-    assert run_slot_port.finished == []
-
-
-def test_a_turn_that_fails_before_admission_frees_the_slot(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
-    run_slot_port: _RunSlot,
+def test_a_turn_that_fails_before_admission_frees_the_branch(
+    tmp_db: SessionDB, typed, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _boom(**_):
         raise RuntimeError("no session")
     monkeypatch.setattr(C, "_load_or_init_session", _boom)
     assert _inbound().startswith("[错误] RuntimeError")
-    assert run_slot_port.holder is None
+    assert not owners(_conversation())
 
 
 def test_a_real_typed_message_is_refused_during_a_channel_turn(
     tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The server's own slot, not a stand-in."""
+    """As the server sees it."""
     from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot
-    from openprogram.runtime.conversation.run_control import run_slot
-    monkeypatch.setattr(run_slot, "_port", ServerRunSlot())
     during: list[tuple[bool, bool]] = []
     session_ids: list[str] = []
     fake = make_text_stream("done")
@@ -1055,7 +1002,7 @@ def test_a_real_typed_message_is_refused_during_a_channel_turn(
     def _wrapped(*, req, history, on_event, cancel_event, **_):
         session_ids.append(req.session_id)
         during.append((server._is_run_active(req.session_id),
-                       server._try_reserve_run(req.session_id, "typed")))
+                       have(req.session_id, "typed")))
         return orig_run(req=req, history=history, on_event=on_event,
                         cancel_event=cancel_event, stream_fn=fake)
 
@@ -1063,40 +1010,38 @@ def test_a_real_typed_message_is_refused_during_a_channel_turn(
         assert _inbound() == "done"
     assert during == [(True, False)]
     assert not server._is_run_active(session_ids[0])
-    assert server._try_reserve_run(session_ids[0], "typed-later")
-    server._release_run_reservation(session_ids[0], "typed-later")
+    assert have(session_ids[0], "typed-later")
+    give_back(session_ids[0], "typed-later")
 
 
 def test_a_turn_that_cannot_start_does_not_keep_the_conversation(
-    tmp_db: SessionDB, stub_routing, run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed,
 ) -> None:
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import holder
 
-    async def _no_start(self, admission):
+    async def _no_start(self, admission, **_kwargs):
         raise RuntimeError("no owner")
 
     with patch.object(CanonicalAgentAdapter, "activate", _no_start):
         assert _inbound().startswith("[错误] RuntimeError")
     session_id = tmp_db.list_sessions()[0]["id"]
-    assert active_foreground_task(default_store(), session_id) is None
-    assert run_slot_port.holder is None
+    assert holder(default_store(), session_id) is None
 
 
 def test_busy_reports_back_so_room_history_survives(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
-    run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
-    run_slot_port.holder = "typed-in-app"
+    assert typed("group")
     assert _inbound(peer_kind="group", ambient=True,
                     on_busy=lambda: calls.append("busy")) is None
     assert calls == ["busy"]
 
 
 def test_a_turn_that_runs_does_not_report_busy(
-    tmp_db: SessionDB, stub_routing, run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed,
 ) -> None:
     calls: list[str] = []
     with _stream_replies():
@@ -1104,54 +1049,57 @@ def test_a_turn_that_runs_does_not_report_busy(
     assert calls == []
 
 
-class _LockedSlot(_RunSlot):
-    """A slot behind a conversation lock that is not had in time."""
+@pytest.fixture
+def locked(stub_routing):
+    """Another thread holds the lock of the conversation of ``peer_kind``."""
+    import threading
+    from openprogram.state.store.session.files.session_lock import session_interprocess_lock
+    held, done, holding = threading.Event(), threading.Event(), []
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.lock_waits: list[float | None] = []
+    def hold(peer_kind: str = "direct") -> None:
+        def run() -> None:
+            with session_interprocess_lock(_conversation(peer_kind)):
+                held.set()
+                done.wait(30)
+        holding.append(threading.Thread(target=run, daemon=True))
+        holding[0].start()
+        assert held.wait(5)
 
-    def reserve(self, session_id: str, owner: str, *, lock_wait: float | None = None) -> bool:
-        from openprogram.state.store.session.files.session_lock import SessionLockTimeout
-        self.reserve_calls += 1
-        self.lock_waits.append(lock_wait)
-        raise SessionLockTimeout(session_id, lock_wait or 0.0, "another process")
+    yield hold
+    done.set()
+    for thread in holding:
+        thread.join(5)
 
 
 def test_a_message_whose_conversation_stays_locked_is_not_delivered_and_says_so(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
+    tmp_db: SessionDB, locked, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Nothing was taken or written: the sender is told to send it again,
-    not that a turn is running, and the wait for the lock fits the slot's."""
-    from openprogram.runtime.conversation.run_control import run_slot
-    port = _LockedSlot()
-    monkeypatch.setattr(run_slot, "_port", port)
+    not that a turn is running, and the wait for the lock fits the branch's."""
     monkeypatch.setattr(C, "RUN_SLOT_WAIT_SECONDS", 0.5)
+    locked()
     busy: list[str] = []
+    started = time.monotonic()
     assert _inbound(on_busy=lambda: busy.append("busy")) == C.fixed_reply("locked")
+    assert time.monotonic() - started < 5
     assert busy == ["busy"]
-    assert port.reserve_calls == 1 and 0 < port.lock_waits[0] <= 0.5
-    assert port.holder is None
+    assert not owners(_conversation())
 
 
 def test_an_ambient_event_does_not_wait_for_a_locked_conversation(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
+    tmp_db: SessionDB, locked,
 ) -> None:
-    from openprogram.runtime.conversation.run_control import run_slot
-    port = _LockedSlot()
-    monkeypatch.setattr(run_slot, "_port", port)
+    locked("group")
     busy: list[str] = []
     started = time.monotonic()
     assert _inbound(peer_kind="group", ambient=True,
                     on_busy=lambda: busy.append("busy")) is None
     assert time.monotonic() - started < 1
-    assert port.lock_waits == [0.0]
     assert busy == ["busy"]
 
 
 def test_an_ambient_event_skips_a_conversation_another_channel_turn_holds(
-    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch,
-    run_slot_port: _RunSlot,
+    tmp_db: SessionDB, typed, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The room event does not queue behind the channel turn running in its
     conversation; a direct message would."""
@@ -1165,7 +1113,7 @@ def test_an_ambient_event_skips_a_conversation_another_channel_turn_holds(
                     on_busy=lambda: busy.append("busy")) is None
     assert time.monotonic() - started < 1
     assert busy == ["busy"]
-    assert run_slot_port.reserve_calls == 0
+    assert not owners(_conversation("group"))
     held.release()
 
 

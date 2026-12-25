@@ -71,7 +71,7 @@ def notice_turns(session, monkeypatch, tmp_path):
     runner = SimpleNamespace(
         _execution_store=SimpleNamespace(get_job_agent_input=lambda _id: None),
         _followup_lock=lambda _session: lock,
-        _end_unstarted_notice=ProgressOperations._end_unstarted_notice,
+        _report_unstarted_notice=ProgressOperations._report_unstarted_notice,
     )
     runner._dispatch_followup = lambda *jobs, **options: ProgressOperations._dispatch_followup(runner, *jobs, **options)
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)

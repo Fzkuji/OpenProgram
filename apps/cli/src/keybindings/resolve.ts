@@ -49,6 +49,7 @@ const options = () => ({
   platform: terminalPlatform(),
   primary: 'ctrl' as const,
   reservedStrokes: RESERVED_STROKES,
+  text: tr,
 });
 
 export function defaultBindings(): ResolvedBindings {

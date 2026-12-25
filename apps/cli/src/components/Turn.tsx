@@ -9,6 +9,7 @@ import {
   splitStreamingMarkdown,
 } from '../utils/markdown.js';
 import { useSimpleView } from '../utils/interfaceView.js';
+import type { CallReason, CallState } from '../../../web/lib/chat/transcript/model/wire-types.generated.ts';
 import { plainSteps } from './tools/plainSteps.js';
 import { ToolExpansionContext, ToolRow } from './tools/ToolRow.js';
 import { DiffRowView } from './tools/DiffRowView.js';
@@ -28,7 +29,10 @@ export interface ToolCall {
   tool: string;
   input?: string;
   result?: string;
-  status: 'running' | 'done' | 'error';
+  /** How it stands, in the words of call-state.ts. */
+  state: CallState;
+  reason?: CallReason;
+  note?: string;
   /** The provider's call id; a result is matched to its call by it. */
   callId?: string;
   /** Wall clock at the call's start and its result. */
@@ -76,6 +80,8 @@ export interface Turn {
   streaming?: boolean;
   /** One muted line under a finished reply: which model answered, and why. */
   footnote?: string;
+  /** Why the reply failed, in one sentence, and the raw text of the failure. */
+  failure?: { said: string; detail?: string };
 }
 
 const UserRow: React.FC<{ turn: Turn }> = ({ turn }) => {
@@ -257,12 +263,12 @@ export function groupAssistantBlocks(blocks: TurnBlock[], expanded: boolean): Di
   let i = 0;
   while (i < blocks.length) {
     const cur = blocks[i]!;
-    if (cur.kind === 'tool' && cur.call.status === 'done' && isReadOnlyTool(cur.call.tool)) {
+    if (cur.kind === 'tool' && cur.call.state === 'done' && isReadOnlyTool(cur.call.tool)) {
       const run: ToolCall[] = [cur.call];
       let j = i + 1;
       while (j < blocks.length) {
         const next = blocks[j]!;
-        if (next.kind === 'tool' && next.call.status === 'done' && isReadOnlyTool(next.call.tool)) {
+        if (next.kind === 'tool' && next.call.state === 'done' && isReadOnlyTool(next.call.tool)) {
           run.push(next.call);
           j++;
         } else {
@@ -347,6 +353,12 @@ const AssistantRow: React.FC<{ turn: Turn }> = ({ turn }) => {
           />
         );
       })}
+      {turn.failure ? (
+        <Box paddingLeft={2} flexDirection="column">
+          <Text color={colors.error}>{`${tr('error:', '错误：')} ${turn.failure.said}`}</Text>
+          {turn.failure.detail && !simple ? <Text color={colors.muted}>{turn.failure.detail}</Text> : null}
+        </Box>
+      ) : null}
       {turn.footnote && !simple ? (
         <Box paddingLeft={2}>
           <Text color={colors.muted}>{turn.footnote}</Text>

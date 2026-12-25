@@ -189,10 +189,10 @@ export function ModelList({
                   </td>
                   <td className={cn(styles.num, styles.modelColSecondary, included && spend?.[m.id] ? styles.secondary : undefined)} data-spend>
                     {!spend?.[m.id] ? "—" : included ? (
-                      <HoverTip label={text(`${fmtUsd(spend[m.id])} at API prices`, `按 API 价约 ${fmtUsd(spend[m.id])}`)}>
+                      <HoverTip label={text(`${fmtUsd(spend[m.id], text)} at API prices`, `按 API 价约 ${fmtUsd(spend[m.id], text)}`)}>
                         <span tabIndex={0}>{text("Included", "套餐内")}</span>
                       </HoverTip>
-                    ) : fmtUsd(spend[m.id])}
+                    ) : fmtUsd(spend[m.id], text)}
                   </td>
                   <td className={styles.modelColDefault}>
                     <HoverTip label={isDefault ? text("Default model", "默认模型") : text("Make default", "设为默认")}>

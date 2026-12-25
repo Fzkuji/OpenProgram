@@ -24,6 +24,7 @@ import { HttpError } from "@/lib/net/fetch-client";
 import { updateSessionGoal, useSessionGoal, type GoalState } from "@/lib/chat/goal-state";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { formatElapsed } from "@/lib/format-utils/elapsed";
 import { revealTask, taskBlockElement } from "@/lib/chat/transcript/use-row-tasks";
 
@@ -339,6 +340,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
         aria-label={blockAt ? chipHint : text("Open Goal details", "打开 Goal 详情")}
       >
         <SolarIcon name="target" size={16} fit="fill" className="workdir-icon" />
+        {/* one language: the term */}
         <span className="badge-short">Goal · {stopPending ? text("Stop not confirmed", "停止未确认") : restLabel || currentStep || statusLabel(goal.status, zh, goal.phase)}{progress ? ` · ${progress}` : null}</span>
       </button></HoverTip> : null}
       <Dialog open={open} onOpenChange={(value) => { setOpen(value); if (!value) setConfirmCancel(false); }}>
@@ -351,7 +353,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
             <DialogTitle>{text("Goal details", "Goal 详情")}</DialogTitle>
             <DialogDescription>
               {goal.goal_id ? `${goal.goal_id.slice(0, 8)} · ` : ""}
-              {text("revision", "修订")} {goal.revision ?? 1} · version {goal.version ?? 0}
+              {text("revision", "修订")} {goal.revision ?? 1} · {text("version", "版本")} {goal.version ?? 0}
             </DialogDescription>
           </DialogHeader>
 
@@ -403,7 +405,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
           </div> : null}
 
 
-          {goal.usage?.accounting_pending ? <p role="status">{text("Usage from the interrupted run has not been reconciled. Unknown is not zero; session totals must not be treated as Goal costs.", "中断执行的用量尚未核对。未知不代表零，不能把整个会话的费用当作此 Goal 费用。")}</p> : null}
+          {goal.usage?.accounting_pending ? <p role="status">{text("Usage from the interrupted run has not been reconciled. Unknown is not zero; session totals must not be treated as Goal costs.", "中断执行的用量尚未核对。未知不代表零，不能把整个对话的费用当作此 Goal 费用。")}</p> : null}
 
           {reason ? <p className={styles.reason}>{reason}</p> : null}
           {checklist.length ? (
@@ -417,7 +419,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
             {controls.operations.map((operation) => <div key={operation.effect_id}>
               <span>{operation.tool_name || text("Operation", "操作")} · {operation.status}</span>
               <code>{operation.effect_id}</code>
-              <span>{new Date((operation.dispatched_at ?? operation.created_at) * 1000).toLocaleString(locale)}</span>
+              <span>{dateText(text, operation.dispatched_at ?? operation.created_at, "exact")}</span>
               <Button variant="elevated" onClick={() => setInspection(operation.execution_id)}>{text("Inspect execution", "查看执行详情")}</Button>
             </div>)}
           </section> : null}

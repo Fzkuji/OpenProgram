@@ -4,7 +4,7 @@
  * conversation goes on by itself after the reset, and the line that says so.
  */
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { clockLabel, type Text } from "@/lib/models/provider-state";
+import { untilText, type Text } from "@/lib/i18n/format";
 
 export type LimitContinuationState = "waiting" | "cancelled" | "off" | "stopped" | "expired" | "failed" | "not_continued";
 
@@ -54,7 +54,7 @@ export function limitContinuationText(
       ),
     }[view.why ?? "one_shot"] };
   }
-  const at = clockLabel(view.continues_at, text, now);
+  const at = untilText(text, view.continues_at, now);
   if (view.state === "waiting") {
     const ordinal = view.count > 0 ? ` (${view.count + 1}/${view.max_in_a_row})` : "";
     return {

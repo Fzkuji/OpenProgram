@@ -170,6 +170,7 @@ async def _send_operation_error(
     told on the wire and nothing is kept."""
     from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.ws_errors import (
+        in_reader_language,
         operation_error_frame,
         persist_operation_error_frame,
     )
@@ -184,6 +185,8 @@ async def _send_operation_error(
         message=message,
     )
     metadata = frame["data"]
+    with speaking(client_language.of_socket(ws)):
+        answer = state.json.dumps({**frame, "data": in_reader_language(metadata)})
     import logging
     logger = logging.getLogger("openprogram.interfaces.server")
     if exc is None:
@@ -214,7 +217,7 @@ async def _send_operation_error(
         if is_disk_full(store_exc):
             # Closing the connection would take away the one place that can still say it.
             logger.warning("[ws] user error not kept, the disk is full correlation_id=%s", metadata["correlation_id"])
-            await ws.send_text(state.json.dumps(frame))
+            await ws.send_text(answer)
             return
         logger.critical(
             "[ws] user error persistence failed correlation_id=%s "
@@ -231,7 +234,7 @@ async def _send_operation_error(
             _log.debug(
                 "websocket close after persistence failure failed", exc_info=True)
         raise WebSocketDisconnect(1011) from store_exc
-    await ws.send_text(state.json.dumps(frame))
+    await ws.send_text(answer)
 
 
 def _socket_closed_by_server(ws) -> bool:
@@ -589,7 +592,7 @@ async def _websocket_handler(ws):
             else:
                 from .run_slots import (
                     _cluster_slot_sync_enabled,
-                    get_remote_run_slot,
+                    claims_elsewhere,
                     has_other_cluster_ws_observer,
                     publish_cluster_follow_up,
                     publish_ws_observer,
@@ -597,7 +600,7 @@ async def _websocket_handler(ws):
 
                 if _cluster_slot_sync_enabled():
                     await state.asyncio.to_thread(publish_ws_observer, focused_session_id, False)
-                    has_remote_turn = await state.asyncio.to_thread(get_remote_run_slot, focused_session_id, "") is not None
+                    has_remote_turn = bool(await state.asyncio.to_thread(claims_elsewhere, focused_session_id))
                     if has_remote_turn:
                         other_cluster = await state.asyncio.to_thread(has_other_cluster_ws_observer, focused_session_id)
                         if not other_cluster:

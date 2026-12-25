@@ -825,7 +825,7 @@ function LiveControlHud() {
   const togglePause = useCallback(async () => {
     if (!snapshot) return;
     const action = snapshot.state === "paused" ? "/resume" : "/pause";
-    await postSnapshot(action, text("Could not update session state.", "更新会话状态失败。"));
+    await postSnapshot(action, text("Could not update session state.", "更新对话状态失败。"));
   }, [postSnapshot, snapshot, text]);
 
   const stopCurrentRun = useCallback(async () => {

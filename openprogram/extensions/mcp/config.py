@@ -221,7 +221,7 @@ class MCPServerConfig:
     # The folder a local server starts in; "" is the worker's own.
     cwd: str = ""
     # How long a local server may stay unused before it is stopped. None takes
-    # ``DEFAULT_IDLE_MINUTES``.
+    # ``DEFAULT_IDLE_MINUTES`` (:attr:`idle_limit_minutes`).
     idle_minutes: Optional[float] = None
 
     def __post_init__(self) -> None:
@@ -241,6 +241,10 @@ class MCPServerConfig:
         if self.tool_timeout_seconds is not None:
             return self.tool_timeout_seconds
         return max(DEFAULT_CALL_SECONDS, self.timeout_seconds)
+
+    @property
+    def idle_limit_minutes(self) -> float:
+        return self.idle_minutes or DEFAULT_IDLE_MINUTES
 
     @property
     def is_remote(self) -> bool:

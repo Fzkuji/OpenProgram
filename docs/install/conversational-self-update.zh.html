@@ -14,7 +14,7 @@
 <tr><th scope="row">普通开发者 checkout</th><td>说明不激活任何东西；从 checkout 重启 worker</td></tr>
 </tbody>
 </table>
-<p class="note">状态：每个激活级别都已在默认 App 中端到端验证。未完成：跨重启的其他任务，以及会话和标签恢复的真实 App 验收。</p>
+<p class="note">状态：每个激活级别都已在默认 App 中端到端验证。未完成：跨重启的其他任务，以及对话和标签恢复的真实 App 验收。</p>
 
 <h2 id="recovering-a-conversational-self-update"><span id="恢复对话内自更新"></span>恢复</h2>
 
@@ -98,8 +98,8 @@ openprogram versions use VERSION_ID</code></pre>
 <ul>
 <li><code translate="no">action</code> 取 <code translate="no">status</code>（默认）、<code translate="no">prepare</code>、<code translate="no">retry</code>、<code translate="no">cancel</code> 或 <code translate="no">undo</code>。</li>
 <li>第一次结果说明流程并列出指南。对话中第一次 <code translate="no">prepare</code>、<code translate="no">retry</code> 或 <code translate="no">undo</code> 会被拒绝一次，并附上该动作的说明（<code translate="no">help("self_update.prepare")</code>、<code translate="no">help("self_update.retry")</code>、<code translate="no">help("self_update.undo")</code>）。<code translate="no">help("self_update")</code> 可再看流程。</li>
-<li><code translate="no">prepare</code>、<code translate="no">retry</code> 和 <code translate="no">undo</code> 按会话的权限模式处理；<code translate="no">status</code> 不需要审批。</li>
-<li>会话只显示普通消息和工具结果：没有更新历史、操作按钮、证据查看器或恢复提示，也不轮询更新历史接口。</li>
+<li><code translate="no">prepare</code>、<code translate="no">retry</code> 和 <code translate="no">undo</code> 按对话的权限模式处理；<code translate="no">status</code> 不需要审批。</li>
+<li>对话只显示普通消息和工具结果：没有更新历史、操作按钮、证据查看器或恢复提示，也不轮询更新历史接口。</li>
 </ul>
 </details>
 
@@ -114,9 +114,9 @@ openprogram versions use VERSION_ID</code></pre>
 <tr><th scope="row">运行中的任务</th><td>支持持久暂停的执行在下一个检查点停止。活动 attempt 和资源占用结束后才替换 App。无法安全暂停的任务必须在更新期限内结束，否则中止激活。</td></tr>
 <tr><th scope="row">提交或回退后</th><td>只恢复由本次更新暂停的执行。用户暂停或等待输入的任务保持暂停。</td></tr>
 <tr><th scope="row">工具合同变化</th><td>检查点继续拒绝。更新触发的恢复被拒绝时，保留旧检查点，依据原任务和历史创建一个规划 Job，保留工具选择和权限规则。存在未解决的副作用或用户已取消时，不重新规划。</td></tr>
-<tr><th scope="row">原任务</th><td>新更新保存带固定 Job 身份的原会话后续任务。维护和修正序列结束后，它以新的后台轮次继续检查目标行为，不授予再次安装的权限。旧记录没有这项。安装成功与任务继续分别记录。</td></tr>
-<tr><th scope="row">有限结果</th><td>持久化到原会话，即使窗口已关或未创建验证 Job。重复检查使用相同的 update、attempt 和结果类型标识，不启动模型轮次，不移动 HEAD。写入中断会重试。</td></tr>
-<tr><th scope="row">原会话或节点不存在</th><td>保持待投递，不改投别处。持久化不会重新打开 App，也不证明安装成功。</td></tr>
+<tr><th scope="row">原任务</th><td>新更新保存带固定 Job 身份的原对话后续任务。维护和修正序列结束后，它以新的后台轮次继续检查目标行为，不授予再次安装的权限。旧记录没有这项。安装成功与任务继续分别记录。</td></tr>
+<tr><th scope="row">有限结果</th><td>持久化到原对话，即使窗口已关或未创建验证 Job。重复检查使用相同的 update、attempt 和结果类型标识，不启动模型轮次，不移动 HEAD。写入中断会重试。</td></tr>
+<tr><th scope="row">原对话或节点不存在</th><td>保持待投递，不改投别处。持久化不会重新打开 App，也不证明安装成功。</td></tr>
 </tbody>
 </table>
 </details>
@@ -149,7 +149,7 @@ openprogram versions use VERSION_ID</code></pre>
 </tbody>
 </table>
 <ul>
-<li>都需要 owner 认证；证据还需要原会话。聊天工具使用同一只读投影。<code translate="no">self_update()</code> 和 <code translate="no">self-update status --json</code> 提供 <code translate="no">source_repair_result</code>。</li>
+<li>都需要 owner 认证；证据还需要原对话。聊天工具使用同一只读投影。<code translate="no">self_update()</code> 和 <code translate="no">self-update status --json</code> 提供 <code translate="no">source_repair_result</code>。</li>
 <li><code translate="no">candidate_revision</code> 和 <code translate="no">target_app</code> 描述请求的安装。<code translate="no">last_verified_runtime</code> 包含最近一次匹配验证的 SHA、PID、时间和来源，或为 null；不证明 worker 在线。<code translate="no">state_revision</code> 是计数器，不是 Git revision。</li>
 <li>查询不初始化或修复状态。无效状态返回错误，不显示空历史；证据被改或无效也返回错误。Running 读不到快照时报告 <code translate="no">self_update_error</code>。</li>
 <li>投影不含凭据、原始日志和配置；修正摘要含状态和新 candidate SHA。不替代 CLI 恢复输出。保存的 HTTP 或 HTML 文本不证明窗口已渲染。</li>
@@ -157,10 +157,10 @@ openprogram versions use VERSION_ID</code></pre>
 </details>
 
 <details>
-<summary>重新打开会话</summary>
+<summary>重新打开对话</summary>
 <ul>
 <li>控制器在激活前持久化恢复意图，并把不透明更新 ID 绑定到安装事务。App 原本打开时，激活和回退都用该 ID 重新打开；原本关闭则保持关闭。普通启动不消费这些请求。</li>
-<li>Desktop 通过 owner 认证只解析原会话，在主窗口加载会话记录后确认。请求过期、会话删除或认证失败时正常启动，无提示。切换页面后停止定位。这些步骤不启动验证 Job，也不证明成功。</li>
+<li>Desktop 通过 owner 认证只解析原对话，在主窗口加载对话记录后确认。请求过期、对话删除或认证失败时正常启动，无提示。切换页面后停止定位。这些步骤不启动验证 Job，也不证明成功。</li>
 </ul>
 </details>
 

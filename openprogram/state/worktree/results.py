@@ -12,6 +12,7 @@ import logging
 import os
 from collections.abc import Iterator
 
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.facts import host as host_facts
 from openprogram.state.files.search_scope import SKIPPED_FOLDERS
@@ -107,16 +108,26 @@ def told(worktree: Worktree) -> str:
     """A sentence about them for who removed the worktree, or ``""``."""
     if not worktree.results:
         return ""
-    def listed(names: list[str]) -> str:
-        return ", ".join(names[:10]) + (" and others" if len(names) > 10 else "")
+    def listed(names: list[str]) -> tuple[str, str]:
+        more = len(names) > 10
+        return ", ".join(names[:10]) + (" and others" if more else ""), "、".join(names[:10]) + (f" 等 {len(names)} 项" if more else "")
 
     if worktree.results_at == TRASH:
-        return f"Git ignores {listed(worktree.results)}; they were moved to the trash (openprogram trash list)."
+        en, zh = listed(worktree.results)
+        return Both(f"Git ignores {en}; they were moved to the trash (openprogram trash list).",
+                    f"{zh} 被 Git 忽略，已移到回收站（openprogram trash list）。")
     moved = worktree.results_in_trash
     left = [name for name in worktree.results if name not in moved]
-    return " ".join([
-        *([f"Git ignores {listed(left)}; the folder {worktree.results_at} was kept because of them."] if left else []),
-        *([f"Git ignores {listed(moved)}; they were moved to the trash (openprogram trash list) before that failed."] if moved else [])])
+    parts = []
+    if left:
+        en, zh = listed(left)
+        parts.append((f"Git ignores {en}; the folder {worktree.results_at} was kept because of them.",
+                      f"{zh} 被 Git 忽略，因此保留了文件夹 {worktree.results_at}。"))
+    if moved:
+        en, zh = listed(moved)
+        parts.append((f"Git ignores {en}; they were moved to the trash (openprogram trash list) before that failed.",
+                      f"{zh} 被 Git 忽略，在操作失败之前已移到回收站（openprogram trash list）。"))
+    return Both(" ".join(en for en, _ in parts), "".join(zh for _, zh in parts))
 
 
 __all__ = ["NAMES_MAX", "TRASH", "of", "put_away", "told"]

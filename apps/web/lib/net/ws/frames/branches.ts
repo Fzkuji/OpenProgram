@@ -35,7 +35,7 @@ export const branchFrames: FrameHandlers = {
     // A frame owned by another conversation must not toast into this one.
     const sid = d?.session_id as string | undefined;
     if (sid && sid !== useSessionStore.getState().currentSessionId) return;
-    const err = (d?.error as string | undefined) || "unknown error";
+    const err = (d?.error as string | undefined) || translateText("unknown error", "未知错误");
     console.error("[frames] attach_branch failed:", d);
     void import("@/lib/format-utils/toast").then(({ showToast }) => {
       showToast(
@@ -76,7 +76,7 @@ export const branchFrames: FrameHandlers = {
     }
     const sid = d?.session_id as string | undefined;
     if (sid && sid !== useSessionStore.getState().currentSessionId) return;
-    const err = (d?.error as string | undefined) || "unknown error";
+    const err = (d?.error as string | undefined) || translateText("unknown error", "未知错误");
     console.error("[frames] merge_branches failed:", d);
     void import("@/lib/format-utils/toast").then(({ showToast }) => {
       showToast(

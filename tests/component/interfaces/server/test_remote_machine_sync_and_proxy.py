@@ -30,7 +30,7 @@ def clean_remote_state(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: cfg)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(machines, "_remove_instances_later", lambda _machine_id: None)
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     yield
     for machine_id in list(links._sessions) + list(links._projects):
         links._sessions.pop(machine_id, None)
@@ -356,7 +356,6 @@ async def test_search_messages_includes_remote_titles_and_mixed_batch_partitions
     monkeypatch.setattr("openprogram.interfaces.server.server._sessions_lock", __import__("threading").Lock())
     monkeypatch.setattr("openprogram.interfaces.server.server._sessions", {})
     monkeypatch.setattr("openprogram.interfaces.server.server._broadcast", lambda *_a, **_k: None)
-    monkeypatch.setattr(batch, "_projects_changed", lambda *_a, **_k: None)
     monkeypatch.setattr(batch, "_close_browser_tabs", lambda *_a, **_k: None)
     monkeypatch.setattr("openprogram.runtime.conversation.always_on.runtime.archive_changed", lambda *_a, **_k: None)
     monkeypatch.setattr("openprogram.runtime.harnesses.archive_sync.schedule_sync", lambda *_a, **_k: None)

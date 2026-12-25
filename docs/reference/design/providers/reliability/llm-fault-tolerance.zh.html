@@ -11,7 +11,7 @@
 <tr><th scope="row">因请求形态被拒</th><td><a href="request-repair.zh.html">修复后重发</a></td></tr>
 <tr><th scope="row">流长时间沉默</th><td>10 分钟无字节或 15 分钟无真实数据才失败；无总时长限制</td></tr>
 <tr><th scope="row">死连接</th><td>连接超时 30 秒；没有流量时 TCP keepalive 约 60 秒发现，已发送但未被确认的数据 20 秒发现；保留的连接<a href="../requests/request-build.zh.html#provider-loop">在承载请求前先检查</a></td></tr>
-<tr><th scope="row">已有内容后断开</th><td>提供商已执行工具或交付结构化结果时，先核对结果。可撤回的草稿能重发。Codex 的部分回复处理规则见<a href="error-and-timeout-mechanism.zh.html#resend">重发失败的回复</a>。</td></tr>
+<tr><th scope="row">已有内容后断开</th><td>服务商已执行工具或交付结构化结果时，先核对结果。可撤回的草稿能重发。Codex 的部分回复处理规则见<a href="error-and-timeout-mechanism.zh.html#resend">重发失败的回复</a>。</td></tr>
 <tr><th scope="row">网络不可达</th><td><a href="error-and-timeout-mechanism.zh.html#network-wait">等待网络</a></td></tr>
 <tr><th scope="row">换模型</th><td>默认关闭；只在首个 token 之前</td></tr>
 <tr><th scope="row">仍然失败</th><td><a href="error-taxonomy-propagation.zh.html">界面上的结构化错误</a></td></tr>
@@ -24,7 +24,7 @@
 <thead><tr><th scope="col">预算</th><th scope="col">谁重置</th><th scope="col">抓什么</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">SSE_IDLE_TIMEOUT_S</code> 600</th><td>任意一行，含 ping</td><td>死连接。Codex 自己的客户端给 5 分钟；10 分钟给缓冲代理留余地。</td></tr>
-<tr><th scope="row">流空闲上限 300</th><td>只有解析出的事件</td><td>连接还开着、回复却停了，含只剩 ping 的情况；会重试。所有提供商都有，见<a href="error-and-timeout-mechanism.zh.html#idle-bound">空闲上限</a></td></tr>
+<tr><th scope="row">流空闲上限 300</th><td>只有解析出的事件</td><td>连接还开着、回复却停了，含只剩 ping 的情况；会重试。所有服务商都有，见<a href="error-and-timeout-mechanism.zh.html#idle-bound">空闲上限</a></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_SSE_TOTAL_TIMEOUT_S</code> 0</th><td>无</td><td>正值表示启用期限</td></tr>
 </tbody>
 </table>
@@ -41,17 +41,17 @@
 <tr><th scope="row">部分恢复，<code translate="no">openai_codex.py</code></th><td>有内容后的临时断开让本轮收尾；永久失败仍失败</td></tr>
 <tr><th scope="row">openai-completions 重试</th><td><code translate="no">EventStart</code> 后、内容前：可重试的 <code translate="no">APIError</code>（含 xAI 无状态码的 <code translate="no">Internal error during token generation</code>）在同模型重开。其余由外层处理器记录冷却并重新抛出。</td></tr>
 <tr><th scope="row">gemini_cli</th><td>同一客户端和超时</td></tr>
-<tr><th scope="row">远程 OpenProgram 的地址，<code translate="no">streaming/stream.py</code></th><td>提供商是另一台电脑的 OpenProgram 且有多个地址时：一轮先发给上次应答的地址，只有连接根本没建立才换下一个；任何应答，包括报错，都算远程的（<code translate="no">catalog/remote_port.py</code>）</td></tr>
+<tr><th scope="row">远程 OpenProgram 的地址，<code translate="no">streaming/stream.py</code></th><td>服务商是另一台电脑的 OpenProgram 且有多个地址时：一轮先发给上次应答的地址，只有连接根本没建立才换下一个；任何应答，包括报错，都算远程的（<code translate="no">catalog/remote_port.py</code>）</td></tr>
 </tbody>
 </table>
 
 <h2 id="failover">故障转移</h2>
 <p><code translate="no">failures/failover.py</code> 和 <code translate="no">stream_with_failover</code> 在内容前遇到值得转移的失败时逐个尝试回退模型，转发事件并去掉重复的 <code translate="no">start</code>。</p>
 <table class="stack">
-<thead><tr><th scope="col"><code translate="no">model_fallback.mode</code></th><th scope="col">尝试</th><th scope="col">跨提供商</th></tr></thead>
+<thead><tr><th scope="col"><code translate="no">model_fallback.mode</code></th><th scope="col">尝试</th><th scope="col">跨服务商</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">off</code>（默认）</th><td>不尝试；429 就显示该错误</td><td>–</td></tr>
-<tr><th scope="row"><code translate="no">same-provider</code></th><td>该提供商最多两个其他已启用模型，按配置行顺序，复用凭据</td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">same-provider</code></th><td>该服务商最多两个其他已启用模型，按配置行顺序，复用凭据</td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td><code translate="no">model_fallback.models</code>，按顺序的 <code translate="no">provider/model</code> id</td><td>是</td></tr>
 </tbody>
 </table>
@@ -117,9 +117,9 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">做法</th></tr></thead>
 <tbody>
 <tr><th scope="row">openclaw（<code translate="no">references/openclaw</code>，TS）</th><td>undici 分发器上 30 分钟流超时，任意字节重置。强制 HTTP/1.1 和 Happy Eyeballs 避开 h2 重置和损坏的 IPv6。两层重试。密钥轮换，每个密钥内再做临时重试。故障转移类别用正则分组。有 Retry-After 时只加正向抖动；<code translate="no">x-should-retry</code>。</td></tr>
-<tr><th scope="row">hermes-agent（Python，最接近）</th><td>注入 keepalive socket，强制关 TCP 防 CLOSE_WAIT。用 <code translate="no">time_ns</code> 做种的去相关退避。按上下文缩放的陈旧超时，本地提供商关闭。首字节和事件间超时分开。带冷却的凭据池（401 5 分钟，429/402 1 小时，失效 24 小时）。按请求的 OAuth 钩子。部分回复加 <code translate="no">finish_reason=length</code>。</td></tr>
+<tr><th scope="row">hermes-agent（Python，最接近）</th><td>注入 keepalive socket，强制关 TCP 防 CLOSE_WAIT。用 <code translate="no">time_ns</code> 做种的去相关退避。按上下文缩放的陈旧超时，本地服务商关闭。首字节和事件间超时分开。带冷却的凭据池（401 5 分钟，429/402 1 小时，失效 24 小时）。按请求的 OAuth 钩子。部分回复加 <code translate="no">finish_reason=length</code>。</td></tr>
 <tr><th scope="row">opencode（TS）</th><td>HTTP 无正文超时。WS：连接 15 秒，空闲 5 分钟，55 分钟回收，失败 5 次改 HTTP。限流头解析成结构化对象。标签联合错误。</td></tr>
-<tr><th scope="row">pi-ai（TS，我们 Codex 提供商的来源）</th><td>3 次重试，基数 1 秒，429/5xx 和正文模式，无读超时</td></tr>
+<tr><th scope="row">pi-ai（TS，我们 Codex 服务商的来源）</th><td>3 次重试，基数 1 秒，429/5xx 和正文模式，无读超时</td></tr>
 <tr><th scope="row">claude-code（部分包）</th><td>HTTP 行为即 Anthropic SDK</td></tr>
 </tbody>
 </table>
@@ -131,7 +131,7 @@
 <tbody>
 <tr><th scope="row">已实现</th><td>分类器、重试和退避、超时、共享客户端、keepalive、IPv4 开关、限流头解析、可选故障转移，Codex、OpenAI Responses 和 completions 的内容前重试。各 SDK 自己的重试关闭（<code translate="no">max_retries=0</code>），由凭据层重试和换 key。部分恢复：仅 Codex。</td></tr>
 <tr><th scope="row">凭据</th><td>每个请求都经过 <code translate="no">streaming/credential_failover.py</code>：被限流或被拒的凭据暂停，换下一个。只有一个凭据时也照样冷却；请求带提示最多等 60 秒，否则报错并说明何时恢复。</td></tr>
-<tr><th scope="row">被拒的强度、被指定的 Agent</th><td>登录账号以 400 拒绝推理强度不算故障：换下一个可能接受的凭据，都不接受时报错并列出它接受的强度。被指定到某个凭据的 Agent 不会换到该提供商的其他密钥（<a href="../auth/unified-account-management.zh.html">Provider 的 key 与故障切换</a>）。</td></tr>
+<tr><th scope="row">被拒的强度、被指定的 Agent</th><td>登录账号以 400 拒绝推理强度不算故障：换下一个可能接受的凭据，都不接受时报错并列出它接受的强度。被指定到某个凭据的 Agent 不会换到该服务商的其他密钥（<a href="../auth/unified-account-management.zh.html">Provider 的 key 与故障切换</a>）。</td></tr>
 <tr><th scope="row">未实现</th><td>按请求的 OAuth 钩子：Codex 已按调用解析并刷新 bearer。</td></tr>
 </tbody>
 </table>

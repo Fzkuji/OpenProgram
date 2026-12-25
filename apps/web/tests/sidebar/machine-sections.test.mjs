@@ -42,7 +42,7 @@ test('a project is kept by the OpenProgram its id names; one on an SSH host is k
   assert.equal(projectKeeper(''), '');
   const projects = [{ id: 'p1' }, { id: '@node-9/p1' }];
   assert.equal(chatKeeper('@node-9/p1', 'node-9', projects), 'node-9');
-  assert.equal(chatKeeper(undefined, 'node-9', projects), 'node-9', 'a chat of its default project, which lists none');
+  assert.equal(chatKeeper(undefined, 'node-9', projects), 'node-9', 'a chat whose row names no project');
   assert.equal(chatKeeper(undefined, 'ssh-host', projects), '');
   assert.equal(chatKeeper('p1', 'ssh-host', projects), '');
   const row = read('components/sidebar/sessions/session-row.tsx');

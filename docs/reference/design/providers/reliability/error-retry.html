@@ -2,6 +2,7 @@
 <meta name="description" content="When each layer of one model call retries, gives up, or reports a permanent error.">
 <h1>Retry decisions for model calls</h1>
 <p>Errors take shape in two places, and both become a message with <code translate="no">stop_reason="error"</code> and an <code translate="no">error_message</code> that may be empty: an exception caught in <code translate="no">runtime/agent/loop/driver.py</code>, or an <code translate="no">error</code> event from the provider stream.</p>
+<p>None of the layers below has a list of its own. Whether a new failure is retried is stated where the failure is written: <code translate="no">retryable</code> on the exception, or the entry its rule names. See <a href="error-taxonomy-propagation.html#new-failure">Where a new failure is written</a>.</p>
 
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col"><code translate="no">AgentSession</code></th><th scope="col"><code translate="no">Runtime.exec</code></th></tr></thead>
@@ -24,23 +25,23 @@
 <tr><th scope="row"><code translate="no">error_transport_exhausted</code></th><td>No</td></tr>
 <tr><th scope="row"><code translate="no">error_retryable</code> set by the provider</th><td>That verdict</td></tr>
 <tr><th scope="row">Empty <code translate="no">error_message</code></th><td>Yes</td></tr>
-<tr><th scope="row">Anything else</th><td>Yes if it matches <code translate="no">_RETRY_PATTERN</code></td></tr>
+<tr><th scope="row">Anything else</th><td>What <code translate="no">read_failure</code> says of its message</td></tr>
 </tbody>
 </table>
-<p class="note">Empty counts as retryable because a dropped stream breaks before any error body arrives. <code translate="no">_RETRY_PATTERN</code>: overloaded, rate limit, too many requests, 429, 500, 502, 503, 504, service unavailable, server error, internal error, connection error, connection refused, other side closed, fetch failed, upstream connect, reset before headers, terminated, retry delay.</p>
+<p class="note">Empty counts as retryable because a dropped stream breaks before any error body arrives. <code translate="no">read_failure</code> is the <a href="error-and-timeout-mechanism.html#classification">one reader of a provider's words</a>; the stream retry, the credential selection and exec ask the same function.</p>
 
 <h2 id="exec-decision">Runtime.exec</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Exception</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">ExecInterrupt</code>, <code translate="no">TypeError</code>, <code translate="no">NotImplementedError</code>, <code translate="no">ImportError</code>, <code translate="no">StructuredOutputError</code></th><td>Raised directly</td></tr>
-<tr><th scope="row"><code translate="no">retryable=False</code>, or a marker in <code translate="no">_PERMANENT_ERROR_MARKERS</code></th><td>Gives up, "failed permanently"</td></tr>
+<tr><th scope="row"><code translate="no">retryable=False</code>, or an entry of <code translate="no">read_failure</code> that does not pass by itself</th><td>Gives up, "failed permanently"</td></tr>
 <tr><th scope="row"><code translate="no">transport_exhausted</code>, deadline passed, attempts spent, Retry-After past the cap</th><td>Gives up</td></tr>
 <tr><th scope="row">Sleeping would cross the deadline</th><td>Gives up as <code translate="no">TIMEOUT</code></td></tr>
 <tr><th scope="row">Otherwise</th><td>Sleeps and retries</td></tr>
 </tbody>
 </table>
-<p class="note">Markers: not a valid image, invalid image, image data is not, login expired, login failed, re-auth, unauthorized, invalid api key, invalid_api_key.</p>
+<p class="note">A failure that <code translate="no">read_failure</code> does not know is tried again: exec cannot tell that it is permanent.</p>
 
 <h2 id="layers-together">The layers together</h2>
 <p>Transport retries are counted once: <code translate="no">AgentSession</code> and the provider stream draw on one <code translate="no">RecoveryState</code>. When it runs out the message is flagged <code translate="no">error_transport_exhausted</code> and exec does not restart the invocation with a fresh tool context.</p>

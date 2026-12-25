@@ -45,6 +45,7 @@ import asyncio
 import json
 import logging
 
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 
 _log = logging.getLogger(__name__)
@@ -142,7 +143,7 @@ async def handle_save_machine(ws, cmd: dict):
         # A kind may check its connection with one round trip before it is saved.
         machine = await asyncio.to_thread(_save_machine, payload)
     except MachineError as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc), "id": payload.get("id")}, cmd)
+        await _reply(ws, "machine_result", {"ok": False, "error": said(exc), "id": payload.get("id")}, cmd)
         return
     await _reply(ws, "machine_result", {"ok": True, "id": machine.id, "machine": machine.public()}, cmd)
     _machines_changed()
@@ -158,7 +159,7 @@ def _remove_everywhere(key: str, by, may: bool) -> None:
     try:
         my_devices_exchange.edit(by, {"do": "remove", "key": key})
     except my_devices_exchange.EditError as exc:
-        raise MachineError(str(exc)) from None
+        raise MachineError(Both.of(exc)) from None
 
 
 def _asking(scope: dict) -> tuple:
@@ -188,7 +189,7 @@ def _delete_result(machine_id: str, scope: dict) -> dict:
     try:
         left = _delete_machine(machine_id, *_asking(scope))
     except MachineError as exc:
-        return {"ok": False, "error": str(exc), "id": machine_id}
+        return {"ok": False, "error": said(exc), "id": machine_id}
     return {"ok": True, "id": machine_id, **({} if left else {"note": "still_listed"})}
 
 
@@ -205,7 +206,7 @@ async def handle_set_machine_enabled(ws, cmd: dict):
     try:
         machine = await asyncio.to_thread(set_enabled, machine_id, cmd.get("enabled") is not False)
     except MachineError as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc), "id": machine_id}, cmd)
+        await _reply(ws, "machine_result", {"ok": False, "error": said(exc), "id": machine_id}, cmd)
         return
     await _reply(ws, "machine_result", {"ok": True, "id": machine_id, "machine": machine.public()}, cmd)
     _machines_changed()
@@ -218,12 +219,12 @@ async def handle_test_machine(ws, cmd: dict):
     machine = get_machine(machine_id)
     if machine is None:
         await _reply(ws, "machine_test", {"id": machine_id, "ok": False,
-                                          "message": f"Unknown machine {machine_id!r}"}, cmd)
+                                          "message": tr(f"Unknown machine {machine_id!r}", f"没有机器 {machine_id!r}")}, cmd)
         return
     ok, message = await asyncio.to_thread(check_machine, machine)
     from openprogram.host.machines.status import note
     note(machine, ok, message)
-    await _reply(ws, "machine_test", {"id": machine_id, "ok": ok, "message": message}, cmd)
+    await _reply(ws, "machine_test", {"id": machine_id, "ok": ok, "message": said(message)}, cmd)
 
 
 def _connect(link: str, name: str, mine: bool | None = True):
@@ -264,7 +265,7 @@ def _merge_machines(keep: str, gone: str, by=None, may: bool = True):
     from openprogram.interfaces.server.websocket_actions.my_devices import NOT_HERE
     before, new = get_machine(keep), get_machine(gone)
     if before is None or new is None or (before.id != new.id and not may_be_one(before, new)):
-        raise MachineError("These are not two entries of one computer.")
+        raise MachineError(Both("These are not two entries of one computer.", "这两个条目不是同一台电脑。"))
     if not may and before.key != new.key and my_devices_exchange.exchange.has(before.key):
         raise MachineError(NOT_HERE)
     machine = merge(before.id, new.id, credential_of=new.id)
@@ -283,7 +284,7 @@ def _connect_result(link: str, name: str, mine: bool, scope: dict) -> dict:
     try:
         machine, before = _connect_new(link, name, _mine_for(scope, mine))
     except (PairingError, MachineError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": said(exc)}
     # An earlier entry of the list is asked about in the list, also at the computer that was added (``_again``).
     listed = before is not None and machine.mine and my_devices_exchange.exchange.has(before.key)
     replaces = {"replaces": {"id": before.id, "name": before.name}} if before is not None and not listed else {}
@@ -295,7 +296,7 @@ def _merge_result(keep: str, gone: str, scope: dict) -> dict:
     try:
         machine = _merge_machines(keep, gone, *_asking(scope))
     except MachineError as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": said(exc)}
     return {"ok": True, "id": machine.id, "machine": machine.public()}
 
 
@@ -319,7 +320,7 @@ async def handle_connect_openprogram(ws, cmd: dict):
             _rpc, p2p = await _ensure_p2p(coord, asyncio.get_running_loop())
             res = await accept_serverless_p2p_invite(coord, p2p, link.strip())
         except (P2PPairingError, MeshCoordinatorError, PermissionError, ValueError, OSError) as exc:
-            await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+            await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
             return
         await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
         await asyncio.to_thread(_machines_changed)
@@ -331,7 +332,7 @@ async def handle_connect_openprogram(ws, cmd: dict):
         try:
             res = await get_mesh_coordinator().join_remote(link)
         except MeshCoordinatorError as exc:
-            await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+            await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
             return
         await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
         await asyncio.to_thread(_machines_changed)

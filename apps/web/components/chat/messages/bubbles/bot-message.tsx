@@ -17,7 +17,7 @@ import {
 import { continuedRows, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { BotViewContext, useRowSessionId } from "../list/transcript-view-scope";
 import { useMarkdownReady } from "./markdown";
-import { ErrorHeadline, useReplyLive } from "./assistant-bubble";
+import { errorHeadline, useReplyLive } from "./assistant-bubble";
 import { MarkdownText } from "./markdown-text";
 import { MessageActions } from "./message-actions";
 import { PendingSteers } from "./pending-steers";
@@ -58,8 +58,7 @@ function FailureLine({ msg }: { msg: ChatMsg }) {
   if (!failure) return null;
   const line = failure === "interrupted"
     ? text("This message stopped before it finished.", "这条消息没发完就中断了。")
-    // Message buttons are not drawn here, so no rewind can be offered.
-    : <ErrorHeadline msg={msg} rewindOffered={false} />;
+    : errorHeadline(msg, text);
   return <div className="bot-bubble bot-failed">{line}</div>;
 }
 
@@ -118,7 +117,7 @@ function Reply({
 }
 
 export function BotMessage({ msg: drawn, sessionIdOverride }: { msg: ChatMsg; sessionIdOverride?: string }) {
-  const { locale, text } = useTranslation();
+  const { text } = useTranslation();
   const view = useContext(BotViewContext);
   const rowSessionId = useRowSessionId(sessionIdOverride);
   const at = view?.breaks.get(drawn.id);
@@ -141,7 +140,7 @@ export function BotMessage({ msg: drawn, sessionIdOverride }: { msg: ChatMsg; se
   if (!botShows(reply)) {
     if (hasPendingSteer && sessionId) {
       return <>
-        {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), locale, text)}</div> : null}
+        {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), text)}</div> : null}
         <div className="bot-row" data-msg-id={msg.id}>
           <PendingSteers sessionId={sessionId} replyId={msg.id} bot />
           {live.waitingApproval ? (
@@ -152,7 +151,7 @@ export function BotMessage({ msg: drawn, sessionIdOverride }: { msg: ChatMsg; se
     }
     if (live.waitingApproval) {
       return <>
-        {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), locale, text)}</div> : null}
+        {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), text)}</div> : null}
         <BotStatus label={text("Waiting for your confirmation…", "等待你的确认…")} />
       </>;
     }
@@ -162,7 +161,7 @@ export function BotMessage({ msg: drawn, sessionIdOverride }: { msg: ChatMsg; se
   if (msg.rowKind === "user" || msg.rowKind === "received_message") body = <div className="bot-said"><UserBubble msg={msg} sessionIdOverride={sessionIdOverride} /></div>;
   else body = <Reply msg={reply} attachments={attachments} sessionId={sessionId} streaming={streaming} working={typing && botWorksAfterText(reply)} waitingApproval={live.waitingApproval} />;
   return <>
-    {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), locale, text)}</div> : null}
+    {at ? <div className="bot-time">{botTimeLine(msg, at, new Date(), text)}</div> : null}
     {body}
   </>;
 }

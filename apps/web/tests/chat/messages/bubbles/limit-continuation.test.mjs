@@ -25,6 +25,7 @@ installDom();
 const { createElement: h, act } = await import("react");
 const { LimitContinuation } = await import("../../../../components/chat/messages/bubbles/limit-continuation.tsx");
 const { limitContinuationText } = await import("../../../../lib/models/limit-continuation.ts");
+const { dateText } = await import("../../../../lib/i18n/format.ts");
 
 const en = (text) => text;
 const zh = (_en, text) => text;
@@ -33,10 +34,12 @@ const view = (fields = {}) => ({
   reply_id: "r1", state: "waiting", resets_at: noon + 3600, continues_at: noon + 3600, count: 0, max_in_a_row: 3, ...fields,
 });
 
+const one = dateText(en, noon + 3600, "time");
+
 test("a waiting continuation says when, and which one in a row it is", () => {
   assert.deepEqual(limitContinuationText(view(), en, noon),
-    { line: "Continues automatically at 13:00", action: "cancel", label: "Cancel" });
-  assert.equal(limitContinuationText(view({ count: 1 }), en, noon).line, "Continues automatically at 13:00 (2/3)");
+    { line: `Continues automatically at ${one}`, action: "cancel", label: "Cancel" });
+  assert.equal(limitContinuationText(view({ count: 1 }), en, noon).line, `Continues automatically at ${one} (2/3)`);
   assert.equal(limitContinuationText(view(), zh, noon).line, "13:00 自动继续");
   assert.equal(limitContinuationText(view(), en, noon + 7200).line, "Continuing automatically");
 });

@@ -279,6 +279,9 @@ class TurnError(TypedDict):
     msg_id: NotRequired[str]
     content: str
     error_detail: NotRequired[str]
+    # What happened, in one sentence (``state/messages/failure_text.py``).
+    error_headline: NotRequired[str]
+    error_headline_zh: NotRequired[str]
     # The reply that became an error row.
     row_id: NotRequired[str]
     reason: NotRequired[str | None]
@@ -395,8 +398,11 @@ class QuestionAsked(TypedDict):
     tool: NotRequired[str | None]
     args: NotRequired[Any]
     risk_level: NotRequired[str | None]
+    # Of an approval, whose words come in English and here in Chinese.
+    prompt_zh: NotRequired[str]
+    options_zh: NotRequired[list[str]]
     reason: NotRequired[str]
-    write_root: NotRequired[str]
+    reason_zh: NotRequired[str]
     asked_by: NotRequired[str]
     # kind "secure_input": who asks and which fields; its values go to
     # ``POST /api/execution/wait/secure-input``, never into an answer.
@@ -407,17 +413,20 @@ class QuestionAsked(TypedDict):
 
 
 class QuestionReplied(TypedDict):
+    """The request was answered or declined, by whichever client: its card goes."""
+
     id: str
-    session_id: NotRequired[str]
-    execution_id: NotRequired[str]
+    session_id: str | None
+    execution_id: str
 
 
 class QuestionRejected(TypedDict):
-    """The question was taken back, or its time ran out."""
+    """The request ended without an answer (a Stop, its time ran out, its run ended): its card goes."""
 
     id: str
-    session_id: NotRequired[str]
-    reason: NotRequired[str]
+    session_id: str | None
+    execution_id: str
+    reason: str
 
 
 class HistoryFragment(TypedDict):

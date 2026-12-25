@@ -30,7 +30,7 @@ import {
   type JobResourceView,
   type JobRow,
 } from '../../ws/client.js';
-import { randomLocalId, tsToDate } from './helpers.js';
+import { randomLocalId } from './helpers.js';
 import { conversationItems, type ConversationList } from './conversationList.js';
 import { cancelExecution } from './cancelExecution.js';
 import { applySessionChoice, signInState, type SessionPickerContext } from '../../commands/domainCommands.js';
@@ -39,6 +39,7 @@ import { buildChannelPicker } from './pickers/channel.js';
 import { buildRegisterPicker } from './pickers/register.js';
 import { buildQuestionPicker } from './pickers/question.js';
 import { sendAnswer, type AnswerCommand } from './questionDecision.js';
+import type { OpenQuestions } from './useOpenQuestions.js';
 import { buildProviderAccountsPicker, type AccountKind } from './pickers/providerAccounts.js';
 import type { CredentialList, AddStarted } from '../../utils/providerAccounts.js';
 import type { ColorTheme } from '../../theme/themes.js';
@@ -50,7 +51,6 @@ import type {
   ChannelAccountRow,
   HarnessRow,
   PendingAttach,
-  PendingDecision,
   PickerKind,
   PermissionMode,
   ProjectRow,
@@ -73,9 +73,8 @@ export interface PickerCtx {
 
   pickerKind: PickerKind;
   pendingAttach: PendingAttach | null;
-  /** FIFO queue of runtime.ask / confirm / approval requests; the head
-   *  occupies the input slot when pickerKind === 'question'. */
-  pendingDecisions: PendingDecision[];
+  /** The open requests; the first one occupies the input slot when pickerKind === 'question'. */
+  questions: OpenQuestions;
 
   chosenChannel: string | undefined;
   chosenAccount: string | undefined;
@@ -112,7 +111,6 @@ export interface PickerCtx {
 
   setPickerKind: React.Dispatch<React.SetStateAction<PickerKind>>;
   setPendingAttach: React.Dispatch<React.SetStateAction<PendingAttach | null>>;
-  setPendingDecisions: React.Dispatch<React.SetStateAction<PendingDecision[]>>;
   setChosenChannel: React.Dispatch<React.SetStateAction<string | undefined>>;
   setChosenAccount: React.Dispatch<React.SetStateAction<string | undefined>>;
   setConversationId: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -260,7 +258,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const visible = projectsList.filter((p) => !p.hidden);
     return (
       <Picker
-        title={tr("Move Session to Project", '将会话移至项目')}
+        title={tr("Move Session to Project", '将对话移至项目')}
         items={visible.map((p) => ({
           label: p.name + (p.is_default ? ' *' : ''),
           description: p.path || p.id,
@@ -334,25 +332,12 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   }
 
   if (pickerKind === 'question') {
-    // runtime.ask / confirm / approval — render the queue head. On
-    // resolve, pop it; if the queue empties, release the slot back to
-    // PromptInput, else the next decision surfaces. Mirrors the
-    // question.replied/rejected handling in useWsEvents.
-    const decision = ctx.pendingDecisions[0];
+    const { first, answered, reopen } = ctx.questions;
     const answering = {
-      send: (command: AnswerCommand) => sendAnswer(client, decision!, conversationId, command, (open) => {
-        ctx.setPendingDecisions((arr) => [open, ...arr.filter((p) => p.id !== open.id)]);
-        setPickerKind('question');
-      }, pushSystem),
+      send: (command: AnswerCommand) => sendAnswer(client, first!, conversationId, command, reopen, pushSystem),
       say: pushSystem,
     };
-    return buildQuestionPicker(answering, decision, (id) => {
-      ctx.setPendingDecisions((arr) => {
-        const next = arr.filter((p) => p.id !== id);
-        setPickerKind((pk) => (pk === 'question' && next.length === 0 ? null : pk));
-        return next;
-      });
-    });
+    return buildQuestionPicker(answering, first, answered);
   }
 
   if (pickerKind === 'settings') {
@@ -560,7 +545,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     return (
       <LineInput
         label={tr("Search past context", '搜索以往上下文')}
-        hint={tr("Search saved session messages. Pick a result to paste it into the prompt.", '搜索已保存的会话消息。选择一条结果，将其粘贴到输入框。')}
+        hint={tr("Search saved session messages. Pick a result to paste it into the prompt.", '搜索已保存的对话消息。选择一条结果，将其粘贴到输入框。')}
         initial={contextSearchQuery}
         onSubmit={(value) => {
           const query = value.trim();
@@ -585,7 +570,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'context_search_results') {
     const items: PickerItem<SearchResultRow>[] = searchResults.map((r) => {
       const source = r.session_source ? `[${r.session_source}] ` : '';
-      const title = r.session_title || r.session_id || tr('session', '会话');
+      const title = r.session_title || r.session_id || tr('session', '对话');
       const role = r.role ? `[${r.role}]` : tr('[message]', '[消息]');
       return {
         label: `${role} ${source}${title}`.slice(0, 60),
@@ -648,7 +633,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const items = conversationItems(conversations, Date.now() / 1000);
     return (
       <Picker
-        title={tr("Resume a session", '恢复会话')}
+        title={tr("Resume a session", '恢复对话')}
         items={items}
         maxVisible={40}
         labelShare={0.6}

@@ -8,6 +8,8 @@
  * `<harness>-harness`, and `openprogram:<provider>/<model>` runs one of
  * OpenProgram's models in it.
  */
+import { translateText } from "../i18n/index.ts";
+
 export interface HarnessModel {
   id: string;
   label: string;
@@ -315,7 +317,7 @@ export function agentChoices(harness: Harness | undefined, model: string | undef
   const listed = harness?.models.find((m) => m.id === model);
   const agents = (harness?.agents ?? []).filter((a) => a.kind !== "personality" || !!listed?.personality);
   // A harness read without its agents still runs with its own default.
-  return agents.length || !harness ? agents : [{ id: "default", label: "Default", kind: "default", default: true }];
+  return agents.length || !harness ? agents : [{ id: "default", label: translateText("Default", "默认"), kind: "default", default: true }];
 }
 
 /** The query the harness listing of a machine is kept under; null is this computer.

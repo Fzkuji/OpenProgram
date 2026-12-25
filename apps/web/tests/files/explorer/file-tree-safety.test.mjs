@@ -19,12 +19,9 @@ const mocks = {
   '@/lib/nav/navigate': 'export const navigate=()=>{};',
   '@/lib/tabs/center-tabs-store': `const state={tabs:[],activeId:null,openFileTab:(...args)=>globalThis.host.opened.push(args),closeTab:()=>{}};
     export const useCenterTabs=Object.assign(fn=>fn(state),{getState:()=>state});`,
-  '@/lib/files/drafts/file-drafts': 'export const hasDocumentDraftsForPath=async()=>false;',
-  '@/lib/files/files-shared': `export const hasDocumentDraftsForPath=async()=>false;
-    export const loadFileDraftsForPath=async()=>globalThis.host.drafts;
-    export const clearFileDraftsForPath=async()=>{globalThis.host.drafts=[];return {ok:true}};
-    export const fileResponseMatchesOwner=()=>true; export const invalidateFileRead=()=>{};
-    export const noteFileMtime=()=>{}; export const runServerRenameWithDrafts=async(_p,_a,_b,run)=>({ok:(await run()).status==='ready'});`,
+  '@/lib/files/drafts/file-drafts': `export const hasDocumentDraftsForPath=async()=>globalThis.host.drafted;
+    export const renameWithoutDrafts=async(_p,_a,_b,run)=>({ok:(await run()).status==='ready'});`,
+  '@/lib/files/files-shared': 'export const fileResponseMatchesOwner=()=>true;',
   // The tree's ContextMenu, flattened: the content of the last right-clicked
   // row renders inline, its items as plain buttons.
   '@/components/ui/context-menu': `import React from 'react';
@@ -51,29 +48,29 @@ const mocks = {
     export const FileSortMenu=()=>null; export const useFileSort=()=>['name:asc:folders:hidden:ignored',()=>{}];
     export const invalidateFolderSizes=()=>{};`,
 };
-const bundle=await build({stdin:{contents:'export {FileTree} from "./components/files/tree/file-tree";',resolveDir:fileURLToPath(new URL('../../../',import.meta.url)),loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',plugins:[{name:'host',setup(b){
+const bundle=await build({stdin:{contents:'export {FileTree} from "./components/files/tree/file-tree"; export {dispatchChanged} from "./lib/net/ws/changes";',resolveDir:fileURLToPath(new URL('../../../',import.meta.url)),loader:'tsx'},bundle:true,write:false,format:'cjs',platform:'node',jsx:'automatic',plugins:[{name:'host',setup(b){
   b.onResolve({filter:/.*/},({path})=>path in mocks?{path,namespace:'mock'}:undefined);
   b.onLoad({filter:/.*/,namespace:'mock'},({path})=>({contents:mocks[path],loader:'tsx'}));
   b.onResolve({filter:/^react(?:-dom)?(?:\/.*)?$/},({path})=>({path:require.resolve(path),external:true}));
   b.onLoad({filter:/\.css$/},()=>({contents:'export default {};',loader:'js'}));
 }}]});
 const temporary=mkdtempSync(join(tmpdir(),'op-tree-safety-'));
-let FileTree;
-try{const output=join(temporary,'tree.cjs');writeFileSync(output,bundle.outputFiles[0].text);({FileTree}=require(output));}finally{rmSync(temporary,{recursive:true,force:true});}
+let FileTree,dispatchChanged;
+try{const output=join(temporary,'tree.cjs');writeFileSync(output,bundle.outputFiles[0].text);({FileTree,dispatchChanged}=require(output));}finally{rmSync(temporary,{recursive:true,force:true});}
 async function mounted(run){
   const {window}=parseHTML('<html><body><div id="root"></div></body></html>');
   const saved={};for(const key of ['window','document','ResizeObserver','CustomEvent','IS_REACT_ACT_ENVIRONMENT','host'])saved[key]=globalThis[key];
   Object.assign(globalThis,{window,document:window.document,CustomEvent:window.CustomEvent,ResizeObserver:class{observe(){}disconnect(){}},IS_REACT_ACT_ENVIRONMENT:true});
   const requests=[];
-  const host=globalThis.host={drafts:[],opened:[],query:async(action,payload)=>{
+  const host=globalThis.host={drafted:false,opened:[],query:async(action,payload)=>{
     requests.push({action,...payload});
     if(action==='list_projects')return {projects:[{id:'A',path:'/A'},{id:'B',path:'/B'}]};
-    if(action==='project_file_tree')return {...payload,entries:[{name:'apple.txt',type:'file',size:3,mtime:1},{name:'dest',type:'dir',size:0,mtime:1}]};
+    if(action==='project_file_tree')return {...payload,watch:'top',entries:[{name:'apple.txt',type:'file',size:3,mtime:1},{name:'dest',type:'dir',size:0,mtime:1}]};
     if(action==='project_file_search')return {...payload,results:host.ignoredOnly&&!payload.include_ignored?[]:[{path:'apple.txt',name:'apple.txt',type:'file',size:3,mtime:1}]};
     if(action==='project_text_search')return host.text(payload);
     return {...payload,status:'ready',ok:true};
   }};
-  window.alert=()=>{};window.prompt=()=> 'export';
+  window.alert=()=>{};
   const root=createRoot(window.document.getElementById('root'));
   const render=async projectId=>act(async()=>root.render(React.createElement(FileTree,{projectId})));
   const click=async selector=>act(async()=>{const element=document.querySelector(selector);assert.ok(element,selector);element.dispatchEvent(new window.Event('click',{bubbles:true}));});
@@ -94,7 +91,7 @@ for(const op of ['copy','cut'])test(`${op} in project A cannot paste the same re
   assert.equal(host.menuDisabled,false);
   assert.ok(requests.some(x=>x.action===`project_file_${op==='cut'?'rename':'copy'}`&&x.project_id==='A'&&x.new_path==='dest/apple.txt'));
 }));
-test('refresh and file-change events repeat an unchanged active search',()=>mounted(async({click,requests,window})=>{
+test('refresh and an operation in the tree repeat an open search, a change the Worker tells does not',()=>mounted(async({click,menu,requests})=>{
   // The production debounce is driven to its callback; no wall-clock sleeps.
   const original=globalThis.setTimeout;
   globalThis.setTimeout=(callback,delay,...args)=>delay===200?original(callback,0,...args):original(callback,delay,...args);
@@ -104,7 +101,11 @@ test('refresh and file-change events repeat an unchanged active search',()=>moun
     assert.equal(requests.filter(x=>x.action==='project_file_search').length,1);
     await click('[aria-label="Refresh"]');await settle();
     assert.equal(requests.filter(x=>x.action==='project_file_search').length,2);
-    await act(async()=>window.dispatchEvent(new window.CustomEvent('project-files-changed',{detail:{project_id:'A'}})));await settle();
+    const listed=()=>requests.filter(x=>x.action==='project_file_tree').length, before=listed();
+    await act(async()=>dispatchChanged('files',['top']));await settle();
+    assert.equal(listed(),before+1);
+    assert.equal(requests.filter(x=>x.action==='project_file_search').length,2);
+    await menu('apple.txt','delete');await click('[data-confirm]');await settle();
     assert.equal(requests.filter(x=>x.action==='project_file_search').length,3);
     assert.ok(document.querySelector('[data-entry="apple.txt"]'));
   }finally{globalThis.setTimeout=original;}
@@ -164,9 +165,11 @@ test('a search can be limited to a folder from its menu',()=>mounted(({click,men
   await click('[data-search]');await settle();
   assert.equal(requests.find(x=>x.action==='project_file_search').path,'dest');
 })));
-test('export before deletion retains the durable draft when download has no completion receipt',()=>mounted(async({host,menu,click,requests})=>{
-  host.drafts=[{path:'apple.txt',draft:{draft:'unsaved content',baselineMtime:1}}];
+test('a file or folder with unsaved changes is not deleted',()=>mounted(async({host,menu,click,requests})=>{
+  host.drafted=true;
+  await menu('apple.txt','delete');await click('[data-confirm]');
+  assert.equal(requests.some(x=>x.action==='project_file_delete'),false);
+  host.drafted=false;
   await menu('apple.txt','delete');await click('[data-confirm]');
   assert.ok(requests.some(x=>x.action==='project_file_delete'));
-  assert.equal(host.drafts[0].draft.draft,'unsaved content');
 }));

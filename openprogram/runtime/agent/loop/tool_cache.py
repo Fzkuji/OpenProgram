@@ -78,6 +78,9 @@ def _extract_paths(args: Any) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(local_path(value) for value in _path_arguments(args)))
 
 
+#: Text and media that all kept results hold together, in characters.
+MOST_CHARACTERS = 16_000_000
+
 _Fingerprint = tuple[tuple[str, int, int, int, int, int], ...]
 
 
@@ -106,6 +109,7 @@ class _CacheEntry:
     fingerprint: _Fingerprint
     result: Any
     write_epoch: int
+    characters: int
 
 
 class SessionToolResultCache:
@@ -290,17 +294,8 @@ class SessionToolResultCache:
         fp = _stat_fingerprint(paths)
         l2_val = self._l2_get(sid, tname, akey, paths, fp)
         if l2_val is not None:
-            key = (sid, tname, akey)
+            self._keep(sid, tname, akey, paths, fp, l2_val)
             with self._lock:
-                self._entries[key] = _CacheEntry(
-                    session_id=sid,
-                    tool_name=tname,
-                    args_key=akey,
-                    paths=paths,
-                    fingerprint=fp,
-                    result=l2_val,
-                    write_epoch=write_epoch(),
-                )
                 self._hits += 1
             return l2_val
         with self._lock:
@@ -310,24 +305,25 @@ class SessionToolResultCache:
     async def aget(self, session_id: str | None, tool_name: str, args: Any) -> Any | None:
         return await asyncio.to_thread(self.get, session_id, tool_name, args)
 
-    def _put_l1(self, sid: str, tname: str, akey: str, args: Any, result: Any) -> tuple[tuple[Path, ...], tuple[Any, ...]]:
-        paths = _extract_paths(args)
-        fp = _stat_fingerprint(paths)
+    def _keep(self, sid: str, tname: str, akey: str, paths: tuple[Path, ...], fp: _Fingerprint, result: Any) -> None:
+        """Keep ``result`` as the one used last, and let those unused longest go beyond either limit."""
         key = (sid, tname, akey)
+        entry = _CacheEntry(
+            session_id=sid,
+            tool_name=tname,
+            args_key=akey,
+            paths=paths,
+            fingerprint=fp,
+            result=result,
+            write_epoch=write_epoch(),
+            characters=len(repr(result)),
+        )
         with self._lock:
-            self._entries[key] = _CacheEntry(
-                session_id=sid,
-                tool_name=tname,
-                args_key=akey,
-                paths=paths,
-                fingerprint=fp,
-                result=result,
-                write_epoch=write_epoch(),
-            )
+            self._entries[key] = entry
             self._entries.move_to_end(key)
-            while len(self._entries) > self.max_entries:
-                self._entries.popitem(last=False)
-        return paths, fp
+            held = sum(kept.characters for kept in self._entries.values())
+            while len(self._entries) > self.max_entries or held > MOST_CHARACTERS:
+                held -= self._entries.popitem(last=False)[1].characters
 
     def put(self, session_id: str | None, tool_name: str, args: Any, result: Any) -> None:
         if not session_id:
@@ -337,7 +333,9 @@ class SessionToolResultCache:
             return
         sid = str(session_id)
         akey = _canonical_args(args)
-        paths, fp = self._put_l1(sid, tname, akey, args, result)
+        paths = _extract_paths(args)
+        fp = _stat_fingerprint(paths)
+        self._keep(sid, tname, akey, paths, fp, result)
         self._l2_put(sid, tname, akey, paths, fp, result)
 
     async def aput(self, session_id: str | None, tool_name: str, args: Any, result: Any) -> None:

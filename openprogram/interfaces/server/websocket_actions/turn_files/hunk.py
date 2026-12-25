@@ -19,6 +19,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from openprogram.host.machines.remote import TooLarge
+from openprogram.state.files.text_encoding import UnwritableText, holds_text
+from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
+
+from .diff_shared import _reviewed
+
 _MAX_HUNK_LINES = 5000
 _MAX_FILE_BYTES = 5_000_000
 
@@ -100,10 +106,48 @@ def _project_holding(target: Path) -> tuple[Any, Path] | None:
                key=lambda row: len(row[1].parts), default=None)
 
 
+def _reverted(read: Callable[[], bytes], save: Callable[[bytes, str], dict],
+              reverse: Callable[[str], tuple[str, dict] | None]) -> dict:
+    """The answer for a file, here or on a machine, after ``reverse`` changed its text and ``save`` wrote the
+    new bytes if the file still has the version that was read, or raised DocumentHistoryError."""
+    try:
+        raw = read()
+    except FileNotFoundError:
+        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer exists"}
+    except TooLarge:
+        return {"status": "error", "error_code": "TOO_LARGE", "error": "the file is too large to edit"}
+    except OSError as exc:
+        return {"status": "error", "error_code": "UNAVAILABLE", "error": f"{type(exc).__name__}: {exc}"}
+    if not holds_text(raw):
+        return {"status": "error", "error_code": "BINARY", "error": "binary files cannot be edited"}
+    try:
+        before = _reviewed(raw)
+        reverted = reverse(before.text)
+        if reverted is None:
+            return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
+        after = before.encoded(reverted[0])
+    except UnwritableText as exc:
+        return {"status": "error", "error_code": "NOT_IN_ENCODING", "error": exc.for_person()}
+    try:
+        result = save(after if isinstance(after, bytes) else after.encode("utf-8"), hashlib.sha256(raw).hexdigest())
+    except DocumentHistoryError as exc:
+        if exc.code == "CONFLICT":
+            return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
+        return {"status": "error", "error_code": exc.code, "error": str(exc)}
+    except (OSError, RuntimeError, ValueError):
+        return {"status": "error", "error_code": "RECOVERY_REQUIRED",
+                "error": "document publication could not be confirmed"}
+    if result.get("conflict"):
+        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
+    if result.get("ok"):
+        return {"status": "ready", "revision": result.get("revision"), "undo": reverted[1]}
+    return {"status": "error", "error_code": result.get("error_code") or "UNAVAILABLE",
+            "error": result.get("error") or "the file could not be written"}
+
+
 def _revert_on_machine(session_id: str, project: Any, path: str, folders: Iterable[Any],
                        reverse: Callable[[str], tuple[str, dict] | None]) -> dict:
-    """:func:`revert_review_hunk` for a file on the machine that keeps the project's folder: read and
-    written there, if it still is what was read."""
+    """:func:`revert_review_hunk` for a file on the machine that keeps the project's folder."""
     from ..files import remote
     from .machine_folder import MachineFolder, project_folder
 
@@ -119,22 +163,8 @@ def _revert_on_machine(session_id: str, project: Any, path: str, folders: Iterab
         return {"status": "error", "error_code": "OUTSIDE_PROJECT", "error": "the file is outside the project folder"}
     there = remote.Remote(replace(project, path=str(holding)), root.fs)
     name = str(target.relative_to(holding))
-    read = remote.read_file(there, name)
-    if read.get("error"):
-        return {"status": "error", "error_code": "UNAVAILABLE", "error": read["error"]}
-    if read.get("binary"):
-        return {"status": "error", "error_code": "BINARY", "error": "binary files cannot be edited"}
-    if read.get("too_large"):
-        return {"status": "error", "error_code": "TOO_LARGE", "error": "the file is too large to edit"}
-    reverted = reverse(read["content"])
-    if reverted is None:
-        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
-    result = remote.write_file(there, name, reverted[0], read["revision"])
-    if result.get("conflict"):
-        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
-    if result.get("ok"):
-        return {"status": "ready", "revision": result.get("revision"), "undo": reverted[1]}
-    return {"status": "error", "error_code": "UNAVAILABLE", "error": result.get("error") or "the file could not be written"}
+    return _reverted(lambda: remote.content(there, name)[0],
+                     lambda raw, revision: remote.replace(there, name, raw, revision), reverse)
 
 
 def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: str | None,
@@ -170,32 +200,12 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
         project, root = _project_holding(target) or (project, root)
     if not target.is_relative_to(root) or target == root:
         return {"status": "error", "error_code": "OUTSIDE_PROJECT", "error": "the file is outside the project folder"}
-    try:
+
+    def read() -> bytes:
         if target.stat().st_size > _MAX_FILE_BYTES:
-            return {"status": "error", "error_code": "TOO_LARGE", "error": "the file is too large to edit"}
-        raw = target.read_bytes()
-    except FileNotFoundError:
-        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer exists"}
-    except OSError as exc:
-        return {"status": "error", "error_code": "UNAVAILABLE", "error": f"{type(exc).__name__}: {exc}"}
-    if b"\0" in raw[:8192]:
-        return {"status": "error", "error_code": "BINARY", "error": "binary files cannot be edited"}
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return {"status": "error", "error_code": "BINARY", "error": "the file is not UTF-8 text"}
-    reverted = reverse(text)
-    if reverted is None:
-        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
-    from ..files.mutations import _write_file
-    result = _write_file(
-        project.id, target.relative_to(root).as_posix(), reverted[0], None,
-        expected_revision=hashlib.sha256(raw).hexdigest(),
-        idempotency_key=idempotency_key, editor_id="review-hunk",
-    )
-    if result.get("conflict"):
-        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
-    if result.get("ok"):
-        return {"status": "ready", "revision": result.get("revision"), "undo": reverted[1]}
-    return {"status": "error", "error_code": result.get("error_code") or "UNAVAILABLE",
-            "error": result.get("error") or "the file could not be written"}
+            raise TooLarge(target)
+        return target.read_bytes()
+
+    return _reverted(read, lambda raw, revision: DocumentHistory().publish(
+        project.id, target.relative_to(root).as_posix(), raw, baseline_revision=revision,
+        idempotency_key=idempotency_key, editor_id="review-hunk"), reverse)

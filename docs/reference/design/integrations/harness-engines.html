@@ -8,11 +8,11 @@
 <p>The person's messages reach the agent as typed. Messages that came through a channel, the owner's there included, keep OpenProgram's speaker envelope, so the agent can tell who spoke and no one passes for the owner; the agent's own app shows those as the envelope.</p>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 220" role="img" aria-label="A chat turn passes admission, the run slot and the stream tap as usual. At run_loop_blocking it goes either to OpenProgram's agent loop or to the conversation's harness engine. The Codex engine drives codex app-server over JSON-RPC and turns its items into the same stream events; approvals become live waits answered in the chat.">
+<svg class="fig-wide" viewBox="0 0 680 220" role="img" aria-label="A chat turn takes its branch and passes admission and the stream tap as usual. At run_loop_blocking it goes either to OpenProgram's agent loop or to the conversation's harness engine. The Codex engine drives codex app-server over JSON-RPC and turns its items into the same stream events; approvals become live waits answered in the chat.">
   <defs><marker id="he-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <rect class="tile" x="20" y="80" width="150" height="60" rx="8"/>
   <text class="t-big mid" x="95" y="106">Chat turn</text>
-  <text class="t-soft mid" x="95" y="126">admission, run slot</text>
+  <text class="t-soft mid" x="95" y="126">branch, admission</text>
   <rect class="tile" x="260" y="20" width="160" height="60" rx="8"/>
   <text class="t-big mid" x="340" y="46">Agent loop</text>
   <text class="t-soft mid" x="340" y="66">Harness: OpenProgram</text>
@@ -35,6 +35,7 @@
 <tbody>
 <tr><th scope="row">Hand-over</th><td>Top of <code translate="no">run_loop_blocking</code> in <code translate="no">runtime/conversation/turn_runtime/loop_runner.py</code>; engines in <code translate="no">openprogram/runtime/harnesses/__init__.py</code></td></tr>
 <tr><th scope="row">Codex</th><td><code translate="no">runtime/harnesses/codex/client.py</code> (process and JSON-RPC), <code translate="no">engine.py</code> (one turn), <code translate="no">items.py</code> (cards)</td></tr>
+<tr><th scope="row">Every engine's turn</th><td><code translate="no">runtime/harnesses/turn.py</code>: the state of a turn, its calls' cards, and how a call ends</td></tr>
 <tr><th scope="row">Threads and handoff</th><td><code translate="no">runtime/harnesses/handoff.py</code></td></tr>
 <tr><th scope="row">Approvals</th><td><code translate="no">runtime/permissions/approvals/live.py</code></td></tr>
 <tr><th scope="row">Listing</th><td><code translate="no">runtime/harnesses/models.py</code>, <code translate="no">GET /api/harnesses</code>; an old reading is answered at once and read again behind it. What one agent is asked is asked side by side. Each reading asks the program's version again: an update behind a version manager's launcher leaves the launcher as it is</td></tr>
@@ -132,12 +133,22 @@
 <p>The events go through the same stream tap as the agent loop's, so a reload shows the turn, and a channel that relays questions relays Codex's approvals too.</p>
 <p>An agent that asks is answered by the mode chosen now (<code translate="no">harnesses/permissions.py</code>, <code translate="no">live_verdict</code>), not always by the person: its own mode may not have taken (Claude Code without its auto mode asks about every call) or was changed while it worked.</p>
 <ul>
-<li>Auto runs reads and ordinary calls and asks about a destructive or high-risk one; with model review on, a high-risk call is reviewed first.</li>
-<li>Bypass answers everything and takes back a card that is waiting.</li>
-<li>Deny rules refuse in every mode.</li>
+<li>The decision is that of the same call of OpenProgram's own agent (<a href="../runtime/security/permission-decision.html#outside-agents">permission decision</a>): Auto also asks about a file that is protected or outside the working folders, and with model review on, a call the rules do not settle is reviewed first.</li>
+<li>Bypass answers what no rule, identity limit or firewall holds back, and takes back a card that is waiting.</li>
+<li>Deny rules refuse in every mode, under the agent's own tool name or OpenProgram's.</li>
+<li>Where nobody can answer, a call that would be asked about is refused, and no card is opened.</li>
 </ul>
 <p>An active Goal reaches the agent as a note after each message (<code translate="no">handoff.with_outside_notes</code>, the <code translate="no">outside_notes</code> turn moment). The agent has no Goal tools and reports on the last line of its reply.</p>
 <p>An approval card shows the agent's reason above what it asks. For a Codex patch it also names the folder that allowing it for the chat opens for writing. When the agent stops, or settles a request itself (an interrupt in the Codex app, a request Claude Code withdraws), the card is taken back.</p>
+<p>A request names its call: <code translate="no">itemId</code> of Codex, <code translate="no">toolCallId</code> over ACP, <code translate="no">tool_use_id</code> of Claude Code. The call then has the same <a href="../runtime/session/conversation-record.html">state</a> as one of OpenProgram's own:</p>
+<ul>
+<li><code translate="no">live.py</code> records that it waits before the card opens, and that it runs once the answer lets it or the agent takes the request back. After a no, a timeout or a Stop it has not begun, so it reads <em>Not run</em> if the Worker ends before the agent reports the call.</li>
+<li>A refused call ends with the outcome <code translate="no">not_started</code> and the details of its <a href="../runtime/security/permission-decision.html#refusal-contract">refusal</a>, whatever word the agent has for it. The chat says <em>Declined</em> where the person refused it, and <em>Not allowed</em> where a mode, a rule or the agent itself did.</li>
+<li>Codex itself says whether a command ran. One that ends as anything but <code translate="no">declined</code> ran, and what the person refused was a part of it. One that ends as <code translate="no">declined</code> because the turn was stopped says <em>Not run</em>.</li>
+<li>When a turn is stopped, <code translate="no">turn.py</code> ends each open call as what is known of it, the same for every engine. The agent asked for an approval and got no yes: <code translate="no">not_started</code>, shown as <em>Not run</em>. It sent output of the call: <code translate="no">cancelled</code>, shown as stopped, with that output kept.</li>
+<li>An error the agent sends for a call after the stop is <code translate="no">cancelled</code> too. Where nothing says whether a call began, it is stopped.</li>
+<li>What an agent reports of a start is not proof of one: Codex sends <code translate="no">item/started</code> before it asks, and an ACP agent may say <code translate="no">in_progress</code> before it asks or leave a running call at <code translate="no">pending</code>.</li>
+</ul>
 
 <h2 id="threads">Threads, machines and switching</h2>
 <table class="stack fixed">
@@ -292,6 +303,7 @@
 
 <h2 id="host-tools">OpenProgram's tools in a third-party agent</h2>
 <p>An agent uses its own tools for files, commands and the web. It gets <code translate="no">project_preview</code>, which acts on this conversation in the App, and <code translate="no">search_knowledge</code> when the conversation uses a <a href="../../../capabilities/knowledge.html">knowledge collection</a>, as the MCP server <code translate="no">openprogram_conversation</code> (<code translate="no">runtime/harnesses/host_tools.py</code>).</p>
+<p>The agent does not name its own call when it calls such a tool. <code translate="no">HarnessTurn.card_of</code> finds the open card with the same tool and arguments, so a refusal, a wait and a Stop end that card as they end any other.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Harness</th><th scope="col">How it gets the tools</th></tr></thead>
 <tbody>
@@ -415,7 +427,9 @@
 
 <h2 id="status">Implementation status</h2>
 <p>Codex runs chats, natively or through OpenProgram's models, and the Codex app's conversations are synced both ways. DeepSeek Harness runs chats over ACP and its app's conversations continue in their sessions. Gemini CLI runs chats over ACP with its own sign-in or a Model Services key; checked against a stand-in ACP server, not yet against a signed-in Gemini CLI.</p>
-<p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions.</p>
+<p>Claude Code runs chats with the person's own sign-in, and the Claude app's and terminal's conversations continue in their sessions. That a permission request carries <code translate="no">tool_use_id</code> is taken from the Agent SDK's protocol and not yet seen in a real request; without it the call reads as running while the person is asked.</p>
+<p>A call of <a href="#host-tools">OpenProgram's own tools</a> that an outside agent makes reads as running while its command waits for approval, as failed when it is refused, and as stopped when the turn is stopped meanwhile: the call arrives over MCP without the id of its card.</p>
+<p>How a stopped turn's calls end is checked against stand-ins of Codex, Claude Code and DeepSeek Harness. That Codex sends <code translate="no">item/commandExecution/outputDelta</code> and an ACP agent the output so far with <code translate="no">in_progress</code> is taken from their protocols.</p>
 <p>Antigravity runs chats in the person's own app, checked against the signed-in app, and in agy headless, checked against a stand-in <code translate="no">agy</code>: agy is not installed on the test computer.</p>
 <p>Cursor's CLI and Hermes run chats, checked against stand-ins: <code translate="no">cursor-agent</code> is not signed in on the test computer and Hermes is not installed.</p>
 <p>Agents on another machine are checked with stand-ins for <code translate="no">wsl.exe</code>, <code translate="no">ssh</code> and the agents, not yet with a real distribution, host or sign-in.</p>

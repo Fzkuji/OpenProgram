@@ -7,6 +7,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useShortcutCaps } from "@/lib/keybindings/use-keybindings";
 import { DEFAULT_RECENTS_VIEW, setRecentsView, useRecentsView, type RecentsShow } from "@/lib/prefs/recents-view";
 import { useSessionStore } from "@/lib/session-store";
+import { stateWords } from "@/lib/session-store/conversation-state";
 import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { MovesOn } from "../moves";
 import { useWideList } from "../use-wide-list";
@@ -29,8 +30,8 @@ export function clearFilters() {
  * Nothing here belongs to one computer, project or day.
  */
 export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
-  /** The conversations there are, loaded or not. */
-  total: number;
+  /** The conversations there are, loaded or not; none before the server has said it. */
+  total: number | undefined;
   /** The ones the list shows now. */
   found: number;
   /** A filter of the menu is on (project, source, time, archived). */
@@ -45,10 +46,6 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
   const unread = useFreshCount();
   const keys = useShortcutCaps("app.toggleActivity");
   const wide = useWideList();
-  const loaded = useSessionStore((s) => {
-    const totals = conversationTotals(s.conversations);
-    return totals.count - totals.archived;
-  });
   const attention = useSessionStore((s) => conversationTotals(s.conversations).attention.size);
   const chosen = <span aria-hidden="true" data-flip="chosen" data-flip-size="" className={styles.chosen} />;
   const chip = (key: RecentsShow, label: string, value: number, color: string, tipKeys?: string) => value || show === key ? (
@@ -76,8 +73,8 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
   return (
     <>
     <i ref={mark} aria-hidden="true" className={styles.stuckMark} />
-    <div className={styles.toolbar} role="toolbar" aria-label={text("Conversation list", "会话列表")} data-list-toolbar="" data-flip="toolbar">
-      <MovesOn form={[narrowed, show, String(Math.max(total, loaded)).length, String(found).length, running && String(running).length, attention && String(attention).length, unread && String(unread).length].join()} />
+    <div className={styles.toolbar} role="toolbar" aria-label={text("Conversation list", "对话列表")} data-list-toolbar="" data-flip="toolbar">
+      <MovesOn form={[narrowed, show, String(total ?? "").length, String(found).length, running && String(running).length, attention && String(attention).length, unread && String(unread).length].join()} />
         <div className="flex min-w-0 flex-1 items-center gap-[4px]">
           {narrowed ? (
             <button type="button" aria-pressed="true" className={styles.chip} data-list-narrowed="" data-flip="chip:all" onClick={clearFilters}
@@ -92,12 +89,12 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
               onClick={() => setRecentsView({ show: "all" })}>
               {show === "all" ? chosen : null}
               <span className="shrink-0">{text("All", "全部")}</span>
-              <span className="@max-[210px]:hidden">{Math.max(total, loaded)}</span>
+              <span className="@max-[210px]:hidden">{total}</span>
             </button>
           )}
-          {chip("running", text("Running", "运行中"), running, "var(--status-working)")}
-          {chip("attention", text("Needs you", "需要处理"), attention, "var(--status-needs-input)")}
-          {chip("unread", text("Unread", "未读"), unread, "var(--status-unread)", keys)}
+          {chip("running", stateWords("working", text), running, "var(--status-working)")}
+          {chip("attention", text("Needs you", "需要你处理"), attention, "var(--status-needs-input)")}
+          {chip("unread", stateWords("unread", text), unread, "var(--status-unread)", keys)}
         </div>
       {wide ? <DensityToggle /> : null}
       {show === "unread" ? <span data-flip="unread-menu">{unreadMenu}</span> : null}

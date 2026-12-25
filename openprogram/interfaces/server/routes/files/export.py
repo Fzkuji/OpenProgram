@@ -21,6 +21,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.rbac import authorize_session_request, limited_access
 
 _MEDIA_TYPES = {
@@ -61,7 +62,7 @@ def register(app):
         from openprogram.state.store.session.reading.export import export_name, export_session, no_files
 
         if not _SAFE_ID.match(session_id):
-            raise HTTPException(status_code=400, detail="invalid session id")
+            raise HTTPException(status_code=400, detail=tr("invalid session id", "对话 ID 无效"))
         if format not in _MEDIA_TYPES:
             raise HTTPException(
                 status_code=400,
@@ -85,7 +86,7 @@ def register(app):
 
         rendered = await run_for_conversation(session_id, render)
         if rendered is None:
-            raise HTTPException(status_code=404, detail="session not found")
+            raise HTTPException(status_code=404, detail=tr("session not found", "没有这个对话"))
         name, document = rendered
         if format == "pdf":
             document, refused = await asyncio.to_thread(_printed, document)

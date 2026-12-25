@@ -33,9 +33,6 @@ const {useTabLifecycle}=await import(new URL('components/center-tabs/tab-actions
 const {useCenterTabs}=await import(new URL('lib/tabs/center-tabs-store.ts',root));
 const {useSessionStore}=await import(new URL('lib/session-store/index.ts',root));
 const {getOrCreateDocumentController}=await import(new URL('lib/files/document/document-controller.ts',root));
-const {setDraftStoreAdapterForTests}=await import(new URL('lib/files/drafts/file-drafts.ts',root));
-const {MemoryDraftStore}=await import(new URL('lib/files/drafts/file-draft-store.ts',root));
-setDraftStoreAdapterForTests(new MemoryDraftStore());
 globalThis.__asked=[];globalThis.__answer='confirm';
 test('closing one preview keeps the shared document editable until the last owner closes', async()=>{
 const noop=()=>{};let lifecycle;

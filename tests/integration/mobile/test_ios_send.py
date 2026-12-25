@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from openprogram.interfaces.send_refusal import SEND_REFUSALS
+from openprogram.state.messages.failure_text import UNSAID
 from openprogram.state.settings import get_settings
 from tests.component.agent.execution.test_agent_continuation_real import (  # noqa: F401
     _WebSocket,
@@ -1232,7 +1233,7 @@ def test_offline_every_refusal_is_told_in_the_persons_language(offline, code):
     [first] = outgoing(phone)
     phone.do("frame", frame=forbidden(first) if code == "forbidden" else failed(first, code))
     [told] = phone.alerts()
-    assert told.startswith("消息未发送：") and told.endswith("。") and code not in told
+    assert told == SEND_REFUSALS[code]["message_zh"]
 
 
 def test_offline_a_refusal_leaves_the_other_conversation_as_it_is(offline):
@@ -2644,17 +2645,23 @@ def pushed(phone: Phone) -> dict:
     return phone.until("pushed")
 
 
-def test_a_failed_reply_says_why(connect):
-    """The transcript keeps the reason beside what the reply says, which may be nothing."""
+@pytest.mark.parametrize(("language", "said", "unsaid"), [
+    ("en", "Rate limited. Try again shortly.", UNSAID[0]), ("zh-Hans", "\u8bf7\u6c42\u8fc7\u4e8e\u9891\u7e41\u3002", UNSAID[1])])
+def test_a_failed_reply_says_why(connect, language, said, unsaid):
+    """The computer's sentence in the person's language, or that the reply failed; the raw error is its details."""
+    raw = "[error] ValueError: no such model"
     turns = [reply(0, ""), reply(1, "Half of it")]
     for turn_of in turns:
-        turn_of["rows"][-1].update(status="error", errorDetail="[error] ValueError: no such model")
+        turn_of["rows"][-1].update(status="error", errorDetail=raw)
     turns[0]["rows"][-1]["blocks"] = []
-    phone, _server = connect(lambda cmd, number: [], turns=turns, revision=1)
+    turns[1]["rows"][-1].update(errorHeadline="Rate limited. Try again shortly.", errorHeadlineZh="\u8bf7\u6c42\u8fc7\u4e8e\u9891\u7e41\u3002")
+    phone, _server = connect(lambda cmd, number: [], turns=turns, revision=1, language=language)
     phone.do("read", chat="c")
     phone.until("read", found=True)
-    said = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16} ValueError: no such model"
-    assert texts(phone.shown("c")) == ["question 0", said, "question 1", f"Half of it\n\n{said}"]
+    mark = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16} "
+    shown = phone.shown("c")
+    assert texts(shown) == ["question 0", mark + unsaid, "question 1", f"Half of it\n\n{mark}{said}"]
+    assert [row["details"] for turn_of in shown["turns"] for row in turn_of] == [[], [raw], [], [raw]]
 
 
 def test_a_change_of_one_chat_costs_work_for_that_one(connect):

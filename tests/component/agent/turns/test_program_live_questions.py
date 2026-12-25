@@ -68,9 +68,6 @@ def bound_runtime(owner, publish, *, producer="test-process", session="session")
         def publish(self, data):
             publish(data)
 
-        def retract(self, qid):
-            pass
-
     runtime = object.__new__(Runtime)
     runtime._question_transport = Transport()
     runtime._ui_session_id = lambda: session

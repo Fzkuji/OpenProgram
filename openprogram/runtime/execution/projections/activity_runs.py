@@ -20,6 +20,8 @@ from heapq import merge
 from itertools import islice
 from typing import Any
 
+from openprogram.host._platform.language import current, tr
+from openprogram.state.messages.failure_text import words_of
 from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER, WITHIN_CALL, call_as_read
 from openprogram.state.store.session.reading.parts import parts_of
 
@@ -50,7 +52,7 @@ class _Source:
     link: RunExecution | None
 
 
-_chart_steps: OrderedDict[tuple[str, str, str], list[dict[str, Any]]] = OrderedDict()
+_chart_steps: OrderedDict[tuple[str, str, str, str], list[dict[str, Any]]] = OrderedDict()
 _chart_steps_lock = threading.Lock()
 
 
@@ -236,8 +238,7 @@ def _chart_event(event: Mapping[str, Any], index: Any, chart: ChartReads, jobs: 
     if kind == "replied":
         return {"kind": kind, "at": event["at"], "text": event["text"][:CHART_VALUE_CHARS]}
     if kind == "attempt":
-        failure = event["failure_text"]
-        return {**event, "failure_text": failure[:CHART_ERROR_CHARS] if isinstance(failure, str) else None}
+        return {**event, **{key: event[key] and event[key][:CHART_ERROR_CHARS] for key in ("failure_text", "failure_text_zh")}}
     if kind != "subagent":
         return None
     job = jobs.get(event["job_id"])
@@ -262,7 +263,7 @@ def _has_unfinished_agent(events: Iterable[Mapping[str, Any]]) -> bool:
 def _chart_events(
     index: Any, session_id: str, source: _Source, row: Mapping[str, Any], reads: RunReads, chart: ChartReads,
 ) -> list[dict[str, Any]]:
-    key = (session_id, row["id"], row["revision"])
+    key = (session_id, row["id"], row["revision"], current())
     with _chart_steps_lock:
         cached = _chart_steps.get(key)
         if cached is not None:
@@ -340,7 +341,7 @@ def _row(index: Any, source: _Source, reads: RunReads, *, task: Mapping[str, Any
     reply, user, link = source.reply, source.user, source.link
     record = link.record if link is not None else None
     asked = _text(user) if user is not None else ""
-    answer = _text(reply) if reply is not None else ""
+    answer = _said(reply) if reply is not None else ""
     reply_text, reply_clipped = _clip(answer, REPLY_PREVIEW_CHARS)
     ended = record.terminal_at if record is not None else number(metadata_of(reply).get("finished_at"))
     row = {
@@ -488,7 +489,7 @@ def _asked_event(source: _Source, started: float) -> dict[str, Any]:
 
 
 def _replied_event(reply: Any, started: float) -> dict[str, Any] | None:
-    answer = _text(reply)
+    answer = _said(reply)
     if not answer:
         return None
     text, clipped = _clip(answer, EVENT_TEXT_CHARS)
@@ -508,6 +509,7 @@ def _attempt_events(link: RunExecution, reads: RunReads) -> list[dict[str, Any]]
             "number": attempt.generation,
             "ended_at": attempt.ended_at, "status": attempt.status.value, "outcome": attempt.outcome,
             "reason_code": record.reason_code if last else None, "failure_text": attempt.failure_text,
+            "failure_text_zh": attempt.failure_text_zh,
             "checkpoint_id": checkpoints.get(attempt.attempt_id) or (record.checkpoint_head_id if last else None),
         })
     return events
@@ -734,6 +736,11 @@ def _clip(text: str, limit: int) -> tuple[str, bool]:
 
 def _text(node: Any) -> str:
     return text_of(node.output)
+
+
+def _said(reply: Any) -> str:
+    """What a reply says, or why it failed, in the reader's language."""
+    return tr(*words_of(metadata_of(reply), _text(reply)))
 
 
 def _output_text(value: Any) -> str | None:

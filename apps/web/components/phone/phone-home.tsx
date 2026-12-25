@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import { Mic, Pin, SlidersHorizontal, SquarePen } from "lucide-react";
 import {
   Actions,
@@ -36,7 +36,6 @@ import { useSessionActions } from "@/components/chat/pane/session-actions-menu";
 
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
-import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
 import { displayTitle, wsSend, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
@@ -46,8 +45,9 @@ import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
 import { navigate } from "@/lib/nav/navigate";
 import { projectTitles } from "@/lib/projects/duplicate-names";
 import { listSessionProjects } from "@/lib/projects/list-projects";
-import { projectChatCount, projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
+import { projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationState, stateWords, type ConversationState } from "@/lib/session-store/conversation-state";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { openNewChat, prepareNewChat } from "@/lib/tabs/navigation/open-session";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
@@ -69,7 +69,7 @@ import { requestMoreSessions } from "@/lib/net/ws/session-list-requests";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
-type Row = { conv: LegacyConv; state: ActivityState | null };
+type Row = { conv: LegacyConv; state: ConversationState };
 /** `registered`: `id` is a registry project's id, not a name from the
  *  chats before the registry answered. */
 type Group = { id: string; name: string; displayName: string; rows: Row[]; waiting: number; latest: number; registered: boolean; machine: string; pinned: boolean; icon?: string; logoUrl?: string };
@@ -99,23 +99,18 @@ function sameProjectList(a: ProjectGroupSource[] | null, b: ProjectGroupSource[]
       || x.logo_version !== y.logo_version
       || x.machine_id !== y.machine_id
     ) return false;
-    const xs = x.session_ids ?? [];
-    const ys = y.session_ids ?? [];
-    if (xs.length !== ys.length) return false;
-    for (let j = 0; j < xs.length; j++) if (xs[j] !== ys[j]) return false;
   }
   return true;
 }
 
-/** The project registry, read again when chats come or go, a binding
- *  changes (`project-changed`) or the connection opens. */
+/** The project registry, read again when it or a binding changes
+ *  (`project-changed`) or the connection opens. */
 function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean } {
   const [projects, setProjects] = useState<ProjectGroupSource[]>(() => {
     knownProjects ??= cachedProjects<ProjectGroupSource>();
     return knownProjects ?? [];
   });
   const [loaded, setLoaded] = useState<boolean>(() => knownProjects !== null);
-  const membershipVersion = useSessionStore((s) => s.membershipVersion);
   const open = useSessionStore((s) => s.wsStatus === "open");
   const read = useCallback(() => {
     void listSessionProjects<{ projects: ProjectGroupSource[]; session_id?: string | null }>("")
@@ -132,7 +127,7 @@ function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean }
         setLoaded(true);
       });
   }, []);
-  useEffect(() => { if (open) read(); }, [open, membershipVersion, read]);
+  useEffect(() => { if (open) read(); }, [open, read]);
   useEffect(() => {
     window.addEventListener("project-changed", read);
     return () => window.removeEventListener("project-changed", read);
@@ -143,8 +138,7 @@ function useProjectsState(): { projects: ProjectGroupSource[]; loaded: boolean }
 /** Chats grouped by project, waiting ones first in each. */
 function useGroupsState(): { groups: Group[]; projects: ProjectGroupSource[]; projectsLoaded: boolean } {
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
-  const runningTasks = useSessionStore((s) => s.runningTasks);
-  const appActive = useAppActivity((s) => s.bySession);
+  const running = useRunningConversations();
   const { projects, loaded: projectsLoaded } = useProjectsState();
   const machines = useMachines((s) => s.items);
   const view = useRecentsView();
@@ -164,7 +158,7 @@ function useGroupsState(): { groups: Group[]; projects: ProjectGroupSource[]; pr
       icon?: string,
       logoUrl?: string,
     ): Group => {
-      const rows = items.map((conv) => ({ conv, state: activityState(conv, !!runningTasks[conv.id] || !!appActive[conv.id]) }));
+      const rows = items.map((conv) => ({ conv, state: conversationState(conv, running.has(conv.id)) }));
       rows.sort((a, b) => rank(a) - rank(b) || time(b.conv) - time(a.conv));
       return {
         id,
@@ -196,16 +190,8 @@ function useGroupsState(): { groups: Group[]; projects: ProjectGroupSource[]; pr
       groups = [...byName.entries()].map(([name, items]) => toGroup(name, name, name, items, false));
     }
     return groups.sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || Number(b.pinned) - Number(a.pinned) || b.latest - a.latest);
-  }, [conversations, runningTasks, appActive, projects, machines, view]);
+  }, [conversations, running, projects, machines, view]);
   return { groups, projects, projectsLoaded };
-}
-
-function stateWord(state: ActivityState | null, text: (en: string, zh: string) => string): string | null {
-  if (state === "needs_input") return text("Waiting for you", "等你确认");
-  if (state === "working") return text("Running", "运行中");
-  if (state === "failed") return text("Failed", "失败");
-  if (state === "unread") return text("Done", "已完成");
-  return null;
 }
 
 /** Archive or pin a chat from its row, as the sidebar's menu does: the
@@ -299,7 +285,8 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
   // Framework7 hands its components' elements as `el`.
   const li = useRef<{ el: HTMLElement | null } | null>(null);
   const swallow = useLongPress(li, conv, onMenu);
-  const word = stateWord(state, text);
+  const waits = state === "needs_input";
+  const word = stateWords(state, text);
   const rawPreview = conv.preview?.replace(/\[image\]\s*(?=\S)/g, `${text("Image", "图片")} · `).replace(/\[image\]/g, text("Image", "图片"));
   const preview = rawPreview ? stripPreviewMarkdown(decodeHtmlEntities(rawPreview)) : undefined;
   return (
@@ -309,10 +296,10 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
       swipeout
       noChevron
       title={displayTitle(conv)}
-      after={state === "working" || state === "needs_input" ? undefined : chatTime(time(conv), locale)}
-      badge={state === "needs_input" ? text("Waiting", "等你") : undefined}
+      after={state === "working" || waits ? undefined : chatTime(text, time(conv))}
+      badge={waits ? word : undefined}
       badgeColor="orange"
-      text={[word, preview].filter(Boolean).join(" · ")}
+      text={[waits || state === "idle" ? "" : word, preview].filter(Boolean).join(" · ")}
       onClick={() => {
         if (swallow.current) { swallow.current = false; return; }
         openSessionWhenReady(conv.id);
@@ -583,7 +570,7 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
     results: [],
   });
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
-  const runningTasks = useSessionStore((s) => s.runningTasks);
+  const running = useRunningConversations();
   const trimmed = query.trim();
   // Names this field, so its newer query replaces one still waiting on the server.
   const searchScope = useId();
@@ -636,11 +623,11 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
             harness: hit.harness,
             machine_id: hit.machine_id,
           };
-      return { conv, state: activityState(conv, Boolean(runningTasks[hit.session_id])) };
+      return { conv, state: conversationState(conv, running.has(hit.session_id)) };
     });
     // `conversations` says when a row in the store changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trimmed, projectId, state, conversations, runningTasks]);
+  }, [trimmed, projectId, state, conversations, running]);
 }
 
 function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
@@ -657,7 +644,8 @@ function mergeSearchRows(local: Row[], remote: Row[]): Row[] {
 
 function PhoneProjects() {
   const { t, text, locale } = useTranslation();
-  const { groups: all, projects } = useGroupsState();
+  const { groups: all } = useGroupsState();
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
   const socket = useSessionStore((s) => s.wsStatus);
   const [query, setQuery] = useState("");
   const computer = mobileBridge()?.computer;
@@ -684,8 +672,7 @@ function PhoneProjects() {
   const projectRow = (group: (typeof groups)[number]) => {
     const title = group.displayName || text("Other", "其他");
     const baseName = group.name || title;
-    const count = projectChatCount(
-      group.registered ? projects.find((project) => project.id === group.id) : undefined, group.rows.length);
+    const count = chatCounts?.[group.id] ?? group.rows.length;
     return (
       <ListItem
         key={group.id}
@@ -694,7 +681,7 @@ function PhoneProjects() {
         className={group.pinned ? "phone-tg-pinned" : undefined}
         onClick={() => pushUrl(`/chats?project=${encodeURIComponent(group.id)}`)}
         title={title}
-        after={chatTime(group.latest, locale)}
+        after={chatTime(text, group.latest)}
         badge={group.waiting || undefined}
         text={`${text(`${count} ${count === 1 ? "chat" : "chats"}`, `${count} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
       >
@@ -803,7 +790,8 @@ function PhoneProject({ projectId }: { projectId: string }) {
   const project = projects.find((source) => group?.registered && source.id === group.id);
   const searchAside = useSearchAside(rows.length > 0);
   useReadAhead(group && liveFirst(group.rows));
-  const serverUnloaded = q ? 0 : projectChatCount(project, rows.length) - rows.length;
+  const chatCount = useSessionStore((s) => s.counts?.projects[projectId]) ?? rows.length;
+  const serverUnloaded = q ? 0 : Math.max(0, chatCount - rows.length);
   const hasMore = (!q && rows.length > shown.length) || serverUnloaded > 0;
 
   return (

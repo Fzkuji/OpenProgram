@@ -977,5 +977,5 @@ def opencode_writes(path: Path, at: Wiring, *, two: bool, discover: bool = False
 
 
 
-def unreadable(path: Path, why: str) -> ConfigUnreadable:
-    return ConfigUnreadable(f"{path}: {why}")
+def unreadable(path: Path, why: str, zh: str = "") -> ConfigUnreadable:
+    return ConfigUnreadable(f"{path}: {why}", zh=zh and f"{path}：{zh}")

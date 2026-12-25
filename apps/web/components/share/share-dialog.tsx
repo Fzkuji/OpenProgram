@@ -95,7 +95,7 @@ function Open({ target }: { target: ShareTarget }) {
     tools: [text("Tool calls", "工具调用"), text("What the tools were asked and what they answered.", "工具的参数和返回结果。")],
     thinking: [text("Thinking", "思考过程"), text("What the model wrote before its answers.", "模型在回答之前写下的内容。")],
   };
-  const title = target.kind === "conversation" ? text("Share this conversation", "分享这个会话") : text("Share this page", "分享这个页面");
+  const title = target.kind === "conversation" ? text("Share this conversation", "分享这个对话") : text("Share this page", "分享这个页面");
   const manage = () => { closeShareDialog(); navigate("/settings/shares"); };
 
   return (

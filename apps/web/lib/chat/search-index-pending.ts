@@ -9,6 +9,6 @@ export function indexPendingText(
     pending === 1
       ? "1 chat is still being indexed; its messages may be missing here."
       : `${pending} chats are still being indexed; their messages may be missing here.`,
-    `还有 ${pending} 个会话正在编入索引，结果中可能缺少其中的消息。`,
+    `还有 ${pending} 个对话正在编入索引，结果中可能缺少其中的消息。`,
   );
 }

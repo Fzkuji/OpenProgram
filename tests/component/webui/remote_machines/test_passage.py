@@ -361,7 +361,7 @@ async def test_an_action_that_came_through_a_passage_is_not_forwarded_further(mo
 
     monkeypatch.setattr(forward.Upstream, "send", sent)
     monkeypatch.setattr(forward, "_is_local", lambda _sid: False)
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     links._store("beyond", "sessions", [{"id": "s-beyond", "title": "x"}])
     owner = {"authority": {"speaker_kind": "owner", "authority_tier": "owner"}}
     page = SimpleNamespace(scope={"state": owner, "headers": [(REMOTE_HOP_HEADER.encode(), b"1")]})

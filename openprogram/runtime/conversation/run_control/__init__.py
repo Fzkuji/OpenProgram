@@ -1,13 +1,11 @@
 """
-Run control for turn execution: cancel / session binding /
-active-runtime registry.
+Run control for turn execution: cancel and session binding.
 
 Execution binding and cancellation (tokens, the current session and
 execution, live owners, exact cancel, child admission) live in
 ``openprogram.runtime.execution.run_control`` and are imported from there.
 This package holds the turn side: turn tokens and cancel events
-(``turns``), active exec runtimes (``active_runtimes``), the pre-approved
-wait binding (``session_binding``) and the worker-stop and cancel hooks.
+(``turns``), the pre-approved wait binding (``session_binding``) and the worker-stop and cancel hooks.
 
 This is turn-execution state, not a UI concern — the web UI, the job
 runner, channels, process runners and long-running tools all steer the
@@ -33,12 +31,6 @@ from openprogram.runtime.conversation.run_control.session_binding import (
     reset_preapproved_wait_id,
     set_preapproved_wait_id,
     clear_turn_context,
-)
-from openprogram.runtime.conversation.run_control.active_runtimes import (
-    register_active_runtime,
-    unregister_active_runtime,
-    has_active_runtime,
-    kill_active_runtime,
 )
 from openprogram.runtime.conversation.run_control.turns import (
     active_turn_count,
@@ -76,7 +68,7 @@ def begin_worker_shutdown() -> None:
     _worker_draining.set()
     _worker_stopping.set()
     # What waits for a conversation to go quiet looks now and finds the
-    # Worker stopping (a Goal turn waiting for its slot gives up).
+    # Worker stopping (a turn waiting for its branch gives up).
     from openprogram.runtime.execution.run_control.tokens import turn_ended
     turn_ended(None)
 
@@ -217,21 +209,17 @@ __all__ = [
     "clear_turn_context",
     "end_turn",
     "get_preapproved_wait_id",
-    "has_active_runtime",
     "is_cancelled",
     "is_turn_running",
     "is_worker_draining",
     "is_worker_stopping",
-    "kill_active_runtime",
     "raise_if_worker_stopping",
-    "register_active_runtime",
     "register_cancel_event",
     "release_cancel_cleanup",
     "reset_preapproved_wait_id",
     "reset_worker_shutdown",
     "set_preapproved_wait_id",
     "set_worker_draining",
-    "unregister_active_runtime",
     "unregister_cancel_event",
     "woken_by_stop",
 ]

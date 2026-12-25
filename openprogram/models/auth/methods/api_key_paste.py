@@ -15,6 +15,8 @@ the API itself is authoritative.
 """
 from __future__ import annotations
 
+from openprogram.host._platform.language import Both, tr
+
 from ..types import (
     Credential,
     CredentialData,
@@ -43,7 +45,7 @@ class ApiKeyPasteMethod(LoginMethod):
         metadata: dict | None = None,
     ) -> None:
         self.provider_id = provider_id
-        self._prompt_message = prompt_message or f"Paste your {provider_id} API key"
+        self._prompt_message = prompt_message or tr(f"Paste your {provider_id} API key", f"粘贴 {provider_id} 的 API 密钥")
         self._metadata = dict(metadata or {})
 
     async def run(self, ui: LoginUi) -> Credential:
@@ -57,7 +59,7 @@ class ApiKeyPasteMethod(LoginMethod):
             # Caller decides whether this is fatal. Returning a stub
             # credential with an empty key would silently mask the
             # mistake and confuse later 401s.
-            raise ValueError("empty API key")
+            raise ValueError(Both("empty API key", "API 密钥为空"))
         return Credential(
             provider_id=self.provider_id,
             kind="api_key",

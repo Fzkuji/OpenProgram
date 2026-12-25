@@ -111,8 +111,8 @@ export function FunctionForm({
           className={styles.title}
           data-tip={
             fn.description
-              ? `function ${fn.name} – ${fn.description}`
-              : `function ${fn.name}`
+              ? `${fn.name}() – ${fn.description}`
+              : `${fn.name}()`
           }
         >
           <span className={styles.name}>

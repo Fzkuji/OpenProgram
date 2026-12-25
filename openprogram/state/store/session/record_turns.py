@@ -78,12 +78,19 @@ def response_start(w: Write, reply: int) -> int:
 
 
 def start_call(w: Write, call: int, facts: Mapping[str, Any]) -> None:
-    w.set(call, status=_unless_its_own(w, call, "running"), attrs={"started": True, **facts})
+    """The call runs, also one whose reply was closed before and goes on: how it ended then is no longer so, and it waits for nothing."""
+    w.set(call, status=_unless_its_own(w, call, "running"), attrs={"started": True, "outcome": None, "waits_for": None, **facts})
 
 
-def suspend_call(w: Write, call: int) -> None:
-    """The call stopped at a boundary of its own and goes on by running again."""
-    w.set(call, status=_unless_its_own(w, call, "suspended"), attrs={"started": None})
+def suspend_call(w: Write, call: int, waits_for: str | None = None) -> None:
+    """The call goes on by running again. ``waits_for`` is the kind of the wait it has to pass before it begins;
+    None for a call that began and stopped at a boundary of its own."""
+    w.set(call, status=_unless_its_own(w, call, "suspended"), attrs={"started": None, "waits_for": waits_for})
+
+
+def withhold_call(w: Write, call: int) -> None:
+    """What the call waited for did not let it begin. It has not begun, so it did not run if its reply ends now."""
+    w.set(call, status=_unless_its_own(w, call, "pending"), attrs={"started": None, "waits_for": None})
 
 
 def _unless_its_own(w: Write, call: int, status: str) -> str | None:
@@ -431,5 +438,5 @@ def _without_none(value: Any) -> Any:
 __all__ = [
     "CallRecord", "RoundRecord", "TurnRecords", "answered", "copy_up_to", "end_call", "end_response",
     "fields_of_message", "go_back", "is_begun", "keep_snapshot", "keep_turn", "read_reply", "replies_of", "response_start", "start_call", "steer",
-    "suspend_call", "text_of_result", "turn_of",
+    "suspend_call", "text_of_result", "turn_of", "withhold_call",
 ]

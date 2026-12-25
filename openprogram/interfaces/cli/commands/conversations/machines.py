@@ -11,6 +11,7 @@ import json
 import logging
 import sys
 
+from openprogram.host._platform.language import read, said, tr
 from openprogram.interfaces.cli import terminal
 
 _log = logging.getLogger(__name__)
@@ -26,8 +27,13 @@ def _load_kinds() -> None:
 
 
 _SYSTEMS = {"darwin": "macOS", "macos": "macOS", "mac": "macOS", "windows": "Windows", "linux": "Linux"}
-_STATES = {"connected": ("done", "connected"), "connecting": ("working", "connecting"),
-           "disconnected": ("idle", "switched off"), "error": ("failed", "not connected")}
+#: The mark of each state, and its words.
+_STATES = {"connected": ("done", ("connected", "已连接")), "connecting": ("working", ("connecting", "正在连接")),
+           "disconnected": ("idle", ("switched off", "已关闭")), "error": ("failed", ("not connected", "未连接"))}
+
+
+def _name(machine) -> str:
+    return tr(machine.name, "这台电脑") if machine.is_local else machine.name
 
 
 def _screen() -> None:
@@ -43,22 +49,25 @@ def _screen() -> None:
         for row in section["rows"]:
             running[row["machine_id"]] = running.get(row["machine_id"], 0) + (row["state"] == "working")
     pen, listed = terminal.style(sys.stdout), machines.list_machines() + machines.discovered_machines()
-    names = max([13, *(terminal.cells(machine.name) for machine in listed)])
+    names = max([13, *(terminal.cells(_name(machine)) for machine in listed)])
     ids = max(terminal.cells(machine.id) for machine in listed)
     for machine in listed:
         state = known.get(machine.id) or {}
-        mark, words = (_STATES["disconnected"] if not machine.enabled else _STATES.get(state.get("state"), ("idle", "not checked")))
+        mark, pair = (_STATES["disconnected"] if not machine.enabled
+                      else _STATES.get(state.get("state"), ("idle", ("not checked", "未检查"))))
+        words = tr(*pair)
         system = str(machine.system or "")
         busy = running.get(machine.id, 0)
-        about = f"{busy} running" if busy else "" if machine.is_local else words
+        about = tr(f"{busy} running", f"{busy} 个正在运行") if busy else "" if machine.is_local else words
         if state.get("message") and mark == "failed":
-            about = f"{words}: {state['message']}"
-        line = (f"{pen.fit(machine.name, min(names, 24))}  {pen.dim(pen.fit(machine.id, min(ids, 20)))}  "
+            about = words + tr(": ", "：") + read(state, "message")
+        line = (f"{pen.fit(_name(machine), min(names, 24))}  {pen.dim(pen.fit(machine.id, min(ids, 20)))}  "
                 f"{pen.dim(pen.fit(_SYSTEMS.get(system.lower(), system), 8))}")
         room = max(10, pen.width - min(names, 24) - min(ids, 20) - 16)
         print(f"{pen.mark('done' if machine.is_local else mark)} {line}  {terminal.clip(about, room, pen.ellipsis)}".rstrip())
     if not source.live and len(listed) > 1:
-        print(f"\n{pen.dim('OpenProgram is not running, so the connections are not checked.')}\n{pen.hint('openprogram restart')}")
+        unchecked = tr("OpenProgram is not running, so the connections are not checked.", "OpenProgram 未运行，因此没有检查连接。")
+        print(f"\n{pen.dim(unchecked)}\n{pen.hint('openprogram restart')}")
 
 
 def _print_list(show_kinds: bool) -> int:
@@ -67,21 +76,24 @@ def _print_list(show_kinds: bool) -> int:
     if terminal.is_tty(sys.stdout) and not show_kinds:
         _screen()
         return 0
-    print(f"{'id':16} {'state':5} {'name':20} connection")
+    fit = terminal.fit
+    print(f"{'id':16} {fit(tr('state', '状态'), 5)} {fit(tr('name', '名称'), 20)} {tr('connection', '连接')}")
     for machine in machines.list_machines() + machines.discovered_machines():
-        state = "on" if machine.enabled else "off"
-        print(f"{machine.id:16} {state:5} {machine.name[:20]:20} {machine.describe()}")
+        state = tr("on", "开") if machine.enabled else tr("off", "关")
+        name = _name(machine)[:20]
+        reached = tr(machine.describe(), "这台电脑") if machine.is_local else machine.describe()
+        print(f"{machine.id:16} {fit(state, 5)} {name}{' ' * (20 - terminal.cells(name))} {reached}")
     if show_kinds:
-        print("\nConnection methods:")
+        print(tr("\nConnection methods:", "\n连接方式："))
         for kind in machines.kinds.all_kinds():
             if kind.local_only or kind.paired:
                 continue
             properties = kind.settings.get("properties") or {}
             required = set(kind.settings.get("required") or ())
             fields = ", ".join(
-                f"{key}{'' if key in required else '?'}" + (" (secret)" if spec.get("secret") else "")
+                f"{key}{'' if key in required else '?'}" + (tr(" (secret)", "（保密）") if spec.get("secret") else "")
                 for key, spec in properties.items() if isinstance(spec, dict))
-            print(f"  {kind.name:14} {kind.label}" + (f": {fields}" if fields else ""))
+            print(f"  {kind.name:14} {tr(kind.label, kind.label_zh or kind.label)}" + (tr(": ", "：") + fields if fields else ""))
     return 0
 
 
@@ -100,7 +112,8 @@ def connection_from_args(words: list[str] | None) -> dict:
     """The connection object ``add`` builds: the method, then ``KEY=VALUE`` settings."""
     from openprogram.host.machines import MachineError, kinds
     if not words:
-        raise MachineError("name how the machine is reached: METHOD, then its KEY=VALUE settings")
+        raise MachineError("name how the machine is reached: METHOD, then its KEY=VALUE settings",
+                           zh="请指定连接方式：先写 METHOD，再写它的 KEY=VALUE 设置")
     kind_name, settings = words[0].strip().lower(), words[1:]
     stored: dict = {"kind": kind_name}
     kind = kinds.get(kind_name)
@@ -108,7 +121,7 @@ def connection_from_args(words: list[str] | None) -> dict:
     for item in settings:
         key, sep, raw = item.partition("=")
         if not sep or not key.strip():
-            raise MachineError(f"settings are KEY=VALUE, not {item!r}")
+            raise MachineError(f"settings are KEY=VALUE, not {item!r}", zh=f"设置的格式是 KEY=VALUE，不能是 {item!r}")
         stored[key.strip()] = _value(raw, properties.get(key.strip()) or {})
     return stored
 
@@ -130,10 +143,10 @@ def dispatch(args) -> int:
         if verb == "add":
             payload = {"id": args.id, "name": args.name, "connection": connection_from_args(args.connection)}
             machine = save_machine(payload)
-            print(f"Saved machine {machine.id!r}: {machine.describe()}")
+            print(tr(f"Saved machine {machine.id!r}: {machine.describe()}", f"已保存机器 {machine.id!r}：{machine.describe()}"))
             return 0
         if verb in ("remove", "enable", "disable", "test") and get_machine(args.id) is None:
-            print(f"[error] unknown machine {args.id!r}")
+            print(tr(f"[error] unknown machine {args.id!r}", f"[错误] 没有机器 {args.id!r}"))
             return 1
         if verb == "remove":
             # This process exits next: the containers go before it does, not in a thread it would cut off.
@@ -141,20 +154,23 @@ def dispatch(args) -> int:
             left = not peer.is_paired(machine) or peer.leave(machine)
             delete_machine(args.id, wait=True)
             if not left:
-                print(f"Could not check whether {machine.name} still lists this computer.")
-            print(f"Removed {args.id!r}. Projects on it stop running until it is added back.")
+                print(tr(f"Could not check whether {machine.name} still lists this computer.",
+                         f"无法确认 {machine.name} 的设备列表中是否还有这台电脑。"))
+            print(tr(f"Removed {args.id!r}. Projects on it stop running until it is added back.",
+                     f"已移除 {args.id!r}。重新添加之前，它上面的项目不能运行。"))
             return 0
         if verb in ("enable", "disable"):
             set_enabled(args.id, verb == "enable", wait=True)
-            print(f"Machine {args.id!r} is {'on' if verb == 'enable' else 'off'}.")
+            print(tr(f"Machine {args.id!r} is {'on' if verb == 'enable' else 'off'}.",
+                     f"机器 {args.id!r} 已{'开启' if verb == 'enable' else '关闭'}。"))
             return 0
         if verb == "test":
             from openprogram.host.machines.check import check_machine
             ok, message = check_machine(get_machine(args.id))
-            print(("ok: " if ok else "failed: ") + message)
+            print((tr("ok: ", "正常：") if ok else tr("failed: ", "失败：")) + said(message))
             return 0 if ok else 1
     except MachineError as exc:
-        print(f"[error] {exc}")
+        print(tr("[error] ", "[错误] ") + said(exc))
         return 1
-    print(f"[error] unknown verb {verb!r}")
+    print(tr(f"[error] unknown verb {verb!r}", f"[错误] 没有子命令 {verb!r}"))
     return 2

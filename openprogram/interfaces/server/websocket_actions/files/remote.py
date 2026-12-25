@@ -17,12 +17,16 @@ import posixpath
 import shlex
 import time
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from typing import Optional
 
-from openprogram.host.machines.remote import ChangedThere, Incoming, Outgoing
-from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, decoded, file_text, wide_encoding
+from openprogram.host import file_changes
+from openprogram.host._platform.language import Both
+from openprogram.host.machines.remote import ABSENT, ChangedThere, Incoming, Outgoing, TooLarge
+from openprogram.state.files.text_encoding import HEAD_BYTES, UnwritableText, as_the_file, holds_text, shown_text
 
 from . import shared as _shared
+from .reasons import OUTSIDE, Refusal, failed
 
 
 class Remote:
@@ -35,6 +39,10 @@ class Remote:
 
     def full(self, relative: str) -> str:
         return self.root if not relative else f"{self.root.rstrip('/')}/{relative}"
+
+    def key(self, relative: str) -> str:
+        """The key a change to the file or folder is told under (``host.file_changes``)."""
+        return file_changes.key_of(self.full(relative), self.fs.label)
 
     def shell(self, command: str, timeout: float = 60.0) -> tuple[int, str, str]:
         return self.fs.shell(command, timeout=timeout)
@@ -57,19 +65,19 @@ def target(project_id: object) -> Optional[Remote]:
     try:
         fs = RemoteFS(resolve_for_project(project))
     except MachineError as exc:
-        fs = RefusedFS(str(exc))
+        fs = RefusedFS(Both.of(exc))
     return Remote(project, fs)
 
 
-def relative(path: object) -> tuple[Optional[str], Optional[str]]:
+def relative(path: object) -> tuple[Optional[str], Optional[Refusal]]:
     """A canonical project-relative path, or an error."""
     if not isinstance(path, str) or "\x00" in path or path.startswith(("/", "\\")):
-        return None, "path escapes project root"
+        return None, OUTSIDE
     normalized = posixpath.normpath(path.replace("\\", "/") or "")
     if normalized in ("", "."):
         return "", None
     if normalized == ".." or normalized.startswith("../"):
-        return None, "path escapes project root"
+        return None, OUTSIDE
     return normalized, None
 
 
@@ -170,26 +178,19 @@ def read_file(remote: Remote, path: str) -> dict:
     try:
         info = remote.fs.stat(full)
         if not info.exists or info.is_dir:
-            return {"error": f"not a file: {path!r}"}
-        result: dict = {"size": info.size, "mtime": _mtime(remote, full)}
+            return {"error": Refusal(f"not a file: {path!r}", "NOT_FOUND")}
+        result: dict = {"size": info.size, "mtime": _mtime(remote, full), "watch": remote.key(rel)}
         if info.size > _shared._READ_MAX_BYTES:
-            code, head, _ = remote.fs._run(f"head -c {_shared._BINARY_SNIFF_BYTES} -- {_q(full)}")
-            if b"\x00" in head and wide_encoding(head) is None:
-                result["binary"] = True
-            else:
-                result["too_large"] = True
+            code, head, _ = remote.fs._run(f"head -c {HEAD_BYTES} -- {_q(full)}")
+            result["too_large" if holds_text(head) else "binary"] = True
             return result
         raw = remote.fs.read_bytes(full)
     except (OSError, ConnectionError) as exc:
-        return {"error": f"{type(exc).__name__}: {exc}"}
-    head = raw[:_shared._BINARY_SNIFF_BYTES]
-    if b"\x00" in head and wide_encoding(head) is None:
+        return {"error": failed(exc)}
+    if not holds_text(raw):
         result["binary"] = True
         return result
-    try:
-        result["content"] = file_text(raw).text
-    except UndecodableText:
-        result["content"] = decoded(raw)  # To look at; a save of it is refused.
+    result["content"] = shown_text(raw)[0]
     result["revision"] = hashlib.sha256(raw).hexdigest()
     return result
 
@@ -275,26 +276,66 @@ def version(remote: Remote, path: str) -> str:
     return f"{info.size}:{_mtime(remote, full)}"
 
 
-def replace(remote: Remote, path: str, raw: bytes, baseline: str) -> dict:
+@contextmanager
+def document_errors() -> Iterator[None]:
+    """What goes wrong with a file on a machine, as the errors of the document history."""
+    from openprogram.state.store.document_history import DocumentHistoryError
+
+    try:
+        yield
+    except FileNotFoundError as exc:
+        raise DocumentHistoryError("document not found", "NOT_FOUND") from exc
+    except TooLarge as exc:
+        raise DocumentHistoryError(str(exc), "PAYLOAD_TOO_LARGE") from exc
+    except ConnectionError as exc:
+        raise DocumentHistoryError(str(exc), "PROJECT_LOCATION_UNAVAILABLE") from exc
+    except OSError as exc:
+        raise DocumentHistoryError(str(exc), "INVALID_REQUEST") from exc
+    except UnwritableText as exc:
+        raise DocumentHistoryError(exc.for_person(), "NOT_IN_ENCODING") from exc
+
+
+@document_errors()
+def replace(remote: Remote, path: str, content: bytes | str, baseline: Optional[str]) -> dict:
     """Write a file whose content still is ``baseline`` (a SHA-256, or ``absent``), as document history answers a save.
 
-    A file that already holds ``raw`` counts as written: a save whose answer was lost is sent again.
+    A ``str`` is a whole new text, which gets the form of the text it replaces. A file that already holds
+    ``content`` counts as written: a save whose answer was lost is sent again.
     """
     rel, error = relative(path)
     if error or not rel:
         raise IsADirectoryError(error or path)
     full = remote.full(rel)
-    revision = hashlib.sha256(raw).hexdigest()
-    try:
-        remote.fs.write_bytes(full, raw, expected=baseline or "-")
-    except ChangedThere:
+
+    def there() -> tuple[bytes, str]:
         try:
-            current = hashlib.sha256(remote.fs.read_bytes(full)).hexdigest()
+            found = remote.fs.read_bytes(full)
         except FileNotFoundError:
-            current = ""
-        if current != revision:
-            return {"ok": False, "status": "conflict", "error_code": "CONFLICT", "error": "document changed on disk"}
-    return {"ok": True, "status": "committed", "revision": revision, "mtime": _mtime(remote, full)}
+            return b"", ABSENT
+        return found, hashlib.sha256(found).hexdigest()
+
+    try:
+        if isinstance(content, str):
+            before, current = there()
+            if baseline not in (None, current):
+                raise ChangedThere(path)
+            raw, baseline = as_the_file(content, before), current
+        else:
+            raw = content
+        remote.fs.write_bytes(full, raw, expected=baseline)
+    except ChangedThere:
+        raw, current = there()
+        if current == ABSENT or not _holds(raw, content):
+            return {"ok": False, "status": "conflict", "conflict": True, "error_code": "CONFLICT",
+                    "error": "document changed on disk"}
+    return {"ok": True, "status": "committed", "revision": hashlib.sha256(raw).hexdigest(), "mtime": _mtime(remote, full)}
+
+
+def _holds(raw: bytes, content: bytes | str) -> bool:
+    try:
+        return raw == (as_the_file(content, raw) if isinstance(content, str) else content)
+    except UnwritableText:
+        return False
 
 
 def _mtime(remote: Remote, full: str) -> Optional[float]:
@@ -303,42 +344,6 @@ def _mtime(remote: Remote, full: str) -> Optional[float]:
         return float(out.strip().splitlines()[-1]) if code == 0 and out.strip() else None
     except ValueError:
         return None
-
-
-def write_file(remote: Remote, path: str, content: str, expected_revision: Optional[str]) -> dict:
-    """Replace a file's content when it still is what the editor read (``expected_revision``).
-
-    The machine compares it once more in the command that writes, so a change made there meanwhile is a conflict.
-    """
-    rel, error = relative(path)
-    if error or not rel:
-        return {"error": error or "path is required"}
-    full = remote.full(rel)
-    try:
-        info = remote.fs.stat(full)
-        if info.is_dir:
-            return {"error": f"not a file: {path!r}"}
-        # One too large to have been opened as text here is replaced by UTF-8.
-        kept = remote.fs.read_bytes(full) if info.exists and (
-            expected_revision is not None or info.size <= _shared._READ_MAX_BYTES) else b""
-        if expected_revision is not None:
-            current = hashlib.sha256(kept).hexdigest() if info.exists else None
-            if current != expected_revision:
-                return {"conflict": True, "error_code": "CONFLICT"}
-        before = file_text(kept if len(kept) <= _shared._READ_MAX_BYTES else b"")
-        encoded = before.encoded(content.removeprefix("\ufeff") if before.mark else content)
-        raw = encoded.encode("utf-8") if isinstance(encoded, str) else encoded
-        if len(raw) > _shared._WRITE_MAX_BYTES:
-            return {"error": "content exceeds 5 MB"}
-        remote.fs.write_bytes(full, raw, expected=expected_revision)
-    except ChangedThere:
-        return {"conflict": True, "error_code": "CONFLICT"}
-    except (UndecodableText, UnwritableText) as exc:
-        return {"error": f"{posixpath.basename(full)} {exc}"}
-    except (OSError, ConnectionError) as exc:
-        return {"error": f"{type(exc).__name__}: {exc}"}
-    revision = hashlib.sha256(raw).hexdigest()
-    return {"ok": True, "status": "ready", "revision": revision, "after_revision": revision}
 
 
 def names_taken(remote: Remote, paths: list[str]) -> set[str]:
@@ -362,12 +367,17 @@ def incoming(remote: Remote, path: str, size: int, *, replace: bool = False) -> 
     return remote.fs.put(full, size, replace=f'{_trash_prelude(remote)}rm -- "$p"' if replace else None)
 
 
+_NO_PATH = Refusal("path is required", "INVALID_REQUEST")
+#: What the commands of :func:`_change` exit with when they refuse.
+_REFUSED_THERE = {3: "NOT_FOUND", 4: "CONFLICT", 5: "INVALID_REQUEST"}
+
+
 def create_entry(remote: Remote, path: str, kind: str) -> dict:
     if kind not in ("file", "dir"):
-        return {"error": "kind must be 'file' or 'dir'"}
+        return {"error": Refusal("kind must be 'file' or 'dir'", "INVALID_REQUEST")}
     rel, error = relative(path)
     if error or not rel:
-        return {"error": error or "path is required"}
+        return {"error": error or _NO_PATH}
     full = remote.full(rel)
     parent = posixpath.dirname(full)
     make = f"mkdir -- {_q(full)}" if kind == "dir" else f"( set -C; : > {_q(full)} )"
@@ -386,10 +396,10 @@ def copy_entry(remote: Remote, path: str, new_path: str) -> dict:
 def _move(remote: Remote, path: str, new_path: str, verb: str) -> dict:
     src, error = relative(path)
     if error or not src:
-        return {"error": error or "path is required"}
+        return {"error": error or _NO_PATH}
     dst, error = relative(new_path)
     if error or not dst:
-        return {"error": error or "new_path is required"}
+        return {"error": error or Refusal("new_path is required", "INVALID_REQUEST")}
     a, b = remote.full(src), remote.full(dst)
     # Some versions of cp copy a folder into itself until a path is too long.
     outside = (f"if [ -d {_q(a)} ] && [ ! -L {_q(a)} ]; then "
@@ -422,7 +432,7 @@ def delete_entry(remote: Remote, path: str) -> dict:
     if error:
         return {"error": error}
     if not rel:
-        return {"error": "refusing to delete project root"}
+        return {"error": Refusal("refusing to delete project root", "INVALID_REQUEST")}
     full = remote.full(rel)
     return _change(remote, _trash_prelude(remote)
                    + f"[ -e {_q(full)} ] || [ -L {_q(full)} ] || {{ echo {_q('does not exist: ' + rel)} >&2; exit 3; }}; "
@@ -433,8 +443,9 @@ def _change(remote: Remote, command: str) -> dict:
     try:
         code, _, err = remote.shell(command)
     except ConnectionError as exc:
-        return {"error": f"ConnectionError: {exc}"}
-    return {"ok": True} if code == 0 else {"error": err.strip() or f"exited {code}"}
+        return {"error": failed(exc)}
+    return {"ok": True} if code == 0 else {
+        "error": Refusal(err.strip() or f"exited {code}", _REFUSED_THERE.get(code, "IO_ERROR"))}
 
 
 # ---- metadata ---------------------------------------------------------------------
@@ -452,7 +463,7 @@ def file_info(remote: Remote, path: str) -> dict:
             f"stat -c '%s %Y %A' -- {_q(full)} 2>/dev/null || stat -f '%z %m %Sp' -- {_q(full)} 2>/dev/null",
             timeout=20)
     except ConnectionError as exc:
-        return {"error_code": "IO_ERROR", "error": str(exc), "status": "error"}
+        return {"error_code": "UNREACHABLE", "error": str(exc), "status": "error"}
     lines = out.split("\n")
     kind = {"l": "symlink", "d": "dir", "f": "file"}.get(lines[0].strip() if lines else "n")
     if kind is None:
@@ -478,7 +489,7 @@ def folder_size(remote: Remote, path: str, operation: str) -> dict:
     try:
         code, out, err = remote.shell(f"du -sk -- {_q(remote.full(rel))} 2>/dev/null", timeout=60)
     except ConnectionError as exc:
-        return {"error_code": "IO_ERROR", "error": str(exc), "status": "error"}
+        return {"error_code": "UNREACHABLE", "error": str(exc), "status": "error"}
     first = out.split()[0] if out.split() else ""
     if not first.isdigit():
         return {"error_code": "IO_ERROR", "error": err.strip() or "size unavailable", "status": "error"}
@@ -486,5 +497,5 @@ def folder_size(remote: Remote, path: str, operation: str) -> dict:
             "token": None, "updated_at": time.time(), "revision": [0, 0, 0]}
 
 
-__all__ = ["Remote", "copy_entry", "create_entry", "delete_entry", "directory", "file_info", "folder_size",
-           "ignored", "incoming", "names_taken", "read_file", "relative", "rename_entry", "search", "target", "write_file"]
+__all__ = ["Remote", "copy_entry", "create_entry", "delete_entry", "directory", "document_errors", "file_info", "folder_size",
+           "ignored", "incoming", "names_taken", "read_file", "relative", "rename_entry", "replace", "search", "target"]

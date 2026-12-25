@@ -61,7 +61,7 @@ export function ComparePanel({ view, messageId, ...props }: PanelProps & Compare
     return <PanelNote title={TITLE()} tone={error ? 'error' : 'muted'} lines={[error ? tr(`Not read: ${error}`, `未能读取：${error}`) : tr('Loading…', '正在加载…')]} onClose={close} onRetry={error ? () => void read() : undefined} />;
   }
   if (found && (view === 'replies' || found.taken == null)) return <Replies {...props} sessionId={sessionId!} comparison={found} read={read} />;
-  if (view === 'replies') return <PanelNote title={TITLE()} lines={[tr('No message of this conversation was sent to several models.', '此会话中没有发送给多个模型的消息。'), tr('/compare chooses them for the next one.', '用 /compare 为下一条消息选择模型。')]} onClose={close} />;
+  if (view === 'replies') return <PanelNote title={TITLE()} lines={[tr('No message of this conversation was sent to several models.', '此对话中没有发送给多个模型的消息。'), tr('/compare chooses them for the next one.', '用 /compare 为下一条消息选择模型。')]} onClose={close} />;
   return <Choose {...props} />;
 }
 
@@ -254,13 +254,13 @@ function Replies({ client, sessionId, say, close, comparison, read, onTaken }: P
     else if (key.return) {
       act('compare_take', 'compare_taken', at, tr('The reply was not taken over', '未采用该回复'), () => {
         close();
-        onTaken(tr(`The conversation goes on from the reply of ${column.name}${column.effort ? ` (${column.effort})` : ''}. The others stay as branches; /compare replies shows them.`, `会话由 ${column.name}${column.effort ? ` (${column.effort})` : ''} 的回复继续。其他回复保留为分支，/compare replies 可显示。`), column.effort);
+        onTaken(tr(`The conversation goes on from the reply of ${column.name}${column.effort ? ` (${column.effort})` : ''}. The others stay as branches; /compare replies shows them.`, `对话由 ${column.name}${column.effort ? ` (${column.effort})` : ''} 的回复继续。其他回复保留为分支，/compare replies 可显示。`), column.effort);
       });
     } else if (input === 's') act('compare_stop', 'compare_stopped', at, tr('Not stopped', '未停止'));
     else if (input === 'a') act('compare_stop', 'compare_stopped', undefined, tr('Not stopped', '未停止'));
     else if (input === 'r') act('compare_retry', 'compare_retried', at, tr('Not asked again', '未重新提问'), (answer) => {
       // The conversation stood at the reply that is asked for again: it goes on from the new one.
-      if (answer.active_branch_id) onTaken(tr(`The conversation goes on from the new reply of ${column.name}.`, `会话由 ${column.name} 的新回复继续。`), answer.effort);
+      if (answer.active_branch_id) onTaken(tr(`The conversation goes on from the new reply of ${column.name}.`, `对话由 ${column.name} 的新回复继续。`), answer.effort);
       void read();
     });
     else if (input === 'y' && text) void copyToClipboard(text).then((ok) => say(ok ? tr(`Copied the reply of ${column.name}.`, `已复制 ${column.name} 的回复。`) : tr('The clipboard is not available.', '剪贴板不可用。')));

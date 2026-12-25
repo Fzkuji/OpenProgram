@@ -40,7 +40,7 @@ def _turn(store, user, reply, before):
 def _edit(path, text):
     helpers.checkpoint_before_edit(str(path))
     path.write_text(text)
-    helpers.checkpoint_after_edit(str(path), "edit")
+    helpers.checkpoint_after_edit(str(path), "edit", after=path.read_bytes())
 
 
 def _rewind(user, **options):

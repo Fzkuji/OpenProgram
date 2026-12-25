@@ -3,8 +3,8 @@
 Core code tells the open clients that something changed — a goal, a todo
 list, a title, a branch, a native window, a streamed execution frame, the
 context ring — without knowing which interface shows them. It also reads the
-interface's in-memory copy of an open session, moves HEAD through it, and
-finds the documentation pages the interface ships. The Server
+interface's in-memory state of an open session and finds the documentation
+pages the interface ships. The Server
 registers its implementation with :func:`register` when it loads; every core
 call goes through the functions below.
 
@@ -36,17 +36,14 @@ class InterfaceLink(Protocol):
     def refresh_context_stats(self, session_id: str, msg_id: str = "") -> None:
         """Re-estimate and send the context ring after the graph moved."""
 
+    def context_used(self, session_id: str, branch_id: str, usage: dict, **report: Any) -> None:
+        """Keep what a turn on ``branch_id`` reports of its requests' size."""
+
     def branches_changed(self, session_id: str) -> None:
         """Send the session's current branch list to every client."""
 
     def live_session(self, session_id: str) -> dict | None:
         """The interface's in-memory state of an open session, if any."""
-
-    def session_busy(self, session_id: str) -> bool:
-        """Whether the interface is running a turn of the session right now."""
-
-    def set_active_head(self, session_id: str, head_id: str) -> bool:
-        """Move the session HEAD and the interface's in-memory copy together."""
 
     def session_on_screen(self, session_id: str) -> bool:
         """Whether a connected client shows the session in a window that is not hidden."""
@@ -56,9 +53,6 @@ class InterfaceLink(Protocol):
 
     def auto_unarchive_session(self, session_id: str) -> bool:
         """Restore an archived session because new activity arrived on it."""
-
-    def broadcast_session_upsert(self, session_id: str) -> None:
-        """Send one up-to-date session summary row to every client."""
 
     def run_state_changed(self, session_id: str) -> None:
         """Send the session's current run state to every client."""
@@ -101,6 +95,15 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         _link.refresh_context_stats(session_id, msg_id)
 
 
+def context_used(session_id: str, branch_id: str, usage: dict, *, msg_id: str = "", model: str | None = None,
+                 context_window: int | None = None, ended: bool = False) -> None:
+    """A turn that writes on ``branch_id`` measured a request (``usage``), answered by
+    ``model`` in its ``context_window``. ``ended``: the usage of the whole turn, at its end."""
+    if _link is not None:
+        _link.context_used(session_id, branch_id, usage, msg_id=msg_id, model=model,
+                           context_window=context_window, ended=ended)
+
+
 def branches_changed(session_id: str) -> None:
     if _link is not None:
         _link.branches_changed(session_id)
@@ -110,23 +113,9 @@ def live_session(session_id: str) -> dict | None:
     return _link.live_session(session_id) if _link is not None else None
 
 
-def session_busy(session_id: str) -> bool:
-    """Whether an interface is running a turn of the session (not in the store yet)."""
-    return bool(_link.session_busy(session_id)) if _link is not None else False
-
-
 def session_on_screen(session_id: str) -> bool:
     """Whether a client shows the session now; a finished turn there is not unread."""
     return bool(_link.session_on_screen(session_id)) if _link is not None else False
-
-
-def set_active_head(session_id: str, head_id: str) -> bool:
-    """Move HEAD through the interface, which keeps its own copy of the branch.
-
-    With no interface there is no in-memory copy and the caller's store write
-    already moved HEAD, so this reports False and changes nothing.
-    """
-    return bool(_link.set_active_head(session_id, head_id)) if _link is not None else False
 
 
 def document_file(page: str) -> str:
@@ -140,12 +129,6 @@ def auto_unarchive_session(session_id: str) -> bool:
     With no interface registered nothing is restored and this reports False.
     """
     return bool(_link.auto_unarchive_session(session_id)) if _link is not None else False
-
-
-def broadcast_session_upsert(session_id: str) -> None:
-    """Send one up-to-date session summary row to every client."""
-    if _link is not None:
-        _link.broadcast_session_upsert(session_id)
 
 
 def run_state_changed(session_id: str) -> None:

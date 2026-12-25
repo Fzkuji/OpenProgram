@@ -19,6 +19,7 @@ import pytest
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER
 from openprogram.interfaces.server.websocket_actions import chat
+from tests.support.claims import give_back, have
 from tests.support.conversations import HeldStore
 from tests.support.owner_client import OWNER_SCOPE
 
@@ -644,12 +645,7 @@ def test_new_run_rejected_while_run_active(monkeypatch):
     monkeypatch.setattr("openprogram.interfaces.server.server.runtime_management", _RM())
 
     # The session already has an in-flight run.
-    monkeypatch.setattr(
-        "openprogram.interfaces.server.server._is_run_active", lambda sid: True
-    )
-    monkeypatch.setattr(
-        "openprogram.interfaces.server.server._is_selected_run_active", lambda sid: True
-    )
+    assert have("s1", "typed")
 
     dispatched = []
     monkeypatch.setattr(
@@ -662,6 +658,7 @@ def test_new_run_rejected_while_run_active(monkeypatch):
     assert result.get("code") == "run_active"
     # Never spawned a competing dispatch.
     assert dispatched == []
+    give_back("s1", "typed")
 
 
 # ---- branch semantics at the store level -------------------------------
@@ -823,7 +820,7 @@ def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch, tmp_p
         "openprogram.interfaces.server.server._emit_running_task_event", lambda *a, **k: None
     )
 
-    def _inline_thread(target=None, args=(), kwargs=None, daemon=None):
+    def _inline_thread(target=None, args=(), kwargs=None, daemon=None, name=None):
         class _T:
             def start(_s):
                 try:
@@ -834,7 +831,8 @@ def test_new_run_passes_empty_caller_so_decorator_stamps_head(monkeypatch, tmp_p
                 return False
         return _T()
     monkeypatch.setattr(
-        routes_chat, "threading", SimpleNamespace(Thread=_inline_thread)
+        "openprogram.runtime.conversation.turn_admission.start_turn.threading",
+        SimpleNamespace(Thread=_inline_thread),
     )
 
     routes_chat.run_agent_method_call("word_count", {"text": "hi"}, "s1")

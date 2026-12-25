@@ -25,13 +25,13 @@ from openprogram.extensions.mcp.config import load_configs_with_revision, parse_
 from openprogram.host._platform.filesystem import (
     deep_directory, make_staging_directory, move_folder, name_kept_by_windows, remove_tree,
 )
+from openprogram.host._platform.language import tr
 from openprogram.runtime.commands import frontmatter
 from openprogram.runtime.commands.loader import load_user, user_commands_dir
 from openprogram.runtime.commands.own_names import is_own
-from openprogram.state import paths, settings
+from openprogram.state import output_style, paths, settings
 from openprogram.state.files.private import PrivateAtomicWriteError, _private_atomic_update
-from openprogram.state.files.text_encoding import decoded, text_or_none
-from openprogram.state import output_style
+from openprogram.state.files.text_encoding import text_of, text_or_none
 
 from . import plugin_packages
 from .found import COMMAND, NEW, PRESENT, SKILL, TAKEN, UPDATE, Found, NotImported, PartlyImported
@@ -143,7 +143,8 @@ class Copies:
                 reason = "renamed"
             why = why or reason
         else:
-            raise NotImported("name_taken", f"no free name for {self.name(item)!r}", name=self.name(item))
+            raise NotImported("name_taken", f"no free name for {self.name(item)!r}", f"{self.name(item)!r} 没有可用的名称",
+                              name=self.name(item))
         self._tell(item)
         # Beside something of the person's it is added only when they say so.
         item.state = TAKEN if why == "renamed" else NEW
@@ -216,10 +217,11 @@ class Servers(Copies):
             revision = self.read()
             before = self.configs.get(target)
             if before is not None and not replace:
-                raise NotImported("name_taken", f"there is a server named {target} by now", name=target)
+                raise NotImported("name_taken", f"there is a server named {target} by now", f"现在已有名为 {target} 的服务器",
+                                  name=target)
             config = parse_entry(target, _merged(before, entry) if before is not None else entry)
             if config is None:
-                raise ValueError("not a server this app can start")
+                raise ValueError(tr("not a server this app can start", "OpenProgram 无法启动这个服务器"))
             try:
                 save_configs_revision([*(c for c in self.configs.values() if c.name != target), config],
                                       expected_revision=revision)
@@ -334,7 +336,8 @@ class Skills(Slash):
 
     def put(self, item: Found, target: str, secret: bool, replace: bool, run: Run) -> Undo:
         if name_kept_by_windows(target) != target:
-            raise NotImported("folder_name", f"no folder can be named {target!r} on this system", name=target)
+            raise NotImported("folder_name", f"no folder can be named {target!r} on this system",
+                              f"此系统不能把文件夹命名为 {target!r}", name=target)
         place = self._folder(target)
         place.parent.mkdir(parents=True, exist_ok=True)
         files = item.payload[0 if secret else 1]
@@ -487,7 +490,7 @@ class Plugins(Copies):
         place = self._folder(target)
         if place.exists() and not replace:
             raise NotImported("plugin_taken", f"another plugin named {target} is installed; uninstall it first",
-                              name=target)
+                              f"已安装另一个名为 {target} 的插件，请先卸载它", name=target)
         staged = Path(make_staging_directory(place.parent.parent, ".plugin-import-"))
         try:
             plugin_packages.copy_into(item.payload["folder"], staged / "plugin", item.payload["manifest"])
@@ -645,10 +648,11 @@ class Instructions:
         from openprogram.runtime.context.prompt_assembly.agents_md import global_path
         path = global_path()
         if path.is_symlink():
-            raise NotImported("link", f"{path} is a link to another file; add the text there yourself", path=str(path))
+            raise NotImported("link", f"{path} is a link to another file; add the text there yourself",
+                              f"{path} 是指向另一个文件的链接，请自行在那里添加文本", path=str(path))
 
         def change(raw: bytes | None) -> bytes:
-            lines = decoded(raw or b"")
+            lines = text_of(raw or b"")
             new = update(lines)
             if new == lines:
                 return raw or b""
@@ -724,7 +728,7 @@ class Memories:
                     raise
                 raise PartlyImported(
                     saved, "memory_partly", f"{start} of {len(texts)} records were saved; import it again for the "
-                    f"rest: {exc}", saved=str(start), records=str(len(texts)), reason=str(exc)) from exc
+                    f"rest: {exc}", f"已保存 {len(texts)} 条记录中的 {start} 条，请再次导入其余记录：{exc}", saved=str(start), records=str(len(texts)), reason=str(exc)) from exc
             # Kept after each part: one that fails later does not save these twice.
             digests = [fingerprint(source) for source, _text in records[start:end]]
             saved["digests"] += digests
@@ -782,7 +786,7 @@ class Values:
         if key == "agent.output_style":
             value = next((s for s in output_style.list_styles() if s.casefold() == value.casefold()), None)
             if value is None:
-                raise NotImported("style_first", "choose the output style of that name as well")
+                raise NotImported("style_first", "choose the output style of that name as well", "请同时选择同名的输出风格")
         before = settings.setting_value(key)
         if before == value:
             return None
@@ -932,7 +936,8 @@ class Hooks:
         from openprogram.state.user.config import update_config
         event, entry = item.payload["event"], item.payload["entry"]
         if item.secrets and not secret:
-            raise NotImported("hook_secret", "it does not run without its secret; copy it with the secret, or not at all")
+            raise NotImported("hook_secret", "it does not run without its secret; copy it with the secret, or not at all",
+                              "没有密钥它无法运行；请连同密钥一起导入，或不导入它")
         have = self._have(_config(), event)
         if self._at(have, entry) >= 0:
             return None

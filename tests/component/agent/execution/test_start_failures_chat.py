@@ -132,10 +132,27 @@ def _fail_lease(monkeypatch):
     monkeypatch.setattr(AttemptStore, "lease", once)
 
 
+def _fail_attempt(monkeypatch):
+    """The attempt is leased and cannot be activated."""
+    from openprogram.runtime.execution.attempts import AttemptStore
+
+    activate = AttemptStore.activate
+    raised = []
+
+    def once(self, *args, **kwargs):
+        if not raised:
+            raised.append(True)
+            raise OSError(5, "Input/output error")
+        return activate(self, *args, **kwargs)
+
+    monkeypatch.setattr(AttemptStore, "activate", once)
+
+
 @pytest.mark.parametrize("fail, text", [
     (_fail_preparation, "No space left"),
     (_fail_activation, "Too many open files"),
     (_fail_lease, "Input/output error"),
+    (_fail_attempt, "Input/output error"),
 ])
 def test_a_turn_that_cannot_start_ends_with_an_error_reply(real_agent_chat, frames, monkeypatch, fail, text):
     fail(monkeypatch)
@@ -144,6 +161,71 @@ def test_a_turn_that_cannot_start_ends_with_an_error_reply(real_agent_chat, fram
     _assert_one_error_reply(real_agent_chat, frames, text)
     assert real_agent_chat.provider.call_count == 0
     _assert_next_turn_runs(real_agent_chat)
+
+
+def _typed(h, monkeypatch) -> None:
+    _send(h)
+
+
+def _retried(h, monkeypatch) -> None:
+    """Retry of a message that has no reply."""
+    from openprogram.interfaces.server.routes.chat_branches import _fork_user_turn_and_run
+
+    h.sessions.append_message(h.session_id, {"id": "msg-1", "role": "user", "content": "hello"})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
+    started = _fork_user_turn_and_run(h.session_id, "msg-1", None)
+    assert "execution_id" in started, started
+    _wait(lambda: not h.server._is_run_active(h.session_id), timeout=20)
+
+
+def _a2a(h, monkeypatch) -> None:
+    import time
+    from openprogram.interfaces.a2a.runtime_adapter import build_runtime_a2a_handler
+    from openprogram.state.protocols.a2a import A2ATaskRecord
+
+    now = time.time()
+    record = A2ATaskRecord(
+        task_id="task-1", context_id="context-1", workspace_id="default", org_id=None,
+        owner_principal_id="owner/install/0123456789abcdef", agent_id=None, state="working",
+        status_message=None, history=(), artifacts=(), metadata={}, created_at=now, updated_at=now)
+    with pytest.raises(TimeoutError, match="locked by"):
+        asyncio.run(build_runtime_a2a_handler()(
+            record, {"role": "user", "parts": [{"kind": "text", "text": "hello"}]}))
+
+
+@pytest.mark.parametrize("start", [_typed, _retried, _a2a], ids=["typed", "retry", "a2a"])
+def test_a_start_that_never_gets_the_conversations_lock_ends_the_turn(
+    real_agent_chat, frames, monkeypatch, start,
+):
+    """The lock is held from the lease on, also while the end of the turn is recorded."""
+    from openprogram.runtime.conversation.run_control import is_turn_running
+    from openprogram.runtime.execution.attempts import AttemptStore
+    from openprogram.runtime.execution.store.run_records import RunRecords
+    from openprogram.state.store.session.files.session_lock import SessionLockTimeout
+
+    h = real_agent_chat
+    lease, lock, refused = AttemptStore.lease, RunRecords.conversation_lock, []
+
+    def held(self, session_id, *, timeout):
+        if refused:
+            raise SessionLockTimeout(session_id, timeout, "another writer")
+        return lock(self, session_id, timeout=timeout)
+
+    def held_from_here(self, execution_id, **kwargs):
+        refused.append(self.executions.get_execution(execution_id).session_id)
+        return lease(self, execution_id, **kwargs)
+
+    with monkeypatch.context() as locked:
+        locked.setattr(AttemptStore, "lease", held_from_here)
+        locked.setattr(RunRecords, "conversation_lock", held)
+        start(h, monkeypatch)
+
+    [execution] = h.store.list_for_session(refused[0])
+    assert (execution.status, execution.reason_code) == (ExecutionStatus.FAILED, "activation_failed")
+    assert h.provider.call_count == 0
+    assert not is_turn_running(refused[0]) and h.store.list_nonterminal(session_id=refused[0]) == []
+    if refused[0] == h.session_id:
+        _assert_next_turn_runs(h)
 
 
 def test_a_reply_that_cannot_be_written_at_the_end_is_written_by_the_event_thread(
@@ -251,8 +333,7 @@ def test_a_turn_that_wrote_no_message_ends_without_a_row(real_agent_chat, frames
 
 
 def _reason_codes() -> list[str]:
-    """Every reason code the product passes to ``fail_admission``, itself or
-    through ``start_owner_turn``."""
+    """Every reason code the product passes to ``fail_admission``, and its default."""
     found = {"activation_failed"}
     for path in sorted((ROOT / "openprogram").rglob("*.py")):
         source = path.read_text(encoding="utf-8")
@@ -260,14 +341,14 @@ def _reason_codes() -> list[str]:
             continue
         for call in (node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)):
             name = getattr(call.func, "attr", getattr(call.func, "id", ""))
-            if name in {"fail_admission", "start_owner_turn", "start_owner_turn_when_free"}:
+            if name == "fail_admission":
                 found.update(keyword.value.value for keyword in call.keywords
                              if keyword.arg == "reason_code" and isinstance(keyword.value, ast.Constant))
     return sorted(found)
 
 
 def test_the_reason_codes_are_found():
-    assert {"agent_runner_error", "chat_activation_failed", "goal_activation_failed"} <= set(_reason_codes())
+    assert {"activation_failed", "cancel.session", "goal_state_conflict"} <= set(_reason_codes())
 
 
 @pytest.mark.parametrize("reason_code", _reason_codes())
@@ -297,7 +378,7 @@ def test_a_reply_already_settled_is_not_rewritten_by_a_late_start_failure(real_a
     h.sessions.append_message(h.session_id, {
         "id": "msg-1_reply", "role": "assistant", "content": "done", "status": "completed", "predecessor": "msg-1"})
     adapter, admission = _admit_chat(h)
-    assert adapter.fail_admission(admission, reason_code="chat_activation_failed", failure_text="late")
+    assert adapter.fail_admission(admission, reason_code="activation_failed", failure_text="late")
 
     _drain(h)
     [reply] = _replies(h)
@@ -315,14 +396,14 @@ def test_a_failure_that_is_not_recorded_is_logged_with_why(real_agent_chat, fram
 
     with monkeypatch.context() as broken:
         broken.setattr(adapter.driver.control_service.attempts, "lease", unwritable)
-        assert not adapter.fail_admission(admission, reason_code="chat_activation_failed")
+        assert not adapter.fail_admission(admission, reason_code="activation_failed")
     [record] = [item for item in caplog.records if item.name == logger]
     assert record.levelname == "WARNING" and "No space left" in str(record.exc_info[1])
-    assert admission.execution_id in record.getMessage() and "chat_activation_failed" in record.getMessage()
+    assert admission.execution_id in record.getMessage() and "activation_failed" in record.getMessage()
 
     # Another owner that settled the record first is expected.
     caplog.clear()
-    assert adapter.fail_admission(admission, reason_code="chat_activation_failed")
-    assert not adapter.fail_admission(admission, reason_code="chat_activation_failed")
+    assert adapter.fail_admission(admission, reason_code="activation_failed")
+    assert not adapter.fail_admission(admission, reason_code="activation_failed")
     [record] = [item for item in caplog.records if item.name == logger]
     assert record.levelname == "INFO" and record.exc_info is None

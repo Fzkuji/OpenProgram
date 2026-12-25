@@ -59,14 +59,14 @@ test("an agent's read fills its view from whole turns and leaves the main view a
   rows.putRows(MAIN, [row("j_a_user_reply", "main copy")]);
   const { tip, sent } = await read([{ id: "j_a_user", rows: [
     { id: "j_a_user", role: "user", content: "the task", status: "done", timestamp: 1 },
-    row("j_a_user_reply", "agent reply", { tools: [{ id: "c1", tool: "read" }],
+    row("j_a_user_reply", "agent reply", {
       blocks: [{ type: "tool", tool: "read", tool_call_id: "c1", input: "{}", result: "seen" }] }),
   ] }]);
   assert.equal(sent.action, "load_sub_agent_transcript");
   assert.equal(tip, "tip");
   assert.deepEqual(store().messageOrder[SUB], ["j_a_user", "j_a_user_reply"]);
   assert.equal(held(SUB, "j_a_user_reply").content, "agent reply");
-  assert.equal(held(SUB, "j_a_user_reply").tools[0].result, "seen", "the read's tool body reaches the row");
+  assert.equal(held(SUB, "j_a_user_reply").blocks[0].state, "done", "a call of an older computer gets its state");
   assert.equal(held(MAIN, "j_a_user_reply").content, "main copy");
 });
 

@@ -25,7 +25,7 @@ from openprogram.state.files.search_scope import (
     FILE_TYPE_ENDINGS, SearchScope, SearchTimeout, file_type_endings, rg_file_type,
 )
 from openprogram.state.files.text_encoding import (
-    NOT_UTF_8, UndecodableText, code_page, decoded, file_text, wide_encoding,
+    HEAD_BYTES, NOT_UTF_8, UndecodableText, code_page, decoded, file_text, holds_text, shown_text,
 )
 
 
@@ -520,17 +520,14 @@ def _run_python_fallback(
         try:
             native = filesystem_path(fp)
             with open(native, "rb") as bf:
-                head = bf.read(4096)
-                wide = wide_encoding(head)
-                if b"\0" in head and wide is None:
+                head = bf.read(HEAD_BYTES)
+                if not holds_text(head):
                     continue
                 if os.path.getsize(native) > _MAX_FALLBACK_FILE_BYTES:
                     too_large.append(fp)
                     continue
                 raw = head + bf.read()
-            text = file_text(raw).text
-        except UndecodableText:
-            text = decoded(raw)
+            text = shown_text(raw)[0]
         except OSError:
             continue
 

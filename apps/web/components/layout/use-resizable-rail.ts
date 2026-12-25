@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { usePhoneViewport } from "../../lib/layout/phone.ts";
+import { translateText } from "../../lib/i18n/index.ts";
 
 // --rail-collapsed-w in app/styles/design/layout.css, from the same parts:
 // a square row (--ui-list-h), the card's padding (--rail-card-pad) and the
@@ -594,7 +595,7 @@ export function useResizableRail({
       ...(storageKey && open ? {
         role: "separator",
         "aria-orientation": "vertical" as const,
-        "aria-label": "Resize panel",
+        "aria-label": translateText("Resize panel", "调整面板宽度"),
         "aria-valuemin": minWidth,
         "aria-valuemax": limit,
         "aria-valuenow": shownWidth,

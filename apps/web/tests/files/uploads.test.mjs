@@ -82,16 +82,12 @@ function worker({ there = [], answer = () => null, hold = false } = {}) {
   return { sent, requests };
 }
 
-test("files and folders arrive under the folder, and the tree is told", async () => {
+test("files and folders arrive under the folder", async () => {
   const { sent } = worker();
-  const changed = [];
-  const listen = (event) => changed.push(event.detail.project_id);
-  window.addEventListener("project-files-changed", listen);
   await api.uploadFiles("p1", "src", [named("a.txt"), named("deep/er/b.txt"), ...Array.from({ length: 9 }, (_, i) => named(`n${i}`))], text);
-  window.removeEventListener("project-files-changed", listen);
   assert.equal(sent.length, 11);
   assert.ok(sent.includes("src/deep/er/b.txt"));
-  assert.deepEqual([changed, questions, toasts], [["p1"], [], ["Added 11 files to src"]]);
+  assert.deepEqual([questions, toasts], [[], ["Added 11 files to src"]]);
   assert.deepEqual(api.useUploads.getState().items, [], "nothing is left to look at");
 });
 

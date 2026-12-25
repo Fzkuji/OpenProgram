@@ -7,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { itemCls } from "@/components/ui/menu/menu-styles";
 import { SearchInput } from "@/components/ui/search-input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { checksLabel, type PrChecks } from "@/lib/git/pr-checks";
 import { hostWords, type GitHost } from "@/lib/git/hosts";
 import type { PullRequestFilter, PullRequestPage } from "@/lib/git/pull-requests";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 
 /** `isPipeline`: a list of GitLab knows the whole pipeline, not its jobs. */
 function ChecksBadge({ checks, isPipeline }: { checks: PrChecks | null; isPipeline: boolean }) {
@@ -46,7 +46,7 @@ export function PullRequestList({ page, host, which, words, branch, reading, onW
   onMore: () => void;
   onNew: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const { isGitLab, one, many, mark, zh, zhLong, gap } = hostWords(host);
   const none = words.trim()
     ? text(`No ${one} shown here has these words in its title.`, `这里没有标题包含这些词的${gap}${zh}。`)
@@ -98,7 +98,7 @@ export function PullRequestList({ page, host, which, words, branch, reading, onW
               <span className="block truncate">{row.title}</span>
               <span className="block truncate text-fs-xs text-text-muted">
                 {`${mark}${row.number} · ${row.branch} · ${row.author || text("deleted account", "已删除的账号")}`}
-                {row.updated_at ? ` · ${formatRelativeTime(Date.parse(row.updated_at) / 1000, locale)}` : ""}
+                {row.updated_at ? ` · ${agoText(text, row.updated_at)}` : ""}
               </span>
             </span>
             {row.branch === branch && row.in_origin !== false ? <Badge variant="muted">{text("this branch", "当前分支")}</Badge> : null}

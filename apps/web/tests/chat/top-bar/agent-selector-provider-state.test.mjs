@@ -199,7 +199,7 @@ test("a provider with several keys ends its models with its keys inline, not a t
   const choice = (id) => row.slice(row.indexOf(`data-credential-choice="${id}"`), row.indexOf("</div>", row.indexOf(`data-credential-choice="${id}"`)));
   assert.match(choice("auto"), /data-menu-check|svg/, "Automatic is checked while nothing is pinned");
   assert.match(choice("a1b2"), /Personal[^]*font-mono">····a1b2/);
-  assert.match(choice("work"), /Work[^]*text-text-muted">back \d\d:\d\d/, "the word is muted: the row is already greyed out");
+  assert.match(choice("work"), /Work[^]*text-text-muted">back [^<]*2096/, "the word is muted: the row is already greyed out");
   assert.match(row, /data-disabled=""[^>]*data-credential-choice="old0"/, "a credential that cannot answer cannot be picked");
   assert.doesNotMatch(row, /data-disabled=""[^>]*data-credential-choice="a1b2"/);
   assert.match(choice("old0"), /text-text-muted">invalid/);

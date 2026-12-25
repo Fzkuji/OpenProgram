@@ -49,15 +49,12 @@ class _FakeWS:
 def _patch_server(monkeypatch, db: _FakeDB):
     from openprogram.interfaces.server import server as _s
 
-    broadcasts: list[dict] = []
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
-    monkeypatch.setattr(_s, "_broadcast", lambda msg: broadcasts.append(json.loads(msg)))
-    monkeypatch.setattr(_s, "_stop_session_work", lambda *_a, **_kw: None)
+    monkeypatch.setattr(_s, "_broadcast", lambda _msg: None)
+    monkeypatch.setattr(_s, "_stop_session_work", lambda _sid: None)
     monkeypatch.setattr(_s, "_cleanup_session_resources", lambda *_a, **_kw: None)
     monkeypatch.setattr(_s, "_log", lambda *_a, **_kw: None)
     monkeypatch.setattr(batch, "_close_browser_tabs", lambda _sid: None)
-    monkeypatch.setattr(batch, "_remove_conversation_instances", lambda *_ids: None)
-    monkeypatch.setattr(batch, "_projects_changed", lambda *_a, **_kw: None)
 
     sync_calls: list[tuple[str, bool]] = []
     goal_calls: list[tuple[str, bool]] = []
@@ -75,7 +72,7 @@ def _patch_server(monkeypatch, db: _FakeDB):
 
     monkeypatch.setattr(batch, "run_for_conversation", _direct_run)
     monkeypatch.setattr(project_actions, "run_for_conversation", _direct_run)
-    return _s, broadcasts, sync_calls, goal_calls
+    return _s, sync_calls, goal_calls
 
 
 def test_actions_registered_and_settings_present():
@@ -139,7 +136,7 @@ def test_archive_stale_sessions_dry_run_and_execute(monkeypatch):
         {"id": "s-pinned", "updated_at": old_ts, "pinned": True},
         {"id": "s-new", "updated_at": now - 60},
     ])
-    _s, broadcasts, sync_calls, goal_calls = _patch_server(monkeypatch, db)
+    _s, sync_calls, goal_calls = _patch_server(monkeypatch, db)
     monkeypatch.setattr(batch, "has_active_always_on_goal", lambda _sid: False)
 
     ws = _FakeWS()
@@ -157,7 +154,6 @@ def test_archive_stale_sessions_dry_run_and_execute(monkeypatch):
     assert set(res["session_ids"]) == {"s-old-1", "s-old-2"}
     assert res["count"] == 2
     assert res["protected_count"] == 1
-    assert broadcasts == []
     assert not db.get_session("s-old-1").get("archived")
 
     asyncio.run(batch.handle_archive_stale_sessions(ws, {
@@ -172,11 +168,6 @@ def test_archive_stale_sessions_dry_run_and_execute(monkeypatch):
     assert set(res2["session_ids"]) == {"s-old-1", "s-old-2"}
     assert db.get_session("s-old-1")["archived"] is True
     assert db.get_session("s-old-2")["archived"] is True
-    assert len(broadcasts) == 1
-    assert broadcasts[0]["type"] == "sessions_batch_updated"
-    assert set(broadcasts[0]["data"]["ids"]) == {"s-old-1", "s-old-2"}
-    assert broadcasts[0]["data"]["patch"] == {"archived": True}
-    assert len(broadcasts[0]["data"]["items"]) == 2
     assert len(goal_calls) == 2
     assert len(sync_calls) == 2
 
@@ -187,7 +178,7 @@ def test_batch_update_and_delete_sessions(monkeypatch):
         {"id": "s-2", "archived": False},
         {"id": "s-3", "archived": False},
     ])
-    _s, broadcasts, sync_calls, _goal_calls = _patch_server(monkeypatch, db)
+    _s, sync_calls, _goal_calls = _patch_server(monkeypatch, db)
     ws = _FakeWS()
 
     asyncio.run(batch.handle_batch_update_sessions(ws, {
@@ -203,7 +194,6 @@ def test_batch_update_and_delete_sessions(monkeypatch):
     assert db.get_session("s-2")["archived"] is True
     assert db.get_session("s-3")["archived"] is False
     assert len(sync_calls) == 2
-    assert broadcasts[-1]["type"] == "sessions_batch_updated"
 
     asyncio.run(batch.handle_batch_delete_sessions(ws, {
         "action": "batch_delete_sessions",
@@ -216,7 +206,6 @@ def test_batch_update_and_delete_sessions(monkeypatch):
     assert db.deleted == ["s-1", "s-3"]
     assert db.get_session("s-1") is None
     assert db.get_session("s-2") is not None
-    assert broadcasts[-1] == {"type": "sessions_batch_deleted", "data": {"session_ids": ["s-1", "s-3"]}}
 
 
 def test_archive_project_chats_respects_older_than_days(monkeypatch):
@@ -225,12 +214,11 @@ def test_archive_project_chats_respects_older_than_days(monkeypatch):
         {"id": "p-old", "updated_at": now - 40 * 86400, "archived": False},
         {"id": "p-new", "updated_at": now - 60, "archived": False},
     ])
-    _s, broadcasts, _sync, _goal = _patch_server(monkeypatch, db)
+    _s, _sync, _goal = _patch_server(monkeypatch, db)
     monkeypatch.setattr(batch, "has_active_always_on_goal", lambda _sid: False)
     fake_proj = types.SimpleNamespace(id="proj-1", is_default=False)
     monkeypatch.setattr("openprogram.state.store.project.project_store.conversation_ids", lambda pid: ["p-old", "p-new"])
     monkeypatch.setattr("openprogram.state.store.project.project_store.get_project", lambda pid: fake_proj if pid == "proj-1" else None)
-    monkeypatch.setattr(project_actions, "_projects_changed", lambda *_a, **_kw: None)
 
     ws = _FakeWS()
     asyncio.run(project_actions.handle_project_operation(ws, {
@@ -244,7 +232,6 @@ def test_archive_project_chats_respects_older_than_days(monkeypatch):
     assert reply["data"]["session_ids"] == ["p-old"]
     assert db.get_session("p-old")["archived"] is True
     assert db.get_session("p-new")["archived"] is False
-    assert broadcasts[-1]["type"] == "sessions_batch_updated"
 
 
 def test_auto_unarchive_on_turn_and_background_loop(monkeypatch):
@@ -253,7 +240,7 @@ def test_auto_unarchive_on_turn_and_background_loop(monkeypatch):
         {"id": "arch-1", "archived": True, "updated_at": now - 5 * 86400},
         {"id": "stale-1", "archived": False, "updated_at": now - 40 * 86400},
     ])
-    _s, _broadcasts, sync_calls, goal_calls = _patch_server(monkeypatch, db)
+    _s, sync_calls, goal_calls = _patch_server(monkeypatch, db)
     with _s._sessions_lock:
         _s._sessions["arch-1"] = {"archived": True}
 

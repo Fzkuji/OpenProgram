@@ -17,9 +17,9 @@ raised and the next turn chooses again):
                             together count as one (``selection.rate_limited``)
 402 / spent quota           cools down until the quota reader's reset, else
                             24 h (a passing check clears it); next one
-401 / 403                   a sign-in is refreshed once and retried; a refused
-                            refresh marks it ``needs_login``, a key
-                            ``invalid_key``; next one
+a refused key or sign-in    (401, a 400 or 403 that names it) a sign-in is
+                            refreshed once and retried; a refused refresh marks
+                            it ``needs_login``, a key ``invalid_key``; next one
 model not allowed           only that model is blocked on that key for 24 h
 5xx, overload               the key is left alone; two more tries with backoff.
                             After content it is left to the stream's re-send
@@ -45,7 +45,6 @@ import contextlib
 import ipaddress
 import logging
 import math
-import re
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Optional
@@ -67,8 +66,19 @@ from openprogram.models.auth.selection import (
 )
 from openprogram.models.auth.store import canonical_provider, get_store
 from openprogram.models.auth.types import Credential
+from ..failures.errors import (
+    ErrorReason,
+    LLMError,
+    _chain,
+    _status_of,
+    _text_of,
+    classify_error,
+    parse_retry_after,
+    quota_resets_at,
+    read_failure,
+)
 from ..streams.progress import StreamProgress
-from ..streams.stream_retry import check_dispatch
+from ..streams.stream_retry import ProviderStreamError, check_dispatch
 
 _log = logging.getLogger(__name__)
 
@@ -95,84 +105,32 @@ class Outcome:
     text: str = ""
 
 
-_MODEL_MARKERS = ("does not have access to model", "not have access to the model",
-                  "do not have access to model", "does not exist or you do not have access",
-                  "model_not_found", "model not found", "model is not available",
-                  "model not available", "not supported for this model",
-                  "is not allowed to use model", "no access to model", "unsupported model",
-                  "must be verified", "organization", "not available in your")
-# A 403 that names the credential itself (anything else a 403 says is about
-# the model, the region or the request, and is not the key's fault).
-_KEY_REFUSED_MARKERS = ("invalid api key", "incorrect api key", "invalid_api_key", "api key not valid",
-                        "api key is invalid", "api key invalid", "invalid x-api-key", "revoked",
-                        "expired", "authentication_error", "permission_denied", "invalid token",
-                        "invalid_token", "invalid authentication", "unauthenticated",
-                        "account has been disabled", "account is disabled", "deactivated",
-                        "key is disabled", "no such key", "permission denied")
+#: What an entry of ``failures/errors.py`` says about the credential, where it says more than its reason.
+_BY_ENTRY = {"quota": "quota", "model": "model", "unknown_model": "model", "overloaded": "server"}
+_BY_REASON = {ErrorReason.RATE_LIMIT: "rate_limit", ErrorReason.AUTHENTICATION: "auth",
+              ErrorReason.PROVIDER_INTERNAL: "server", ErrorReason.TRANSPORT: "network"}
 
 
 def classify(exc: BaseException) -> Outcome:
-    """What a failed request says about the credential that sent it."""
-    from openprogram.models.providers.failures.errors import (
-        ErrorReason, LLMError, _chain, _daily_quota, classify_error,
-        is_quota_spent, parse_retry_after, web_page_text,
-    )
+    """What a failed request says about the credential that sent it. A refusal
+    for the region, the address, the content or the request itself is ``other``:
+    the request fails and the key stays usable."""
     chain = _chain(exc)
-    status = next((s for e in chain for s in (getattr(e, "http_status", None),
-                                              getattr(e, "status_code", None),
-                                              getattr(e, "code", None))
-                   # An error event of an open stream arrives with that
-                   # stream's 200, which says nothing about the failure.
-                   if isinstance(s, int) and 400 <= s < 600), None)
-    text = " ".join(str(e) + " " + str(getattr(e, "error_text", "") or "") for e in chain)
-    low = text.lower()
-    retry_after = next((float(getattr(e, "retry_after_s")) for e in chain
+    entry = read_failure(exc)
+    reason = classify_error(exc)[0]
+    if reason is ErrorReason.UNKNOWN:
+        reason = entry.reason
+    kind = _BY_ENTRY.get(entry.name) or _BY_REASON.get(reason, "other")
+    text = _text_of(chain)
+    retry_after = next((float(e.retry_after_s) for e in chain
                         if isinstance(getattr(e, "retry_after_s", None), (int, float))), None)
     if retry_after is None:
-        for e in chain:
-            headers = getattr(getattr(e, "response", None), "headers", None)
-            retry_after = parse_retry_after(headers) if headers is not None else None
-            if retry_after is not None:
-                break
-    if any(getattr(e, "web_page", False) for e in chain) or (
-            status == 403 and web_page_text(text) is not None):
-        return Outcome("other", status, text=text)
-    if status == 402 or is_quota_spent(low):
-        from openprogram.models.providers.failures.errors import _body_reset
-        resets_at, _plan = _body_reset(text, time.time())
-        if resets_at is None and retry_after and not _daily_quota(text):
-            resets_at = time.time() + retry_after
-        return Outcome("quota", status, retry_after, resets_at, text)
-    if status == 429:
-        return Outcome("rate_limit", status, retry_after or parse_retry_after(None, text), text=text)
-    if status in (403, 404) and "model" in low and any(m in low for m in _MODEL_MARKERS):
-        return Outcome("model", status, text=text)
-    if status == 401 or (status == 403 and any(m in low for m in _KEY_REFUSED_MARKERS)):
-        return Outcome("auth", status, text=text)
-    if status == 403:
-        # A policy, region or verification refusal: this request fails, the
-        # key stays usable for every other model and conversation.
-        return Outcome("other", status, text=text)
-    if any(type(e).__name__ == "AuthNeedsReauthError" for e in chain):
-        return Outcome("auth", status, text=text)
-    if status is not None and 500 <= status < 600:
-        return Outcome("server", status, retry_after, text=text)
-    if status is None:
-        if isinstance(exc, LLMError):
-            reason = exc.reason
-        else:
-            reason, _ = classify_error(exc, error_text=getattr(exc, "error_text", "") or "")
-        if reason == ErrorReason.RATE_LIMIT:
-            if "overloaded" in low:
-                return Outcome("server", None, retry_after, text=text)
-            return Outcome("rate_limit", None, retry_after or parse_retry_after(None, text), text=text)
-        if reason == ErrorReason.AUTHENTICATION:
-            return Outcome("auth", None, text=text)
-        if reason == ErrorReason.PROVIDER_INTERNAL:
-            return Outcome("server", None, retry_after, text=text)
-        if reason == ErrorReason.TRANSPORT:
-            return Outcome("network", None, text=text)
-    return Outcome("other", status, text=text)
+        waits = (parse_retry_after(getattr(getattr(e, "response", None), "headers", None)) for e in chain)
+        retry_after = next((wait for wait in waits if wait is not None), None)
+    if kind == "rate_limit" and not retry_after:
+        retry_after = parse_retry_after(None, text)
+    resets_at = quota_resets_at(text, time.time(), retry_after) if kind == "quota" else None
+    return Outcome(kind, _status_of(chain, text), retry_after, resets_at, text)
 
 
 def _quota_until(provider: str, cred: Credential, outcome: Outcome) -> int:
@@ -197,7 +155,6 @@ _MESH_METADATA_NETS = (
     ipaddress.ip_network("100.100.100.200/32"),
     ipaddress.ip_network("fd00:ec2::/32"),
 )
-_STATUS_IN_MSG_RE = re.compile(r"\b(401|402|403|429|500|502|503|504|529)\b")
 
 
 def _is_verified_mesh_inference_url(dep: Any, base_url: str) -> bool:
@@ -257,53 +214,6 @@ def _is_verified_mesh_inference_url(dep: Any, base_url: str) -> bool:
         if not addrs or any(_bad_addr(addr) for addr in addrs):
             return False
     return True
-
-
-def _classify_stream_error_event(final: Any) -> Outcome:
-    """Classify a yielded ``EventError`` payload into a credential failover ``Outcome``."""
-    from openprogram.models.providers.failures.errors import (
-        ErrorReason,
-        LLMError,
-        is_quota_spent,
-    )
-
-    err_msg = str(getattr(final, "error_message", "") or "")
-    low = err_msg.lower()
-    status = getattr(final, "error_http_status", None)
-    if not (isinstance(status, int) and not isinstance(status, bool)):
-        m = _STATUS_IN_MSG_RE.search(err_msg)
-        status = int(m.group(1)) if m else None
-    retry_after = getattr(final, "error_retry_after_s", None)
-    if not (isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool)):
-        retry_after = None
-
-    cred_or_quota_issue = (
-        status in (401, 402, 403)
-        or is_quota_spent(low)
-        or any(marker in low for marker in _KEY_REFUSED_MARKERS)
-        or any(marker in low for marker in _MODEL_MARKERS)
-    )
-    if getattr(final, "error_retryable", None) is False and not cred_or_quota_issue:
-        return Outcome("other", status, text=err_msg)
-
-    reason = ErrorReason.UNKNOWN
-    if status == 429 or "rate limit" in low or "too many requests" in low:
-        reason = ErrorReason.RATE_LIMIT
-    elif status in (500, 502, 503, 504, 529) or "overloaded" in low or "service unavailable" in low:
-        reason = ErrorReason.PROVIDER_INTERNAL
-    elif any(tok in low for tok in ("connection", "timeout", "unreachable", "econnreset", "refused")):
-        reason = ErrorReason.TRANSPORT
-    elif status in (401, 403) or "unauthorized" in low or "invalid api key" in low:
-        reason = ErrorReason.AUTHENTICATION
-
-    synthetic = LLMError(
-        message=err_msg,
-        reason=reason,
-        retryable=bool(getattr(final, "error_retryable", False)),
-        http_status=status,
-        retry_after_s=float(retry_after) if retry_after is not None else None,
-    )
-    return classify(synthetic)
 
 
 def _kind_of(event: Any) -> Optional[str]:
@@ -391,7 +301,6 @@ def with_credential(model: Any, opts: Any,
 
     async def _dispatch() -> AsyncIterator[Any]:
         from openprogram.models.auth.tenant_resolver import TenantByokPolicyError, resolve_tenant_pool
-        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
         from openprogram.models.providers.usage_port import call_context
         from ..streams.event_stream import close_stream
 
@@ -453,7 +362,6 @@ def ensure_not_blocked_by_byok_only(model: Any, opts: Any) -> None:
     if getattr(opts, "credential", None) is not None:
         return
     from openprogram.models.auth.tenant_resolver import TenantByokPolicyError, resolve_tenant_pool
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     from openprogram.models.providers.usage_port import call_context
 
     provider = canonical_provider(getattr(model, "provider", "") or "")
@@ -518,7 +426,6 @@ class _TenantPoolRun:
             get_deployment_rate_tracker,
             select_tenant_deployment,
         )
-        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
         def _record_tenant_failure(dep_id: str, outcome: Outcome) -> None:
             now = _now_ms()
@@ -669,7 +576,8 @@ class _TenantPoolRun:
                             shown = True
                         if (kind == "error" and final is not None and not shown
                                 and not progress.irreversible and not _cancelled(self.opts)):
-                            outcome = _classify_stream_error_event(final)
+                            outcome = classify(ProviderStreamError(
+                                final.error_message or "", retry_after_s=final.error_retry_after_s))
                             if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
                                 _record_tenant_failure(dep.deployment_id, outcome)
                                 self.tried.add(dep.deployment_id)
@@ -827,7 +735,7 @@ class _Run:
                 return get_credential_provider().prepare(cred)
             except AuthError as err:
                 if isinstance(err, (AuthNeedsReauthError, AuthReadOnlyError)):
-                    mark(self.provider, cred.id, "needs_login", message=str(err))
+                    mark(self.provider, cred.id, "needs_login", message=str(err), message_zh=err.zh)
                 self._note_refresh_failure(cred, err)
                 self.tried.add(cred.id)
             except TimeoutError as err:
@@ -845,7 +753,6 @@ class _Run:
     def _refresh_error(self, cred: Credential, err: BaseException):
         """The network failure a request ends with when only its sign-in's
         renewal stood in the way; the stream's re-send tries it again."""
-        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
         # Shown on the retry row and the error card, as ``last_error`` is.
         said = without_secrets(cred, str(err)) or type(err).__name__
         return LLMError(
@@ -884,7 +791,7 @@ class _Run:
             yield event
         # A little past the time, so the clock has surely passed it.
         from ..http_transport.deadline import remaining
-        from ..streams.stream_retry import ProviderStreamError, _sleep_unless_aborted
+        from ..streams.stream_retry import _sleep_unless_aborted
 
         wait_s = (none.wait_ms + 50) / 1000
         left = remaining()
@@ -1057,10 +964,10 @@ class _Run:
 
     def _effort_error(self):
         from openprogram.models.auth.held_accounts import effort_error
-        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
         cred, takes, vendor = self.effort_refusal or (None, [], "")
         label = cred.display_label() if cred is not None else self.provider
-        return LLMError(message=effort_error(label, self.effort, self.model_id, takes, vendor.strip()[:500]),
+        message, zh = effort_error(label, self.effort, self.model_id, takes, vendor.strip()[:500])
+        return LLMError(message=message, zh=zh,
                         reason=ErrorReason.INVALID_REQUEST, retryable=False, provider=self.provider,
                         model=self.model_id)
 
@@ -1149,7 +1056,6 @@ def _takes(provider: str, cred: Credential, model: str, effort: str) -> bool:
 
 def _llm_error(provider: str, model: Any, none: NoUsableCredential):
     """The error a request ends with when no credential can be used."""
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
     if none.pinned_id:
         # The pinned row decides: a wait is a limit, a refusal is the key's,
         # and a key turned off or removed is a setting to change, not a

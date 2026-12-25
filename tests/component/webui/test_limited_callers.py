@@ -61,8 +61,7 @@ def turn_authority(monkeypatch):
     from openprogram.runtime.conversation import surface_context
 
     monkeypatch.setattr(surface_context, "capture", lambda *args, **kwargs: None)
-    server = SimpleNamespace(_parse_chat_input=lambda text: {"text": text},
-                             _release_run_reservation=lambda *args: None)
+    server = SimpleNamespace(_parse_chat_input=lambda text: {"text": text})
 
     def admitted(authority: dict | None, **cmd) -> dict:
         request = SimpleNamespace(session_id="s", text="hello", cmd=cmd, surface_ref=None)
@@ -298,6 +297,78 @@ def test_a_file_of_this_computer_is_read_only_for_its_owner(monkeypatch, authori
     seen.clear()
     attachments._persist_attachments("s", [], text, named_here=reads)
     assert bool(seen) is reads
+
+
+def _conversations_of_two_projects(tmp_path) -> str:
+    """One conversation in the home project and one in another, whose id is returned."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store
+
+    folder = tmp_path / "other"
+    folder.mkdir()
+    other = project_store.resolve_project(str(folder)).id
+    default_db().create_session("in-home", "main", title="Talk at home")
+    default_db().create_session("in-other", "main", title="Talk in the other", project_id=other)
+    return other
+
+
+def test_a_limited_key_is_told_of_the_project_it_names_and_no_other(tmp_path):
+    from openprogram.interfaces.server.websocket_actions.session.listing import handle_list_sessions
+
+    other = _conversations_of_two_projects(tmp_path)
+
+    def listed(workspace: str) -> dict:
+        ws = _WS({**KEY, "workspace_id": workspace})
+        asyncio.run(handle_list_sessions(ws, {"action": "list_sessions", "project_id": workspace}))
+        return ws.sent[0]
+
+    nowhere = listed("no-such-project")
+    assert (nowhere["data"], nowhere["counts"]["projects"]) == ([], {"no-such-project": 0})
+    home = listed("default")
+    assert "in-home" in {row["id"] for row in home["data"]} and "in-other" not in {row["id"] for row in home["data"]}
+    assert set(home["counts"]["projects"]) == {"default"} and other not in json.dumps(home)
+
+
+def test_a_search_in_a_project_that_does_not_exist_finds_nothing(tmp_path):
+    from openprogram.interfaces.server.websocket_actions.session.search import handle_search_messages
+
+    _conversations_of_two_projects(tmp_path)
+
+    def found(authority: dict, **where) -> list[dict]:
+        ws = _WS(authority)
+        asyncio.run(handle_search_messages(ws, {"query": "Talk", "include_titles": True, "group_by_session": True, **where}))
+        return ws.sent[-1]["data"]["results"]
+
+    assert found(OWNER), "the search itself finds them"
+    assert found({**KEY, "workspace_id": "no-such-project"}, project_id="no-such-project") == []
+
+
+@pytest.mark.parametrize("route", ["/api/file-raw", "/api/file-read"])
+def test_a_project_named_beside_a_path_opens_nothing_for_a_limited_key(tmp_path, monkeypatch, route):
+    """A route that does not look in the project it is told of reads the path as it does without one."""
+    from openprogram.interfaces.server.routes.files import file_search, limited_callers
+    from openprogram.state import attachments
+
+    other = _conversations_of_two_projects(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    private = home / "diary.txt"
+    private.write_text("private words", encoding="utf-8")
+    # The owner reads it there: a conversation without a project has the home folder.
+    monkeypatch.setattr(attachments, "readable_roots", lambda *_args, **_kwargs: [home])
+    monkeypatch.setattr(limited_callers, "_roots", lambda _session_id: [])
+    app = FastAPI()
+    file_search.register(app)
+
+    async def as_key(scope, receive, send):
+        scope.setdefault("state", {})["authority"] = {**KEY, "scopes": ["*"]}
+        await app(scope, receive, send)
+
+    assert TestClient(app).get(route, params={"path": str(private), "session_id": "in-home"}).status_code == 200
+    client = TestClient(as_key)
+    for named in ({}, {"project_id": other}):
+        answer = client.get(route, params={"path": str(private), "session_id": "in-home", **named})
+        assert answer.status_code == 403 and "private words" not in answer.text
 
 
 @pytest.mark.parametrize("authority", [OWNER, KEY])

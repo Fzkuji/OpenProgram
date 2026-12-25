@@ -36,11 +36,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import chinese_of, tr
+
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, config_home, efforts, images, listed, listed_field, max_tokens, name, window
 
 ENTRY = f"providers.{PROVIDER_ID}"
 NOTICE = "oi reads its config at start-up — restart open oi sessions to use this."
+NOTICE_ZH = "oi 在启动时读取配置；请重启已打开的 oi 对话。"
 
 
 def home() -> Path:
@@ -83,7 +86,7 @@ def _wire(at: Wiring) -> list[Write]:
 
 def _notice() -> str:
     from .running import any_running
-    return NOTICE if any_running(r"(^|/)oi( |$)") else ""
+    return tr(NOTICE, NOTICE_ZH) if any_running(r"(^|/)oi( |$)") else ""
 
 
 def own_options() -> list[tuple[str, str]]:
@@ -110,7 +113,7 @@ def set_own(value: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             text.write(new)
     except (OSError, edit.ConfigUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
 
 
 def agent() -> Agent:

@@ -32,7 +32,7 @@ function subtitleOf(
   if (tab.kind === "builtin") return builtinPageLabel(tab.page, text);
   if (tab.kind === "application") return text("Application", "应用");
   if (tab.kind === "window") return tab.nativeWindowApp || text("App window", "应用窗口");
-  return text("Chat", "会话");
+  return text("Chat", "对话");
 }
 
 export function SplitViewPicker({

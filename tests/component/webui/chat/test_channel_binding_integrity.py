@@ -18,7 +18,7 @@ from openprogram.interfaces.server.server import create_app
 from openprogram.interfaces.server.websocket_actions import channel as ws_channel
 from openprogram.interfaces.server.websocket_actions.chat import conversation_channel as CC
 from openprogram.interfaces.server.websocket_actions.chat import turn as ws_turn
-from openprogram.interfaces.server.websocket_actions.session import lifecycle as ws_lifecycle
+from openprogram.interfaces.server.websocket_actions.session import deletion as ws_deletion
 from openprogram.runtime.agent_registry import session_aliases as _aliases
 from openprogram.runtime.context.session_database import SessionDB
 
@@ -248,10 +248,11 @@ def test_delete_session_and_tombstone_route_self_heal_stale_aliases(env, monkeyp
         channel="wechat", account_id="default", peer_kind="direct", peer_id="alice",
         agent_id="main", session_id="s_del",
     )
-    monkeypatch.setattr(ws_lifecycle, "_close_browser_tabs", lambda _sid: None)
-    monkeypatch.setattr(ws_lifecycle, "_remove_conversation_instances", lambda *_sids: None)
+    monkeypatch.setattr(ws_deletion, "_close_browser_tabs", lambda _sid: None)
+    monkeypatch.setattr(ws_deletion, "_remove_instances", lambda _sid: None)
 
-    asyncio.run(ws_lifecycle.delete_session_now("s_del"))
+    asyncio.run(ws_deletion.delete_sessions(["s_del"]))
+    ws_deletion.after_deletion(["s_del"])
     assert _aliases.list_for_session("s_del") == []
 
     # Even if another process wrote an alias targeting a tombstoned session,

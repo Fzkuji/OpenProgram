@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import importlib
 
+from openprogram.host._platform.language import tr
+
 
 def _backend():
     from openprogram.host._platform.environment import worker_service_backend
@@ -43,8 +45,9 @@ def install() -> int:
         from openprogram.models.auth.store import get_store
         get_store()
         return backend.install()
-    print("openprogram worker install: no service adapter for this platform.")
-    print("Use `openprogram worker start` to run the worker manually.")
+    print(tr("openprogram worker install: no service adapter for this platform.",
+             "openprogram worker install：不支持在此平台上安装为服务。"))
+    print(tr("Use `openprogram worker start` to run the worker manually.", "请用 `openprogram worker start` 手动运行 Worker。"))
     return 1
 
 
@@ -52,7 +55,8 @@ def uninstall() -> int:
     backend = _backend()
     if backend is not None:
         return backend.uninstall()
-    print("openprogram worker uninstall: no service adapter for this platform.")
+    print(tr("openprogram worker uninstall: no service adapter for this platform.",
+             "openprogram worker uninstall：不支持在此平台上安装为服务。"))
     return 1
 
 
@@ -60,7 +64,8 @@ def status() -> int:
     backend = _backend()
     if backend is not None:
         return backend.status()
-    print("openprogram worker service: no service adapter for this platform.")
+    print(tr("openprogram worker service: no service adapter for this platform.",
+             "openprogram Worker 服务：不支持在此平台上安装为服务。"))
     return 1
 
 

@@ -5,6 +5,8 @@ import asyncio
 import json
 import uuid
 
+from openprogram.host._platform.language import said, tr
+
 
 async def handle_rewind_list(ws, cmd: dict):
     """List available rewind points for the session."""
@@ -53,7 +55,7 @@ async def handle_rewind(ws, cmd: dict):
     phase = (cmd.get("phase") or "plan").strip().lower()
     reservation = f"rewind_{uuid.uuid4().hex}"
     if phase == "apply":
-        refusal = await asyncio.to_thread(
+        refusal, claim = await asyncio.to_thread(
             lambda: _s.reserve_operation(
                 session_id, "rewind", reservation,
                 scope=rewind_scope((cmd.get("mode") or "code_and_conversation").strip()),
@@ -79,7 +81,8 @@ async def handle_rewind(ws, cmd: dict):
                 await ws.send_text(json.dumps({
                     "type": "rewind_result",
                     "data": {"session_id": session_id,
-                             "error": f"Invalid index {idx}. Available: 1-{len(points)}"},
+                             "error": tr(f"Invalid index {idx}. Available: 1-{len(points)}",
+                                         f"序号 {idx} 无效，可用：1-{len(points)}")},
                 }))
                 return
             target_msg_id = points[idx - 1]["msg_id"]
@@ -126,47 +129,29 @@ async def handle_rewind(ws, cmd: dict):
                 },
             }))
             return
-        # The transaction moves HEAD only after every file action verifies.
-        # Mirror that committed CAS, including a valid move to ``None``.
-        await asyncio.to_thread(mirror_rewound_head, _s, session_id, result)
         await ws.send_text(json.dumps({
             "type": "rewind_result",
-            "data": {**result, "session_id": session_id},
+            "data": {**result, "session_id": session_id, **_worded(result)},
         }, default=str))
     except Exception as e:
         await ws.send_text(json.dumps({
             "type": "rewind_result",
             "data": {"session_id": session_id,
-                     "error": f"{type(e).__name__}: {e}"},
+                     "error": f"{type(e).__name__}: {said(e)}"},
         }))
     finally:
         if phase == "apply":
-            await asyncio.to_thread(_s._release_run_reservation, session_id, reservation)
+            await asyncio.to_thread(claim.release)
 
 
-def mirror_rewound_head(_s, session_id: str, result: dict) -> None:
-    """Mirror a committed rewind's head and re-measure its context; this
-    takes the conversation's lock, so callers run it off the event loop.
-
-    The request that applied the rewind does it before it frees the slot a
-    repeat waits on. A repeat (``replayed``) reports the same outcome and
-    mirrors only while the stored head is still the one the rewind left: a
-    conversation that has moved on since is never pulled back.
-    """
-    if not result.get("head_changed"):
-        return
-    head_id = result.get("new_head_id")
-    if result.get("replayed"):
-        from openprogram.runtime.context.session_database import default_db
-        if (default_db().get_session(session_id) or {}).get("head_id") != head_id:
-            return
-    _s._set_active_head(session_id, head_id)
-    _s.refresh_context_stats(session_id)
+def _worded(result: dict) -> dict:
+    """The ``error`` of ``result`` for whoever asked; nothing where it has none."""
+    return {"error": said(result["error"])} if result.get("error") else {}
 
 
 def rewind_slot_key(idempotency_key) -> str | None:
-    """The slot key of a rewind apply: a repeat with the same idempotency
-    key joins the rewind holding the slot and returns its outcome."""
+    """The claim key of a rewind apply: a repeat with the same idempotency
+    key joins the rewind that has the branch and returns its outcome."""
     key = (idempotency_key or "").strip() if isinstance(idempotency_key, str) else ""
     return f"rewind:{key}" if key else None
 
@@ -181,7 +166,7 @@ async def _send_run_active(ws, _s, session_id: str, refusal: dict | None = None)
     refusal = refusal or {"code": "run_active", "error": _s.RUN_ACTIVE_ERROR}
     await ws.send_text(json.dumps({
         "type": "rewind_result",
-        "data": {"session_id": session_id, **refusal},
+        "data": {"session_id": session_id, **refusal, **_worded(refusal)},
     }, default=str))
 
 
@@ -209,7 +194,7 @@ async def _handle_switch(ws, cmd: dict, *, undo: bool) -> None:
         result = {"status": "refused", "code": "run_active", "error": message}
     await ws.send_text(json.dumps({
         "type": "rewind_switch_result",
-        "data": {**result, "session_id": session_id, "action": "undo" if undo else "redo"},
+        "data": {**result, "session_id": session_id, "action": "undo" if undo else "redo", **_worded(result)},
     }, default=str))
 
 

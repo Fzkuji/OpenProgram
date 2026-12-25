@@ -175,7 +175,7 @@ def test_a_whole_conversation_asks_the_store_once_for_many_turns(chat, monkeypat
     from openprogram.interfaces.server.transcript.flat_rows import flat_rows
     from openprogram.interfaces.server.transcript.turn_index import get_view
 
-    view = get_view(chat, SESSION, chat.get_session(SESSION)["head_id"])
+    view = get_view(chat, SESSION)
     one_by_one = flat_rows(chat, view)
     asked = []
     read = chat.get_messages_by_id

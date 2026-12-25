@@ -241,9 +241,7 @@ def test_fallback_consumes_durable_exact_owner_answer(automatic, monkeypatch):
         expected_execution_version=reserved.status_version)
     wait = DurableWaitStore(store).open_wait(wait_id="auto-approval", execution_id=execution.execution_id,
         attempt_id=active.attempt_id, generation=active.generation, kind="approval",
-        request={"prompt": manifest["prompt"], "options": manifest["options"], "multi": False,
-                 "allow_custom": False, "detail": manifest["detail"], "schema": {}, "questions": [],
-                 **manifest["request_metadata"]}, policy_snapshot=manifest["policy_snapshot"], expires_at=time.time() + 60)
+        request={"allow_custom": False, **manifest["request_metadata"]}, policy_snapshot=manifest["policy_snapshot"], expires_at=time.time() + 60)
     service = RuntimeControlService(store, attempts, DriverRegistry())
     asyncio.run(service.request_wait_answer(command_id="answer-auto", execution_id=execution.execution_id,
         expected_version=store.get_execution(execution.execution_id).status_version, actor=local_owner_authority(),

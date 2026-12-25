@@ -35,16 +35,6 @@ def _user_node(db, session_id: str, message_id: str):
     return node
 
 
-def _patch_open_views(_s, session_id: str, message_id: str, chapter) -> None:
-    """Keep the in-memory conversation mirror in step with the store.
-    Transcript reads project from the store, so they carry the pin already."""
-    with _s._sessions_lock:
-        conv = _s._sessions.get(session_id)
-        for row in (conv or {}).get("messages") or []:
-            if isinstance(row, dict) and row.get("id") == message_id:
-                row["chapter"] = chapter
-
-
 async def handle_set_message_chapter(ws, cmd: dict) -> None:
     """Pin or unpin the turn a user message starts."""
     from openprogram.interfaces.server import server as _s
@@ -64,7 +54,6 @@ async def handle_set_message_chapter(ws, cmd: dict) -> None:
         raise OperationError("message_not_found", scope="session")
     chapter = {"pinned_at": time.time()} if pinned else None
     await _session_io(db.merge_node_metadata, session_id, message_id, {"chapter": chapter})
-    _patch_open_views(_s, session_id, message_id, chapter)
     _s._broadcast(json.dumps({
         "type": "message_chapter_updated",
         "data": {

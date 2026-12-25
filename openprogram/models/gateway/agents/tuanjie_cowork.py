@@ -49,6 +49,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .base import Agent, App, Members, Wiring, Write
@@ -84,7 +85,8 @@ def _wire(at: Wiring) -> list[Write]:
     except (OSError, ValueError):
         doc = {}
     if not isinstance(doc, dict):
-        raise AgentConfigError(f"{path} isn't settings Tuanjie Cowork reads, so OpenProgram leaves it alone")
+        raise AgentConfigError(f"{path} isn't settings Tuanjie Cowork reads, so OpenProgram leaves it alone",
+                               zh=f"{path} 不是 Tuanjie Cowork 可以读取的设置，因此 OpenProgram 不作更改")
     provider = _find(doc, PROVIDERS, "id", ID)
     pick = at.model
     if at.syncing:
@@ -97,11 +99,13 @@ def _wire(at: Wiring) -> list[Write]:
     # gateway takes, or by the gateway's address
     if provider is not None and not mine(provider, v1, at.key):
         raise AgentConfigError(f"Tuanjie Cowork has a model provider of its own with the id {ID} ({path}), "
-                               "so OpenProgram leaves it alone")
+                               "so OpenProgram leaves it alone",
+                               zh=f"Tuanjie Cowork 已有自己的模型服务商使用 ID {ID}（{path}），因此 OpenProgram 不作更改")
     model = _find(doc, MODELS, "id", ID)
     if model is not None and model.get("providerId") != ID:
         raise AgentConfigError(f"Tuanjie Cowork has a model of its own with the id {ID} ({path}), "
-                               "so OpenProgram leaves it alone")
+                               "so OpenProgram leaves it alone",
+                               zh=f"Tuanjie Cowork 已有自己的模型使用 ID {ID}（{path}），因此 OpenProgram 不作更改")
     model = _find(doc, MODELS, "providerId", ID) if model is None else model
     pv: dict[str, Any] = dict(provider or {})
     pv.update({"id": ID, "baseUrl": v1, "apiKey": at.key, "authType": "openai"})
@@ -164,12 +168,13 @@ def wiring_off(entry: dict[str, Any], v1: str, key: str) -> str:
         value = value if isinstance(value, str) else ""
         if key_holds(value, want) or (value and reaches(value, want, key)):
             continue
-        where = f"Tuanjie Cowork's {field} (settings.json)"
+        where = tr(f"Tuanjie Cowork's {field} (settings.json)", f"Tuanjie Cowork 的 {field}（settings.json）")
         if not value:
-            return f"{where} is gone, so it no longer reaches OpenProgram"
+            return tr(f"{where} is gone, so it no longer reaches OpenProgram", f"{where}已不存在，因此不再连接到 OpenProgram")
         if "url" in field.lower():
-            return f"{where} is {value}, not OpenProgram's gateway at {want}"
-        return f"{where} was changed, so OpenProgram's gateway won't take its requests"
+            return tr(f"{where} is {value}, not OpenProgram's gateway at {want}", f"{where}是 {value}，不是 OpenProgram 的网关 {want}")
+        return tr(f"{where} was changed, so OpenProgram's gateway won't take its requests",
+                  f"{where}已被更改，因此 OpenProgram 的网关不会接受它的请求")
     return ""
 
 
@@ -186,14 +191,16 @@ def check(v1: str, key: str) -> str:
     if provider is None or not mine(provider, v1, key):
         return ""
     if _ours(doc) is None:
-        return "Tuanjie Cowork's OpenProgram model (settings.json) is gone, so it no longer reaches OpenProgram"
+        return tr("Tuanjie Cowork's OpenProgram model (settings.json) is gone, so it no longer reaches OpenProgram",
+                  "Tuanjie Cowork 的 OpenProgram 模型（settings.json）已不存在，因此不再连接到 OpenProgram")
     return wiring_off(provider, v1, key)
 
 
 def _notice() -> str:
     from .running import any_running
     if any_running(*PROCESS):
-        return "Pick OpenProgram's model in Tuanjie Cowork's model menu; if it isn't there yet, restart Tuanjie Cowork."
+        return tr("Pick OpenProgram's model in Tuanjie Cowork's model menu; if it isn't there yet, restart Tuanjie Cowork.",
+                  "请在 Tuanjie Cowork 的模型菜单中选择 OpenProgram 的模型；如果还没有列出，请重启 Tuanjie Cowork。")
     return ""
 
 

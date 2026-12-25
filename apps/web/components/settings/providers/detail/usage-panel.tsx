@@ -5,12 +5,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
+import { untilText } from "@/lib/i18n/format";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import type { ProviderStatus, ProviderUsage } from "@/lib/settings/provider-status.generated";
 import { providerUsageUrl } from "@/lib/settings/settings-urls";
 
 import { StackedBarChart, type StackPoint } from "../../token-usage/stacked-bar-chart";
-import { barTone, baseKey, bindingLimit, fmtAmount, fmtCount, fmtPercent, fmtReset, fmtUsd, leftFraction, planLabel } from "../status/model";
+import { barTone, baseKey, bindingLimit, fmtAmount, fmtCount, fmtPercent, fmtUsd, leftFraction, planLabel } from "../status/model";
 import { cx } from "../status/parts";
 import styles from "../status/status.module.css";
 
@@ -62,18 +63,18 @@ export function UsagePanel({ providerId, status }: { providerId: string; status:
     : null;
 
   const totals = usage?.totals;
-  const spent = !totals ? "—" : totals.included ? text("Included", "套餐内") : fmtUsd(totals.cost_usd ?? totals.list_price_usd);
+  const spent = !totals ? "—" : totals.included ? text("Included", "套餐内") : fmtUsd(totals.cost_usd ?? totals.list_price_usd, text);
   const plan = planLabel(status?.plan);
   const spentTip = !totals ? "" : totals.included
     ? (plan ? text(`${plan} plan · `, `${plan} 套餐 · `) : "")
-      + text(`${fmtUsd(totals.list_price_usd)} at API prices`, `按 API 价约 ${fmtUsd(totals.list_price_usd)}`)
+      + text(`${fmtUsd(totals.list_price_usd, text)} at API prices`, `按 API 价约 ${fmtUsd(totals.list_price_usd, text)}`)
     : totals.unpriced_calls ? text(`${totals.unpriced_calls} calls unpriced`, `${totals.unpriced_calls} 次调用无价格`) : "";
 
   let limitValue = "—";
   let limitLabel = text("No quota data", "没有额度数据");
   let limitTone = "normal";
   if (limit) {
-    const reset = fmtReset(limit.resets_at, now);
+    const reset = untilText(text, limit.resets_at, now);
     limitTone = barTone(limit);
     if (limit.unit !== "percent" && limit.remaining == null && limit.limit == null && limit.used == null && limit.used_fraction == null) {
       limitValue = text("Unlimited", "不限");
@@ -85,16 +86,16 @@ export function UsagePanel({ providerId, status }: { providerId: string; status:
       limitValue = fmtCount(limit.remaining);
       limitLabel = text("Credits", "Credits");
     } else if (baseKey(limit) === "balance" && limit.limit == null) {
-      limitValue = fmtAmount(limit.remaining, limit.unit);
+      limitValue = fmtAmount(limit.remaining, limit.unit, text);
       limitLabel = text("Balance", "余额");
     } else if (limit.limit == null && limit.remaining == null && limit.used != null) {
-      limitValue = fmtAmount(limit.used, limit.unit);
+      limitValue = fmtAmount(limit.used, limit.unit, text);
       limitLabel = text(`${limit.label} used`, `${limit.label} 已用`) + (reset ? ` · ${reset}` : "");
     } else if (limit.unit === "requests" || limit.unit === "tokens") {
       limitValue = fmtCount(limit.remaining);
       limitLabel = text(`${limit.label} left`, `${limit.label} 剩余`) + (reset ? ` · ${reset}` : "");
     } else {
-      limitValue = fmtAmount(limit.remaining, limit.unit);
+      limitValue = fmtAmount(limit.remaining, limit.unit, text);
       limitLabel = text(`${limit.label} left`, `${limit.label} 剩余`) + (reset ? ` · ${reset}` : "");
     }
   }
@@ -104,9 +105,9 @@ export function UsagePanel({ providerId, status }: { providerId: string; status:
   const subscription = included || !!totals?.included;
   const format = !byCost ? (v: number) => fmtCount(v)
     : subscription ? () => ""
-    : (v: number) => fmtUsd(v).replace(/\.00$/, "");
+    : (v: number) => fmtUsd(v, text).replace(/\.00$/, "");
   const formatTip = byCost && subscription
-    ? (v: number) => text(`Included · ${fmtUsd(v)} at API prices`, `套餐内 · 按 API 价约 ${fmtUsd(v)}`)
+    ? (v: number) => text(`Included · ${fmtUsd(v, text)} at API prices`, `套餐内 · 按 API 价约 ${fmtUsd(v, text)}`)
     : undefined;
   return (
     <section className={styles.panel} aria-label={text("Usage", "用量")}>

@@ -25,26 +25,21 @@ function readCollapsedProjects(): Set<string> {
 let lastProjects: SidebarProject[] = [];
 let lastProjectsLoaded = false;
 
-function sameIdList(a: readonly string[] = [], b: readonly string[] = []): boolean {
-  return a === b || (a.length === b.length && a.every((id, index) => id === b[index]));
-}
 /** The projects the server has, or null when it did not answer. The shared
- *  read: a new conversation's set change, or a reader in the page asking for
- *  the same list, reuses the answer the page already has; `project-changed`
- *  (every binding change) drops it first. */
+ *  read: a reader in the page asking for the same list reuses the answer the
+ *  page already has; `project-changed` (every change of a project or a
+ *  binding) drops it first. */
 async function readProjects(): Promise<SidebarProject[] | null> {
   const data = await listSessionProjects<{ projects: SidebarProject[]; session_id?: string | null }>("");
   return data?.projects ?? null;
 }
 
 /** What the sidebar shows of a project, beside its chats. */
-const PROJECT_FIELDS = ["id", "name", "path", "is_default", "machine_id", "machine_name", "session_count", "unarchived_session_count",
+const PROJECT_FIELDS = ["id", "name", "path", "is_default", "machine_id", "machine_name",
   "hidden", "icon", "logo_url", "logo_version", "status"] as const satisfies readonly (keyof SidebarProject)[];
 function sameProjects(a: SidebarProject[], b: SidebarProject[]): boolean {
-  return a === b || (a.length === b.length && a.every((x, index) => {
-    const y = b[index];
-    return PROJECT_FIELDS.every((field) => x[field] === y[field]) && sameIdList(x.session_ids, y.session_ids);
-  }));
+  return a === b || (a.length === b.length
+    && a.every((x, index) => PROJECT_FIELDS.every((field) => x[field] === b[index][field])));
 }
 
 /** The registry's projects as the sidebar lists them, and which are folded. */
@@ -67,9 +62,7 @@ export function useSidebarProjects(projectMode: boolean) {
   }, []);
   const refreshProjects = useCallback(() => readProjects().then(showProjects), [showProjects]);
 
-  // The registry supplies both project grouping and stable-ID filtering. It
-  // is read again when the session SET changes (create / delete).
-  const membershipVersion = useSessionStore((s) => s.membershipVersion);
+  // The registry supplies both project grouping and stable-ID filtering.
   const projectsAnswered = useRef(false);
   const socketOpen = useSessionStore((s) => s.wsStatus === "open");
   useEffect(() => {
@@ -81,7 +74,7 @@ export function useSidebarProjects(projectMode: boolean) {
       cancelled = true;
       window.removeEventListener("project-changed", onChanged);
     };
-  }, [projectMode, membershipVersion, refreshProjects]);
+  }, [projectMode, refreshProjects]);
   useEffect(() => {
     if (!socketOpen || projectsAnswered.current) return;
     let cancelled = false;
@@ -97,5 +90,5 @@ export function useSidebarProjects(projectMode: boolean) {
     setCollapsed(next);
   }, []);
 
-  return { projects, setProjects, projectsLoaded, refreshProjects, collapsed, collapse };
+  return { projects, setProjects, projectsLoaded, collapsed, collapse };
 }

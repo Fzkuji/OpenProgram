@@ -88,7 +88,7 @@ test("what goes along, where the project goes and what stays are said first; the
 
 test("a refusal, a computer that is off, and none at all", async () => {
   state = { computers: [laptop], runs: [], moves: [], gives_keys: false };
-  answers({ "POST /moves/plan": plan({ refused: { code: "running", message: "x" } }) });
+  answers({ "POST /moves/plan": plan({ refused: { code: "running", message: "It is working.", message_zh: "它正在工作。" } }) });
   askToContinue("s1");
   view = await render(h(ContinueElsewhere));
   await settle();
@@ -96,7 +96,7 @@ test("a refusal, a computer that is off, and none at all", async () => {
   assert.equal(button("Continue on Laptop").disabled, true);
   await view.unmount();
 
-  answers({ "POST /moves/plan": { status: 409, error: "x", code: "offline" } });
+  answers({ "POST /moves/plan": { status: 409, error: "Laptop cannot be reached.", code: "offline" } });
   view = await render(h(ContinueElsewhere));
   await settle();
   assert.match(view.container.textContent, /Laptop cannot be reached/);
@@ -160,7 +160,7 @@ test("closed while it is on its way, a notice says how it ended; one from anothe
 test("a move that arrived although it failed cannot be chosen anew", async () => {
   state = { computers: [laptop], runs: [], moves: [], gives_keys: false };
   answers({ "POST /moves/plan": plan(), "POST /moves": () => { state = { ...state, moves: [move({ state: "failed", stage: "arriving", error: "no_answer" })] }; return move(); },
-    "POST /moves/m1/cancel": () => { state = { ...state, moves: [move({ state: "failed", error: "arrived", new_session_id: "s2" })] }; return { status: 409, error: "x", code: "arrived" }; } });
+    "POST /moves/m1/cancel": () => { state = { ...state, moves: [move({ state: "failed", error: "arrived", new_session_id: "s2" })] }; return { status: 409, error: "The conversation is on the other computer already.", code: "arrived" }; } });
   askToContinue("s1");
   view = await render(h(ContinueElsewhere));
   await settle();

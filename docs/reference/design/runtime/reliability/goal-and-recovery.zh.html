@@ -267,7 +267,7 @@
 <tr><th scope="row">锁内不做慢操作</th><td>持有者只读写 Goal 状态。轮次的工具调用扫描和证据文件哈希在取锁之前完成。持锁约 10 毫秒。</td></tr>
 <tr><th scope="row">运行中的轮次不因锁失败</th><td>锁一直被占时，轮次的请求检查、计时步骤和验收读取不带锁执行。每次 Goal 写入都按版本比较后交换；遇到更新版本就重新读取并重做，预算拒绝和旧用量的转换也一样。不会覆盖没看到的修改，轮次也不会失败。</td></tr>
 <tr><th scope="row">用量刷新不拖住流</th><td>会话的每个用量事件都会在各自的模型流线程上请求刷新。每个会话只有一个刷新排队，它覆盖期间到来的其他请求；它在拿到锁之后才读账本，等 2 秒仍拿不到就放弃。</td></tr>
-<tr><th scope="row">Goal 的轮次只看自己的分支</th><td>只有 Goal 所在分支上有前台轮次在跑时，准入才拒绝 Goal 的轮次。其他分支上的轮次，无论是否被选中，既不挡住 Goal，也不被 Goal 挡住。worker 重启后续跑的轮次也只看它自己的分支。</td></tr>
+<tr><th scope="row">Goal 的轮次只看自己的分支</th><td>用户启动或恢复 Goal 时，只有另一轮次<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#who-has-a-branch">占用 Goal 所在的分支</a>才会被拒绝；Goal 自己的下一轮照常准入，等待分支空闲。其他分支上的轮次，无论是否被选中，既不挡住 Goal，也不被 Goal 挡住。worker 重启后续跑的轮次也只看它自己的分支。</td></tr>
 <tr><th scope="row">结束轮次的记账不丢</th><td>先立即重试，再在后台线程重试约两分钟。锁在一整次等待里都被占时，不在还要收尾这个轮次的线程上再等一次。续跑只在这次记账释放锁之后准入。被停止的轮次，它的“已取消”回复和资源释放不等这次记账。</td></tr>
 <tr><th scope="row">停在已结束轮次上的 Goal 会恢复</th><td>读取一个轮次已结束但未记账的活动 Goal 时把它结清，本次或之后的 worker 都可以。失败的轮次变为可恢复的暂停。</td></tr>
 </tbody>
@@ -315,7 +315,7 @@
 <thead><tr><th scope="col"><code translate="no">openprogram/</code> 下</th><th scope="col">行为</th><th scope="col">边界</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">runtime/execution/recovery/startup.py</code>、<code translate="no">control/recovery.py</code></th><td>所有者检查、规范和等待回执恢复、应用待应用的结束</td><td>未确认副作用可使执行进入 <code translate="no">reconciliation_required</code>；操作对账与会话能否继续分开</td></tr>
-<tr><th scope="row"><code translate="no">runtime/execution/recovery/restart.py</code></th><td>暂停意图、去重命令、资源准入。只有同一会话的存活轮次才会阻止续跑。用户之后开始的轮次取代它（定时任务的运行除外，它在自己的分支上）。对于<a href="../session/compare-models.zh.html">对比中的模型</a>，这两种情况都只看它自己分支上的轮次。被取代时，意图以 <code translate="no">superseded</code> 结算，执行保持暂停，等待显式继续。客户端<a href="../../ui/turn-lifecycle/send-queue-reliability.zh.html#restart-undecided">在它决定之前保留队列</a>。</td><td>不过期不等于授权重放未解决副作用</td></tr>
+<tr><th scope="row"><code translate="no">runtime/execution/recovery/restart.py</code></th><td>暂停意图、去重命令、资源准入。只有<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">占用它的分支</a>的轮次才会阻止续跑。用户之后开始的轮次取代它（定时任务的运行除外，它在自己的分支上）。对于<a href="../session/compare-models.zh.html">对比中的模型</a>，这两种情况都只看它自己分支上的轮次。被取代时，意图以 <code translate="no">superseded</code> 结算，执行保持暂停，等待显式继续。客户端<a href="../../ui/turn-lifecycle/send-queue-reliability.zh.html#restart-undecided">在它决定之前保留队列</a>。</td><td>不过期不等于授权重放未解决副作用</td></tr>
 <tr><th scope="row"><code translate="no">programs/tools/planning/goal/chat.py</code>、<code translate="no">runtime/execution/projections/dag.py</code></th><td>Goal 不因停机或投影修复而暂停。结束在应用之前一直记为待应用。</td><td>没有来源记录的旧记录保留显式恢复</td></tr>
 <tr><th scope="row"><code translate="no">runtime/jobs/runner/recovery.py</code>、<code translate="no">execution/control/waits.py</code></th><td>Job 恢复、延迟收件箱、持久答案、去重续跑</td><td>保存的 Job 不等于已恢复的子 Agent；部分聊天重启路径不含 spawn 和 merge</td></tr>
 <tr><th scope="row"><code translate="no">runtime/execution/waits.py</code></th><td>持久等待；生产者消失时取消实时等待</td><td>保留过期问题并重新确认</td></tr>

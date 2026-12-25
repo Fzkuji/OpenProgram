@@ -2,8 +2,7 @@
 
 A turn ends in two parts. Its content (the reply row, the head, the file
 snapshots) is stored first. Its *close* then writes the conversation status,
-marks the run slot as finishing, sends the result or error frame and delivers
-queued messages. The close announces that the run is over, so the turn of a
+sends the result or error frame and delivers queued messages. The close announces that the run is over, so the turn of a
 driver-owned attempt leaves it to the driver, which runs it once the
 execution's end is recorded (``TurnClose``). A turn no execution stands for
 closes at once.
@@ -108,11 +107,8 @@ def hand_over_close(carrier: Any, expected: TurnClose | None) -> None:
 
 def end_without_reply(result: TurnResult, frame: dict, *, session_id: str, on_event, defer: bool) -> TurnResult:
     """Announce a turn maintenance did not admit: ``frame`` says what became of it."""
-    from openprogram.runtime.conversation import turn_runtime as runtime
 
     def close(*, continuing: bool = False) -> None:
-        if not continuing:
-            runtime._run_slot.finishing(session_id, result.user_msg_id)
         on_event({"type": "chat_response", "data": frame})
 
     attach_close(result, deferred_close(close))
@@ -132,8 +128,8 @@ def complete_turn(
     ``interruption`` is what cut the turn off. One nobody asked for still
     closes the persisted partial turn but returns None so the caller can
     re-raise it; the close then travels on it. ``defer`` leaves the close to
-    whoever ends the turn: a stop hook that may keep the conversation
-    reserved, then the driver.
+    whoever ends the turn: a stop hook that may continue the turn,
+    then the driver.
     """
     from openprogram.runtime.conversation import turn_runtime as runtime
     from openprogram.runtime.events import emit_safe
@@ -183,8 +179,6 @@ def complete_turn(
                 _log.warning("failed to mark session %s finished", sid, exc_info=True)
         if marked and not cancelled:
             runtime._release_prepared_update(sid, assistant_msg_id)
-        if not continuing:
-            runtime._run_slot.finishing(sid, user_msg_id)
         if not cancelled or stopped:
             on_event({"type": "chat_response", "data": {
                 "type": "result", "session_id": sid, "msg_id": user_msg_id,

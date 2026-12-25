@@ -105,7 +105,7 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">显示</th></tr></thead>
 <tbody>
 <tr><th scope="row">文件</th><td>字节数。</td></tr>
-<tr><th scope="row">可见文件夹</th><td>每个文件夹只发一次 <code translate="no">project_folder_size</code> 请求（<code translate="no">measure</code>）：有保存的样本就直接返回，否则服务器遍历最多一秒并保存结果，无论是否完成。只有刷新或 Files 修改后才再次请求，不再逐块追问。共用队列同时运行两个。状态：缓存、扫描中、完整、部分、取消、错误。搜索忽略的目录（如 <code translate="no">.cache</code>、<code translate="no">node_modules</code>）仍有元数据和大小。</td></tr>
+<tr><th scope="row">可见文件夹</th><td>每个文件夹只发一次 <code translate="no">project_folder_size</code> 请求（<code translate="no">measure</code>）：有保存的样本就直接返回，否则服务器遍历最多一秒并保存结果，无论是否完成。只有刷新或文件树中的操作之后才再次请求，不再逐块追问。共用队列同时运行两个。状态：缓存、扫描中、完整、部分、取消、错误。搜索忽略的目录（如 <code translate="no">.cache</code>、<code translate="no">node_modules</code>）仍有元数据和大小。</td></tr>
 <tr><th scope="row">列表中</th><td>只显示数值，不附加 <code translate="no">≈</code> 或 <code translate="no">≥</code>。</td></tr>
 <tr><th scope="row">统计中</th><td>已有数值继续更新，并以灰色缓慢明暗变化；统计停止后恢复正常。不新增文字或图标。</td></tr>
 <tr><th scope="row">暂无数值</th><td>留空，不显示横线。</td></tr>
@@ -204,10 +204,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
+<tr><th scope="row">屏幕上的文件夹有变化</th><td>不论谁写入，Worker 都会通知，只重新列出这个文件夹，不重新统计大小。见<a href="../../runtime/reliability/change-notification.zh.html#files">屏幕上的文件</a>。</td></tr>
 <tr><th scope="row">窗口重新获得焦点</th><td>重新列出已展开的目录，最多每三秒一次，不重新统计大小。</td></tr>
-<tr><th scope="row">任何刷新</th><td>保留选中路径、展开目录和已加载分页；等待时保留旧行。</td></tr>
+<tr><th scope="row">任何刷新</th><td>保留选中路径、展开目录和已加载分页；等待时保留旧行、滚动位置和打开着的名称编辑框。</td></tr>
 <tr><th scope="row">父目录收起</th><td>保持关闭，即使子目录曾展开；重新展开时恢复。</td></tr>
-<tr><th scope="row">目录或分页失败</th><td>停止自动重试。显示路径和显式重试，不显示虚假条目。</td></tr>
+<tr><th scope="row">目录或分页失败</th><td>已列出的行保留。1 秒后自动重新列出，之后间隔逐次加长，最长 30 秒。</td></tr>
+<tr><th scope="row">展开的目录已不在</th><td>从文件树中移除，不再请求它。</td></tr>
 <tr><th scope="row">项目文件夹不可用</th><td>原因和修复操作取代列表：确认记录位置上的文件夹，或定位文件夹。见<a href="../workspace/project-location.zh.html">项目位置</a>。</td></tr>
 <tr><th scope="row">保持的合同</th><td>工作区范围、取消、过期响应隔离、草稿保护、服务端幂等变更、元数据和大小缓存权限。框架不接触文件内容，也不判定权限。</td></tr>
 </tbody>

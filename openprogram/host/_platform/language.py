@@ -13,7 +13,10 @@ one comes out depends on who asked:
 * anything else, such as a log line or a text for a model, is English.
 
 A text that is kept, compared or sent to a model is not written with
-:func:`tr`: it would depend on who caused it.
+:func:`tr`: it would depend on who caused it. It is English and carries its
+Chinese: a field beside it (:func:`read`), the attribute ``zh`` of an error,
+or :class:`Both` where a function returns the sentence or raises an error that
+has no ``zh`` of its own. :func:`said` reads the last two.
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Mapping, TypeVar
 
 LANGUAGES = ("en", "zh")
 
@@ -54,9 +57,42 @@ def tr(en: str, zh: str) -> str:
     return zh if current() == "zh" else en
 
 
-def said(error: BaseException) -> str:
-    """What an error says, in the reader's language where it carries a Chinese text (``zh``)."""
-    return tr(str(error), getattr(error, "zh", "") or str(error))
+def read(data: Mapping[str, Any], key: str) -> Any:
+    """What a frame carries as ``key`` and, in Chinese, as ``key_zh``, in the reader's language."""
+    return tr(data.get(key), data.get(f"{key}_zh") or data.get(key))
+
+
+class Both(str):
+    """An English sentence that carries its Chinese as ``zh``.
+
+    It is kept, compared and sent as the English one. An error raised with it,
+    ``ValueError(Both(en, zh))``, carries the Chinese as well.
+    """
+
+    zh: str
+
+    def __new__(cls, en: str, zh: str = "") -> Both:
+        text = super().__new__(cls, en)
+        text.zh = zh
+        return text
+
+    @classmethod
+    def of(cls, error: BaseException) -> Both:
+        """What ``error`` says, for a sentence that is kept instead of the error."""
+        return cls(str(error), chinese_of(error))
+
+
+def chinese_of(text: str | BaseException) -> str:
+    """The Chinese a sentence or an error carries, ``""`` for none."""
+    own = getattr(text, "zh", "")
+    if not own and isinstance(text, BaseException) and text.args:
+        own = getattr(text.args[0], "zh", "")
+    return own or ""
+
+
+def said(text: str | BaseException) -> str:
+    """What a sentence or an error says, in the reader's language where it carries a Chinese text."""
+    return tr(str(text), chinese_of(text) or str(text))
 
 
 @contextmanager
@@ -133,5 +169,5 @@ def chosen(setting: object = "auto") -> str:
     return code_of(setting) or system_language()
 
 
-__all__ = ["ENVIRONMENT", "LANGUAGES", "chosen", "code_of", "current", "from_environment", "of_text", "said", "speaking",
-           "system_language", "told", "tr", "use_for_process"]
+__all__ = ["Both", "ENVIRONMENT", "LANGUAGES", "chinese_of", "chosen", "code_of", "current", "from_environment", "of_text",
+           "read", "said", "speaking", "system_language", "told", "tr", "use_for_process"]

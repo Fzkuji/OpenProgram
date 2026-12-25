@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from openprogram.host._platform.filesystem import discard_folder
+from openprogram.host._platform.language import Both
 
 _ENVIRONMENT = "PLAYWRIGHT_BROWSERS_PATH"
 # What a finished browser folder holds; a download that stopped half way has none.
@@ -290,7 +291,7 @@ def download(progress: Callable[[float], None] | None = None) -> None:
     one on the next call, so a download that stops leaves nothing in use.
     """
     if not _has_playwright():
-        raise DownloadFailed("Playwright is not installed in this runtime.")
+        raise DownloadFailed(Both("Playwright is not installed in this runtime.", "当前运行时没有安装 Playwright。"))
     target = folder()
     target.mkdir(parents=True, exist_ok=True)
     # Every launch asks for the full browser first, and on macOS and Windows it
@@ -307,7 +308,7 @@ def download(progress: Callable[[float], None] | None = None) -> None:
         process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, encoding="utf-8", errors="replace")
     except OSError as exc:
-        raise DownloadFailed(f"The download could not be started ({exc}).") from exc
+        raise DownloadFailed(Both(f"The download could not be started ({exc}).", f"无法开始下载（{exc}）。")) from exc
     assert process.stdout is not None
     try:
         for line in process.stdout:
@@ -331,7 +332,7 @@ def download(progress: Callable[[float], None] | None = None) -> None:
     if process.wait() != 0 or not _holds_chromium(target):
         reason = next((line for line in reversed(tail) if "error" in line.lower() or "failed" in line.lower()),
                       tail[-1] if tail else "")
-        raise DownloadFailed(f"Chromium could not be downloaded. {reason}".strip())
+        raise DownloadFailed(Both(f"Chromium could not be downloaded. {reason}".strip(), f"无法下载 Chromium。{reason}"))
     global _found
     _found = None
 

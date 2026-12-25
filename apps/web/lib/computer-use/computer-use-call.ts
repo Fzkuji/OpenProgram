@@ -254,10 +254,3 @@ const GUIDES = /^(\s*<guide name="[^"]*">[\s\S]*?(?:<\/guide>|$))+/;
 export function resultBody(raw: string): string {
   return raw.replace(HEADER, "").replace(GUIDES, "").replace(HEADER, "").trim();
 }
-
-/** Whether a result says the call failed: "Error: …" or a coded failure such as "UNKNOWN_TARGET: …". */
-const FAILURE = /^(?:Error|UNKNOWN_TARGET|UNKNOWN_ACTION|NOT_SUPPORTED|BAD_ARGUMENT|PERMISSION_MISSING|DEPENDENCY_MISSING|MACHINE_UNREACHABLE|OUTCOME_UNKNOWN|SCREEN_BUSY|ELEMENT_GONE|TIMEOUT):/;
-
-export function resultFailed(raw: string | null | undefined): boolean {
-  return typeof raw === "string" && FAILURE.test(resultBody(raw));
-}

@@ -36,8 +36,8 @@ export interface ComposerBodyProps {
   setInput(next: string): void;
   isRunning: boolean;
   runningPlaceholder: string;
-  /** Placeholder while idle (e.g. while disconnected); the default otherwise. */
-  idlePlaceholder?: string;
+  /** Placeholder while idle. */
+  idlePlaceholder: string;
   /** The chat whose draft the input holds. */
   draftOwner?: string;
   /** Suggested next message, taken with Tab (use-next-prompt.ts). */

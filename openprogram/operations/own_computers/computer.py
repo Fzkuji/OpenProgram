@@ -16,6 +16,7 @@ import logging
 import threading
 from typing import Any, Optional
 
+from openprogram.host._platform.language import Both
 from openprogram.host.machines import Machine, get_machine, list_machines
 from openprogram.host.machines import peer
 
@@ -145,7 +146,7 @@ class Computer:
             with _lock:
                 _answered[self.id] = self.route = route
             return self._read(answer)
-        status.note(self.machine, False, "; ".join(why))
+        status.note(self.machine, False, Both("; ".join(why), "；".join(why).replace(": another computer", "：是另一台电脑")))
         raise Away("offline", f"{self.name} cannot be reached. It is off, asleep or in another network.", name=self.name)
 
     def _read(self, answer: Any) -> Any:

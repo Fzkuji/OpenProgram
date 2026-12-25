@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { KEYS } from '../keyHarness.js';
+import { setLanguage } from '../../src/i18n.js';
 import { SEND_REFUSALS } from '../../src/ws/wire.generated.js';
 import { interactive, screen, temporaryState } from './interactiveClient.js';
 
@@ -71,6 +72,18 @@ describe('an answer that does not admit the message', () => {
       }
     } finally { view.unmount(); }
   });
+});
+
+it('says why in Chinese to a reader of Chinese', async () => {
+  setLanguage('zh');
+  const { view, sendText, chats, emit } = interactive();
+  try {
+    await sendText('original');
+    const refused = cases!.find(({ code }) => code === 'forbidden')!;
+    for (const frame of framesOf(refused.frames, chats()[0]!)) emit(frame);
+    await view.settle();
+    expect(screen(view)).toContain(SEND_REFUSALS.forbidden.message_zh);
+  } finally { view.unmount(); setLanguage('en'); }
 });
 
 describe.each(['request_pending', 'a lost connection', 'an edit left unchanged'] as const)('an answer to a repeat after %s', after => {

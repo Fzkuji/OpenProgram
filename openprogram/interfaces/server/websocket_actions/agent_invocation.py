@@ -4,6 +4,11 @@ from __future__ import annotations
 from copy import deepcopy
 import re
 
+from openprogram.host._platform.language import Both
+
+
+_NEW_CONVERSATION = Both('Start a new conversation to use a different Agent configuration', '请新建对话来使用不同的 Agent 配置')
+
 
 class AgentInvocationError(ValueError):
     def __init__(self, code: str, message: str):
@@ -22,12 +27,12 @@ def prepare_agent_invocation(cmd: dict) -> dict | None:
 
     agent_id = cmd.get('agent_id')
     if not isinstance(agent_id, str) or not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,39}', agent_id):
-        raise AgentInvocationError('invalid_agent_config', 'A valid Agent ID is required')
+        raise AgentInvocationError('invalid_agent_config', Both('A valid Agent ID is required', '需要有效的 Agent ID'))
     trial = cmd.get('agent_trial', False)
     if not isinstance(trial, bool):
-        raise AgentInvocationError('invalid_agent_config', 'agent_trial must be a boolean')
+        raise AgentInvocationError('invalid_agent_config', Both('agent_trial must be a boolean', 'agent_trial 必须是布尔值'))
     if ('agent_config' in cmd) != trial:
-        raise AgentInvocationError('invalid_agent_config', 'Draft configuration requires agent_trial=true')
+        raise AgentInvocationError('invalid_agent_config', Both('Draft configuration requires agent_trial=true', '草稿配置需要 agent_trial=true'))
     row = default_db().get_session(cmd.get('session_id')) if cmd.get('session_id') else None
     if row:
         # New chat creates the conversation's row before anything is said, so
@@ -36,16 +41,16 @@ def prepare_agent_invocation(cmd: dict) -> dict | None:
         # trial, keeps the Agent it has.
         has_messages = bool(default_db().get_messages(cmd['session_id'], limit=1))
         if (has_messages or row.get('agent_trial')) and row.get('agent_id') != agent_id:
-            raise AgentInvocationError('agent_session_bound', 'This conversation is already bound to another Agent')
+            raise AgentInvocationError('agent_session_bound', Both('This conversation is already bound to another Agent', '这个对话已绑定到另一个 Agent'))
         if trial and not row.get('agent_trial'):
-            raise AgentInvocationError('agent_session_bound', 'Start a new conversation to try an Agent configuration')
+            raise AgentInvocationError('agent_session_bound', Both('Start a new conversation to try an Agent configuration', '请新建对话来试用 Agent 的配置'))
         if not row.get('agent_trial') and has_messages:
             if trial or 'agent_overrides' in cmd:
-                raise AgentInvocationError('agent_session_bound', 'Start a new conversation to use a different Agent configuration')
+                raise AgentInvocationError('agent_session_bound', _NEW_CONVERSATION)
             return None
     agent = manager.get(agent_id)
     if agent is None:
-        raise AgentInvocationError('agent_not_found', 'The selected Agent no longer exists')
+        raise AgentInvocationError('agent_not_found', Both('The selected Agent no longer exists', '所选的 Agent 已不存在'))
     profile = deepcopy(agent.to_dict())
     try:
         draft_patch = _validated_patch(cmd['agent_config']) if trial else {}
@@ -59,7 +64,7 @@ def prepare_agent_invocation(cmd: dict) -> dict | None:
             raise ValueError('agent_overrides only accepts model and thinking_effort')
         profile.update(_validated_patch(overrides))
     except (ValueError, TypeError) as exc:
-        raise AgentInvocationError('invalid_agent_config', str(exc)) from exc
+        raise AgentInvocationError('invalid_agent_config', Both.of(exc)) from exc
     if row and row.get('agent_trial'):
         # A trial remains read-only even if the transcript is cleared. A repeat
         # of the same first-message intent is safe after a lost ACK; a changed
@@ -68,7 +73,7 @@ def prepare_agent_invocation(cmd: dict) -> dict | None:
         changed = (trial and any(stored.get(key) != value
                                 for key, value in draft_patch.items()))
         if changed or overrides:
-            raise AgentInvocationError('agent_session_bound', 'Start a new conversation to use a different Agent configuration')
+            raise AgentInvocationError('agent_session_bound', _NEW_CONVERSATION)
         return None
     resolved_model = deepcopy(profile.get('model') or {})
     if not resolved_model.get('provider') and not resolved_model.get('id'):
@@ -82,7 +87,8 @@ def prepare_agent_invocation(cmd: dict) -> dict | None:
             else runtime._last_used_chat_model()
         )
         if not runtime._default_is_enabled(provider, model_id):
-            raise AgentInvocationError('agent_model_unavailable', 'No model has been used yet. Choose a model before starting this conversation')
+            raise AgentInvocationError('agent_model_unavailable', Both('No model has been used yet. Choose a model before starting this conversation',
+                                                                           '还没有使用过模型。请先选择模型，再开始这个对话'))
         resolved_model = {'provider': provider, 'id': model_id}
     # Server-owned identity, timestamps and policy epoch cannot be supplied by
     # the renderer. The existing runtime still applies global capability gates.

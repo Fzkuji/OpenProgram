@@ -640,7 +640,7 @@ test("labels follow App language without remount; user titles stay verbatim", as
     assert.match(snapshot(), /设备 · 使用中/);
     assert.equal(
       [...host.querySelectorAll("button")].some(b =>
-        b.getAttribute("aria-label") === "在会话中预览: Google"),
+        b.getAttribute("aria-label") === "在对话中预览: Google"),
       true,
     );
     assert.match(snapshot(), /Google/);

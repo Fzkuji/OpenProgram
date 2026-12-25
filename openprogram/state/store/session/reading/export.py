@@ -28,6 +28,7 @@ from typing import Any, Optional
 
 from openprogram.host._platform.filesystem import renamed_by_windows
 from openprogram.state.messages.attachment_markers import find_markers, markers_as_names, strip_markers
+from openprogram.state.messages.call_state import WORDS
 from openprogram.state.secrets.removal import active_secret_redaction_scope, remove_secret_values, remove_secrets_from_prose
 from openprogram.state.secrets.shapes import secret_values
 from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
@@ -96,10 +97,10 @@ def _too_deep(value: Any) -> bool:
 def _call_summary(msg: dict[str, Any]) -> dict[str, str]:
     """One tool call's own node flattened to the fields both renderers print."""
     call = call_of(msg)
-    return _summary(call, msg.get("function") or call.name, bool(msg.get("is_error")), msg.get("content"))
+    return _summary(call, msg.get("function") or call.name, msg.get("content"))
 
 
-def _summary(call: CallView, name: Any, failed: bool, content: Any) -> dict[str, str]:
+def _summary(call: CallView, name: Any, content: Any) -> dict[str, str]:
     args = call.seen_input
     try:
         if isinstance(args, str):
@@ -119,7 +120,7 @@ def _summary(call: CallView, name: Any, failed: bool, content: Any) -> dict[str,
         args = "[arguments omitted: nesting too deep]"
     return {
         "name": _redact(str(name or "(unnamed call)")),
-        "status": "failed" if failed else "ok",
+        "status": call.status,
         "args": clip_with_count(_redact(input_text(args)), MAX_ARGS_CHARS) if args else "",
         "result": clip_with_count(_redact(input_text(content)), MAX_RESULT_CHARS),
     }
@@ -211,7 +212,7 @@ def _parts(msg: dict[str, Any], nodes: list[dict[str, Any]], with_calls: bool, w
             out.append({"kind": "thinking", "text": _redact(words)})
         elif part.call is not None and with_calls:
             seen.add(part.call.id or "")
-            out.append({"kind": "call", "call": _summary(part.call, part.call.name, part.call.error, part.call.seen_output)})
+            out.append({"kind": "call", "call": _summary(part.call, part.call.name, part.call.seen_output)})
     for node in nodes:
         if not seen or call_of(node).id not in seen | {None}:
             out.append({"kind": "call", "call": _call_summary(node)})
@@ -250,7 +251,7 @@ def render_markdown(session_id: str, turns: list[dict[str, Any]],
         if turn["thinking"]:
             out.extend(["**Thinking**", "", *(f"> {line}".rstrip() for line in turn["thinking"].splitlines()), ""])
         for call in turn["calls"]:
-            out.append(f"**Tool call: `{call['name']}` → {call['status']}**")
+            out.append(f"**Tool call: `{call['name']}` → {WORDS['en'][call['status']]}**")
             out.append("")
             if call["args"]:
                 out.append("Arguments:")

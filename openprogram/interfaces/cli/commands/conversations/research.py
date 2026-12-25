@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import Both, chinese_of, said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
@@ -84,7 +84,7 @@ def _give(session_id: str, item: dict, output: Path | None, form: str) -> None:
     except (OSError, RuntimeError) as exc:
         raise state.ResearchError(f"{exc} The report is kept: openprogram research --session {session_id} --output FILE.docx "
                                   "(or .md, .html) writes it.",
-                                  f"{getattr(exc, 'zh', '') or exc} 报告已保留，可以写入其他格式：openprogram research --session {session_id} "
+                                  f"{chinese_of(exc) or exc} 报告已保留，可以写入其他格式：openprogram research --session {session_id} "
                                   "--output 文件.docx（或 .md、.html）") from exc
     if output is None:
         _write_stdout_utf8(content.decode("utf-8").rstrip("\n"))
@@ -129,7 +129,7 @@ def dispatch_research(args, parser) -> int:
         try:
             args.model = "/".join(parse_model(args.model))
         except ValueError as exc:
-            return emit_error(str(exc), as_json=as_json, code=2)
+            return emit_error(said(exc), as_json=as_json, code=2)
     *_, state = _parts()
     try:
         return _run(args, parser)
@@ -152,16 +152,16 @@ def _run(args, parser) -> int:
             return emit_error(tr("--start, --finish and --cancel are for the research of --session, without a question.",
                                  "--start、--finish 和 --cancel 用于 --session 指定的研究，不能同时给出问题。"), as_json=as_json, code=2)
         try:
-            question = resolve_prompt(args.question)
+            question = resolve_prompt(args.question, missing=Both("research needs a question", "research 需要一个问题"))
         except PromptInputError as exc:
-            return emit_error(str(exc).replace("--print needs a prompt", "research needs a question"), as_json=as_json, code=2)
+            return emit_error(said(exc), as_json=as_json, code=2)
         words = ["/research", "--plan" if args.plan else "--now",
                  *(f"--{name}={limits[key]:g}" for name, key in (("minutes", "minutes"), ("cost", "cost_usd"), ("sources", "sources"))
                    if key in limits), "--question", question]
         new = not session_id
         session_id = session_id or f"local_{uuid.uuid4().hex[:10]}"
         terminal.say("idle", tr(f"Conversation {session_id}. If this command is stopped, go on with:",
-                                     f"会话 {session_id}。如果这个命令被中断，可以继续："),
+                                     f"对话 {session_id}。如果这个命令被中断，可以继续："),
                      hint=f"openprogram research --session {session_id} --start", stream=sys.stderr)
         code = _send(session_id, " ".join(words), new=new, args=args)
     elif not session_id:
@@ -170,7 +170,7 @@ def _run(args, parser) -> int:
     else:
         item = control.current(session_id)
         if item is None:
-            return emit_error(tr(f"Conversation {session_id} has no research.", f"会话 {session_id} 没有研究。"), as_json=as_json)
+            return emit_error(tr(f"Conversation {session_id} has no research.", f"对话 {session_id} 没有研究。"), as_json=as_json)
         if limits:
             item = _change(session_id, item, "limits", limits)
         if args.cancel:

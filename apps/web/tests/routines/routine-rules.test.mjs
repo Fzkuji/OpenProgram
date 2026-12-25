@@ -35,13 +35,13 @@ test("an expression without a simpler form stays one", () => {
 
 test("a reply shows each routine it saved once", () => {
   assert.equal(savedRoutine("No routine was saved: the steps are empty."), null);
-  const call = (result, more = {}) => ({ type: "tool", tool: "save_routine", result, ...more });
+  const call = (result, more = {}) => ({ type: "tool", tool: "save_routine", state: "done", result, ...more });
   assert.deepEqual(savedRoutines([
     { type: "text", text: "Saved routine `routines/fake`" },
     call("Saved routine `routines/weekly-report` with 3 steps."),
     call("Updated routine `routines/weekly-report` with 4 steps."),
     call("Updated routine `routines/invoice` with 2 steps."),
-    call("Saved routine `routines/broken`", { is_error: true }),
+    call("Saved routine `routines/broken`", { state: "failed" }),
     { type: "tool", tool: "write", result: "Saved routine `routines/other`" },
   ]), [{ slug: "weekly-report", updated: false }, { slug: "invoice", updated: true }]);
   assert.deepEqual(savedRoutines(undefined), []);

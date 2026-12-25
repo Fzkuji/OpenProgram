@@ -1,8 +1,8 @@
 import Foundation
 
-/// What a tool wants to do, as a person reads it before allowing it: a title
-/// in the words the steps of a reply have, and below it everything the tool is
-/// given. A field this app has no name for is shown under its own.
+/// What a tool wants to do, as a person reads it before allowing it: the
+/// computer's question, and below it everything the tool is given. A field this
+/// app has no name for is shown under its own.
 struct TelegramApproval {
     struct Field {
         /// Empty for what the title names already, as a command.
@@ -17,33 +17,11 @@ struct TelegramApproval {
     let title: String
     let fields: [Field]
 
-    init(tool: String?, args: Any?) {
+    /// `question` is empty from a computer that does not word an approval.
+    init(tool: String?, args: Any?, question: String) {
         let zh = AppLanguage.isChinese
-        let words = (tool ?? "").components(separatedBy: ":")
-        let name = words[0]
         let input = TelegramToolWords.inputDict(from: args)
-        let isOutside = words.last == "sandbox-escalation" || input?["_sandbox_escalation"] != nil || input?["sandbox_permissions"] as? String == "require_escalated"
-
-        var title: String
-        if name.isEmpty {
-            title = zh ? "工具调用" : "Tool Action"
-        } else if name == "permissions" {
-            title = zh ? "额外权限" : "More Access"
-        } else if case let (kind, verb) = TelegramToolWords.classify(name), kind == .shell {
-            title = zh ? (isOutside ? "在沙箱外" : "") + "\(verb)命令" : "\(verb) a command" + (isOutside ? " outside the sandbox" : "")
-        } else {
-            let (kind, verb) = TelegramToolWords.classify(name)
-            let files = kind == .edit ? Self.files(of: input) : []
-            if let first = files.first {
-                let file = (first as NSString).lastPathComponent
-                title = files.count == 1 ? "\(verb) \(file)" : zh ? "\(verb) \(file) 等 \(files.count) 个文件" : "\(verb) \(file) +\(files.count - 1)"
-            } else {
-                title = TelegramToolWords.action(for: ["tool": name, "input": args ?? ""])
-            }
-            if isOutside {
-                title += zh ? "（在沙箱外）" : " outside the sandbox"
-            }
-        }
+        let title = question.isEmpty ? Self.title(of: tool ?? "", args: args, input: input, zh: zh) : question
         self.title = title
 
         guard let input else {
@@ -56,7 +34,7 @@ struct TelegramApproval {
         var blocks: [Field] = []
         for key in input.keys.sorted(by: { (Self.place($0), $0) < (Self.place($1), $1) }) {
             let value = input[key]
-            if key == "sandbox_permissions", value as? String == "require_escalated" {
+            if key == "sandbox_permissions", value as? String == "require_escalated", question.isEmpty || tool?.hasSuffix(":sandbox-escalation") == true {
                 // The title says it.
                 continue
             }
@@ -87,6 +65,34 @@ struct TelegramApproval {
             blocks.append(Field(label: label, value: text.isEmpty ? (zh ? "（空）" : "(empty)") : text, isBlock: true, isReason: false))
         }
         self.fields = inline + blocks
+    }
+
+    /// The title of an approval without a question, in the words the steps of a reply have.
+    private static func title(of tool: String, args: Any?, input: [String: Any]?, zh: Bool) -> String {
+        let words = tool.components(separatedBy: ":")
+        let name = words[0]
+        let isOutside = words.last == "sandbox-escalation" || input?["_sandbox_escalation"] != nil || input?["sandbox_permissions"] as? String == "require_escalated"
+        var title: String
+        if name.isEmpty {
+            title = zh ? "工具调用" : "Tool Action"
+        } else if name == "permissions" {
+            title = zh ? "额外权限" : "More Access"
+        } else if case let (kind, verb) = TelegramToolWords.classify(name), kind == .shell {
+            title = zh ? (isOutside ? "在沙箱外" : "") + "\(verb)命令" : "\(verb) a command" + (isOutside ? " outside the sandbox" : "")
+        } else {
+            let (kind, verb) = TelegramToolWords.classify(name)
+            let files = kind == .edit ? self.files(of: input) : []
+            if let first = files.first {
+                let file = (first as NSString).lastPathComponent
+                title = files.count == 1 ? "\(verb) \(file)" : zh ? "\(verb) \(file) 等 \(files.count) 个文件" : "\(verb) \(file) +\(files.count - 1)"
+            } else {
+                title = TelegramToolWords.action(for: ["tool": name, "input": args ?? ""])
+            }
+            if isOutside {
+                title += zh ? "（在沙箱外）" : " outside the sandbox"
+            }
+        }
+        return title
     }
 
     /// The files a patch names, or none.
@@ -164,10 +170,10 @@ struct TelegramApproval {
         ("workdir", "目录", "Folder"), ("cwd", "目录", "Folder"),
         ("name", "名称", "Name"), ("title", "标题", "Title"), ("summary", "说明", "Summary"), ("description", "说明", "Description"),
         ("justification", "理由", "Reason"), ("reason", "理由", "Reason"), ("sandbox_permissions", "沙箱", "Sandbox"),
-        ("action", "操作", "Action"), ("target", "目标", "Target"), ("app", "应用", "App"), ("agent", "智能体", "Agent"), ("subagent_type", "智能体", "Agent"), ("model", "模型", "Model"),
+        ("action", "操作", "Action"), ("target", "目标", "Target"), ("app", "应用", "App"), ("agent", "Agent", "Agent"), ("subagent_type", "Agent", "Agent"), ("model", "模型", "Model"),
         ("replace_all", "全部替换", "Replace all"), ("timeout", "超时", "Timeout"), ("timeout_ms", "超时（毫秒）", "Timeout (ms)"), ("yield_time_ms", "等待（毫秒）", "Wait (ms)"),
         ("tty", "终端", "Terminal"), ("run_in_background", "后台运行", "In background"), ("background", "后台运行", "In background"),
-        ("session_id", "会话", "Session"), ("language", "语言", "Language"), ("limit", "数量上限", "Limit"), ("offset", "起点", "Offset"),
+        ("session_id", "对话", "Session"), ("language", "语言", "Language"), ("limit", "数量上限", "Limit"), ("offset", "起点", "Offset"),
         ("network", "网络", "Network"), ("enabled", "开启", "On"), ("file_system", "文件", "Files"), ("filesystem", "文件", "Files"), ("read", "读取", "Read"), ("write", "写入", "Write"),
         ("command", "命令", "Command"), ("cmd", "命令", "Command"), ("commandline", "命令", "Command"),
         ("old_string", "修改前", "Before"), ("new_string", "修改后", "After"), ("edits", "修改", "Changes"),

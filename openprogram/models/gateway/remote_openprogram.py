@@ -56,6 +56,7 @@ is this one, or the address proves itself as this gateway) is recorded in
 ``keep_self`` is on (magpie ``SelfLeftOut``, ``KeepSelf``).
 """
 from __future__ import annotations
+from .edit import Explained
 
 import hashlib
 import hmac
@@ -68,6 +69,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode, urlparse
 
+from openprogram.host._platform.language import chinese_of, said, tr
 from openprogram.models.providers.catalog import remote_port
 
 _log = logging.getLogger(__name__)
@@ -124,14 +126,22 @@ FOLLOW_OLD_AGAIN = 3600.0
 FOLLOW_QUICK = 5.0
 
 ERR_UNREACHABLE = "couldn't reach the other OpenProgram"
+ERR_UNREACHABLE_ZH = "无法连接另一台电脑上的 OpenProgram"
 ERR_KEY = "the other OpenProgram didn't take this key; use its gateway key, or pair the two computers"
+ERR_KEY_ZH = "另一台电脑上的 OpenProgram 不接受这个密钥；请使用它的网关密钥，或将两台电脑配对"
 ERR_HELD = "the other OpenProgram tells an agent's own key none of this; use its gateway key"
+ERR_HELD_ZH = "另一台电脑上的 OpenProgram 不向 Agent 自己的密钥提供这些信息；请使用它的网关密钥"
 ERR_OLD = "the other OpenProgram doesn't share this; update OpenProgram on that computer"
+ERR_OLD_ZH = "另一台电脑上的 OpenProgram 不共享这项内容；请更新那台电脑上的 OpenProgram"
 ERR_NOT_OPENPROGRAM = "that address doesn't answer as an OpenProgram"
+ERR_NOT_OPENPROGRAM_ZH = "这个地址不是 OpenProgram"
 ERR_SELF = ("this address is this OpenProgram itself: its models are already here; "
             "it is left out unless kept anyway")
+ERR_SELF_ZH = "这个地址就是本机的 OpenProgram：它的模型已在这里；除非选择保留，否则不会加入"
 ERR_NO_KEY = "the other OpenProgram's key is needed: its gateway key, or pair the two computers"
+ERR_NO_KEY_ZH = "需要另一台电脑上 OpenProgram 的密钥：它的网关密钥，或将两台电脑配对"
 ERR_NOTHING_READ = "nothing read on that OpenProgram yet; refresh to have it read"
+ERR_NOTHING_READ_ZH = "尚未从该 OpenProgram 读取内容；请刷新以读取"
 
 #: The APIs a remote's model is asked on here, by the API its provider
 #: speaks there; any other is asked as Chat Completions.
@@ -144,7 +154,7 @@ _WIRES = {
 _WIRE_PATHS = {"anthropic-messages": "/gateway/anthropic"}
 
 
-class RemoteError(Exception):
+class RemoteError(Explained):
     """A remote OpenProgram that couldn't be asked, said as the user reads it."""
 
 
@@ -191,7 +201,7 @@ def check_address(address: str) -> str:
     (magpie ``checkAddresses``: http or https, a host, no query)."""
     parsed = urlparse(root(address))
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.query or parsed.fragment:
-        return f"{address!r} is not an address (http://host:port)"
+        return tr(f"{address!r} is not an address (http://host:port)", f"{address!r} 不是地址（http://主机:端口）")
     return ""
 
 
@@ -463,7 +473,7 @@ def _send(pid: str, method: str, path: str, *, wait: float, max_bytes: int,
     headers, address)``; raises :class:`RemoteError` when none answers."""
     key = key_of(pid)
     if not key:
-        raise RemoteError(ERR_NO_KEY)
+        raise RemoteError(ERR_NO_KEY, zh=ERR_NO_KEY_ZH)
     headers = {"Accept": "application/json", "Authorization": f"Bearer {key}", "x-api-key": key,
                "User-Agent": "openprogram", **(extra or {})}
     unreachable: list[str] = []
@@ -475,28 +485,32 @@ def _send(pid: str, method: str, path: str, *, wait: float, max_bytes: int,
             continue
         _answered_at(pid, at)
         return status, body, got, at
-    raise RemoteError(f"{ERR_UNREACHABLE} {name(pid, pcfg)}: {'; '.join(unreachable) or 'no address'}")
+    raise RemoteError(f"{ERR_UNREACHABLE} {name(pid, pcfg)}: {'; '.join(unreachable) or 'no address'}",
+                      zh=f"{ERR_UNREACHABLE_ZH} {name(pid, pcfg)}：{'；'.join(unreachable) or '没有地址'}")
 
 
-def _refusal(pid: str, pcfg: dict[str, Any], status: int, body: bytes, missing: str) -> Optional[RemoteError]:
+def _refusal(pid: str, pcfg: dict[str, Any], status: int, body: bytes, missing: tuple[str, str]) -> Optional[RemoteError]:
     """What a remote's answer other than 2xx says, as the user reads it."""
     if 200 <= status < 300:
         return None
     if status in (404, 405):
-        return RemoteError(missing)
+        return RemoteError(missing[0], zh=missing[1])
     if status == 401:
-        return RemoteError(ERR_KEY)
-    said = _said(body)
+        return RemoteError(ERR_KEY, zh=ERR_KEY_ZH)
+    why = _said(body)
     if status == 403:
         if _code(body) == "gateway_key_held":
-            return RemoteError(ERR_HELD)
+            return RemoteError(ERR_HELD, zh=ERR_HELD_ZH)
         return RemoteError(f"{name(pid, pcfg)} refused OpenProgram's request ({status})"
-                           + (f": {said}" if said else "; a proxy or a check in front of it may have"))
-    return RemoteError(f"{name(pid, pcfg)}: {said}" if said else f"{name(pid, pcfg)} answered {status}")
+                           + (f": {why}" if why else "; a proxy or a check in front of it may have"),
+                           zh=f"{name(pid, pcfg)} 拒绝了 OpenProgram 的请求（{status}）"
+                           + (f"：{why}" if why else "；也可能是它前面的代理或检查拒绝的"))
+    return RemoteError(f"{name(pid, pcfg)}: {why}" if why else f"{name(pid, pcfg)} answered {status}",
+                       zh=f"{name(pid, pcfg)}：{why}" if why else f"{name(pid, pcfg)} 返回 {status}")
 
 
 def ask(pid: str, method: str, path: str, *, wait: float = WAIT, max_bytes: int = 1 << 20,
-        tag: str = "", missing: str = ERR_OLD, pcfg: Optional[dict[str, Any]] = None
+        tag: str = "", missing: tuple[str, str] = (ERR_OLD, ERR_OLD_ZH), pcfg: Optional[dict[str, Any]] = None
         ) -> tuple[Optional[bytes], str, str]:
     """Ask the remote ``pid`` its ``path`` with its key, at each address in
     turn until one answers (magpie ``remoteBodyTagged`` through
@@ -504,7 +518,7 @@ def ask(pid: str, method: str, path: str, *, wait: float = WAIT, max_bytes: int 
     ``None`` body. Raises :class:`RemoteError` as the user reads it."""
     pcfg = pcfg if pcfg is not None else remotes().get(pid)
     if not isinstance(pcfg, dict):
-        raise RemoteError(f"{pid} is no remote OpenProgram")
+        raise RemoteError(f"{pid} is no remote OpenProgram", zh=f"{pid} 不是另一台电脑上的 OpenProgram")
     status, body, got, at = _send(pid, method, path, wait=wait, max_bytes=max_bytes,
                                   extra={"If-None-Match": tag} if tag else None, pcfg=pcfg)
     if status == 304 and tag:
@@ -520,7 +534,8 @@ def ask_json(pid: str, method: str, path: str, **kwargs: Any) -> tuple[Any, str]
     try:
         return json.loads(body or b"null"), at
     except ValueError as exc:
-        raise RemoteError(f"{name(pid)} answered in a form OpenProgram doesn't read") from exc
+        raise RemoteError(f"{name(pid)} answered in a form OpenProgram doesn't read",
+                          zh=f"{name(pid)} 的回答不是 OpenProgram 可以读取的格式") from exc
 
 
 # Is an address another OpenProgram?
@@ -589,7 +604,7 @@ def describe(base_url: str) -> dict[str, Any]:
         return {}
     found = detect(base_url)
     if found == "self":
-        return {"error": "that address is this OpenProgram itself; add another computer's"}
+        return {"error": tr("that address is this OpenProgram itself; add another computer's", "这个地址就是本机的 OpenProgram；请添加另一台电脑的地址")}
     if found == KIND:
         return {"kind": KIND, "base_url": gateway_base(base_url), "key": paired_key(base_url)}
     return {}
@@ -635,16 +650,17 @@ def fetch_models(provider_id: str, timeout: float = 15.0) -> Any:
     when it can't be read or is this OpenProgram itself."""
     pcfg = remotes().get(provider_id)
     if pcfg is None:
-        return {"error": f"{provider_id} is no remote OpenProgram"}
+        return {"error": tr(f"{provider_id} is no remote OpenProgram", f"{provider_id} 不是另一台电脑上的 OpenProgram")}
     # one left out as this OpenProgram is asked all the same: a list from
     # another takes the record away (magpie ``noteSelf``)
     try:
         data, at = ask_json(provider_id, "GET", MODELS_PATH, wait=timeout, max_bytes=16 << 20, pcfg=pcfg)
     except RemoteError as exc:
-        return {"error": str(exc)}
+        return {"error": said(exc)}
     items = data.get("data") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        return {"error": f"{name(provider_id, pcfg)} answered its models in a form OpenProgram doesn't read"}
+        return {"error": tr(f"{name(provider_id, pcfg)} answered its models in a form OpenProgram doesn't read",
+                            f"{name(provider_id, pcfg)} 返回的模型不是 OpenProgram 可以读取的格式")}
     lister = next((m["via"][-1] for m in items if isinstance(m, dict) and isinstance(m.get("via"), list)
                    and m["via"]), "")
     if lister:
@@ -656,7 +672,7 @@ def fetch_models(provider_id: str, timeout: float = 15.0) -> Any:
     note_self(provider_id, at, is_self)
     _note_reached(provider_id, pcfg, at)
     if is_self and not pcfg.get("keep_self"):
-        return {"error": ERR_SELF}
+        return {"error": tr(ERR_SELF, ERR_SELF_ZH)}
     if not is_self and isinstance(data, dict) and data.get("mcp_hub"):
         _hub_found(provider_id, pcfg)
     rows: list[dict[str, Any]] = []
@@ -717,7 +733,7 @@ def set_options(pid: str, *, keep_self: Optional[bool] = None, library: Optional
     (``SetRemoteMCP``), its other addresses."""
     if other is not None:
         if len(other) > MAX_ADDRESSES:
-            return {"ok": False, "error": f"at most {MAX_ADDRESSES} other addresses"}
+            return {"ok": False, "error": tr(f"at most {MAX_ADDRESSES} other addresses", f"最多 {MAX_ADDRESSES} 个其他地址")}
         for address in other:
             why = check_address(address)
             if why:
@@ -727,7 +743,7 @@ def set_options(pid: str, *, keep_self: Optional[bool] = None, library: Optional
     def change(cfg: dict[str, Any]) -> dict[str, Any]:
         current = cfg.get(pid)
         if not is_remote(current):
-            return {"ok": False, "error": f"{pid} is no remote OpenProgram"}
+            return {"ok": False, "error": tr(f"{pid} is no remote OpenProgram", f"{pid} 不是另一台电脑上的 OpenProgram")}
         for key, value in (("keep_self", keep_self), ("library", library), ("connect_agents", connect_agents),
                            ("mcp", mcp)):
             if value is not None:
@@ -761,7 +777,7 @@ def status(pid: str) -> dict[str, Any]:
     """A remote as its settings read it."""
     pcfg = remotes().get(pid)
     if pcfg is None:
-        return {"ok": False, "error": f"{pid} is no remote OpenProgram"}
+        return {"ok": False, "error": tr(f"{pid} is no remote OpenProgram", f"{pid} 不是另一台电脑上的 OpenProgram")}
     return {"ok": True, "id": pid, "name": name(pid, pcfg), "addresses": addresses(pcfg),
             "reached": reached(pcfg), "self": self_answered(pid, pcfg), "keep_self": bool(pcfg.get("keep_self")),
             "library": bool(pcfg.get("library")), "library_note": library_note(pid),
@@ -799,8 +815,9 @@ def agent_picks(fresh: float = PICKS_EVERY) -> list[tuple[str, dict[str, dict[st
     for pid in ids:
         try:
             data, _at = ask_json(pid, "GET", AGENT_MODELS_PATH,
-                                 missing="the other OpenProgram doesn't tell its agents' models; "
-                                         "update OpenProgram on that computer")
+                                 missing=("the other OpenProgram doesn't tell its agents' models; "
+                                          "update OpenProgram on that computer",
+                                          "另一台电脑上的 OpenProgram 不提供其 Agent 使用的模型；请更新那台电脑上的 OpenProgram"))
         except RemoteError as exc:
             _log.info("the models %s's agents are on: %s", pid, exc)
             continue
@@ -836,7 +853,8 @@ def _card_id(pid: str) -> str:
     return pid + "\x00" + hashlib.sha256(key_of(pid).encode("utf-8")).hexdigest()[:16]
 
 
-def _keep_cards(cid: str, asked: float, cards_read: Optional[list[dict[str, Any]]], error: str) -> dict[str, Any]:
+def _keep_cards(cid: str, asked: float, cards_read: Optional[list[dict[str, Any]]], error: str,
+                zh: str = "") -> dict[str, Any]:
     """Keep what a read asked at ``asked`` got: a failed one keeps the cards
     read before, with its error; one older than the last kept is dropped
     (magpie ``keepRemoteCards``)."""
@@ -846,7 +864,7 @@ def _keep_cards(cid: str, asked: float, cards_read: Optional[list[dict[str, Any]
             return kept
         kept["at"] = asked
         if error:
-            kept["error"] = error
+            kept.update(error=error, error_zh=zh)
         else:
             kept["cards"] = [c for c in cards_read or [] if isinstance(c, dict) and not loops(c.get("via"))]
             kept["error"] = ""
@@ -859,9 +877,10 @@ def _read_cards(pid: str, method: str = "GET", path: str = QUOTAS_PATH, wait: fl
     asked = time.time()
     try:
         data, _at = ask_json(pid, method, path, wait=wait, max_bytes=4 << 20,
-                             missing="the other OpenProgram doesn't share its quotas; update OpenProgram on that computer")
+                             missing=("the other OpenProgram doesn't share its quotas; update OpenProgram on that computer",
+                                      "另一台电脑上的 OpenProgram 不共享额度信息；请更新那台电脑上的 OpenProgram"))
     except RemoteError as exc:
-        return _keep_cards(cid, asked, None, str(exc))
+        return _keep_cards(cid, asked, None, str(exc), exc.zh)
     found = data.get("data") if isinstance(data, dict) else None
     return _keep_cards(cid, asked, found if isinstance(found, list) else [], "")
 
@@ -888,7 +907,8 @@ def _named(pid: str, pcfg: dict[str, Any], kept: dict[str, Any]) -> list[dict[st
     remote = name(pid, pcfg)
     if not kept.get("cards"):
         return [{"provider": pid, "label": remote, "from": remote, "kind": "none", "limits": [],
-                 "error": kept.get("error") or ERR_NOTHING_READ}]
+                 "error": kept.get("error") or ERR_NOTHING_READ,
+                 "error_zh": (kept.get("error_zh") or kept["error"]) if kept.get("error") else ERR_NOTHING_READ_ZH}]
     out = []
     for card in kept["cards"]:
         provider = str(card.get("provider") or "")
@@ -897,7 +917,7 @@ def _named(pid: str, pcfg: dict[str, Any], kept: dict[str, Any]) -> list[dict[st
         named = {**card, "provider": f"{pid}/{provider}",
                  "label": f"{card.get('label') or provider} · {remote}", "from": remote}
         if kept.get("error"):
-            named["error"] = kept["error"]
+            named.update(error=kept["error"], error_zh=kept.get("error_zh") or kept["error"])
         out.append(named)
     return out
 
@@ -937,14 +957,14 @@ take_library: Optional[Callable[[str, str, bytes], dict[str, Any]]] = None
 #: Drops what was taken in of a remote no longer read (its id).
 drop_library: Optional[Callable[[str], None]] = None
 
-_notes: dict[str, str] = {}
+_notes: dict[str, tuple[str, str]] = {}  # in English and in Chinese
 _tags: dict[str, str] = {}
 
 
 def library_note(pid: str) -> str:
     """What the last read of the remote's Library said went wrong; ``""`` when
     it went well (magpie ``BorrowNote``)."""
-    return _notes.get(pid, "")
+    return tr(*_notes.get(pid, ("", "")))
 
 
 def library(pid: str, tag: str = "") -> tuple[Optional[bytes], str, str]:
@@ -952,9 +972,10 @@ def library(pid: str, tag: str = "") -> tuple[Optional[bytes], str, str]:
     ``None`` body when it is still what ``tag`` names (magpie ``RemoteLibrary``)."""
     pcfg = remotes().get(pid)
     if pcfg is None:
-        raise RemoteError(f"{pid} is no remote OpenProgram")
+        raise RemoteError(f"{pid} is no remote OpenProgram", zh=f"{pid} 不是另一台电脑上的 OpenProgram")
     body, etag, _at = ask(pid, "GET", LIBRARY_PATH, wait=LIBRARY_WAIT, max_bytes=MAX_LIBRARY, tag=tag,
-                          missing="the other OpenProgram doesn't share its Library; update OpenProgram on that computer",
+                          missing=("the other OpenProgram doesn't share its Library; update OpenProgram on that computer",
+                                   "另一台电脑上的 OpenProgram 不共享它的 Library；请更新那台电脑上的 OpenProgram"),
                           pcfg=pcfg)
     return body, name(pid, pcfg), etag
 
@@ -964,13 +985,13 @@ def use_library(pid: str) -> dict[str, Any]:
     in last (magpie ``UseRemoteLibrary``)."""
     taker = take_library
     if taker is None:
-        return {"ok": False, "error": "skills aren't loaded in this process"}
+        return {"ok": False, "error": tr("skills aren't loaded in this process", "这个进程没有加载技能")}
     seen = _tags.get(pid, "")
     try:
         body, label, etag = library(pid, "" if seen.startswith("sum:") else seen)
     except RemoteError as exc:
-        _notes[pid] = str(exc)
-        return {"ok": False, "error": str(exc)}
+        _notes[pid] = str(exc), exc.zh or str(exc)
+        return {"ok": False, "error": said(exc)}
     if body is None:
         return {"ok": True, "unchanged": True}
     now = etag or "sum:" + hashlib.sha256(body).hexdigest()[:32]
@@ -980,12 +1001,14 @@ def use_library(pid: str) -> dict[str, Any]:
         result = taker(pid, label, body)
     except (OSError, ValueError) as exc:
         _tags.pop(pid, None)
-        _notes[pid] = f"the other OpenProgram's Library isn't readable: {exc}"
-        return {"ok": False, "error": _notes[pid]}
+        _notes[pid] = (f"the other OpenProgram's Library isn't readable: {exc}",
+                       f"无法读取另一台电脑上 OpenProgram 的 Library：{chinese_of(exc) or exc}")
+        return {"ok": False, "error": library_note(pid)}
     _tags[pid] = now
-    said = (("kept as yours: ", result.get("kept")),
-            ("left out, this computer cannot store a name in them: ", result.get("left_out")))
-    _notes[pid] = "; ".join(label + ", ".join(names) for label, names in said if names)
+    notes = (("kept as yours: ", "保留你自己的：", result.get("kept")),
+             ("left out, this computer cannot store a name in them: ", "未加入，因为这台电脑不能存储其中的名称：", result.get("left_out")))
+    _notes[pid] = ("; ".join(en + ", ".join(names) for en, _zh, names in notes if names),
+                   "；".join(zh + "、".join(names) for _en, zh, names in notes if names))
     return {"ok": True, **result}
 
 

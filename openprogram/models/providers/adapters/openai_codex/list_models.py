@@ -37,6 +37,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 # The framework's Codex thinking picker only knows these effort levels
 # (openai_codex/provider.json). The live endpoint occasionally lists a higher
 # ``ultra`` tier on the frontier models; the wire doesn't accept it here, so we
@@ -127,10 +129,12 @@ def fetch(provider_id: str, timeout: float) -> Any:
     if not token:
         cached = _cached_codex_models()
         if cached:
-            return {"models": cached, "error": "Codex is not signed in; showing the Codex CLI cache."}
+            return {"models": cached, "error": tr("Codex is not signed in; showing the Codex CLI cache.",
+                                                  "Codex 没有登录；显示的是 Codex CLI 缓存的模型列表。")}
         return {"error": (
-            "not signed in to ChatGPT/Codex — run `codex login` or the "
-            "OpenProgram OAuth wizard, then Fetch again."
+            tr("not signed in to ChatGPT/Codex — run `codex login` or the "
+               "OpenProgram OAuth wizard, then Fetch again.",
+               "没有登录 ChatGPT/Codex；请运行 codex login 或使用 OpenProgram 的登录步骤，然后重新读取。")
         )}
     account_id = _get_account_id_from_jwt(token) or ""
 
@@ -159,11 +163,13 @@ def fetch(provider_id: str, timeout: float) -> Any:
         if cached:
             return {
                 "models": cached,
-                "error": f"could not reach the Codex models endpoint ({type(exc).__name__}); showing the Codex CLI cache.",
+                "error": tr(f"could not reach the Codex models endpoint ({type(exc).__name__}); showing the Codex CLI cache.",
+                            f"无法连接 Codex 的模型端点（{type(exc).__name__}）；显示的是 Codex CLI 缓存的模型列表。"),
             }
         return {"error": (
-            f"could not reach the Codex models endpoint ({type(exc).__name__}) — your existing "
-            "Codex model list was kept. Try Fetch again when online."
+            tr(f"could not reach the Codex models endpoint ({type(exc).__name__}) — your existing "
+               "Codex model list was kept. Try Fetch again when online.",
+               f"无法连接 Codex 的模型端点（{type(exc).__name__}）；已保留现有的 Codex 模型列表。请在联网后重新读取。")
         )}
 
     out: list[dict[str, Any]] = []
@@ -177,6 +183,7 @@ def fetch(provider_id: str, timeout: float) -> Any:
     if not out:
         cached = _cached_codex_models()
         if cached:
-            return {"models": cached, "error": "Codex returned no usable models; showing the Codex CLI cache."}
-        return {"error": "Codex models endpoint returned no usable models"}
+            return {"models": cached, "error": tr("Codex returned no usable models; showing the Codex CLI cache.",
+                                                  "Codex 没有返回可用的模型；显示的是 Codex CLI 缓存的模型列表。")}
+        return {"error": tr("Codex models endpoint returned no usable models", "Codex 的模型端点没有返回可用的模型")}
     return out

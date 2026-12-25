@@ -50,6 +50,7 @@ import {
   type AttachmentsByChat,
   type StoredAttachments,
 } from "./attachment-session-cache";
+import { translateText } from "@/lib/i18n";
 
 export interface UseComposerAttachmentsResult {
   pendingImages: PendingImage[];
@@ -598,13 +599,13 @@ export function useComposerAttachments(
       const f = planned.docs[i].file;
       if (placeholder.ext === "folder") {
         if (!placeholder.sourcePath) {
-          updateDocForOwner(ownerKey, placeholder.id, { loading: false, error: "Add folders from the desktop app" });
+          updateDocForOwner(ownerKey, placeholder.id, { loading: false, error: translateText("Add folders from the desktop app", "请在桌面 App 中添加文件夹") });
           return;
         }
         void firstDirectoryLevel(entries.get(f)!).then((listing) => {
           updateDocForOwner(ownerKey, placeholder.id, { loading: false, content: listing, directoryListing: listing });
         }).catch(() => {
-          updateDocForOwner(ownerKey, placeholder.id, { loading: false, error: "Cannot read folder" });
+          updateDocForOwner(ownerKey, placeholder.id, { loading: false, error: translateText("Cannot read folder", "无法读取文件夹") });
         });
         return;
       }
@@ -625,9 +626,9 @@ export function useComposerAttachments(
       Promise.all([readFileAsBase64(f), readDroppedTextFile(f)])
         .then(([b64, textRead]) => {
           const error = f.size > MAX_DOC_BYTES
-            ? `file too large`
+            ? translateText("File too large", "文件过大")
             : b64 == null
-              ? "Read failed"
+              ? translateText("Read failed", "读取失败")
               : undefined;
           updateDocForOwner(ownerKey, placeholder.id, {
             dataB64: b64,
@@ -639,7 +640,7 @@ export function useComposerAttachments(
         .catch(() => {
           updateDocForOwner(ownerKey, placeholder.id, {
             loading: false,
-            error: "Read failed",
+            error: translateText("Read failed", "读取失败"),
           });
         });
     });

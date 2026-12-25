@@ -106,7 +106,7 @@
 <dl class="pairs">
 <dt>失败</dt><dd>错误折进占位行或独立错误节点，<code translate="no">head_id</code> 移到失败的一轮</dd>
 <dt>成功</dt><dd><code translate="no">persist_assistant_message</code>，然后 <code translate="no">finalize_turn</code>：更新 head 和 token；<code translate="no">after_turn</code> 回灌 provider 用量；影子 Git 按轮提交和项目自动提交（<code translate="no">commit_turn_changes</code>）；自动标题、用量、快照淘汰</dd>
-<dt>关闭</dt><dd>驱动记下 execution 的结束之后运行，没有 execution 的一轮则立即运行：对话状态、槽位标为收尾中、一个结果或错误 <code translate="no">chat_response</code>、投递排队的消息（<a href="runtime/execution/dispatcher-split.zh.html#completion">顺序</a>）</dd>
+<dt>关闭</dt><dd>驱动记下 execution 的结束之后运行，没有 execution 的一轮则立即运行：对话状态、一个结果或错误 <code translate="no">chat_response</code>、投递排队的消息（<a href="runtime/execution/dispatcher-split.zh.html#completion">顺序</a>）</dd>
 <dt>DAG</dt><dd>用户节点、助手占位、工具结果和 Agent 方法节点都进同一个 <code translate="no">SessionNodeWriter</code>。每次写入是对话记录的一个事务，在它的锁内完成，并发 agent 不会冲突</dd>
 </dl>
 
@@ -120,9 +120,9 @@
 <tr><th scope="row"><code translate="no">model.response_completed</code></th><td><code translate="no">agent/loop/provider_lifecycle.py</code></td><td>proactive 收尾策略</td><td>收尾检查</td></tr>
 <tr><th scope="row"><code translate="no">subagent.started / .ended</code></th><td><code translate="no">jobs/runner/shared.py</code></td><td>旁观</td><td>origin 为 system；session 显式传递</td></tr>
 <tr><th scope="row"><code translate="no">branch.message_sent</code></th><td><code translate="no">send_message.py</code></td><td>旁观、ws.frame</td><td>from、to</td></tr>
-<tr><th scope="row"><code translate="no">question.asked</code></th><td><code translate="no">agent/questions.py</code></td><td>渠道 _question_bridge.py</td><td>同时进总线和 ws 帧</td></tr>
-<tr><th scope="row"><code translate="no">question.replied</code></th><td><code translate="no">permissions/approvals/lifecycle.py</code></td><td>前端</td><td>只走 ws 帧</td></tr>
-<tr><th scope="row"><code translate="no">question.rejected</code></th><td><code translate="no">agent/questions.py</code></td><td>前端、按收回处理</td><td>只走 ws 帧</td></tr>
+<tr><th scope="row"><code translate="no">question.asked</code></th><td><code translate="no">execution/waits.py</code></td><td>渠道 _question_bridge.py</td><td>同时进总线和 ws 帧</td></tr>
+<tr><th scope="row"><code translate="no">question.replied</code></th><td><code translate="no">execution/waits.py</code></td><td>前端，等待被回答或拒绝时发送一次</td><td>只走 ws 帧</td></tr>
+<tr><th scope="row"><code translate="no">question.rejected</code></th><td><code translate="no">execution/waits.py</code></td><td>前端，等待未经回答而结束时发送一次</td><td>只走 ws 帧</td></tr>
 <tr><th scope="row"><code translate="no">context.compacted</code></th><td><code translate="no">context/engine.py</code></td><td>UI、旁观</td><td>已压缩</td></tr>
 <tr><th scope="row"><code translate="no">file.changed</code></th><td>functions watcher and others</td><td>旁观</td><td>文件变更</td></tr>
 <tr><th scope="row"><code translate="no">channel.message_inbound</code></th><td>channels</td><td>旁观</td><td>入站消息</td></tr>

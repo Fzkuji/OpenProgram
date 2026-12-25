@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
+from openprogram.host._platform.language import Both
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
@@ -33,7 +34,7 @@ _ESCALATION_MIGRATIONS = (
             "status TEXT NOT NULL DEFAULT 'pending', "
             "created_at REAL NOT NULL, "
             "last_escalated_at REAL NOT NULL, "
-            "expires_at REAL NOT NULL, "
+            "expires_at REAL NOT NULL, "  # Not read: the wait's own ``expires_at`` is the clock.
             "resolved_at REAL, "
             "resolution TEXT, "
             "resolved_by TEXT, "
@@ -66,15 +67,13 @@ class EscalationTier:
 
 @dataclass(frozen=True)
 class EscalationPolicy:
-    """Escalation schedule and timeout disposition for pending approval waits."""
+    """When a pending approval is brought to mind again, and where."""
 
     tiers: tuple[EscalationTier, ...] = (
         EscalationTier(tier_index=0, channels=("web_ui",), delay_seconds=0.0),
         EscalationTier(tier_index=1, channels=("web_push", "slack"), delay_seconds=30.0),
         EscalationTier(tier_index=2, channels=("webhook",), delay_seconds=120.0),
     )
-    timeout_seconds: float = 300.0
-    on_timeout: str = "auto_deny"
 
 
 DEFAULT_ESCALATION_POLICY = EscalationPolicy()
@@ -159,7 +158,6 @@ class ApprovalEscalationRouter:
             "status": row["status"],
             "created_at": float(row["created_at"]),
             "last_escalated_at": float(row["last_escalated_at"]),
-            "expires_at": float(row["expires_at"]),
             "resolved_at": float(row["resolved_at"]) if row["resolved_at"] is not None else None,
             "resolution": row["resolution"],
             "resolved_by": row["resolved_by"],
@@ -174,16 +172,10 @@ class ApprovalEscalationRouter:
         session_id: str = "",
         tool: str = "",
         risk_level: str = "medium",
-        expires_at: float | None = None,
         metadata: Mapping[str, Any] | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
-        deadline = (
-            float(expires_at)
-            if expires_at is not None and float(expires_at) > 0
-            else ts + float(self._policy.timeout_seconds)
-        )
         meta_json = json.dumps(dict(metadata or {}), ensure_ascii=False, default=str)
         with self._lock:
             with self._store.transaction():
@@ -198,7 +190,7 @@ class ApprovalEscalationRouter:
                         wait_id, execution_id, session_id, tool, risk_level,
                         current_tier, status, created_at, last_escalated_at,
                         expires_at, metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, 0, 'pending', ?, ?, 0, ?)
                     """,
                     (
                         str(wait_id),
@@ -208,7 +200,6 @@ class ApprovalEscalationRouter:
                         str(risk_level or "medium"),
                         ts,
                         ts,
-                        deadline,
                         meta_json,
                     ),
                 )
@@ -335,7 +326,11 @@ class ApprovalEscalationRouter:
         dispatcher: Callable[[str, dict[str, Any]], None] | None = None,
         store: Any = None,
     ) -> list[dict[str, Any]]:
-        """Advance due pending escalations across tiers or auto-deny timed-out waits."""
+        """Send the reminders that are due. No wait is answered or ended here."""
+        from openprogram.runtime.execution import default_store
+        from openprogram.runtime.execution.waits import DurableWaitStore, WaitStatus
+
+        waits = DurableWaitStore(store if store is not None else default_store())
         ts = time.time() if now is None else float(now)
         actions: list[dict[str, Any]] = []
         tiers = sorted(self._policy.tiers, key=lambda t: t.tier_index)
@@ -348,45 +343,11 @@ class ApprovalEscalationRouter:
                 assert record is not None
                 wait_id = record["wait_id"]
                 created_at = record["created_at"]
-                expires_at = record["expires_at"]
                 current_tier = record["current_tier"]
-                if expires_at > 0 and ts >= expires_at and self._policy.on_timeout == "auto_deny":
-                    self._store.execute(
-                        """
-                        UPDATE approval_escalations
-                        SET status = 'timed_out', resolved_at = ?, resolution = 'deny', resolved_by = 'escalation:timeout'
-                        WHERE wait_id = ? AND status = 'pending'
-                        """,
-                        (ts, wait_id),
-                    )
-                    if store is not None:
-                        try:
-                            self.resolve_durable_wait(
-                                wait_id,
-                                decision="deny",
-                                reason="approval_escalation_timeout",
-                                actor={"kind": "system", "id": "approval_escalation", "principal_id": "system"},
-                                store=store,
-                            )
-                        except Exception:
-                            _log.debug("Auto-deny on timed out wait %s skipped", wait_id, exc_info=True)
-                    action = {
-                        "action": "timed_out",
-                        "decision": "deny",
-                        "wait_id": wait_id,
-                        "execution_id": record["execution_id"],
-                        "session_id": record["session_id"],
-                    }
-                    self._emit_action(dispatcher, "timeout", action)
-                    try:
-                        # The card is taken back where it is shown: left up, it took
-                        # an answer that could no longer be accepted.
-                        from openprogram.runtime.events import emit_ws_frame
-                        emit_ws_frame({"type": "question.rejected", "data": {
-                            "id": wait_id, "session_id": record["session_id"], "reason": "timeout"}})
-                    except Exception:
-                        _log.debug("Timed out approval %s not taken back on screen", wait_id, exc_info=True)
-                    actions.append(action)
+                wait = waits.get_wait(wait_id)
+                if wait is not None and wait.status not in {WaitStatus.OPEN, WaitStatus.CLAIMED}:
+                    # Expired, or ended with its run: nobody has to be reminded.
+                    self.mark_resolved(wait_id, decision=wait.status.value, resolved_by="wait", now=ts)
                     continue
 
                 elapsed = max(0.0, ts - created_at)
@@ -485,14 +446,14 @@ class ApprovalEscalationRouter:
         if norm_decision not in {"approve", "deny"}:
             raise ValueError("decision must be 'approve' or 'deny'")
         norm_scope = str(scope or "once").strip().lower()
-        if norm_scope not in {"once", "session", "always", "always_path"}:
+        if norm_scope not in {"once", "session", "always"}:
             raise ValueError("invalid approval scope")
 
         exec_store = store if store is not None else default_store()
         waits = DurableWaitStore(exec_store)
         wait = waits.get_wait(wait_id)
         if wait is None:
-            raise LookupError(f"wait not found: {wait_id}")
+            raise LookupError(Both(f"wait not found: {wait_id}", f"找不到这个等待：{wait_id}"))
 
         actor_dict = dict(actor or {"kind": "owner", "id": "approval_escalation", "principal_id": "owner"})
         actor_id = str(actor_dict.get("principal_id") or actor_dict.get("id") or "unknown")
@@ -513,7 +474,7 @@ class ApprovalEscalationRouter:
 
         execution = exec_store.get_execution(wait.execution_id)
         if execution is None:
-            raise LookupError(f"execution not found: {wait.execution_id}")
+            raise LookupError(Both(f"execution not found: {wait.execution_id}", f"找不到这次执行：{wait.execution_id}"))
 
         # Route through Four-Eyes Quorum whenever an approval quorum exists or ABAC requires >=2 approvers.
         from openprogram.runtime.execution.waits import (
@@ -679,7 +640,6 @@ def _on_approval_wait_opened(record: Any, *, session_id: str = "") -> None:
         session_id=session_id,
         tool=str(record.request.get("tool") or ""),
         risk_level=str(record.request.get("risk_level") or "medium"),
-        expires_at=record.expires_at if record.expires_at > 0 else None,
         metadata={
             "attempt_id": record.attempt_id,
             "generation": record.generation,

@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationState, needsUser, type ConversationState } from "@/lib/session-store/conversation-state";
 import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
 import { LOCAL_ID, machineOnline, type MachineInfo } from "@/lib/machines/store";
@@ -7,8 +8,14 @@ import { LOCAL_ID, machineOnline, type MachineInfo } from "@/lib/machines/store"
 export interface MachineLoad { running: number; attention: number }
 const NONE: MachineLoad = { running: 0, attention: 0 };
 
+/** The state of a conversation of the list, by its id. */
+function stateOf(id: string): ConversationState {
+  const row = useSessionStore.getState().conversations[id];
+  return row ? conversationState(row, runningConversations().has(id)) : "idle";
+}
+
 /** How many conversations run on each computer and how many there need the
- *  user; one that waits for an answer is only among the second. It walks only those, and changes only when a figure does. */
+ *  user, each in one of the two. It walks only those, and changes only when a figure does. */
 export function useMachineLoad(): (machineId: string) => MachineLoad {
   const figures = useSyncExternalStore(subscribeRunningConversations, loadFigures, loadFigures);
   return useMemo(() => {
@@ -20,22 +27,18 @@ export function useMachineLoad(): (machineId: string) => MachineLoad {
 function loadFigures(): string {
   const { conversations } = useSessionStore.getState();
   const loads: Record<string, MachineLoad> = {};
-  const count = (id: string, what: keyof MachineLoad) => {
-    const row = conversations[id];
-    if (!row || row.archived || (what === "running" && row.status === "needs_input")) return;
-    const machine = row.machine_id || LOCAL_ID;
-    (loads[machine] ??= { running: 0, attention: 0 })[what] += 1;
-  };
-  for (const id of runningConversations()) count(id, "running");
-  for (const id of conversationTotals(conversations).attention) count(id, "attention");
+  for (const id of new Set([...runningConversations(), ...conversationTotals(conversations).attention])) {
+    const state = stateOf(id);
+    if (state === "idle") continue;
+    const load = loads[conversations[id].machine_id || LOCAL_ID] ??= { running: 0, attention: 0 };
+    load[needsUser(state) ? "attention" : "running"] += 1;
+  }
   return JSON.stringify(loads);
 }
 
 /** The chats with a result not looked at, that neither run nor need the user. */
 export function freshResults(): string[] {
-  const { unread, attention } = conversationTotals(useSessionStore.getState().conversations);
-  const running = runningConversations();
-  return [...unread].filter((id) => !attention.has(id) && !running.has(id));
+  return [...conversationTotals(useSessionStore.getState().conversations).unread].filter((id) => stateOf(id) === "unread");
 }
 
 const freshCount = () => freshResults().length;
@@ -51,11 +54,7 @@ export function useRunningCount(): number {
 }
 
 function runningCount(): number {
-  const { conversations } = useSessionStore.getState();
-  return [...runningConversations()].filter((id) => {
-    const row = conversations[id];
-    return row && !row.archived && row.status !== "needs_input";
-  }).length;
+  return [...runningConversations()].filter((id) => stateOf(id) === "working").length;
 }
 
 /** A configured computer that is known not to answer; one still being tried is not. */

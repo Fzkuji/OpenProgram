@@ -69,27 +69,27 @@ def main() -> int:
 
         # never read → NEVER_READ
         check("module: unread existing file → NEVER_READ",
-              rt.check_fresh(str(f), session_id=sid) == rt.NEVER_READ)
+              rt.check_fresh(str(f), f.read_bytes(), session_id=sid) == rt.NEVER_READ)
 
         # mark_seen (simulating a read) → FRESH
         rt.mark_seen(str(f), session_id=sid)
         check("module: after mark_seen → FRESH",
-              rt.check_fresh(str(f), session_id=sid) == rt.FRESH)
+              rt.check_fresh(str(f), f.read_bytes(), session_id=sid) == rt.FRESH)
 
         # external change → STALE
         time.sleep(0.01)
         f.write_text("user changed it\n", encoding="utf-8")
         check("module: external change → STALE",
-              rt.check_fresh(str(f), session_id=sid) == rt.STALE)
+              rt.check_fresh(str(f), f.read_bytes(), session_id=sid) == rt.STALE)
 
         # re-mark (agent re-read) → FRESH again
         rt.mark_seen(str(f), session_id=sid)
         check("module: re-read clears STALE → FRESH",
-              rt.check_fresh(str(f), session_id=sid) == rt.FRESH)
+              rt.check_fresh(str(f), f.read_bytes(), session_id=sid) == rt.FRESH)
 
         # no session in flight → UNTRACKED (tracking disabled, allow)
         check("module: no session → UNTRACKED",
-              rt.check_fresh(str(f), session_id=None) == rt.UNTRACKED
+              rt.check_fresh(str(f), f.read_bytes(), session_id=None) == rt.UNTRACKED
               if rt._current_session() is None else True)
 
         # ── B. real tools end-to-end via _store ContextVar ────────

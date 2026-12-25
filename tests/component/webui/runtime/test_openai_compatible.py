@@ -18,6 +18,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
     _wait,
     real_agent_chat,
 )
+from tests.support.claims import give_back, have
 
 BASE = "http://127.0.0.1:18100"
 
@@ -254,12 +255,12 @@ def test_a_named_conversation_gets_the_next_turn(real_agent_chat, client):
 def test_a_conversation_running_a_turn_is_busy(real_agent_chat, client):
     h = real_agent_chat
     h.sessions.create_session("api_busy", "main")
-    assert h.server._try_reserve_run("api_busy", "typed")
+    assert have("api_busy", "typed")
     try:
         response = client.post("/v1/chat/completions",
                                json=_ask("hi", conversation_id="api_busy"))
     finally:
-        h.server._take_owned_run("api_busy", "typed")
+        give_back("api_busy", "typed")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "conversation_busy"
     assert h.provider.call_count == 0

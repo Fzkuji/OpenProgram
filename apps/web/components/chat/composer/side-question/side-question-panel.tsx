@@ -46,7 +46,7 @@ export function SideQuestionPanel({ sessionId }: { sessionId: string }) {
       <header className="flex h-9 items-center gap-1.5 pl-3.5 pr-2">
         <span className={styles.title}>{text("Side question", "旁支提问")}</span>
         <span className={styles.sub}>
-          {text("Not part of the conversation. The running task does not see it.", "不写入会话，正在运行的任务看不到。")}
+          {text("Not part of the conversation. The running task does not see it.", "不写入对话，正在运行的任务看不到。")}
         </span>
         {asked.length && !waiting ? (
           <Button variant="ghost" size="icon-xs" aria-label={text("Clear side questions", "清空旁支提问")} onClick={() => clearSideQuestions(sessionId)}>
@@ -100,7 +100,7 @@ export function SideQuestionPanel({ sessionId }: { sessionId: string }) {
           aria-label={text("Side question", "旁支提问")}
           placeholder={asked.length
             ? text("Ask a follow-up…", "继续追问…")
-            : text("Ask about this conversation…", "就这个会话提问…")}
+            : text("Ask about this conversation…", "就这个对话提问…")}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;

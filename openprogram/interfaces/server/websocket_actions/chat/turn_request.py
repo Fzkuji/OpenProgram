@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
+from openprogram.host._platform.language import Both, said, tr
 from .message_input import MessageRefused, _with_recording
 
 
@@ -78,13 +79,14 @@ def _chat_error_data(session_id: str | None, code: str, content: str, *,
     The client resolves its pending user bubble only from a frame that
     names the session and carries a message id, so every turn-ending
     error has both. The id is fresh: no reply row stands behind it.
+    ``content`` is said in the language of whoever sent the message.
     """
     data = {
         "type": "error",
         "session_id": session_id,
         "msg_id": uuid.uuid4().hex,
         "code": code,
-        "content": content,
+        "content": said(content),
         "timestamp": time.time(),
         **extra,
     }
@@ -134,6 +136,8 @@ class _ChatRequest:
     # A recorded branch that is not the selected one, named by the message's
     # ``branch_id``: the turn runs there, beside the selected branch.
     side_branch_id: str | None = None
+    # The branch taken for the message (``branch_holder.Claim``).
+    claim: Any = None
     # This turn's own model, effort and permission mode (``turn_*`` keys,
     # sent by ``openprogram --print``): never saved on the branch.
     turn_model: str | None = None
@@ -263,7 +267,7 @@ def _read_comparison(raw: Any, text: str, pictures: bool) -> tuple[Any, tuple[st
     try:
         return parse_comparison(raw, text, pictures=pictures), None
     except ComparisonError as exc:
-        return None, (exc.code, str(exc))
+        return None, (exc.code, Both.of(exc))
 
 
 async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
@@ -286,8 +290,9 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     if refused:
         await _send_chat_error(
             ws, session_id, "permission_mode_forbidden",
-            "Your access does not include choosing the permission mode. "
-            "Send the message without one to use the conversation's.",
+            tr("Your access does not include choosing the permission mode. "
+               "Send the message without one to use the conversation's.",
+               "你的访问权限不允许选择权限模式。请不要指定权限模式再发送，这样会使用对话的权限模式。"),
             retry_query=text,
         )
         return None
@@ -301,18 +306,18 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
             response_format = normalize_response_format(cmd["response_format"])
         except StructuredOutputError as exc:
             await _send_chat_error(
-                ws, session_id, exc.code, "Structured output request is invalid",
+                ws, session_id, exc.code, tr("Structured output request is invalid", "结构化输出的请求无效"),
                 retry_query=text, issues=exc.issues,
             )
             return None
     raw_attachments = cmd.get("attachments") or None
     attachments = None
     if raw_attachments is not None and (not isinstance(raw_attachments, list) or len(raw_attachments) > 20):
-        raise MessageRefused("attachment_refused", "A message takes a list of at most 20 files")
+        raise MessageRefused("attachment_refused", Both("A message takes a list of at most 20 files", "一条消息最多带 20 个文件"))
     if isinstance(raw_attachments, list) and raw_attachments:
         if any(not isinstance(a, dict) or not isinstance(a.get("data"), str)
                for a in raw_attachments):
-            raise MessageRefused("attachment_refused", "An attachment has no content")
+            raise MessageRefused("attachment_refused", Both("An attachment has no content", "有一个附件没有内容"))
         attachments = raw_attachments
     recording_meta = None
     recording_images: list = []
@@ -322,7 +327,8 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     if not text and not attachments:
         # Answered, not dropped: the sender holds a pending bubble and a
         # running indicator that only a reply to its send releases.
-        await _send_chat_error(ws, session_id, "empty_message", "The message was empty, so nothing was sent.")
+        await _send_chat_error(ws, session_id, "empty_message",
+                               tr("The message was empty, so nothing was sent.", "消息为空，没有发送任何内容。"))
         return None
     if not text and attachments:
         text = "(see attachment)"
@@ -363,7 +369,7 @@ async def _prepare_agent_and_environment(ws, req: _ChatRequest) -> bool:
         req.agent_invocation = await asyncio.to_thread(prepare_agent_invocation, cmd)
     except AgentInvocationError as exc:
         await _send_chat_error(
-            ws, req.session_id, exc.code, str(exc), retry_query=req.text,
+            ws, req.session_id, exc.code, said(exc), retry_query=req.text,
         )
         return False
     if req.agent_invocation is not None:

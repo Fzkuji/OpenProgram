@@ -25,7 +25,10 @@ CURRENT = "/s/current"
 # Roles whose words are the conversation. Tool calls and results are a
 # turn's machinery; runtime-scheduled turns are nobody's words.
 _ROLES = ("user", "assistant")
-RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit", "pull_request_checks", "scheduler"})
+# Turns the runtime starts with a prompt of its own, which the chat does not draw.
+RUNTIME_PROMPT_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit", "pull_request_checks"})
+# A scheduled run's prompt is drawn: it is the task as it was written.
+RUNTIME_SOURCES = RUNTIME_PROMPT_SOURCES | {"scheduler"}
 
 
 def ref(session_id: str, message_id: str) -> str:

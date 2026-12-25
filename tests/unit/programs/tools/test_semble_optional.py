@@ -1,11 +1,13 @@
 """Code search downloads semble and its model on first use, and says so when it cannot."""
+from collections import OrderedDict
+
 import pytest
 
 
 def test_the_first_search_downloads_semble_and_a_failure_names_grep(monkeypatch):
     import openprogram.programs.tools.code.semble.shared as tool_module
 
-    monkeypatch.setattr(tool_module, "_index_cache", {})
+    monkeypatch.setattr(tool_module, "_index_cache", OrderedDict())
     calls = []
 
     def _offline(progress=None):
@@ -44,7 +46,7 @@ def test_install_skips_what_is_there_and_remove_deletes_both(monkeypatch, tmp_pa
     assert tool_module.model_ready()
     tool_module.remove()
     assert not tool_module.model_folder().exists()
-    assert removed == ["code_search"] and tool_module._index_cache == {}
+    assert removed == ["code_search"] and not tool_module._index_cache
 
 
 def test_the_downloaded_semble_is_the_locked_one():
@@ -92,7 +94,7 @@ def test_the_code_model_is_the_pinned_revision_and_an_earlier_one_is_replaced(mo
     indexes = []
     monkeypatch.setitem(sys.modules, "semble", SimpleNamespace(SembleIndex=SimpleNamespace(
         from_path=lambda path, model_path=None: indexes.append(model_path) or object())))
-    monkeypatch.setattr(tool_module, "_index_cache", {})
+    monkeypatch.setattr(tool_module, "_index_cache", OrderedDict())
     tool_module._get_or_build_index(str(tmp_path))
     assert indexes == [str(tool_module.model_snapshot())]
 

@@ -55,6 +55,14 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <dt>拒绝</dt><dd>重复回答和其他 execution 的回答，由命令协议拒绝</dd>
 </dl>
 
+<h2 id="approval-words">审批卡片的文字</h2>
+<p>审批的等待记录只保存事实，不保存句子。只有 <code translate="no">approvals/card_text.py</code> 把它们写成句子，在读取等待记录时进行（<code translate="no">waits.shown_request</code>）。旧版本保存的等待记录也按同样方式处理。</p>
+<dl class="pairs">
+<dt>保存</dt><dd>工具及其参数、它运行的程序、<code translate="no">kept_rules</code>、<code translate="no">asked_sites</code>、<code translate="no">write_root</code>，以及外部代理自己写的理由</dd>
+<dt>发送</dt><dd>英文的 <code translate="no">prompt</code> 和 <code translate="no">reason</code>，中文的 <code translate="no">prompt_zh</code> 和 <code translate="no">reason_zh</code>，以及 <code translate="no">detail</code>：调用内容，或计划原文</dd>
+<dt>显示</dt><dd>每个客户端只显示读者的语言，聊天渠道用该聊天的语言</dd>
+</dl>
+
 <h2 id="protected-form">受保护的表单</h2>
 <p><code translate="no">request_secure_input</code> 为用户输入到页面或命令的内容创建一个 <code translate="no">secure_input</code> 类型的运行中等待（<a href="../../../../capabilities/protected-input.zh.html">用户看到的内容</a>）。内容只存在于一个请求和负责送达的进程内存里；在两个进程之间只以加密形式存储。</p>
 <dl class="pairs">
@@ -85,13 +93,26 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">事件</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">加载会话</th><td>未解决的问题以问题卡片已能处理的同一帧重发</td></tr>
+<tr><th scope="row">加载对话</th><td>未解决的问题以问题卡片已能处理的同一帧重发</td></tr>
+<tr><th scope="row">重新连接</th><td>客户端读取所显示对话的待答问题，移除不在其中的卡片</td></tr>
 <tr><th scope="row">回答</th><td>问题接口和 execution 回答命令使用同一记录和同一鉴权</td></tr>
 <tr><th scope="row">停止执行</th><td>取消其待答问题</td></tr>
 <tr><th scope="row">子进程退出</th><td>只关闭该进程的运行中问题</td></tr>
 <tr><th scope="row">执行者失效</th><td>取消遗留问题；迟到回答不能继续已结束的调用</td></tr>
 </tbody>
 </table>
+
+<h3 id="end-of-a-wait">等待的结束</h3>
+<p>只有 <code translate="no">DurableWaitStore._end</code> 结束等待：写入记录和对应事件，并在该次提交之后通知每个客户端一次。客户端只凭这一帧移除卡片，已结束的等待不再显示。</p>
+<table class="stack">
+<thead><tr><th scope="col">结束方式</th><th scope="col">帧</th></tr></thead>
+<tbody>
+<tr><th scope="row">任一客户端回答或拒绝，或权限模式改变后自动批准</th><td><code translate="no">question.replied</code></td></tr>
+<tr><th scope="row">停止、超时、执行结束或提问的进程结束</th><td><code translate="no">question.rejected</code>，带 <code translate="no">reason</code></td></tr>
+<tr><th scope="row">系统权限：已授予，或其执行已结束</th><td><code translate="no">system_access.resolved</code></td></tr>
+</tbody>
+</table>
+<p>执行结束或正在停止时，在同一事务中结束其待答的等待（<code translate="no">_transition_execution</code>）。聊天渠道没有卡片，其 <code translate="no">/answer</code> 只接受待答问题的回答。</p>
 
 <details>
 <summary>参考设计</summary>

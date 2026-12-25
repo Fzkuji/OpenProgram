@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { SECONDS, useNow } from "@/lib/clock/use-now";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { navigate } from "@/lib/nav/navigate";
 import {
   changeResearch, downloadReport, EXPORT_FORMATS, noteResearch, progressParts, readResearch, readResearchList, readSourceText, reasonText, refusalText,
@@ -145,7 +146,7 @@ const FORMAT_LABELS: Record<ExportFormat, [string, string]> = {
 function Report({ session, detail, report, onVersion, onDelete }: {
   session: string; detail: ResearchDetail; report: ResearchReport; onVersion: (version: number) => void; onDelete: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const { research } = detail;
   const body = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
@@ -212,7 +213,7 @@ function Report({ session, detail, report, onVersion, onDelete }: {
       </nav> : null}
       <article className="mx-auto w-full min-w-0 max-w-[760px]">
         <h1 className={styles.reportTitle}>{report.title}</h1>
-        <p className={styles.about}>{new Date(report.created_at * 1000).toLocaleString(locale)} · {report.about}</p>
+        <p className={styles.about}>{dateText(text, report.created_at, "full")} · {report.about}</p>
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -231,7 +232,7 @@ function Report({ session, detail, report, onVersion, onDelete }: {
             <SimpleSelect
               size="sm" className="w-auto" aria-label={text("Version of the report", "报告版本")} value={String(report.version)}
               options={[...research.versions].reverse().map((one) => ({
-                value: String(one.version), label: `${text(`Version ${one.version}`, `版本 ${one.version}`)} · ${new Date(one.created_at * 1000).toLocaleString(locale)}`,
+                value: String(one.version), label: `${text(`Version ${one.version}`, `版本 ${one.version}`)} · ${dateText(text, one.created_at, "full")}`,
               }))}
               onValueChange={(value) => onVersion(Number(value))}
             />

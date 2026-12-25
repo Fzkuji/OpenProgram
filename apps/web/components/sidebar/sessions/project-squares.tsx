@@ -2,9 +2,9 @@
 
 import { memo, useContext, type ContextType, type KeyboardEvent, type MouseEvent } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import type { ConvSummary } from "@/lib/session-store/types";
 import styles from "../sidebar.module.css";
-import { activityState } from "./activity";
 import { labelFor, type LegacyConv } from "./helpers";
 import { ListContext } from "./list-context";
 
@@ -39,9 +39,6 @@ const Squares = memo(function Squares({ rows, pending, current, runs, actions }:
 }) {
   const { t, text } = useTranslation();
   const running = new Set(runs.split("\n"));
-  const words = {
-    needs_input: t("sidebar.needs_input"), working: t("sidebar.running"), failed: t("sidebar.failed"), unread: t("sidebar.unread"),
-  };
   const open = (event: MouseEvent<HTMLElement>) => {
     const id = idOf(event.target);
     if (id) actions.click(id, event);
@@ -74,7 +71,7 @@ const Squares = memo(function Squares({ rows, pending, current, runs, actions }:
     buttons[targetIdx]?.focus();
   };
   return (
-    <div role="group" aria-label={text("Chats by state", "按状态显示的会话")}
+    <div role="group" aria-label={text("Chats by state", "按状态显示的对话")}
       className={`${styles.squares} grid grid-cols-[repeat(auto-fill,11px)] justify-between gap-[3px] px-[8px] pt-[4px] pb-[8px]`}
       onClick={open} onKeyDown={move}
       onAuxClick={(event) => {
@@ -82,15 +79,15 @@ const Squares = memo(function Squares({ rows, pending, current, runs, actions }:
         if (id) actions.openInNewTab(id);
       }}>
       {rows.map((row, index) => {
-        const state = activityState(row as LegacyConv, running.has(row.id));
+        const state = conversationState(row, running.has(row.id));
         const name = labelFor(row as LegacyConv, t("sidebar.untitled"));
         return (
           <button
             key={row.id}
             type="button"
             data-square={row.id}
-            data-state={state ?? undefined}
-            aria-label={state ? `${name}, ${words[state]}` : name}
+            data-state={state === "idle" ? undefined : state}
+            aria-label={state === "idle" ? name : `${name}, ${stateWords(state, text)}`}
             aria-current={row.id === current ? "true" : undefined}
             tabIndex={index ? -1 : 0}
             data-flip={`chat:${row.id}`}

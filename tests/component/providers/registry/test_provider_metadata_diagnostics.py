@@ -126,7 +126,7 @@ def test_wrong_shaped_models_dev_cache_warns(tmp_path, monkeypatch, caplog):
         assert models_dev._read_disk_cache() == {}
 
     assert [(record.source, record.error_type) for record in caplog.records] == [
-        ("models_dev_cache", "TypeError")
+        ("models_dev_cache", "JSONDecodeError")
     ]
 
 

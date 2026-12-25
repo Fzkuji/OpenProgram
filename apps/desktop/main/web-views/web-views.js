@@ -1,4 +1,6 @@
 // Desktop web views. State is owned by the main-process composition.
+const { text } = require("../app-language");
+
 function createWebViews({
   Buffer,
   Menu,
@@ -250,11 +252,11 @@ function createWebViews({
     if (linkUrl) {
       template.push(
         {
-          label: "Open Link in New Tab",
+          label: text("Open Link in New Tab", "在新标签页中打开链接"),
           click: exact(() => { sendWebTabPopup(record, linkUrl); }),
         },
         {
-          label: "Copy Link Address",
+          label: text("Copy Link Address", "复制链接地址"),
           click: exact(() => { clipboard.writeText(linkUrl); }),
         },
       );
@@ -264,19 +266,19 @@ function createWebViews({
     if (params.isEditable) {
       if (template.length) template.push({ type: "separator" });
       template.push(
-        { label: "Undo", enabled: !!editFlags.canUndo, click: exact(() => wc.undo()) },
-        { label: "Redo", enabled: !!editFlags.canRedo, click: exact(() => wc.redo()) },
+        { label: text("Undo", "撤销"), enabled: !!editFlags.canUndo, click: exact(() => wc.undo()) },
+        { label: text("Redo", "重做"), enabled: !!editFlags.canRedo, click: exact(() => wc.redo()) },
         { type: "separator" },
-        { label: "Cut", enabled: !!editFlags.canCut, click: exact(() => wc.cut()) },
-        { label: "Copy", enabled: !!editFlags.canCopy, click: exact(() => wc.copy()) },
-        { label: "Paste", enabled: !!editFlags.canPaste, click: exact(() => wc.paste()) },
-        { label: "Select All", enabled: !!editFlags.canSelectAll, click: exact(() => wc.selectAll()) },
+        { label: text("Cut", "剪切"), enabled: !!editFlags.canCut, click: exact(() => wc.cut()) },
+        { label: text("Copy", "复制"), enabled: !!editFlags.canCopy, click: exact(() => wc.copy()) },
+        { label: text("Paste", "粘贴"), enabled: !!editFlags.canPaste, click: exact(() => wc.paste()) },
+        { label: text("Select All", "全选"), enabled: !!editFlags.canSelectAll, click: exact(() => wc.selectAll()) },
       );
     } else {
       if (params.selectionText) {
         if (template.length) template.push({ type: "separator" });
         template.push({
-          label: "Copy",
+          label: text("Copy", "复制"),
           enabled: editFlags.canCopy !== false,
           click: exact(() => wc.copy()),
         });
@@ -284,21 +286,21 @@ function createWebViews({
       if (template.length) template.push({ type: "separator" });
       template.push(
         {
-          label: "Back",
+          label: text("Back", "后退"),
           enabled: wc.navigationHistory.canGoBack(),
           click: exact(() => {
             wc.navigationHistory.goBack();
           }),
         },
         {
-          label: "Forward",
+          label: text("Forward", "前进"),
           enabled: wc.navigationHistory.canGoForward(),
           click: exact(() => {
             wc.navigationHistory.goForward();
           }),
         },
         {
-          label: "Reload",
+          label: text("Reload", "重新加载"),
           click: exact(() => {
             wc.reload();
           }),
@@ -460,9 +462,9 @@ function createWebViews({
         try {
           const choice = dialog.showMessageBoxSync(owner.win, {
             type: "question",
-            title: "Leave this page?",
-            message: "Changes you made may not be saved.",
-            buttons: ["Stay on page", "Leave page"],
+            title: text("Leave this page?", "离开此页面？"),
+            message: text("Changes you made may not be saved.", "你所做的更改可能不会保存。"),
+            buttons: [text("Stay on page", "留在此页"), text("Leave page", "离开")],
             defaultId: 0,
             cancelId: 0,
             noLink: true,
@@ -1144,7 +1146,7 @@ function createWebViews({
     let stagedPdfPath = "";
     try {
       const selected = await dialog.showSaveDialog(ctx.win, {
-        title: "Save page as PDF",
+        title: text("Save page as PDF", "将页面另存为 PDF"),
         defaultPath: path.join(app.getPath("downloads"), printPdfDefaultName(wc.getTitle())),
         filters: [{ name: "PDF", extensions: ["pdf"] }],
       });

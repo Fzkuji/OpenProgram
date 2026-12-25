@@ -254,7 +254,7 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
                     PickerOption(id: agent.id, name: agent.name, subtitle: agent.about) { choose(.agent(agent.id)) }
                 }
                 DispatchQueue.main.async {
-                    pushImpl?(makeOptionPickerController(context: context, title: zh ? "智能体" : "Agent", options: .single(options), selected: stateRef.with { $0.agentId }) { _ in popImpl?() })
+                    pushImpl?(makeOptionPickerController(context: context, title: zh ? "Agent" : "Agent", options: .single(options), selected: stateRef.with { $0.agentId }) { _ in popImpl?() })
                 }
             }
         },
@@ -303,11 +303,11 @@ func makeTurnSettingsController(context: AccountContext, chat: TelegramWorld.Cha
     |> map { presentationData, shown -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let state = shown.settings
         var entries: [TurnSettingsEntry] = []
-        entries.append(.modelHeader(zh ? "模型与智能体" : "MODEL & AGENT"))
+        entries.append(.modelHeader(zh ? "模型与 Agent" : "MODEL & AGENT"))
         entries.append(.harness(zh ? "执行器" : "Harness", state.harness.isEmpty ? "OpenProgram" : state.harness))
         let modelLabel = state.model.isEmpty ? (zh ? "默认" : "Default") : state.model
         entries.append(.model(zh ? "模型" : "Model", modelLabel))
-        entries.append(.agent(zh ? "智能体" : "Agent", shown.agentName))
+        entries.append(.agent(zh ? "Agent" : "Agent", shown.agentName))
 
         entries.append(.behaviorHeader(zh ? "运行控制" : "EXECUTION"))
         entries.append(.thinking(zh ? "思考强度" : "Thinking", labelForThinking(state.thinkingEffort, zh: zh)))

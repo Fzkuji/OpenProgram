@@ -406,7 +406,6 @@ def test_session_close_stops_only_confirmed_targets(worker, monkeypatch):
     from openprogram.runtime.execution.run_control import cancellation
 
     monkeypatch.setattr(inbox, "clear", lambda *a, **kw: 0)
-    monkeypatch.setattr(routes, "_broadcast_session_events", lambda *a, **kw: None)
     monkeypatch.setattr(cancellation, "cancel_session_executions", lambda sid: [
         {"execution_id": RUN, "session_id": sid, "status": "cancelling"},
     ])
@@ -417,7 +416,6 @@ def test_session_close_stops_only_confirmed_targets(worker, monkeypatch):
 def test_remote_update_list_and_read_use_the_worker(worker, monkeypatch, capsys):
     from openprogram.interfaces.cli.commands.conversations import listing
 
-    monkeypatch.setattr(routes, "_broadcast_session_events", lambda *a, **kw: None)
     code, result = worker.call("update", SID, "--title", "Changed")
     assert code == 0 and result["session_id"] == SID and result["changes"] == ["title"]
     assert listing._cmd_chat_sessions(as_json=True) == 0
@@ -428,13 +426,14 @@ def test_remote_update_list_and_read_use_the_worker(worker, monkeypatch, capsys)
 
 
 def test_real_dispatch_acknowledges_once_if_http_reply_is_lost(worker, monkeypatch):
-    from openprogram.runtime.conversation.peer_agents import inbox, sub_agent_run
+    from openprogram.runtime.conversation.peer_agents import inbox
 
     submitted = []
     monkeypatch.setattr(dispatch, "deliver", DISPATCH)
     monkeypatch.setattr(inbox, "target_busy", lambda *a: False)
-    monkeypatch.setattr(inbox, "note_session_delivery", lambda *a: None)
-    monkeypatch.setattr(sub_agent_run, "run_agent_turn_async", lambda **kw: submitted.append(kw) or "j_demo")
+    monkeypatch.setattr(jobs.types, "mint_job_id", lambda: "j_demo")
+    monkeypatch.setattr(inbox, "drain", lambda sid: inbox.discard_job(sid, "j_demo"))
+    worker.runner.admit_job_entity = lambda job, **kw: submitted.append(job)
     code, result = worker.call("send", SID, "--from", OTHER)
     assert (code, result["status"], result["execution_id"]) == (0, "replied", "j_demo")
     assert len(submitted) == 1
@@ -442,7 +441,7 @@ def test_real_dispatch_acknowledges_once_if_http_reply_is_lost(worker, monkeypat
     code, result = worker.call("send", SID, "--from", OTHER)
     assert code == 1 and "unconfirmed" in result["error"]
     assert len(submitted) == len(worker.requests) == 2 and not worker.local
-    assert all(item["session_id"] == SID and item["caller_session_id"] == OTHER for item in submitted)
+    assert all(job.parent_session_id == SID and job.caller_session_id == OTHER for job in submitted)
 
 
 def test_a_steer_and_its_fallback_share_the_admitted_command_id(worker, monkeypatch):
@@ -468,7 +467,7 @@ def test_running_execution_uses_only_its_own_questions(worker, monkeypatch):
     worker.record.status = ExecutionStatus.PAUSED
     def questions(self, **filters):
         calls.append(filters)
-        return [SimpleNamespace(request={"prompt": "this question" if filters.get("execution_id") == RUN else "other"})]
+        return [SimpleNamespace(kind="ask", request={"prompt": "this question" if filters.get("execution_id") == RUN else "other"})]
 
     monkeypatch.setattr(DurableWaitStore, "list_open", questions)
     code, payload = worker.call("watch", RUN)
@@ -806,9 +805,11 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
 
     from openprogram.interfaces.cli.print_mode import print_turn
     from openprogram.runtime.conversation import production_driver
+    from openprogram.runtime.execution import default_store
 
     stopped = Event()
-    cancelled, activated, closed = [], [], []
+    cancelled, activated = [], []
+    record = SimpleNamespace(status=ExecutionStatus.RUNNING if stage == "taken_elsewhere" else ExecutionStatus.QUEUED)
     clock = SimpleNamespace(now=0)
     if stage != "active":
         monkeypatch.setattr(print_turn.print_stop, "time", SimpleNamespace(monotonic=lambda: clock.now))
@@ -821,19 +822,18 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
             clock.now = 1
             return SimpleNamespace(execution_id=RUN)
 
-        async def activate(self, admission):
+        async def activate(self, admission, *, on_activated=None):
             activated.append(admission.execution_id)
             return None, SimpleNamespace(stopped=stopped.wait(2), final_text="late", structured_output=None)
 
-        def fail_admission(self, admission, *, target, **kwargs):
-            closed.append((admission.execution_id, target))
-            return stage == "before_activation"
-
     def cancel(execution_id):
         cancelled.append(execution_id)
+        record.status = ExecutionStatus.CANCELLED
         stopped.set()
 
     monkeypatch.setattr("openprogram.runtime.execution.run_control.cancel_execution", cancel)
+    if stage != "active":
+        monkeypatch.setattr(type(default_store()), "get_execution", lambda _store, _id: record)
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", Adapter)
     monkeypatch.setattr(print_turn, "chosen_model", lambda *args: "p/model")
     monkeypatch.setattr(print_turn, "_prepare_session", lambda *args, **kwargs: None)
@@ -842,8 +842,8 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
     assert final["error_reason"] == "timeout" and final["error_retryable"] is False
     assert final["execution_id"] == RUN and not final["reply"]
     assert final["error_kind"] == ("execution_unconfirmed" if stage == "taken_elsewhere" else "wait_timeout")
-    assert closed == [(RUN, ExecutionStatus.CANCELLED)]
-    assert activated == cancelled == ([RUN] if stage == "active" else [])
+    assert activated == ([RUN] if stage == "active" else [])
+    assert cancelled == ([] if stage == "taken_elsewhere" else [RUN])
 
 
 @pytest.mark.parametrize("seconds", ["0", "-1"])

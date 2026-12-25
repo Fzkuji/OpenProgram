@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 
 def fetch(provider_id: str, timeout: float) -> Any:
     import httpx
@@ -21,14 +23,15 @@ def fetch(provider_id: str, timeout: float) -> Any:
     github_token = resolve_api_key_sync("github-copilot")
     if not github_token:
         return {"error": (
-            "Copilot is not signed in. Run `openprogram providers keys "
-            "github-copilot add`, then fetch again."
+            tr("Copilot is not signed in. Run `openprogram providers keys "
+               "github-copilot add`, then fetch again.",
+               "没有登录 Copilot。请运行 openprogram providers keys github-copilot add，然后重新读取。")
         )}
     try:
         from .token_cache import get_copilot_api_token
         token = get_copilot_api_token(github_token)
     except Exception as e:
-        return {"error": f"Copilot did not issue a session token: {e}"}
+        return {"error": tr(f"Copilot did not issue a session token: {e}", f"Copilot 没有签发访问令牌：{e}")}
     try:
         from openprogram.host.security.safe_http import safe_client
 

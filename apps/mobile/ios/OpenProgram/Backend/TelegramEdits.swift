@@ -32,7 +32,7 @@ extension TelegramWorld {
             return
         }
         guard !chat.runActive else {
-            completion(zh ? "智能体正在回复。请等它结束或停止后再编辑。" : "The agent is replying. Edit the message when it has finished, or stop it first.")
+            completion(zh ? "Agent 正在回复。请等它结束或停止后再编辑。" : "The agent is replying. Edit the message when it has finished, or stop it first.")
             return
         }
         let raw = chat.transcript.turns.lazy.flatMap(\.rows).first(where: { $0.id == row.id })?.content.value ?? ""
@@ -52,8 +52,8 @@ extension TelegramWorld {
                     completion(zh ? "电脑没有确认这次修改，请查看对话后再试。" : "The computer did not confirm the change. Look at the chat before you try again.")
                     return
                 }
-                if let error = answer["error"] ?? answer["detail"] {
-                    completion(zh ? "消息没有修改：\(error)" : "The message was not changed: \(error)")
+                if answer["error"] != nil || answer["detail"] != nil {
+                    completion(AppLanguage.reason(answer).map { (zh ? "消息没有修改：" : "The message was not changed: ") + $0 } ?? (zh ? "消息没有修改。" : "The message was not changed."))
                     return
                 }
                 completion(nil)

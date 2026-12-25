@@ -10,6 +10,8 @@ import sys
 
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import tr
+
 
 def _pick_folder_native(start: str):
     """Open the OS-native directory chooser and block until the user
@@ -219,7 +221,7 @@ def register(app):
             raw_path = payload.get("manual_path")
             if not isinstance(raw_path, str) or not raw_path.strip():
                 return JSONResponse(
-                    content={"path": None, "error": "folder path is required"},
+                    content={"path": None, "error": tr("folder path is required", "需要文件夹路径")},
                     status_code=400,
                 )
             raw_path = raw_path.strip()
@@ -229,13 +231,13 @@ def register(app):
             expanded = os.path.expanduser(raw_path)  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isabs(expanded):
                 return JSONResponse(
-                    content={"path": None, "error": "folder path must be absolute"},
+                    content={"path": None, "error": tr("folder path must be absolute", "文件夹路径必须是绝对路径")},
                     status_code=400,
                 )
             path = os.path.abspath(expanded)  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isdir(path):  # noqa: ASYNC240 - one stat of a local folder
                 return JSONResponse(
-                    content={"path": None, "error": f"not a directory: {raw_path}"},
+                    content={"path": None, "error": tr(f"not a directory: {raw_path}", f"不是文件夹：{raw_path}")},
                     status_code=400,
                 )
             return JSONResponse(content={"path": path, "unsupported": False})
@@ -257,44 +259,6 @@ def register(app):
                 content={"path": None, "error": str(exc), "unsupported": True}
             )
         return JSONResponse(content={"path": path, "unsupported": unsupported})
-
-    @app.get("/api/history")
-    def get_history():
-        from openprogram.interfaces.server import server as _s
-        with _s._sessions_lock:
-            # A live session record carries no creation time of its own; the
-            # one its first message carries stands in, newest first.
-            def created(c: dict) -> float:
-                stamp = c.get("created_at")
-                if stamp is None:
-                    for message in c.get("messages", []) or []:
-                        if not isinstance(message, dict):
-                            continue
-                        stamp = message.get("created_at", message.get("timestamp"))
-                        if stamp is not None:
-                            break
-                try:
-                    return float(stamp) if stamp is not None else 0.0
-                except (TypeError, ValueError):
-                    return 0.0
-
-            history = [
-                {"id": c["id"], "title": c.get("title"), "created_at": created(c),
-                 "messages": c.get("messages", []),
-                 "message_count": len(c.get("messages", []))}
-                for c in sorted(_s._sessions.values(), key=created, reverse=True)
-            ]
-        return JSONResponse(content=history)
-
-    @app.post("/api/history")
-    def save_history(body: dict = None):
-        from openprogram.interfaces.server import server as _s
-        if body and "session_id" in body:
-            session_id = body["session_id"]
-            with _s._sessions_lock:
-                if session_id in _s._sessions:
-                    return JSONResponse(content={"saved": True})
-        return JSONResponse(content={"saved": False})
 
     @app.get("/api/canvas")
     def get_canvas(path: str = None):

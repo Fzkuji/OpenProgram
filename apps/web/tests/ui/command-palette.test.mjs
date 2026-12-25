@@ -27,7 +27,6 @@ const {
   openCommandPalette,
   paletteOpensFrom,
   paletteSessions,
-  sessionStatusTone,
   shortenHomePath,
   splitHighlightTokens,
   stepPaletteTab,
@@ -136,14 +135,6 @@ test("shortenHomePath compacts user home prefixes", () => {
   assert.equal(shortenHomePath("C:\\Users\\alice\\work"), "~\\work");
   assert.equal(shortenHomePath("/opt/shared"), "/opt/shared");
   assert.equal(shortenHomePath(null), "");
-});
-
-test("sessionStatusTone prioritizes running, needs_input, failed, unread", () => {
-  assert.equal(sessionStatusTone({ status: "needs_input", unread: true }, true), "working");
-  assert.equal(sessionStatusTone({ status: "needs_input", unread: true }, false), "needs_input");
-  assert.equal(sessionStatusTone({ status: "failed", unread: true }, false), "failed");
-  assert.equal(sessionStatusTone({ status: "done", unread: true }, false), "unread");
-  assert.equal(sessionStatusTone({ status: "done", unread: false }, false), null);
 });
 
 test("parseSessionLink extracts sessionId and optional messageId from links and refs", () => {

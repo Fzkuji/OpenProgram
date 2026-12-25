@@ -13,6 +13,8 @@ import logging
 import sys
 from typing import Any
 
+from openprogram.host._platform.language import Both, said, tr
+
 _log = logging.getLogger(__name__)
 
 
@@ -35,14 +37,16 @@ def end(run) -> None:
         if run.transport == print_turn.TRANSPORT_WORKER:
             _on_worker(run.session_id)
         elif run.left_running:
-            raise RuntimeError("its turn has not ended")
+            raise RuntimeError(Both("its turn has not ended", "它的这一轮还没有结束"))
         else:
-            _here(run.session_id)
+            delete_here(run.session_id)
     except Exception as exc:  # noqa: BLE001 - the reply is already out
         _log.warning("private conversation %s was not deleted", run.session_id, exc_info=True)
-        print(f"[warning] the deletion of the private conversation was not confirmed ({exc}). OpenProgram deletes it "
-              "at the latest five minutes after its next start, or 24 hours after its last message; now: "
-              f"openprogram sessions delete {run.session_id} --yes", file=sys.stderr)
+        print(tr(f"[warning] the deletion of the private conversation was not confirmed ({exc}). OpenProgram deletes it "
+                 "at the latest five minutes after its next start, or 24 hours after its last message; now: "
+                 f"openprogram sessions delete {run.session_id} --yes",
+                 f"[警告] 无法确认私密对话已删除（{said(exc)}）。OpenProgram 最迟在下次启动五分钟后，或在最后一条消息 24 小时后删除它；"
+                 f"立即删除：openprogram sessions delete {run.session_id} --yes"), file=sys.stderr)
 
 
 def _on_worker(session_id: str) -> None:
@@ -51,11 +55,12 @@ def _on_worker(session_id: str) -> None:
 
     endpoint = resolve_worker()
     if endpoint is None:
-        raise RuntimeError("OpenProgram is not running")
+        raise RuntimeError(Both("OpenProgram is not running", "OpenProgram 未运行"))
     _session_http(endpoint, "POST", "/api/sessions/delete", {"session_id": session_id}, target=session_id, timeout=30.0)
 
 
-def _here(session_id: str) -> None:
+def delete_here(session_id: str) -> None:
+    """Delete a private conversation without a Worker, with its traces and the conversations started from it."""
     from openprogram.interfaces.server.server_runtime import private_chats
     from openprogram.runtime.context.session_database import default_db
 
@@ -67,7 +72,7 @@ def _here(session_id: str) -> None:
     db.delete_session(session_id)
     private_chats.forget_traces(session_id, sessions)
     for child in children:
-        _here(child)
+        delete_here(child)
 
 
-__all__ = ["end", "session_fields"]
+__all__ = ["delete_here", "end", "session_fields"]

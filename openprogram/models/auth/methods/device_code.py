@@ -18,6 +18,8 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 
+from openprogram.host._platform.language import Both
+
 from ..types import (
     Credential,
     CredentialData,
@@ -87,7 +89,7 @@ class DeviceCodeMethod(LoginMethod):
         ) as client:
             start_resp = await client.post(cfg.device_code_url, data=start_params)
         if start_resp.status_code != 200:
-            raise RuntimeError(f"device-code init failed: {start_resp.status_code}")
+            raise RuntimeError(Both(f"device-code init failed: {start_resp.status_code}", f"无法开始设备代码登录：{start_resp.status_code}"))
         data = start_resp.json()
         for k in ("device_code", "user_code", "verification_uri", "interval", "expires_in"):
             if k not in data:
@@ -99,7 +101,7 @@ class DeviceCodeMethod(LoginMethod):
                 if k == "expires_in" and "expires_in" not in data:
                     data["expires_in"] = 600
                     continue
-                raise RuntimeError(f"device-code response missing {k}")
+                raise RuntimeError(Both(f"device-code response missing {k}", f"设备代码的响应缺少 {k}"))
 
         user_code = data["user_code"]
         verification_uri = data.get("verification_uri_complete") or data["verification_uri"]
@@ -135,9 +137,7 @@ class DeviceCodeMethod(LoginMethod):
                     tokens = resp.json()
                     for key in ("access_token", "expires_in"):
                         if key not in tokens:
-                            raise RuntimeError(
-                                f"device-code token response missing {key}"
-                            )
+                            raise RuntimeError(Both(f"device-code token response missing {key}", f"设备代码登录的令牌响应缺少 {key}"))
                     expires_at_ms = int(time.time() * 1000) + int(tokens["expires_in"]) * 1000
                     return Credential(
                         provider_id=self.provider_id,
@@ -170,8 +170,8 @@ class DeviceCodeMethod(LoginMethod):
                     interval += 5
                     continue
                 if err in ("access_denied", "expired_token"):
-                    raise RuntimeError(f"device-code flow aborted: {err}")
+                    raise RuntimeError(Both(f"device-code flow aborted: {err}", f"设备代码登录已中止：{err}"))
                 # Unrecognized error — surface rather than loop forever.
-                raise RuntimeError(f"device-code poll failed: HTTP {resp.status_code}")
+                raise RuntimeError(Both(f"device-code poll failed: HTTP {resp.status_code}", f"查询设备代码登录的状态失败：HTTP {resp.status_code}"))
 
-        raise TimeoutError("device-code flow timed out")
+        raise TimeoutError(Both("device-code flow timed out", "设备代码登录超时"))

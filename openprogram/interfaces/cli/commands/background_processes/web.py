@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 
+from openprogram.host._platform.language import said, tr
 from openprogram.host.worker.ports import (
     backend_is_ours as _backend_is_ours,
     port_in_use as _port_in_use,
@@ -62,16 +63,16 @@ def _active_owner_auth_url(base_url: str, port: int) -> str:
     from openprogram.host.security.backend_endpoint import OwnerAuthError
 
     if _backend_is_ours(port) is not True:
-        raise OwnerAuthError("active Web server is not owned by this profile")
+        raise OwnerAuthError(tr("active Web server is not owned by this profile", "正在运行的 Web 服务器不属于这个 profile"))
     active_access = read_active_web_access()
     if active_access.port != port:
-        raise OwnerAuthError("active Web port does not match the worker port")
+        raise OwnerAuthError(tr("active Web port does not match the worker port", "正在使用的 Web 端口与 Worker 的端口不一致"))
     # The token rides in the fragment, which the *page* that loads can
     # read. Being ours on loopback does not make ``base_url`` ours: a
     # configured DNS name or proxy Origin may resolve somewhere else
     # entirely. Challenge that exact URL before minting a token for it.
     if not backend_accepts_owner_challenge(port, origin=base_url):
-        raise OwnerAuthError(f"{base_url} did not prove it is this Web server")
+        raise OwnerAuthError(tr(f"{base_url} did not prove it is this Web server", f"{base_url} 未能证明它是这个 Web 服务器"))
     return build_owner_auth_url(
         base_url,
         token=read_web_token(),
@@ -99,20 +100,20 @@ def _cmd_web_auth_url(base_url: str) -> int:
         except ValueError:
             asked = None
         if asked is not None and _port_in_use(asked):
-            owner = port_owner_hint(asked).strip().removeprefix("Held by — ")
+            owner = port_owner_hint(asked).strip().removeprefix(tr("Held by — ", "占用者："))
             print(
-                f"port {asked} is in use by "
-                f"{owner or 'another program or account'}",
+                tr(f"port {asked} is in use by {owner or 'another program or account'}",
+                   f"端口 {asked} 已被{' ' + owner + ' ' if owner else '其他程序或账户'}占用"),
                 file=sys.stderr,
             )
             return EXIT_PORT_HELD
     if port is None:
-        print("error: no active OpenProgram Web server", file=sys.stderr)
+        print(tr("error: no active OpenProgram Web server", "错误：没有正在运行的 OpenProgram Web 服务器"), file=sys.stderr)
         return 1
     try:
         url = _active_owner_auth_url(base_url, port)
     except OwnerAuthError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(tr("error: ", "错误：") + said(exc), file=sys.stderr)
         return 1
     print(url)
     return 0
@@ -132,8 +133,8 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
         import fastapi  # noqa: F401
         import uvicorn  # noqa: F401
     except ImportError:
-        print("Web UI dependencies are missing from this installation.")
-        print("Reinstall the complete OpenProgram release.")
+        print(tr("Web UI dependencies are missing from this installation.", "这份安装缺少 Web UI 的依赖。"))
+        print(tr("Reinstall the complete OpenProgram release.", "请重新安装完整的 OpenProgram 发行版。"))
         sys.exit(1)
 
     if open_browser is None:
@@ -167,26 +168,28 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
         ours = _backend_is_ours(port)
         if ours is True:
             ui = _browser_url(port)
-            print(f"openprogram web is already running (port {port} in use).")
-            print(f"  Open the UI:  {ui}")
-            print("  Or stop it first:  openprogram stop")
+            print(tr(f"openprogram web is already running (port {port} in use).", f"openprogram web 已在运行（使用端口 {port}）。"))
+            print(tr(f"  Open the UI:  {ui}", f"  打开界面：  {ui}"))
+            print(tr("  Or stop it first:  openprogram stop", "  或先停止它：  openprogram stop"))
             if open_browser:
                 from openprogram.host._platform.environment import open_browser_url
                 from openprogram.host.security.backend_endpoint import OwnerAuthError
 
                 try:
                     if not open_browser_url(_active_owner_auth_url(ui, port)):
-                        print("  Browser not opened: no graphical browser is available")
+                        print(tr("  Browser not opened: no graphical browser is available", "  未打开浏览器：没有可用的图形浏览器"))
                 except OwnerAuthError as exc:
-                    print(f"  Browser not opened: {exc}")
+                    print(tr("  Browser not opened: ", "  未打开浏览器：") + said(exc))
             return
         explicit = explicit_web_port()
         if explicit is not None:
-            print(f"Port {port} (set by {explicit[1]}) is in use by another program or account.")
+            print(tr(f"Port {port} (set by {explicit[1]}) is in use by another program or account.",
+                     f"端口 {port}（由 {explicit[1]} 设置）已被其他程序或账户占用。"))
             hint = port_owner_hint(port)
             if hint:
                 print(hint)
-            print("  Quit that program, or set another port:  openprogram setup ui")
+            print(tr("  Quit that program, or set another port:  openprogram setup ui",
+                     "  请退出该程序，或设置其他端口：  openprogram setup ui"))
             sys.exit(1)
 
     # Start the worker as a DETACHED background service, then free the
@@ -201,8 +204,9 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
 
     rc = spawn_detached()
     if rc != 0:
-        print("openprogram: couldn't start the background service "
-              "(the port may be in use). Try `openprogram status`.")
+        print(tr("openprogram: couldn't start the background service "
+                 "(the port may be in use). Try `openprogram status`.",
+                 "openprogram：无法启动后台服务（端口可能已被占用）。请运行 `openprogram status` 查看。"))
         sys.exit(1)
 
     # Wait for the server to bind before opening the browser: the sign-in
@@ -211,7 +215,7 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
     # Windows (Defender scans the runtime), so wait as long as the TUI does.
     # The worker settles its port as it starts (it may move off a held one),
     # so wait for the port it names, not the one guessed here.
-    print("Starting the background service…")
+    print(tr("Starting the background service…", "正在启动后台服务…"))
     listening = False
     try:
         import time
@@ -229,9 +233,10 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
     except Exception:
         _log.debug("wait for the worker's port failed", exc_info=True)
     if not listening:
-        print("The background service is still starting.")
-        print("Run `openprogram web` again in a moment to open the page signed in.")
-        print("Stop it with:  openprogram stop")
+        print(tr("The background service is still starting.", "后台服务仍在启动。"))
+        print(tr("Run `openprogram web` again in a moment to open the page signed in.",
+                 "请稍后再次运行 `openprogram web`，以登录状态打开页面。"))
+        print(tr("Stop it with:  openprogram stop", "停止：  openprogram stop"))
         return
 
     # Only now: the access snapshot naming the real browser Origin is
@@ -245,12 +250,12 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
 
         try:
             if not open_browser_url(_active_owner_auth_url(ui_url, web_port)):
-                print("Browser not opened: no graphical browser is available")
+                print(tr("Browser not opened: no graphical browser is available", "未打开浏览器：没有可用的图形浏览器"))
         except OwnerAuthError as exc:
-            print(f"Browser not opened: {exc}")
+            print(tr("Browser not opened: ", "未打开浏览器：") + said(exc))
 
     print(f"Web UI: {ui_url}")
-    print("To open it again signed in, run `openprogram web`; the bare address")
-    print("above shows an empty page until it is opened that way.")
-    print("Running in the background — close this terminal any time.")
-    print("Stop it with:  openprogram stop")
+    print(tr("To open it again signed in, run `openprogram web`; the bare address\nabove shows an empty page until it is opened that way.",
+             "要再次以登录状态打开，请运行 `openprogram web`；在此之前，直接打开上面的地址只会显示空白页面。"))
+    print(tr("Running in the background — close this terminal any time.", "正在后台运行，可以随时关闭这个终端。"))
+    print(tr("Stop it with:  openprogram stop", "停止：  openprogram stop"))

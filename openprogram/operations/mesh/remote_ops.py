@@ -20,12 +20,14 @@ import tempfile
 import time
 from typing import Any
 
-from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows, replace_file
+from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
 from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
 from openprogram.state.files.search_scope import SearchScope, SearchTimeout, file_type_endings, rg_file_type
-from openprogram.state.files.text_encoding import NOT_UTF_8, UndecodableText, decoded, decoded_or_none, file_text
+from openprogram.state.files.text_encoding import (
+    NOT_UTF_8, UNKNOWN, UndecodableText, UnwritableText, decoded, decoded_or_none, file_text, shown_text,
+)
 from openprogram.state.mesh_state import MeshStateStore
 
 _log = logging.getLogger(__name__)
@@ -197,29 +199,53 @@ def _resolve_confined_path(
     return cur
 
 
-def _atomic_write_text_confined(target: Path, data: bytes) -> None:
+def _text_to_send(data: bytes) -> tuple[str, str]:
+    """The text of a file, whole for UTF-8 and without the byte order mark of another encoding, and that encoding."""
+    text, encoding = shown_text(data)
+    return (data.decode("utf-8") if encoding == "utf-8" else text), encoding
+
+
+def _in_form_of(data: bytes | None, text: str) -> bytes:
+    """``text`` for the file that holds ``data``, in its encoding. ``UnwritableText`` when that cannot hold it."""
+    try:
+        there = file_text(data or b"")
+    except UndecodableText:
+        return text.encode("utf-8")
+    held = text if there.encoding == "utf-8" else there.encoded(text.removeprefix("\ufeff") if there.mark else text)
+    return held if isinstance(held, bytes) else held.encode("utf-8")
+
+
+def _check_expected(path: str, data: bytes | None, after: bytes | None, expected: str | None) -> None:
+    """Refuse the change of a file from ``data`` to ``after`` when its text is not the ``expected`` one, or when
+    that text, written again to undo the change, would not give ``data``."""
+    from openprogram.host.machines.remote import version
+
+    if expected is None:
+        return
+    before = None if data is None else _text_to_send(data)[0]
+    if version(None if before is None else before.encode("utf-8")) != expected:
+        raise ValueError(f"{path} changed meanwhile; nothing was written. Read it again before changing it")
+    if before is not None and _in_form_of(after, before) != data:
+        raise ValueError(f"{path} would lose its encoding, and the change could not be undone; nothing was changed. "
+                         "Convert the file to UTF-8 with a command first")
+
+
+def _write_text(target: Path, path: str, text: str, expected: str | None) -> None:
+    """Give a file ``text`` in the encoding it has. Its mode stays; a hard link is refused."""
+    from openprogram.runtime.permissions.approvals.file_state import fingerprint, write_checked_atomic
+
+    if target.is_dir():
+        raise ValueError(f"{path} is a directory, not a file")
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_name = f".{target.name}.{secrets.token_hex(6)}.tmp"
-    tmp_path = target.parent / tmp_name
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(tmp_path, flags, 0o600)
+    state = fingerprint(str(target))
+    data = None if state.get("missing") else target.read_bytes()
     try:
-        view = memoryview(data)
-        sent = 0
-        while sent < len(view):
-            sent += os.write(fd, view[sent:])
-    finally:
-        os.close(fd)
-    try:
-        if target.is_symlink():
-            raise PermissionError("cannot overwrite symlink target via mesh write")
-        replace_file(tmp_path, target)
-    except BaseException:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+        after = _in_form_of(data, text)
+        if after != data:  # A write whose answer was lost comes again.
+            _check_expected(path, data, after, expected)
+            write_checked_atomic(str(target), after, expected_state=state, source_state={})
+    except UnwritableText as exc:
+        raise ValueError(f"{path} {exc}") from exc
 
 
 _SAFE_GREP_FILETYPE_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
@@ -817,6 +843,7 @@ def execute_local_file_op(
         if not allowed_write:
             holder = conflict.holder_node_id if conflict is not None else "stale_fencing_token"
             raise PermissionError(f"resource write lease conflict ({holder})")
+        expected = (options or {}).get("expected")
 
     if act == "stat":
         exists = target.exists()
@@ -870,15 +897,17 @@ def execute_local_file_op(
         finally:
             os.close(fd)
         truncated = len(raw_bytes) > cap
-        text = _scrub_dlp(raw_bytes[:cap].decode("utf-8", errors="replace"))
+        text, encoding = _text_to_send(raw_bytes[:cap])
         _audit_event(action="mesh.file_read", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
         return {
             "ok": True,
             "node_id": ident.node_id,
             "action": "read",
             "path": str(path),
-            "content": text,
-            "bytes": len(raw_bytes[:cap]),
+            "content": _scrub_dlp(text),
+            # Of the text before it is masked, so the reader can tell that something is missing.
+            "bytes": len(raw_bytes[:cap] if encoding == UNKNOWN else text.encode("utf-8")),
+            "encoding": encoding,
             "truncated": truncated,
         }
 
@@ -886,18 +915,20 @@ def execute_local_file_op(
         if content is None:
             raise ValueError("content is required for file write")
         safe_text = _scrub_dlp(str(content))
-        data = safe_text.encode("utf-8")
-        if len(data) > _MAX_WRITE_BYTES:
+        size = len(safe_text.encode("utf-8"))
+        if size > _MAX_WRITE_BYTES:
             raise ValueError(f"write content exceeds {_MAX_WRITE_BYTES} bytes limit")
-        _atomic_write_text_confined(target, data)
+        _write_text(target, path, safe_text, expected)
         _audit_event(action="mesh.file_write", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
-        return {"ok": True, "node_id": ident.node_id, "action": "write", "path": str(path), "bytes": len(data)}
+        return {"ok": True, "node_id": ident.node_id, "action": "write", "path": str(path), "bytes": size}
 
     if act == "delete":
         existed = False
         if target.exists():
             if target.is_symlink() or target.is_dir():
                 raise ValueError(f"refusing to delete non-regular path: {path!r}")
+            if expected is not None:
+                _check_expected(path, target.read_bytes(), None, expected)
             target.unlink()
             existed = True
         _audit_event(action="mesh.file_delete", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")

@@ -27,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from openprogram.host._platform.language import Both
+
 
 class KindError(ValueError):
     """A connection that names an unknown method or breaks its method's settings."""
@@ -46,7 +48,7 @@ class Kind:
     local_only: bool = False
     # Devices found without configuration: ``discover() -> [Machine]``.
     discover: Callable[[], list] | None = None
-    # ``check(machine) -> (ok, message)``: one quick round trip.
+    # ``check(machine) -> (ok, message)``: one quick round trip. A sentence of its own is a ``Both``.
     check: Callable[..., tuple[bool, str]] | None = None
     # ``where(settings) -> str``: what tells one connection of this method from another ("me@devbox", an
     # image, a URL), the same in every language; never a sentence. A reader shows it after the label.
@@ -86,7 +88,7 @@ def register(kind: Kind) -> Kind:
 
 
 register(Kind(name="local", label="This computer", label_zh="这台电脑", local_only=True,
-              check=lambda machine: (True, "This computer")))
+              check=lambda machine: (True, Both("This computer", "这台电脑"))))
 
 
 def _load() -> None:
@@ -112,12 +114,13 @@ def all_kinds() -> list[Kind]:
 def validated(raw: Any) -> dict[str, Any]:
     """A connection object as stored: ``{"kind": ..., **settings}``, checked against its method."""
     if not isinstance(raw, dict):
-        raise KindError("connection must be an object with a kind")
+        raise KindError(Both("connection must be an object with a kind", "connection 必须是带有 kind 的对象"))
     name = str(raw.get("kind") or "").strip().lower()
     kind = get(name)
     if kind is None:
         known = ", ".join(sorted(item.name for item in all_kinds() if not item.local_only))
-        raise KindError(f"unknown connection method {name!r}; methods: {known or 'none'}")
+        raise KindError(Both(f"unknown connection method {name!r}; methods: {known or 'none'}",
+                             f"没有连接方式 {name!r}；可用的连接方式：{known or '无'}"))
     settings = {key: value for key, value in raw.items() if key != "kind" and value not in (None, "")}
     import jsonschema
     schema = {"additionalProperties": False, **kind.settings}
@@ -125,7 +128,8 @@ def validated(raw: Any) -> dict[str, Any]:
         jsonschema.validate(settings, schema)
     except jsonschema.ValidationError as exc:
         where = ".".join(str(part) for part in exc.absolute_path)
-        raise KindError(f"{kind.label}: {where + ': ' if where else ''}{exc.message}") from None
+        raise KindError(Both(f"{kind.label}: {where + ': ' if where else ''}{exc.message}",
+                             f"{kind.label_zh or kind.label}：{where + '：' if where else ''}设置不符合要求（{exc.message}）")) from None
     if kind.normalize is not None:
         settings = kind.normalize(settings)
     return {"kind": name, **settings}

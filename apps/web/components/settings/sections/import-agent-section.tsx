@@ -9,9 +9,9 @@
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import type { Harness } from "@/lib/models/harnesses";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { AT_ONCE, batches, countResults, type ImportResult } from "@/lib/settings/session-import";
@@ -19,7 +19,7 @@ import { SettingsSection } from "../settings-ui";
 import { ImportRow, PREVIEW_ROWS, pending, type Candidate } from "./import-row";
 
 export function ImportAgentSection({ agent }: { agent: Harness }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [rows, setRows] = useState<Candidate[] | null>(null);
   const [finding, setFinding] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -133,7 +133,7 @@ export function ImportAgentSection({ agent }: { agent: Harness }) {
           key={row.source_id}
           row={row}
           busy={busy.has(row.source_id)}
-          when={row.updated_at ? formatRelativeTime(row.updated_at, locale) : ""}
+          when={agoText(text, row.updated_at)}
           onImport={() => void runImport([row.source_id])}
         />
       ))}

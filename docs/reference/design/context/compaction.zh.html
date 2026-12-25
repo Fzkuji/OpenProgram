@@ -255,8 +255,8 @@
 <tr><th scope="row"><code translate="no">append_message</code></th><td>只有节点前驱等于当前 HEAD 时才移动。摘要拼接、侧分支写入和遗迹都不动 HEAD</td></tr>
 <tr><th scope="row">派生轮次</th><td>同会话子 agent 轮次以 <code translate="no">TurnRequest.advance_head=False</code> 运行；内部写入都不动 head，用户窗口不会中途被切走。跨会话发送仍推进目标会话的 head</td></tr>
 <tr><th scope="row">不算移动的写入</th><td>attach 卡片、inbox 和子 agent 路径通过 store 追加后恢复 <code translate="no">head_before</code></td></tr>
-<tr><th scope="row"><code translate="no">TurnWriter</code>（<code translate="no">turn_runtime/turn_writer.py</code>）</th><td>执行一轮的链写入，只有它应用 <code translate="no">advance_head</code>。该包内只有这个文件移动 HEAD，另有 <code translate="no">forced_tool.py</code> 中用户发起的函数运行路径和 <code translate="no">slash_actions.py</code> 的恢复</td></tr>
-<tr><th scope="row">镜像</th><td>webui 的 <code translate="no">conv</code> 镜像和一次性 <code translate="no">load_session</code> 快照只读。React 会话 store 是唯一的实时转录。<code translate="no">save_meta</code> 去掉 <code translate="no">head_id</code>；镜像行不会变成存储</td></tr>
+<tr><th scope="row"><code translate="no">TurnWriter</code>（<code translate="no">turn_runtime/turn_writer.py</code>）</th><td>执行一轮的链写入，只有它应用 <code translate="no">advance_head</code>。该包内只有这个文件移动 HEAD，另有 <code translate="no">forced_tool.py</code> 中用户发起的函数运行路径</td></tr>
+<tr><th scope="row">Server 中没有副本</th><td><code translate="no">server._sessions</code> 保存已打开会话的设置、runtime 和最近一次计数，不保存消息，也不保存 head：两者都从 store 读取。React 会话 store 是唯一的实时转录。<code translate="no">save_meta</code> 去掉 <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">存储的 HEAD 落在调用上</th><td>旧会话可能有；调用没有前驱，下一请求将没有历史。<code translate="no">store/session/conversation.py</code> 的 <code translate="no">Conversation.head_id</code> 把它读成产生该调用的回复</td></tr>
 </tbody>
 </table>
@@ -371,7 +371,7 @@
 <tr><th scope="row">压缩从不移动 HEAD</th><td>场景套件</td></tr>
 <tr><th scope="row"><code translate="no">covers_ids</code> 绝不指向被总结链之外的节点</th><td><code translate="no">tests/unit/dag/test_graph_builder_covers.py</code></td></tr>
 <tr><th scope="row">HEAD 经得起重启、加载会话、切换模型、保存元数据</th><td><code translate="no">tests/integration/dag/test_dag_mutation_scenarios.py</code></td></tr>
-<tr><th scope="row">镜像行和 head 不会写回 store</th><td>Web UI 持久化测试</td></tr>
+<tr><th scope="row">已打开的会话不保存消息和 head</th><td>Web UI 持久化测试</td></tr>
 </tbody>
 </table>
 <p class="note">场景套件在真实 <code translate="no">SessionStore</code> 上依次运行聊天、分叉、检出、压缩、聊天、压缩、聊天、重启加载，每步后检查 head 和渲染。</p>
@@ -388,7 +388,7 @@
 <tr><th scope="row"><code translate="no">/compact</code> 作为操作</th><td><code translate="no">server_runtime/run_slots.py</code>、<code translate="no">websocket_actions/chat/commands.py</code>；终端 Ctrl-C 在 <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
 <tr><th scope="row">HEAD 完整性</th><td><code translate="no">state/store/session/session_store/messages.py</code>；<code translate="no">interfaces/server/persistence.py</code> 去掉 <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">未实现：在当前轮内部切分</th><td>轮次中途和超长压缩只覆盖该轮用户消息之前的历史；自身步骤超出窗口的轮次仍依赖请求检查点。覆盖该轮已完成的步骤需要每一步结束时就存储，并把转录标记放在轮次中间</td></tr>
-<tr><th scope="row">未实现：进程内终端经由服务器</th><td>旧的 Python REPL 的 <code translate="no">/compact</code> 在自己的进程里运行，不经过分支的前台槽位</td></tr>
+<tr><th scope="row">未实现：进程内终端经由服务器</th><td>旧的 Python REPL 的 <code translate="no">/compact</code> 在自己的进程里运行，不占用分支</td></tr>
 <tr><th scope="row">未实现：未读的任务结果</th><td>恢复的状态列出运行中的任务；结果从未被读过的已结束任务还没有跟踪</td></tr>
 </tbody>
 </table>

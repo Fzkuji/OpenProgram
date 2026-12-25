@@ -28,6 +28,7 @@ import pytest
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state import authority
 from openprogram.state.memory import chat_references, policy, waiting_turns, writing
+from openprogram.state.messages import failure_text
 from openprogram.state.store.record import close_all, copy as copy_record
 from openprogram.state.store.record.database import close_below
 from openprogram.state.store.session import _message_adapter, branch_config, conversation, nodes, record_form
@@ -577,7 +578,7 @@ def test_the_number_is_the_writers_for_a_whole_conversation(root):
 
 #: Everything the values are made by. A name is a function, or a table one reads.
 DEFINED_BY = (
-    facts.compute_facts, facts.written_by_a_person, facts.last_person_at, preview.message_preview,
+    facts.compute_facts, facts.last_text, failure_text.words_of, failure_text.headline, facts.written_by_a_person, facts.last_person_at, preview.message_preview,
     branches.branch_nodes, branches.branch_rows, branches.live_heads, branch_config.branch_record,
     branch_config._live_at, branch_config._as_record, _message_adapter._node_to_msg, nodes.call_as_read,
     nodes.is_spawn_branch_root, conversation.Conversation.get_branch, conversation.Conversation.read_meta,
@@ -597,7 +598,7 @@ TABLES = {"capabilities": {tier: sorted(names) for tier, names in authority.TIER
 
 #: ``FACTS_VERSION`` → the digest of what it was made by.
 RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6", 4: "869fa2dc64d1af5b",
-            5: "b82db85d6ab2c387"}
+            5: "b82db85d6ab2c387", 6: "7da2c0deab301c5b"}
 
 
 def _code(function) -> str:

@@ -15,6 +15,7 @@ from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+from openprogram.host._platform.processes import physical_memory
 from openprogram.state.mesh_state import MeshStateStore, _safe_finite_float, get_mesh_state_store
 
 _log = logging.getLogger(__name__)
@@ -144,57 +145,6 @@ class NodeTelemetrySnapshot:
             labels=dict(data.get("labels") or {}),
             updated_at=float(data.get("updated_at") or 0.0),
         )
-
-
-def _probe_ram_mb(sys_name: str) -> tuple[int, int]:
-    """Return ``(ram_total_mb, ram_free_mb)`` using OS-native stdlib probes."""
-    if sys_name == "linux":
-        try:
-            total_kb = 0
-            avail_kb = 0
-            for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
-                if line.startswith("MemTotal:"):
-                    total_kb = int(line.split()[1])
-                elif line.startswith("MemAvailable:"):
-                    avail_kb = int(line.split()[1])
-            return total_kb // 1024, (avail_kb or total_kb) // 1024
-        except Exception:
-            _log.debug("/proc/meminfo probe failed", exc_info=True)
-            return 0, 0
-
-    if sys_name == "darwin":
-        try:
-            out = subprocess.check_output(
-                ["sysctl", "-n", "hw.memsize"],
-                text=True,
-                timeout=1.0,
-            ).strip()
-            total_mb = max(0, int(out) // (1024 * 1024))
-            free_mb = total_mb // 2
-            try:
-                vm = subprocess.check_output(["vm_stat"], text=True, timeout=1.0)
-                page_size = 4096
-                free_pages = 0
-                inactive_pages = 0
-                for line in vm.splitlines():
-                    if "page size of" in line:
-                        parts = line.split("page size of", 1)[1].strip().split()
-                        if parts and parts[0].isdigit():
-                            page_size = int(parts[0])
-                    elif line.startswith("Pages free:"):
-                        free_pages = int(line.split(":", 1)[1].strip().rstrip("."))
-                    elif line.startswith("Pages inactive:"):
-                        inactive_pages = int(line.split(":", 1)[1].strip().rstrip("."))
-                est_free = ((free_pages + inactive_pages) * page_size) // (1024 * 1024)
-                if est_free > 0:
-                    free_mb = min(total_mb, est_free)
-            except Exception:
-                _log.debug("vm_stat probe failed", exc_info=True)
-            return total_mb, free_mb
-        except Exception:
-            _log.debug("sysctl hw.memsize probe failed", exc_info=True)
-            return 0, 0
-    return 0, 0
 
 
 def _probe_gpus(sys_name: str, arch_name: str, ram_total_mb: int, ram_free_mb: int) -> tuple[GpuDevice, ...]:
@@ -331,7 +281,7 @@ def probe_local_hardware(
         with contextlib.suppress(OSError):
             load_1m = round(float(os.getloadavg()[0]), 2)
 
-    ram_total_mb, ram_free_mb = _probe_ram_mb(sys_name)
+    ram_total_mb, ram_free_mb = (size // 1024**2 for size in physical_memory() or (0, 0))
     gpus = _probe_gpus(sys_name, arch_norm, ram_total_mb, ram_free_mb)
 
     disk_free_gb = 0.0

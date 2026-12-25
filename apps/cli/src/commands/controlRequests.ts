@@ -114,7 +114,7 @@ export function requestControl<C extends Command>(
     && !('head_msg_id' in command && command.head_msg_id);
   const expected = implicit ? ctx.branchId : undefined;
   if (implicit && !expected?.trim()) {
-    pushSystem(tr(`${label} not sent: the selected branch is unknown. Reload the conversation.`, `${label} 未发送：所选分支未知。请重新加载会话。`));
+    pushSystem(tr(`${label} not sent: the selected branch is unknown. Reload the conversation.`, `${label} 未发送：所选分支未知。请重新加载对话。`));
     return false;
   }
   // The checkout itself must outlive the view it leaves. Only requests

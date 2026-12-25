@@ -17,65 +17,39 @@
 
 const path = require("path");
 const fs = require("fs");
+const { text } = require("../app-language");
 
 const REFRESH_MS = 10_000;
 
-const TEXTS = {
-  en: {
-    running: "Background: running",
-    notRunning: "Background: not running",
-    open: "Open OpenProgram",
-    screenshot: "Take Screenshot",
-    liveControl: "Live Control",
-    stopLiveControl: "Stop Live Control",
-    selectionToolbar: "Toolbar for Selected Text",
-    stop: "Stop background",
-    stopHint: "Stops the background worker and quits OpenProgram",
-  },
-  zh: {
-    running: "后台：运行中",
-    notRunning: "后台：未运行",
-    open: "打开 OpenProgram",
-    screenshot: "截图",
-    liveControl: "实时控制",
-    stopLiveControl: "结束实时控制",
-    selectionToolbar: "选中文字工具栏",
-    stop: "停止后台",
-    stopHint: "停止后台 worker 并退出 OpenProgram",
-  },
-};
-
 /** The status line for a worker that answers its health probe, or not. */
-function statusLabel(state, language = "en") {
-  const texts = TEXTS[language] || TEXTS.en;
-  return state && state.running ? texts.running : texts.notRunning;
+function statusLabel(state) {
+  return state && state.running ? text("Background: running", "后台：运行中") : text("Background: not running", "后台：未运行");
 }
 
 /** The native menu's template for one worker state. */
-function trayMenuTemplate(state, actions, platform = process.platform, language = "en") {
-  const texts = TEXTS[language] || TEXTS.en;
+function trayMenuTemplate(state, actions, platform = process.platform) {
   const interfaceItems = actions.interfaceItems?.() || [];
   return [
-    { label: statusLabel(state, language), enabled: false },
+    { label: statusLabel(state), enabled: false },
     { type: "separator" },
-    { label: texts.open, click: actions.open },
-    ...(actions.screenshot ? [{ label: texts.screenshot, accelerator: actions.screenshotAccelerator?.(), click: actions.screenshot }] : []),
+    { label: text("Open OpenProgram", "打开 OpenProgram"), click: actions.open },
+    ...(actions.screenshot ? [{ label: text("Take Screenshot", "截图"), accelerator: actions.screenshotAccelerator?.(), click: actions.screenshot }] : []),
     ...((platform === "darwin" || platform === "win32") && actions.liveControl ? [{
-      label: actions.liveControlOn?.() ? texts.stopLiveControl : texts.liveControl,
+      label: actions.liveControlOn?.() ? text("Stop Live Control", "结束实时控制") : text("Live Control", "实时控制"),
       accelerator: actions.liveControlAccelerator?.(),
       click: actions.liveControl,
     }] : []),
     ...(interfaceItems.length ? [{ type: "separator" }, ...interfaceItems, { type: "separator" }] : []),
     ...(actions.selectionToolbar ? [{
-      label: texts.selectionToolbar,
+      label: text("Toolbar for Selected Text", "选中文字工具栏"),
       type: "checkbox",
       checked: actions.selectionToolbar.enabled(),
       click: (item) => actions.selectionToolbar.set(item.checked),
     }] : []),
     {
-      label: texts.stop,
+      label: text("Stop background", "停止后台"),
       enabled: Boolean(state && state.running),
-      toolTip: texts.stopHint,
+      toolTip: text("Stops the background worker and quits OpenProgram", "停止后台 Worker 并退出 OpenProgram"),
       click: actions.stop,
     },
   ];
@@ -91,10 +65,10 @@ function trayIconPath(iconRoot, darkTaskbar = false) {
  * screenshot tool; `liveControl()` starts or stops Live Control and
  * `liveControlOn()` says which; `interfaceItems()` gives the check boxes of the view and of
  * hiding personal information; `selectionToolbar` reads and sets the switch of the
- * toolbar for selected text (main/windows/selection-toolbar.js); `stop()` stops the worker; `language()` is "en" or "zh".
+ * toolbar for selected text (main/windows/selection-toolbar.js); `stop()` stops the worker.
  * Returns `{refresh, destroy}`, or null without an icon.
  */
-function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator, liveControl, liveControlOn, liveControlAccelerator, interfaceItems, selectionToolbar, nativeTheme, language = () => "en",
+function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop, screenshot, screenshotAccelerator, liveControl, liveControlOn, liveControlAccelerator, interfaceItems, selectionToolbar, nativeTheme,
   platform = process.platform, setInterval: every = setInterval, clearInterval: cancel = clearInterval, exists = fs.existsSync }) {
   const icon = trayIconPath(iconRoot);
   if (!exists(icon)) return null;
@@ -126,7 +100,7 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
       await stop();
       await refresh();
     },
-  }, platform, language())));
+  }, platform)));
   async function refresh() {
     try {
       state = await probe();

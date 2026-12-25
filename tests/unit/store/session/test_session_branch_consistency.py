@@ -1,17 +1,9 @@
-"""Backend session/branch consistency: the in-memory mirror must never
-outlive the store write that moved HEAD.
-
-``openprogram/interfaces/server/server.py`` keeps a per-session mirror in
-``_sessions[sid]`` (``head_id`` + ``messages``) and ``_save_session``
-flushes it straight back into the store. So any path that moves HEAD in
-the store but forgets the mirror is not merely stale — the next save
-actively REVERTS the move. ``_set_active_head`` is the one correct way
-to move HEAD; these tests lock that every mutating path uses it, and
-that branch mutations are refused while a run is in flight.
+"""The head of a conversation moves in its record, and branch changes are
+refused while a run is in flight.
 
 Covered:
-  1. rewind syncs the mirror (else _save_session undoes the rewind)
-  2. attach/delete refresh the cached branch + mirror
+  1. an open conversation holds no message and no head of its own
+  2. attach / delete change the record and keep the head where it belongs
   3. delete / attach / merge / rewind reject during a run; checkout does not
   4. no dispatcher event is silently dropped by the chat event chain
   5. reconcile_interrupted_runs clears a stuck session-row status
@@ -25,6 +17,7 @@ import time
 import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.claims import give_back
 
 
 class FakeWS:
@@ -64,19 +57,14 @@ def srv(monkeypatch):
     """The real server module with its global state isolated per test."""
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_sessions", {})
-    from openprogram.interfaces.server.server_runtime.run_slots import BranchSlots, SelectedSlots
-    table: dict = {}
-    monkeypatch.setattr(_s, "_run_slots", table)
-    monkeypatch.setattr(_s, "_running_tasks", SelectedSlots(table))
-    monkeypatch.setattr(_s, "_branch_running_tasks", BranchSlots(table))
     monkeypatch.setattr(_s, "refresh_context_stats", lambda *a, **k: None)
     monkeypatch.setattr(_s, "_broadcast", lambda *a, **k: None)
     # _is_run_active also reads the runtime state module and the process-wide
     # execution store, which other tests on this worker share; a test that
     # needs an active run says so.
     monkeypatch.setattr(_s, "_is_run_active", lambda _sid: False)
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda _sid: False)
-    return _s
+    yield _s
+    give_back()
 
 
 def _two_turns(store: SessionStore, sid: str = "s1") -> list[str]:
@@ -106,52 +94,12 @@ def _last_turn_edited_a_file(store: SessionStore, ids: list[str], sid: str = "s1
     journal = CheckpointStore(store._session_dir(sid))
     journal.backup_before_edit(ids[-1], str(path))
     path.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(ids[-1], str(path), operation="edit")
+    journal.commit_after_edit(ids[-1], str(path), operation="edit", after=path.read_bytes())
 
 
-# ---- 1. rewind must sync the in-memory mirror -------------------------
+# ---- 1. rewind and head moves -----------------------------------------
 
-def test_rewind_syncs_mirror_so_save_session_cannot_revert_it(
-    store, srv, monkeypatch,
-):
-    """THE defect: rewind_to wrote the store head directly, leaving
-    _sessions[sid]["head_id"] on the rewound node. _save_session then
-    flushed that stale head back and silently undid the rewind."""
-    from openprogram.interfaces.server.websocket_actions import chat as chat_actions
-
-    ids = _two_turns(store)
-    srv._sessions["s1"] = {
-        "id": "s1", "head_id": ids[-1], "messages": [{"id": i} for i in ids],
-    }
-
-    # rewind to the second user turn (m2) -> head lands on m1
-    monkeypatch.setattr(
-        "openprogram.runtime.conversation.rewinds.rewind.rewind_to",
-        lambda sid, tid, **_kwargs: {
-            "session_id": sid, "target_msg_id": tid, "user_text": "c2",
-            "turns_reverted": 1, "nodes_rewound": 2,
-            "total_restored_paths": [], "new_head_id": ids[1],
-            "head_changed": True, "status": "committed", "errors": [],
-        },
-    )
-    ws = FakeWS()
-    _run(chat_actions.handle_rewind(
-        ws, {
-            "session_id": "s1", "target_msg_id": ids[2],
-            "phase": "apply", "idempotency_key": "rewind-test",
-            "plan_hash": "sha256:test",
-        }))
-
-    assert ws.of_type("rewind_result")[0]["errors"] == []
-    # The mirror followed the rewind...
-    assert srv._sessions["s1"]["head_id"] == ids[1]
-    # ...so a save flushes the REWOUND head, not the pre-rewind one.
-    assert store.get_session("s1")["head_id"] == ids[1]
-
-
-def test_rewind_to_returns_new_head_for_mirror_sync(store):
-    """rewind_to must report where it left HEAD — without this the webui
-    caller has nothing to write into its mirror."""
+def test_rewind_to_reports_where_it_left_the_head(store):
     from openprogram.runtime.conversation.rewinds.rewind import rewind_to
 
     ids = _two_turns(store)
@@ -202,18 +150,6 @@ def test_rewind_ws_apply_requires_plan_identity(srv, monkeypatch):
     assert "idempotency_key and plan_hash" in result["error"]
 
 
-def test_set_active_head_refreshes_messages_mirror(store, srv):
-    """_set_active_head is the shared primitive; it must refresh
-    conv["messages"] too, since _save_session flushes that list."""
-    ids = _two_turns(store)
-    srv._sessions["s1"] = {
-        "id": "s1", "head_id": ids[-1], "messages": [{"id": i} for i in ids],
-    }
-    srv._set_active_head("s1", ids[1])
-    got = [m.get("id") for m in srv._sessions["s1"]["messages"]]
-    assert got == ids[:2], "messages must follow the new head"
-
-
 def test_conversation_checkout_shares_files_without_alignment(store, srv, monkeypatch):
     from openprogram.interfaces.server.websocket_actions import branch as branch_actions
     from openprogram.runtime.conversation.rewinds.rewind_marks import take_rewind_note
@@ -257,10 +193,9 @@ def test_legacy_keep_current_files_still_works_after_more_messages(store, srv):
     assert store.get_session("s1")["head_id"] == ids[-1]
 
 
-# ---- 2. attach / delete must refresh cache + mirror --------------------
+# ---- 2. attach / delete -----------------------------------------------
 
-def test_attach_branch_reads_the_mirror_again(store, srv):
-    """The attach row lands in the DAG; the conversation in memory follows it."""
+def test_attach_branch_keeps_the_head(store, srv):
     from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
@@ -270,7 +205,6 @@ def test_attach_branch_reads_the_mirror_again(store, srv):
         "predecessor": ids[1], "agent_id": "main",
     })
     store.set_head("s1", ids[-1])
-    srv._sessions["s1"] = {"id": "s1", "head_id": ids[-1], "messages": []}
 
     ws = FakeWS()
     _run(branch_actions.handle_attach_branch(ws, {
@@ -278,9 +212,6 @@ def test_attach_branch_reads_the_mirror_again(store, srv):
     }))
     res = ws.of_type("attach_branch_result")[0]
     assert res["ok"], res.get("error")
-    # The mirror was re-read from the store rather than left empty, so a
-    # later _save_session can't flush a blank transcript over the branch.
-    assert [m.get("id") for m in srv._sessions["s1"]["messages"]] == ids
     # HEAD is unchanged by an attach.
     assert store.get_session("s1")["head_id"] == ids[-1]
     # The attach row itself hangs off HEAD as a child (it is not on the
@@ -312,24 +243,20 @@ def test_manual_cross_session_attach_has_no_spawn_marker(store, srv):
     assert "spawn_out" not in anchor_row
 
 
-def test_delete_branch_drops_deleted_rows_from_mirror(store, srv):
+def test_deleting_the_selected_branch_selects_another(store, srv):
     from openprogram.interfaces.server.websocket_actions import branch as branch_actions
 
     ids = _two_turns(store)
     # An edit of the second question forks at the first reply, so the
     # second turn is a branch of its own.
     _edit_second_question(store)
-    srv._sessions["s1"] = {
-        "id": "s1", "head_id": ids[-1], "messages": [{"id": i} for i in ids],
-    }
     ws = FakeWS()
     _run(branch_actions.handle_delete_branch(
         ws, {"session_id": "s1", "head_msg_id": ids[2]}))
     res = ws.of_type("branch_deleted")[0]
     assert res["ok"], res.get("error")
     assert res["new_head"] == "m2b"
-    mirror_ids = {m.get("id") for m in srv._sessions["s1"]["messages"]}
-    assert ids[2] not in mirror_ids and ids[3] not in mirror_ids
+    assert not set(ids[2:]) & {m["id"] for m in store.get_branch("s1")}
 
 
 def _edit_second_question(store: SessionStore, sid: str = "s1") -> None:
@@ -352,7 +279,6 @@ def test_branch_actions_refuse_while_run_active(
     _two_turns(store)
     _edit_second_question(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: True)
     ws = FakeWS()
     _run(branch_actions.ACTIONS[action](ws, {"session_id": "s1", **cmd}))
     data = ws.of_type(frame)[0]
@@ -395,7 +321,6 @@ def test_checkout_goes_ahead_while_a_run_is_active(store, srv, monkeypatch):
 
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: True)
     ws = FakeWS()
     _run(branch_actions.handle_checkout_branch(ws, {"session_id": "s1", "head_msg_id": ids[1]}))
     data = ws.of_type("branch_checked_out")[0]
@@ -409,8 +334,8 @@ def test_rewind_refuses_while_run_active(store, srv, monkeypatch):
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
     ws = FakeWS()
-    monkeypatch.setattr(srv, "reserve_operation", lambda *args, **kwargs: {
-        "code": "run_active", "kind": "reply", "error": srv.RUN_ACTIVE_ERROR})
+    monkeypatch.setattr(srv, "reserve_operation", lambda *args, **kwargs: ({
+        "code": "run_active", "kind": "reply", "error": srv.RUN_ACTIVE_ERROR}, None))
     _run(chat_actions.handle_rewind(
         ws, {"session_id": "s1", "target_msg_id": ids[2], "phase": "apply"}))
     data = ws.of_type("rewind_result")[0]
@@ -446,9 +371,8 @@ def test_chat_event_chain_forwards_every_envelope(monkeypatch, evt_type):
     from openprogram.interfaces.server.websocket_actions.chat.turn import _agent_event_sink
 
     forwarded: list[dict] = []
-    server = types.SimpleNamespace(_broadcast_envelope=forwarded.append,
-                                   _slot_location=lambda *_args: None)
-    sink = _agent_event_sink(server, "s1", "m1", {})
+    server = types.SimpleNamespace(_broadcast=lambda text: forwarded.append(json.loads(text)))
+    sink = _agent_event_sink(server, "s1", "m1")
     envelope = {"type": "chat_response", "data": {"type": evt_type}}
     sink(envelope)
     assert forwarded == [envelope]
@@ -643,15 +567,11 @@ def test_delete_nodes_splices_and_undo_restores(store, srv):
     from openprogram.interfaces.server.websocket_actions import dag_nodes
 
     ids = _two_turns(store)
-    srv._sessions["s1"] = {
-        "id": "s1", "head_id": ids[-1], "messages": [{"id": i} for i in ids],
-    }
     ws = FakeWS()
     _run(dag_nodes.handle_delete_nodes(ws, {"session_id": "s1", "node_ids": [ids[1]]}))
     res = ws.of_type("nodes_deleted")[0]
     assert res["ok"], res.get("error")
     assert [m["id"] for m in store.get_branch("s1")] == [ids[0], ids[2], ids[3]]
-    assert ids[1] not in {m.get("id") for m in srv._sessions["s1"]["messages"]}
     _run(dag_nodes.handle_restore_deleted_nodes(
         ws, {"session_id": "s1", "op_id": res["op_id"]}))
     assert ws.of_type("nodes_restored")[0]["ok"]
@@ -665,7 +585,6 @@ def test_delete_nodes_refuses_while_run_active(store, srv, monkeypatch):
     # The delete touches the selected branch, where a turn runs: only the
     # branches it touches are held, and the refusal names the busy one.
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: True)
     ws = FakeWS()
     _run(dag_nodes.handle_delete_nodes(ws, {"session_id": "s1", "node_ids": [ids[1]]}))
     data = ws.of_type("nodes_deleted")[0]

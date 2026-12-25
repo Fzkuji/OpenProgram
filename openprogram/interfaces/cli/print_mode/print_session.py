@@ -24,6 +24,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from openprogram.host._platform.language import Both
+
 
 class PrintSessionError(RuntimeError):
     """The conversation or point a run names cannot be used (exit 1)."""
@@ -135,7 +137,8 @@ def resolve_at(session_id: str, ref: str) -> PrintTarget:
     except Exception:  # noqa: BLE001 - read as not found
         known = False
     if not known:
-        raise PrintSessionError(f"No branch or message {ref} in conversation {session_id}")
+        raise PrintSessionError(Both(f"No branch or message {ref} in conversation {session_id}",
+                                     f"对话 {session_id} 中没有分支或消息 {ref}"))
     return PrintTarget(session_id, False, branch_from=ref, selected=False)
 
 
@@ -146,17 +149,17 @@ def resolve_target(*, resume: str | None = None, continue_last: bool = False,
     Raises :class:`PrintSessionError`."""
     if resume:
         if not _exists(resume):
-            raise PrintSessionError(f"No conversation {resume}")
+            raise PrintSessionError(Both(f"No conversation {resume}", f"没有对话 {resume}"))
         session_id = resume
     elif continue_last:
         found = latest_session(cwd or os.getcwd())
         if found is None:
-            raise PrintSessionError("No conversation to continue in this folder")
+            raise PrintSessionError(Both("No conversation to continue in this folder", "这个文件夹中没有可以继续的对话"))
         session_id = found
     else:
         if new_session_id:
             if _exists(new_session_id):
-                raise PrintSessionError(f"Conversation {new_session_id} already exists")
+                raise PrintSessionError(Both(f"Conversation {new_session_id} already exists", f"对话 {new_session_id} 已存在"))
             return PrintTarget(new_session_id, True)
         return PrintTarget("local_" + uuid.uuid4().hex[:10], True)
     if at:

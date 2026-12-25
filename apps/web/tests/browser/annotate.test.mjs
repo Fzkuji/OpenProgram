@@ -120,7 +120,7 @@ function overlayPage() {
 
 test("a click pins an element note; Adjust previews on the page and Send reports both", async () => {
   const { window, h1, api, root, fire } = overlayPage();
-  api.enter({ labels: { send: "Send to chat" }, theme: { accent: "#3b82f6" } });
+  api.enter({ labels: { send: "Send to chat", countOne: "1 note on this page" }, theme: { accent: "#3b82f6" } });
   assert.deepEqual(await api.next(), { type: "state", active: true, count: 0 });
   assert.equal(root().querySelector(".hint").hidden, false, "the hint shows while annotating");
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.runtime.permissions.auto_mode.classifier import ReviewResult
 from openprogram.runtime.permissions.auto_mode.auto_history import AutoHistory
@@ -63,8 +62,7 @@ async def prepare_review(agent_tool, req, call_id, args, *, operation_id=None):
             reviewed_screen = verdict.code == "AUTO_CLASSIFIER_ALLOW"
         from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request, policy_changed
         current = current_permission_request(req)
-        names = tool_profiles.call_names(name, reviewed_args)
-        if working_dir != (current_worktree_path() or os.getcwd()) or policy_changed(req, current, *names):
+        if working_dir != (current_worktree_path() or os.getcwd()) or policy_changed(req, current, name, reviewed_args):
             verdict = ReviewResult(True, "permission changed during review", "PERMISSION_REVIEW_STALE")
         try:
             validate(files)

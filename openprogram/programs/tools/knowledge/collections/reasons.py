@@ -2,8 +2,7 @@
 
 The index keeps the reason in English, as :mod:`.reading`, :mod:`.pictures`
 and :mod:`.updating` write it, because another person may read the collection
-later. The Knowledge page has the same sentences
-(``reasonText`` in ``apps/web/lib/knowledge/collections.ts``).
+later. The route of the Knowledge page adds the Chinese as the answer is sent.
 """
 from __future__ import annotations
 
@@ -106,10 +105,8 @@ def _pictures(reason: str) -> str:
     return next((zh for begins, zh in _PICTURES_ZH if reason.startswith(begins)), reason)
 
 
-def reason_text(reason: str) -> str:
-    """``reason`` for a person; one that is not known stays as it is."""
-    if current() != "zh":
-        return reason
+def in_chinese(reason: str) -> str:
+    """``reason`` in Chinese; one that is not known stays as it is."""
     if reason in _ENDED_ZH:
         return _ENDED_ZH[reason]
     for pattern, zh in _ZH:
@@ -124,4 +121,9 @@ def reason_text(reason: str) -> str:
     return reason
 
 
-__all__ = ["reason_text"]
+def reason_text(reason: str) -> str:
+    """``reason`` in the reader's language."""
+    return in_chinese(reason) if current() == "zh" else reason
+
+
+__all__ = ["in_chinese", "reason_text"]

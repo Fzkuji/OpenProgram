@@ -1,20 +1,20 @@
-<title>在另一台机器上运行会话</title>
-<meta name="description" content="项目是某台机器上的一个文件夹：这台电脑、WSL 发行版、SSH 主机或 Docker 容器。项目的会话就在那台机器的那个文件夹里运行。机器在设置 → 设备中添加。">
-<h1>在另一台机器上运行会话</h1>
-<p>机器是 OpenProgram 能连到的任何电脑。项目是某台有 Shell 的机器上的一个文件夹，项目里的每个会话都在那台机器的那个文件夹里运行。</p>
+<title>在另一台机器上运行对话</title>
+<meta name="description" content="项目是某台机器上的一个文件夹：这台电脑、WSL 发行版、SSH 主机或 Docker 容器。项目的对话就在那台机器的那个文件夹里运行。机器在设置 → 设备中添加。">
+<h1>在另一台机器上运行对话</h1>
+<p>机器是 OpenProgram 能连到的任何电脑。项目是某台有 Shell 的机器上的一个文件夹，项目里的每个对话都在那台机器的那个文件夹里运行。</p>
 <table class="stack">
 <thead><tr><th scope="col">运行环境</th><th scope="col">命令在哪运行</th><th scope="col">文件在哪读写</th></tr></thead>
 <tbody>
 <tr><th scope="row">这台电脑（始终存在）</th><td>这台电脑</td><td>这台电脑</td></tr>
 <tr><th scope="row">SSH 主机</th><td>远程主机上项目的文件夹</td><td>远程主机</td></tr>
 <tr><th scope="row">WSL 发行版（Windows）</th><td>Linux 发行版里项目的文件夹</td><td>发行版；路径是它的 Linux 路径</td></tr>
-<tr><th scope="row">Docker 容器</th><td>这个会话专属的容器</td><td>这台电脑；项目的文件夹按相同路径挂载进容器</td></tr>
+<tr><th scope="row">Docker 容器</th><td>这个对话专属的容器</td><td>这台电脑；项目的文件夹按相同路径挂载进容器</td></tr>
 </tbody>
 </table>
 <p class="note"><a href="../integrations/channels.zh.html">渠道</a>只决定消息镜像到哪里，绑定渠道不会改变工具运行的位置。</p>
 <h2 id="pick-an-environment-for-a-new-chat">在机器上打开项目</h2>
 <ol class="flow fig-narrow">
-<li>在新会话里打开顶栏的项目菜单，选<strong>在…上打开文件夹</strong>；或在项目页选<strong>添加项目文件夹…</strong>。</li>
+<li>在新对话里打开顶栏的项目菜单，选<strong>在…上打开文件夹</strong>；或在项目页选<strong>添加项目文件夹…</strong>。</li>
 <li>选机器。未连接的机器显示为灰色；<strong>添加设备…</strong>打开设置 → 设备。</li>
 <li>选文件夹。这台电脑和 Docker 机器用平常的文件夹选择器。SSH 主机和 WSL 发行版打开它的文件夹浏览框，从远程文件夹或 home 开始；可以输入路径或点进子文件夹。</li>
 </ol>
@@ -45,7 +45,7 @@
 <tr><th scope="row"><code translate="no">openprogram machines add sandbox docker image=python:3.12</code></th><td>默认镜像 <code translate="no">ubuntu:24.04</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines list --kinds</code></th><td>列出全部机器（含已关闭的）；<code translate="no">--kinds</code> 另列出每种连接方式及其设置</td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines test devbox</code></th><td>检查机器能否响应</td></tr>
-<tr><th scope="row"><code translate="no">openprogram machines disable devbox</code></th><td>关闭它：它上面的项目变灰、不能开新会话，这些会话下一条命令和文件调用报错停止，命令返回之前它的容器连同其中的文件被删除。在设置里关闭时，先让已经在运行的命令结束（最多 5 分钟），其间重新打开则保留它的容器。<code translate="no">enable</code> 重新打开。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram machines disable devbox</code></th><td>关闭它：它上面的项目变灰、不能开新对话，这些对话下一条命令和文件调用报错停止，命令返回之前它的容器连同其中的文件被删除。在设置里关闭时，先让已经在运行的命令结束（最多 5 分钟），其间重新打开则保留它的容器。<code translate="no">enable</code> 重新打开。</td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines remove devbox</code></th><td>删除，过程相同</td></tr>
 </tbody>
 </table>
@@ -61,7 +61,7 @@
 <tr><th scope="row">SSH 主机</th><td>POSIX shell、<code translate="no">find</code>、<code translate="no">grep</code>。安装了 <code translate="no">rg</code> 时用它，否则在仓库里用 Git 搜索，两者都遵循 <code translate="no">.gitignore</code></td></tr>
 <tr><th scope="row">WSL 发行版</th><td>用 <code translate="no">wsl --install</code> 安装并设置好用户；命令以它的默认用户在登录 Shell 里运行，因此能找到 profile 加到 PATH 上的程序。需要 <code translate="no">find</code>、<code translate="no">grep</code>；git 标签需要 <code translate="no">git</code>；安装了 <code translate="no">rg</code> 时使用。检查连接不会启动已停止的发行版，第一条命令才会启动它。</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> 在 PATH 上，daemon 正在运行</td></tr>
-<tr><th scope="row">Docker 容器</th><td>每个会话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。会话文件夹变化时重建。会话被删除时（单独删除或全部清除）连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>
+<tr><th scope="row">Docker 容器</th><td>每个对话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。对话文件夹变化时重建。对话被删除时连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>
 </tbody>
 </table>
 <h2 id="agents">在那台机器上运行第三方 agent</h2>
@@ -71,7 +71,7 @@
 <tbody>
 <tr><th scope="row">那里没有安装或没有登录</th><td>它的行显示<strong>安装…</strong>或<strong>设置…</strong>，并给出命令：打开那里的终端、安装、登录。OpenProgram 不会执行这些命令。完成后选<strong>重新检查</strong>。在终端界面里，<code translate="no">/harness &lt;id&gt;</code> 输出同样的命令；在命令行里用 <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code>。</td></tr>
 <tr><th scope="row">OpenProgram 的模型</th><td>在 WSL 里，Codex 和 Claude Code 可以运行任一已启用的模型，和在这台电脑上一样。SSH 主机无法访问 OpenProgram 的模型：Agent 在那里使用它自己的模型。</td></tr>
-<tr><th scope="row">停止</th><td>结束那里的 Agent 和它启动的程序。下一条消息继续同一个会话。</td></tr>
+<tr><th scope="row">停止</th><td>结束那里的 Agent 和它启动的程序。下一条消息继续同一个对话。</td></tr>
 <tr><th scope="row">附加的文件</th><td>在 SSH 主机上复制到 <code translate="no">~/.cache/openprogram/attachments</code>；在 WSL 里从这台电脑的磁盘读取</td></tr>
 <tr><th scope="row">私密对话</th><td>对话结束时，Agent 在那里为它保存的内容会删除，和在这台电脑上一样。机器没有响应时，OpenProgram 会再次尝试，重启后也会继续。</td></tr>
 <tr><th scope="row">更新</th><td>在那里的终端里更新 agent</td></tr>
@@ -86,11 +86,11 @@
 <tr><th scope="row">Git</th><td>SSH 主机上或 WSL 发行版里的项目没有自动提交和<strong>在文件管理器中显示</strong>。git 标签、审阅、worktree 和 PR 使用那里的 <code translate="no">git</code>、<code translate="no">gh</code> 和 GitHub 登录。</td></tr>
 <tr><th scope="row">文件面板</th><td>文件面板和 <code translate="no">@</code> 文件搜索读的是那台机器上的文件夹；其中的文件可以编辑，但没有版本历史；添加的文件会复制到那台机器上。保存时，那台机器在写入的同一步里比较文件：如果期间有人在那里改过它，就报告冲突，不覆盖任何内容。</td></tr>
 <tr><th scope="row">大文件</th><td>视频、图片和下载不限大小，边读边传。文档最大 64 MiB，和在这台电脑上一样。</td></tr>
-<tr><th scope="row">第三方 agent</th><td>Claude Code、Codex、Gemini CLI、Hermes 和 ACP Agent <a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 Agent 都在这台电脑上、在项目文件夹里运行。</td></tr>
+<tr><th scope="row">第三方 Agent</th><td>Claude Code、Codex、Gemini CLI、Hermes 和 ACP Agent <a href="#agents">在项目所在的机器上</a>运行。DeepSeek Harness、Antigravity 和 Cursor 只能在这台电脑上运行。在 Docker 项目里，所有第三方 Agent 都在这台电脑上、在项目文件夹里运行。</td></tr>
 <tr><th scope="row">停止</th><td>停止 SSH 主机上或 WSL 发行版里的命令时，会在那里结束它和它启动的所有进程。如果那时机器没有响应，它启动的进程可能继续运行。</td></tr>
 <tr><th scope="row">Agent 的编辑</th><td>在 SSH 主机上或 WSL 发行版里，文件必须先读取再编辑；读取后主机上有变化时，编辑被拒绝。</td></tr>
-<tr><th scope="row">附加的文件</th><td>附加到会话的文件或文件夹留在这台电脑上，<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 直接读取它；命令需要用到某个文件时，Agent 把它复制到主机上。</td></tr>
+<tr><th scope="row">附加的文件</th><td>附加到对话的文件或文件夹留在这台电脑上，<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 直接读取它；命令需要用到某个文件时，Agent 把它复制到主机上。</td></tr>
 <tr><th scope="row">沙箱</th><td>本地沙箱只作用于这台电脑。SSH、WSL 和 Docker 的权限是远程账号、发行版用户或容器的权限。</td></tr>
-<tr><th scope="row">机器被删除或关闭</th><td>机器被删除或关闭后，即使在回合中途，会话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</td></tr>
+<tr><th scope="row">机器被删除或关闭</th><td>机器被删除或关闭后，即使在回合中途，对话的下一条命令或文件调用也会报错停止，绝不回退到这台电脑。用相同 ID 加回来、重新打开，或在另一台机器上打开项目的文件夹。</td></tr>
 </tbody>
 </table>

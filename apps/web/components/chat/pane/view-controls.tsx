@@ -86,11 +86,11 @@ export const ViewControls = memo(function ViewControls({
   const toggleLabel = dagView
     ? text(
         "Current view: context graph. Click to switch to the conversation view.",
-        "当前为上下文图视图，点击切换到会话视图",
+        "当前为上下文图视图，点击切换到对话视图",
       )
     : text(
         "Current view: conversation. Click to switch to the context graph view.",
-        "当前为会话视图，点击切换到上下文图视图",
+        "当前为对话视图，点击切换到上下文图视图",
       );
 
   /* ---- session actions (same WS verbs the Recents menu uses) ------ */
@@ -146,11 +146,11 @@ export const ViewControls = memo(function ViewControls({
       </HoverTip>
 
       {saved ? (
-        <SessionActionsMenu tip={text("Session actions", "会话操作")} sessionId={boundTabId ? sessionId : undefined}>
+        <SessionActionsMenu tip={text("Session actions", "对话操作")} sessionId={boundTabId ? sessionId : undefined}>
           <button
             type="button"
             className="chat-view-control-btn"
-            aria-label={text("Session actions", "会话操作")}
+            aria-label={text("Session actions", "对话操作")}
           >
             <SolarIcon name="menu-dots" size={16} />
           </button>

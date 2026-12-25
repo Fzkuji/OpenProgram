@@ -236,7 +236,6 @@ WS_CHAT_WRITE_ACTIONS = frozenset({
     "update_session_flags",
 })
 WS_FILE_WRITE_ACTIONS = frozenset({
-    "project_file_write",
     "project_file_delete",
     "cancel_project_worktree",
     "create_branch_worktree",
@@ -298,7 +297,6 @@ WS_ADMIN_ACTIONS = frozenset({
     "update_harness",
     "check_harness",
     "delete_session",
-    "clear_sessions",
     "add_agent",
     "add_session_workdir",
     "batch_delete_sessions",
@@ -1068,7 +1066,6 @@ _WS_UNSCOPED_TENANT_MUTATIONS = frozenset({
     "archive_project_chats",
     "batch_update_sessions",
     "batch_delete_sessions",
-    "clear_sessions",
     "remove_project",
     "restore_project",
     "relocate_project",

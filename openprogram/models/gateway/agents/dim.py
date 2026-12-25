@@ -50,6 +50,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
+from ..edit import Explained
 from . import context_cap
 from .base import Agent, Field, Live, Wiring, find_tool, tool_env
 
@@ -63,20 +66,20 @@ CONTEXT = 128000
 OUTPUT = 32000
 LINE_LIMIT = 64 << 20
 #: How long one connection to the daemon may take, a pipe's included.
-WAIT = 60.0
+WAIT = 60
 
 _mu = threading.Lock()
 
 
-class DimAway(Exception):
+class DimAway(Explained):
     """Dim's daemon isn't running, and none was started."""
 
 
-class DimError(Exception):
+class DimError(Explained):
     """An error the daemon answered, with Dim's own code (provider_conflict …)."""
 
-    def __init__(self, message: str, code: str = ""):
-        super().__init__("Dim: " + message)
+    def __init__(self, message: str, code: str = "", *, zh: str = ""):
+        super().__init__("Dim: " + message, zh=zh and "Dim：" + zh)
         self.code = code
 
 
@@ -139,13 +142,13 @@ def _dial_pipe(folder: Path) -> Bridge:
     native = folder / "rust"
     server = native / "dimcode-server.exe"
     if not server.is_file():
-        raise DimAway("Dim's daemon isn't running: its server isn't installed")
+        raise DimAway("Dim's daemon isn't running: its server isn't installed", zh="Dim 的守护进程没有运行：没有安装它的服务程序")
     try:
         proc = subprocess.Popen([str(server), "app-server", "--connect-pipe", pipe_name(native)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError as exc:
-        raise DimAway(f"Dim's daemon isn't running: {exc}") from exc
+        raise DimAway(f"Dim's daemon isn't running: {exc}", zh=f"Dim 的守护进程没有运行：{exc}") from exc
     bridge = Bridge(proc)
     line: list[bytes] = []
 
@@ -173,14 +176,14 @@ def _dial(folder: Path) -> socket.socket:
     if sys.platform == "win32":
         return _dial_pipe(folder)  # type: ignore[return-value]
     if not hasattr(socket, "AF_UNIX"):
-        raise DimAway("Dim's daemon isn't reachable on this system")
+        raise DimAway("Dim's daemon isn't reachable on this system", zh="在这个系统上无法连接 Dim 的守护进程")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(5)
     try:
         sock.connect(str(socket_path(folder)))
     except OSError as exc:
         sock.close()
-        raise DimAway(f"Dim's daemon isn't running: {exc}") from exc
+        raise DimAway(f"Dim's daemon isn't running: {exc}", zh=f"Dim 的守护进程没有运行：{exc}") from exc
     return sock
 
 
@@ -194,7 +197,7 @@ def _open_daemon(folder: Path, start: bool) -> socket.socket:
             raise
     binary = find_tool("dima")
     if not binary:
-        raise DimAway("Dim's daemon isn't running: dima isn't installed")
+        raise DimAway("Dim's daemon isn't running: dima isn't installed", zh="Dim 的守护进程没有运行：没有安装 dima")
     from openprogram.host._platform.process_ownership import run_with_deadline
     try:
         # any dima command starts the daemon; this one lists the provider's
@@ -202,7 +205,7 @@ def _open_daemon(folder: Path, start: bool) -> socket.socket:
         run_with_deadline([binary, "models", PROVIDER], env=tool_env(DIMCODE_HOME=str(folder)),
                           timeout=60, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise DimAway(f"Dim's daemon isn't running: dima models: {exc}") from exc
+        raise DimAway(f"Dim's daemon isn't running: dima models: {exc}", zh=f"Dim 的守护进程没有运行：dima models：{exc}") from exc
     end = time.monotonic() + 10
     while True:
         try:
@@ -248,8 +251,8 @@ class Conn:
                 raw = self.reader.readline(LINE_LIMIT)
                 if not raw:
                     if getattr(self.sock, "expired", False):
-                        raise DimError(f"{method}: the daemon didn't answer in {WAIT:.0f}s")
-                    raise DimError(f"{method}: the daemon closed the connection")
+                        raise DimError(f"{method}: the daemon didn't answer in {WAIT:.0f}s", zh=f"{method}：守护进程在 {WAIT} 秒内没有响应")
+                    raise DimError(f"{method}: the daemon closed the connection", zh=f"{method}：守护进程关闭了连接")
                 try:
                     m = json.loads(raw)
                 except ValueError:
@@ -264,7 +267,7 @@ class Conn:
         except (OSError, ValueError) as exc:
             # ValueError: the bridge closed under a read or write (its time up)
             if getattr(self.sock, "expired", False):
-                raise DimError(f"{method}: the daemon didn't answer in {WAIT:.0f}s") from exc
+                raise DimError(f"{method}: the daemon didn't answer in {WAIT:.0f}s", zh=f"{method}：守护进程在 {WAIT} 秒内没有响应") from exc
             raise DimError(f"{method}: {exc}") from exc
 
     def provider(self, pid: str) -> dict[str, Any]:
@@ -272,7 +275,7 @@ class Conn:
         for p in r.get("providers") or []:
             if p.get("providerId") == pid:
                 return p
-        raise DimError(f"Dim has no {pid} provider")
+        raise DimError(f"Dim has no {pid} provider", zh=f"Dim 没有服务商 {pid}")
 
     def update(self, p: dict[str, Any], patch: dict[str, Any]) -> None:
         self.call("provider.update", {"providerId": p["providerId"], "expectedVersion": p.get("version"), "patch": patch})
@@ -384,7 +387,7 @@ def wire(folder: Path, at: Wiring, rec: dict[str, Any], *, start: bool, pick: bo
             rec["listed"] = now
             found = next((m for m in cat.get("models") or [] if m.get("id") == ref), None)
             if found is None:
-                raise DimError(f"Dim's {PROVIDER} provider doesn't list {ref}", "")
+                raise DimError(f"Dim's {PROVIDER} provider doesn't list {ref}", "", zh=f"Dim 的服务商 {PROVIDER} 没有列出 {ref}")
             missing = found.get("missingLimits") or []
             if missing:
                 # Dim picks no model without both limits; OpenProgram gives the ones it lacks
@@ -579,9 +582,11 @@ def _notice() -> str:
         return ""
     if held:
         where = ", ".join(p.replace(str(Path.home()), "~", 1) for p in held)
-        return (f"Dim's daemon couldn't take the model, so dima starts on OpenProgram through the dima function "
-                f"in {where}: open a new terminal and run dima.")
-    return f"Dim's daemon couldn't take the model; start dima on OpenProgram with: {launch_command()}"
+        return tr(f"Dim's daemon couldn't take the model, so dima starts on OpenProgram through the dima function "
+                  f"in {where}: open a new terminal and run dima.",
+                  f"Dim 的守护进程无法接受该模型，因此通过 {where} 中的 dima 函数让 dima 使用 OpenProgram：请打开新终端并运行 dima。")
+    return tr(f"Dim's daemon couldn't take the model; start dima on OpenProgram with: {launch_command()}",
+              f"Dim 的守护进程无法接受该模型；请用这条命令在 OpenProgram 上启动 dima：{launch_command()}")
 
 
 def launch_command(powershell: bool = sys.platform == "win32") -> str:

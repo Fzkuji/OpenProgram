@@ -7,12 +7,12 @@ import { AgentAvatarById } from "@/components/agents/agent-avatar";
 import { aliveLabel, deliveryLabel, goalStatusLabel, outcomeLabel, reportKindTag, scheduleLabel, spendLabel, wakeCostLabel } from "@/components/agents/always-on-labels";
 import { addReportPreference, dontReportText, removeReportPreference, wakeConversation, type ConversationReport } from "@/lib/chat/conversation-work";
 import type { ActivityRun } from "@/lib/net/execution/activity-runs-client";
-import { updatedTime } from "../../debugger/debugger-presentation";
 import type { ActivityPanelContext, AlwaysOnRowProps, ReportInsideProps } from "./activity-page-types";
 import { ActivityActionRow, ActivityDetail, ActivityKeyValue, ActivityNote, ActivityRow } from "./activity-page-row";
 import { Glyph } from "../running-rows";
 import { duration, when } from "../running-format";
 import styles from "./activity-page.module.css";
+import { dateText } from "@/lib/i18n/format";
 
 const reportsOf = (context: ActivityPanelContext) => context.work?.always_on.reports ?? [];
 /** The message a report is posted as (always_on/store.py, report_message_id). */
@@ -79,33 +79,33 @@ export function AlwaysOnRow({ context, scope }: AlwaysOnRowProps) {
       <ActivityDetail>
         <ActivityNote>{text(
           "This conversation's Agent is set to be always on, so the conversation wakes on its own: it works on the standing goal, or checks in quietly with read-only tools and writes here only when something is worth your attention. Archive the conversation to stop it, which keeps its history and reports; change the schedule in Agents → Always-on.",
-          "这个会话的 Agent 设为常驻，所以会话会自己唤醒：推进常驻目标，或在后台用只读工具安静巡检，只有值得你关注时才在这里发消息。归档会话即可停止，历史和报告都会保留；在 Agents → 常驻 里修改计划。",
+          "这个对话的 Agent 设为常驻，所以对话会自己唤醒：推进常驻目标，或在后台用只读工具安静巡检，只有值得你关注时才在这里发消息。归档对话即可停止，历史和报告都会保留；在 Agents → 常驻 里修改计划。",
         )}</ActivityNote>
-        {alwaysOn.agent_name ? <ActivityKeyValue label={text("Agent", "代理")} value={alwaysOn.agent_name} /> : null}
+        {alwaysOn.agent_name ? <ActivityKeyValue label={text("Agent", "Agent")} value={alwaysOn.agent_name} /> : null}
         {config?.goal ? <ActivityKeyValue label={text("Standing goal", "常驻目标")} value={config.goal} /> : null}
         {alwaysOn.goal ? <ActivityKeyValue label={text("Goal", "目标")} value={goalStatusLabel(alwaysOn.goal.status, text)} /> : null}
         {config ? (config.wake_minutes != null
           ? <ActivityKeyValue label={text("Wakes every", "唤醒间隔")} value={duration(config.wake_minutes * 60, text)} />
           : <ActivityKeyValue label={text("Wakes", "唤醒")} value={text("When the agent decides, or 1 to 100 hours apart", "由 Agent 决定，否则间隔 1 到 100 小时")} />) : null}
         {hours ? <ActivityKeyValue label={text("Wakes when", "唤醒时间")} value={hours} /> : null}
-        {config ? <ActivityKeyValue label={text("Check-in model", "巡检模型")} value={config.check_in_model || text("Same as the conversation", "与会话相同")} /> : null}
+        {config ? <ActivityKeyValue label={text("Check-in model", "巡检模型")} value={config.check_in_model || text("Same as the conversation", "与对话相同")} /> : null}
         <ActivityKeyValue label={text("Is it alive?", "还在运行吗")} value={aliveLabel(alwaysOn.wake_health, alwaysOn.next_wake_at, alwaysOn.running, Date.now() / 1000, text)} />
         <ActivityKeyValue label={text("Last wake", "上次唤醒")} value={last ? `${outcomeLabel(last.outcome, text)} · ${when(last.at, text)}` : text("Not yet", "还没有")} />
         {lastCost ? <ActivityKeyValue label={text("Its cost", "本次花费")} value={lastCost} /> : null}
         {typeof spent === "number" || budget !== null ? <ActivityKeyValue label={text("Spent today", "今日花费")} value={spendLabel(spent ?? 0, budget, text)} /> : null}
         <ActivityKeyValue label={text("Next wake", "下次唤醒")} value={alwaysOn.next_wake_at
-          ? alwaysOn.next_wake_reason ? `${updatedTime(alwaysOn.next_wake_at)} · ${alwaysOn.next_wake_reason}` : updatedTime(alwaysOn.next_wake_at)
+          ? alwaysOn.next_wake_reason ? `${dateText(text, alwaysOn.next_wake_at, "dayTime")} · ${alwaysOn.next_wake_reason}` : dateText(text, alwaysOn.next_wake_at, "dayTime")
           : text("After its next use", "下次使用后")} />
       </ActivityDetail>
       {last?.outcome === "interrupted" ? <ActivityDetail>
-        <ActivityKeyValue label={text("The last check-in was interrupted", "上次巡检被中断")} value={last.error || text("It stopped before it finished. Nothing was posted to the conversation.", "它在完成前停止了，会话里没有留下消息。")} />
+        <ActivityKeyValue label={text("The last check-in was interrupted", "上次巡检被中断")} value={last.error || text("It stopped before it finished. Nothing was posted to the conversation.", "它在完成前停止了，对话里没有留下消息。")} />
       </ActivityDetail> : null}
       {alwaysOn.reports.map(report => <ActivityRow key={report.id} id={`always-on:report:${report.id}`} title={report.title} status={report.in_chat === false ? `${text("Not in the chat", "没有进入聊天")} · ${when(report.at, text)}` : when(report.at, text)}>
         {() => <ReportBody report={report} context={context} />}
       </ActivityRow>)}
       <ActivityDetail>
         <ActivityNote>{text("What it was told about reports", "关于报告的要求")}</ActivityNote>
-        {preferences.length === 0 ? <ActivityNote>{text("Nothing yet. Tell the agent in the conversation, or use Don't report things like this on a report.", "还没有。可以在会话里告诉 Agent，或在报告上点“不要报告这类事情”。")}</ActivityNote> : null}
+        {preferences.length === 0 ? <ActivityNote>{text("Nothing yet. Tell the agent in the conversation, or use Don't report things like this on a report.", "还没有。可以在对话里告诉 Agent，或在报告上点“不要报告这类事情”。")}</ActivityNote> : null}
       </ActivityDetail>
       {preferences.map(item => {
         const key = `pref:${item.id}`;

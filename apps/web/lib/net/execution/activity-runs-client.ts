@@ -67,7 +67,7 @@ export interface ActivityRepliedEvent {
 export interface ActivityAttemptEvent {
   kind: "attempt"; at: number; number: number; ended_at: number | null;
   status: string; outcome: string | null; reason_code: string | null;
-  failure_text: string | null; checkpoint_id: string | null;
+  failure_text: string | null; failure_text_zh?: string | null; checkpoint_id: string | null;
 }
 export interface ActivitySubAgentEvent {
   kind: "subagent"; at: number; ended_at: number | null;

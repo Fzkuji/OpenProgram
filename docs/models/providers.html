@@ -91,6 +91,7 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <tr><th scope="row">A <a href="../capabilities/reminders.html">scheduled task</a> met the limit</th><td>The run starts again after the reset, unless the task's next time came first or the task was switched off. Its row under the task's runs says when</td></tr>
 <tr><th scope="row">A sub-agent or a check-in met the limit</th><td>Not continued. The agent that started the sub-agent is told the reset time; the next check-in goes on</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print</code> met the limit</th><td>The command ends. It prints whether the conversation continues by itself in OpenProgram, or the reset time and the command to go on</td></tr>
+<tr><th scope="row">A program asked through the API, MCP or A2A, or a paired computer sent the message</th><td>Not continued: whoever asked has the answer. A message in the conversation goes on</td></tr>
 <tr><th scope="row">No reset time given, or more than eight days away</th><td>Nothing continues by itself. A spent balance never does</td></tr>
 </tbody>
 </table>

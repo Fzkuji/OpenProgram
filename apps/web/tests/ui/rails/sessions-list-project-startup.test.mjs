@@ -42,6 +42,7 @@ test('project mode waits for list_projects instead of flashing all sessions flat
       contents: [
         "export { SessionsList } from './components/sidebar/sessions/sessions-list';",
         "export { useSessionStore } from '@/lib/session-store';",
+        "export { handleSessionUpdated } from '@/lib/net/ws/frames/session-list';",
         "export { settleProjects } from '@/lib/net/ws/ws-request';",
       ].join('\n'),
       resolveDir: web,
@@ -88,14 +89,14 @@ test('project mode waits for list_projects instead of flashing all sessions flat
     IS_REACT_ACT_ENVIRONMENT: true,
   });
 
-  const { SessionsList, useSessionStore, settleProjects } = await import(pathToFileURL(outfile).href);
+  const { SessionsList, useSessionStore, settleProjects, handleSessionUpdated } = await import(pathToFileURL(outfile).href);
   const { act, createElement } = await import('react');
   const { createRoot } = await import('react-dom/client');
 
   const now = Math.floor(Date.now() / 1000);
   useSessionStore.getState().setConversations([
-    { id: 'c0', title: 'Alpha Zero', harness: 'claude-code', created_at: now - 10, updated_at: now - 10 },
-    { id: 'c1', title: 'Alpha One', channel: 'telegram', harness: 'unknown-agent', created_at: now - 20, updated_at: now - 20 },
+    { id: 'c0', title: 'Alpha Zero', project_id: 'p1', harness: 'claude-code', created_at: now - 10, updated_at: now - 10 },
+    { id: 'c1', title: 'Alpha One', project_id: 'p1', channel: 'telegram', harness: 'unknown-agent', created_at: now - 20, updated_at: now - 20 },
   ]);
 
   const host = document.createElement('div');
@@ -122,9 +123,6 @@ test('project mode waits for list_projects instead of flashing all sessions flat
           name: 'Alpha',
           path: '/a',
           is_default: false,
-          session_count: 2,
-          unarchived_session_count: 2,
-          session_ids: ['c0', 'c1'],
         },
       ],
     });
@@ -134,6 +132,10 @@ test('project mode waits for list_projects instead of flashing all sessions flat
   const group = host.querySelector('[data-project-id="p1"]');
   assert.ok(group, 'project group renders once list_projects arrives');
   assert.equal(group.querySelectorAll('[data-conv-row]').length, 2, 'both sessions render inside their project group');
+
+  // The frame of a chat made elsewhere (a copy, an agent's, the board's), with the list of projects read before it.
+  await act(async () => handleSessionUpdated({ id: 'c2', title: 'Alpha Two', project_id: 'p1', created_at: now, updated_at: now }));
+  assert.ok(group.querySelector('[data-conv-row="c2"]'), 'it stands in the project its row names from the first frame');
 
   // An idle row needs just its real button. A second, empty trigger at
   // the pointer position only belongs to a menu that is actually open.

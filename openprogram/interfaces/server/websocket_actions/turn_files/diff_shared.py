@@ -7,8 +7,10 @@ import hashlib
 import io
 import os
 import stat
+from dataclasses import replace
 from pathlib import Path
 
+from openprogram.state.files.text_encoding import FileText, UndecodableText, file_text
 from openprogram.state.store.snapshot.project_snapshots import contents as snapshot_contents
 
 from .shared import _MAX_DIFF_BYTES
@@ -70,8 +72,20 @@ def _file_lines(content: bytes) -> list[bytes]:
     return list(io.BytesIO(content))
 
 
+def _reviewed(content: bytes) -> FileText:
+    """The text of a file as the pane shows it and a revert changes it, its byte order mark as the first
+    character. ``UndecodableText`` when no encoding is known."""
+    # The person reads it in this encoding, so of those the bytes fit it is the right one.
+    file = replace(file_text(content), also=())
+    return replace(file, text="\ufeff" + file.text, mark=b"") if file.mark else file
+
+
 def _shown_lines(content: bytes) -> list[str]:
-    return [line.decode("utf-8", errors="replace") for line in _file_lines(content)]
+    try:
+        text = _reviewed(content).text
+    except UndecodableText:
+        text = content.decode("utf-8", errors="replace")
+    return list(io.StringIO(text))
 
 
 def _unified_diff(before: bytes, after: bytes, fromfile: str, tofile: str) -> Iterator[str]:
@@ -229,5 +243,5 @@ def _net_stats(
 
 __all__ = [
     "_file_lines", "_net_stats", "_open_directory_no_symlinks", "_operation",
-    "_same_state", "_state_bytes", "_unified_diff",
+    "_reviewed", "_same_state", "_shown_lines", "_state_bytes", "_unified_diff",
 ]

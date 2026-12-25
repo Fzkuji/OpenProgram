@@ -106,7 +106,7 @@
 <dl class="pairs">
 <dt>Failure</dt><dd>The error folds into the placeholder row or a standalone error node; <code translate="no">head_id</code> moves to the failed turn</dd>
 <dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction</dd>
-<dt>Close</dt><dd>Runs once the driver has recorded the end of the execution, or at once for a turn without one: conversation status, slot marked finishing, one result or error <code translate="no">chat_response</code>, queued messages delivered (<a href="runtime/execution/dispatcher-split.html#completion">order</a>)</dd>
+<dt>Close</dt><dd>Runs once the driver has recorded the end of the execution, or at once for a turn without one: conversation status, one result or error <code translate="no">chat_response</code>, queued messages delivered (<a href="runtime/execution/dispatcher-split.html#completion">order</a>)</dd>
 <dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. Each write is one transaction of the conversation's record, inside its lock, so concurrent agents never collide</dd>
 </dl>
 
@@ -120,9 +120,9 @@
 <tr><th scope="row"><code translate="no">model.response_completed</code></th><td><code translate="no">agent/loop/provider_lifecycle.py</code></td><td>proactive wrap-up policies</td><td>Wrap-up check</td></tr>
 <tr><th scope="row"><code translate="no">subagent.started / .ended</code></th><td><code translate="no">jobs/runner/shared.py</code></td><td>observers</td><td>origin system; session passed explicitly</td></tr>
 <tr><th scope="row"><code translate="no">branch.message_sent</code></th><td><code translate="no">send_message.py</code></td><td>observers, ws.frame</td><td>from, to</td></tr>
-<tr><th scope="row"><code translate="no">question.asked</code></th><td><code translate="no">agent/questions.py</code></td><td>channels _question_bridge.py</td><td>Bus and ws frame</td></tr>
-<tr><th scope="row"><code translate="no">question.replied</code></th><td><code translate="no">permissions/approvals/lifecycle.py</code></td><td>front end</td><td>ws frame only</td></tr>
-<tr><th scope="row"><code translate="no">question.rejected</code></th><td><code translate="no">agent/questions.py</code></td><td>front end, as withdrawn</td><td>ws frame only</td></tr>
+<tr><th scope="row"><code translate="no">question.asked</code></th><td><code translate="no">execution/waits.py</code></td><td>channels _question_bridge.py</td><td>Bus and ws frame</td></tr>
+<tr><th scope="row"><code translate="no">question.replied</code></th><td><code translate="no">execution/waits.py</code></td><td>front end, once a wait is answered or declined</td><td>ws frame only</td></tr>
+<tr><th scope="row"><code translate="no">question.rejected</code></th><td><code translate="no">execution/waits.py</code></td><td>front end, once a wait ends unanswered</td><td>ws frame only</td></tr>
 <tr><th scope="row"><code translate="no">context.compacted</code></th><td><code translate="no">context/engine.py</code></td><td>UI, observers</td><td>Compaction happened</td></tr>
 <tr><th scope="row"><code translate="no">file.changed</code></th><td>functions watcher and others</td><td>observers</td><td>File change</td></tr>
 <tr><th scope="row"><code translate="no">channel.message_inbound</code></th><td>channels</td><td>observers</td><td>Inbound message</td></tr>

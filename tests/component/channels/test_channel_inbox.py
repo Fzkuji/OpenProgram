@@ -177,7 +177,8 @@ def test_a_message_the_stopping_worker_did_not_start_keeps_its_file(state, monke
 
 def test_a_left_message_waits_for_the_turn_the_restart_continues(state, monkeypatch):
     """It waited behind that turn before the restart. Sent at once it would
-    replace the turn, and a run slot in use is no reason to give it back."""
+    replace the turn, and a branch in use is no reason to give it back."""
+    from openprogram.runtime.execution.branch_holder import BranchTaken, Claim
     from openprogram.runtime.execution.recovery import restart
 
     undecided, busy = [True, True, False], [False, False, True]
@@ -187,14 +188,16 @@ def test_a_left_message_waits_for_the_turn_the_restart_continues(state, monkeypa
         order.append("undecided" if undecided[0] else "decided")
         return undecided.pop(0) if len(undecided) > 1 else undecided[0]
 
-    def reserve(*_args, **_kwargs):
+    def take(session_id, **_work):
         order.append("free" if busy[0] else "busy")
-        return busy.pop(0) if len(busy) > 1 else busy[0]
+        if busy.pop(0) if len(busy) > 1 else busy[0]:
+            return Claim(session_id)
+        raise BranchTaken(session_id)
 
     replies: list[str] = []
     monkeypatch.setattr(restart, "conversation_settling", settling)
-    monkeypatch.setattr(_conversation, "RUN_SLOT_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(_conversation, "_reserve_run_slot", reserve)
+    monkeypatch.setattr(_conversation, "RESTART_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(_conversation, "take", take)
     monkeypatch.setattr(_conversation, "_already_admitted", lambda *_a: False)
     monkeypatch.setattr(_conversation, "_run_turn_body", lambda **kwargs: order.append(kwargs["user_text"]))
     monkeypatch.setattr(WechatChannel, "send_text_full",

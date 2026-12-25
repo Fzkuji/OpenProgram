@@ -51,14 +51,15 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, steering, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, launch, steering, turn_files
 from openprogram.runtime.harnesses.antigravity import agy, client
+from openprogram.runtime.harnesses.failure import agent_failed, not_installed
+from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
 
@@ -98,11 +99,6 @@ class AntigravityEngine:
         ).run()
 
 
-def _failure(message: str, reason=None):
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=f"{LABEL}: {message}", reason=reason or ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER)
-
-
 @dataclass(eq=False)
 class _Sent:
     """A message sent into the app's conversation while its turn ran."""
@@ -131,20 +127,12 @@ def _without_pictures(text: str, count: int) -> str:
     return f"{text}\n\n[{count} attached image{'s' if count > 1 else ''} could not be passed on to {LABEL}.]"
 
 
-class AntigravityTurn:
+class AntigravityTurn(HarnessTurn):
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out,
                  execution_context: Optional[dict] = None) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.execution_context = execution_context or {}
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-                            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                         execution_context=execution_context)
         self.cid: Optional[str] = None
         #: The steps of the person's messages this turn sent.
         self.own: list[str] = []
@@ -165,8 +153,6 @@ class AntigravityTurn:
         #: Whether the turn has its reply and only waits for a message in ``waiting``.
         self.idle = False
         self.last_sign = time.monotonic()
-        self.open_cards: dict[str, dict] = {}
-        self.pending: list[str] = []
         self.via = APP
         self.key = _thread_key(req, history)
         self.cwd: Optional[str] = None
@@ -174,12 +160,6 @@ class AntigravityTurn:
         self.run_: Optional[agy.Run] = None
 
     # -- frames and blocks ------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
 
     def _add_text(self, kind: str, text: str) -> None:
         if not text:
@@ -199,37 +179,7 @@ class AntigravityTurn:
         from openprogram.state.store.session.external_import.model import ANTIGRAVITY
         from openprogram.state.store.session.external_import.tool_names import named_call
         tool, arguments, _ = named_call(ANTIGRAVITY, tool, arguments)
-        if not isinstance(arguments, dict):
-            arguments = {"input": arguments}
-        shown = json.dumps(arguments, ensure_ascii=False, default=str)
-        block = {"type": "tool", "tool": tool, "tool_call_id": call_id, "input": shown}
-        last = self.blocks[-1] if self.blocks else None
-        if last is None or last.get("type") == "tool":
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[call_id] = block
-        self.pending.append(call_id)
-        self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
-
-    def _end_card(self, call_id: str, result: str, is_error: bool = False, outcome: str = "success") -> None:
-        block = self.open_cards.pop(call_id, None)
-        if call_id in self.pending:
-            self.pending.remove(call_id)
-        if block is None:
-            return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": call_id}
-        if shown != result:
-            event[STORED_RESULT_KEY] = result
-        self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
-                                "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
-        self._emit(event)
-
-    def _close_cards(self) -> None:
-        for call_id in list(self.open_cards):
-            self._end_card(call_id, "Stopped", True, "cancelled")
+        super()._start_card(call_id, tool, arguments)
 
     # -- the conversation -------------------------------------------------
 
@@ -332,8 +282,7 @@ class AntigravityTurn:
             return AGY, plan
         if not client.installed():
             from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-            raise LLMError(message="Antigravity is not installed on this computer: install the Antigravity app, "
-                                   "or its agy CLI and run `agy` once to sign in.",
+            raise LLMError(**not_installed(LABEL, HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         return APP, plan
 
@@ -388,7 +337,7 @@ class AntigravityTurn:
                 try:
                     cid, before = self._open(db, records, plan)
                 except client.AntigravityError as exc:
-                    raise _failure(str(exc)) from exc
+                    raise self._failed(exc) from exc
                 self.cid = cid
                 marked.append((PROVIDER, cid))
                 handoff.enter_running(marked[0])
@@ -407,9 +356,13 @@ class AntigravityTurn:
         from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
+    def _failed(self, said: object = "", reason=None):
+        return agent_failed(LABEL, HARNESS_ID, PROVIDER, said, model=self.model_id, reason=reason)
+
     def _follow(self, cid: str, before: int) -> None:
         """Show the turn's steps as the app writes them, and pass on what the person sends
         meanwhile, until the reply with no call that leaves no message waiting."""
+        from openprogram.models.providers.failures.errors import ErrorReason
         path = self._transcript(cid)
         shown: set[int] = set()
         started = self.last_sign = time.monotonic()
@@ -422,7 +375,7 @@ class AntigravityTurn:
                 self._keep_own(path, before, shown)
                 return
             if time.monotonic() - started > TURN_SECONDS:
-                raise _failure("the turn ran too long")
+                raise self._failed("the turn ran too long", ErrorReason.TIMEOUT)
             self._steer(cid)
             if self._show(path, before, shown):
                 self._steer(cid)  # sent while the reply was read: still this turn's
@@ -432,7 +385,7 @@ class AntigravityTurn:
             if self.idle:
                 self._send_again(cid)
             if (self.idle or not self.taken) and time.monotonic() - self.last_sign > SENT_SECONDS:
-                raise _failure("the message did not reach the conversation")
+                raise self._failed("the message did not reach the conversation", ErrorReason.TIMEOUT)
             time.sleep(POLL_SECONDS)
 
     def _show(self, path: Path, before: int, shown: set[int], *, whole: bool = False) -> bool:
@@ -493,7 +446,7 @@ class AntigravityTurn:
                 try:
                     self._send(cid, sent)
                 except client.AntigravityError as exc:
-                    raise _failure(str(exc)) from exc
+                    raise self._failed(exc) from exc
 
     def _is_ours(self, index: int, step: dict) -> bool:
         """Whether the person's message at ``index`` is one this turn sent, kept as its own then."""
@@ -559,7 +512,9 @@ class AntigravityTurn:
         from openprogram.state.messages.attachment_markers import format_for_outside
         binary = agy.binary_path()
         if binary is None:
-            raise _failure("agy is not installed on this computer")
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(**not_installed("agy", HARNESS_ID),
+                           reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         resume = plan.action == "resume" and bool(plan.thread_id)
         self.cwd = self._workdir()
         if resume:
@@ -585,7 +540,7 @@ class AntigravityTurn:
                 return handoff.argument_text(missed, text_of, argv_of)
             except launch.CommandLineError as exc:
                 from openprogram.models.providers.failures.errors import ErrorReason
-                raise _failure(str(exc), ErrorReason.INVALID_REQUEST) from exc
+                raise self._failed(exc, ErrorReason.INVALID_REQUEST) from exc
 
         text = fitted(missed, self._text)
         if resume:
@@ -611,6 +566,7 @@ class AntigravityTurn:
     def _agy_round(self, argv: list[str], binary: str, text: str, db, records: dict, plan: "handoff.ThreadPlan",
                    marked: list) -> None:
         """One ``agy -p``, shown until it ended or was stopped."""
+        from openprogram.models.providers.failures.errors import ErrorReason, no_sign_in
         brain = agy.home() / "brain"
         resumed = self.cid is not None
         before = _last_step(self._transcript(self.cid)) if resumed else -1
@@ -620,7 +576,7 @@ class AntigravityTurn:
         try:
             run = self.run_ = agy.Run(argv, binary=binary, cwd=self.cwd)
         except agy.AgyError as exc:
-            raise _failure(str(exc)) from exc
+            raise self._failed(exc) from exc
         started = time.monotonic()
         shown: set[int] = set()
         while True:
@@ -630,7 +586,7 @@ class AntigravityTurn:
                     self._keep_own(self._transcript(self.cid), before, shown)
                 return
             if time.monotonic() - started > TURN_SECONDS:
-                raise _failure("the turn ran too long")
+                raise self._failed("the turn ran too long", ErrorReason.TIMEOUT)
             if self.cid is None:
                 cid = _new_conversation(brain, there, text)
                 if cid is not None:
@@ -642,9 +598,9 @@ class AntigravityTurn:
                 self._show(self._transcript(self.cid), before, shown)
             if run.poll() is not None:
                 break
-            if not self.taken and time.monotonic() - started > FIRST_STEP_SECONDS and agy.signs_in(run.tail()):
+            if not self.taken and time.monotonic() - started > FIRST_STEP_SECONDS and no_sign_in(run.tail()):
                 run.stop()
-                raise _signed_out(self.model_id)
+                raise self._failed(reason=ErrorReason.AUTHENTICATION)
             time.sleep(POLL_SECONDS)
         code = run.wait()
         if self.cancel_event.is_set():
@@ -667,13 +623,14 @@ class AntigravityTurn:
                 first_block: int) -> None:
         """The envelope's reply, usage and denied actions, added to the runs before it (their
         usage ``base``, its own blocks from ``first_block``); a failed run fails the turn."""
+        from openprogram.models.providers.failures.errors import ErrorReason, no_sign_in
         if envelope is None:
             if code == agy.TIMEOUT_EXIT:
-                raise _failure("agy stopped the turn at its time limit (--print-timeout)")
-            if agy.signs_in(said):
-                raise _signed_out(self.model_id)
+                raise self._failed("agy stopped the turn at its time limit (--print-timeout)", ErrorReason.TIMEOUT)
+            if no_sign_in(said):
+                raise self._failed(reason=ErrorReason.AUTHENTICATION)
             last = said.strip().splitlines()[-1] if said.strip() else f"agy ended (exit {code}) without an answer"
-            raise _failure(last)
+            raise self._failed(last)
         from openprogram.runtime.harnesses.usage import antigravity_result
 
         turns = antigravity_result(self.usage, envelope, base=base)
@@ -688,9 +645,8 @@ class AntigravityTurn:
                 message = "agy stopped the turn at its time limit (--print-timeout)"
             if denied:
                 message += "\n\n" + _denied_note(denied)
-            if agy.signs_in(message):
-                raise _signed_out(self.model_id)
-            raise _failure(message.strip().splitlines()[0] if not denied else message.strip())
+            raise self._failed(message.strip().splitlines()[0] if not denied else message.strip(),
+                               ErrorReason.TIMEOUT if code == agy.TIMEOUT_EXIT else None)
         from openprogram.state.messages.reply_text import reply_text
         if response and response not in reply_text(self.blocks[first_block:]):
             self._add_text("text", response)
@@ -704,7 +660,7 @@ class AntigravityTurn:
         if self._opens_turn(step):
             ours = self._is_ours(index, step)
             self.theirs = self.via == APP and not ours
-            self.interrupted = bool(self.pending)
+            self.interrupted = bool(self.open_cards)
             return not ours  # the person wrote again in the app: this turn is over
         answers = source == "MODEL" and kind == "PLANNER_RESPONSE"
         if self.interrupted and answers:
@@ -727,20 +683,19 @@ class AntigravityTurn:
             calls = [c for c in step.get("tool_calls") or [] if isinstance(c, dict)]
             for k, call in enumerate(calls):
                 self._start_card(f"{self.cid}:{index}:{k}", str(call.get("name") or "tool"), call.get("args"))
-            return not calls and not self.pending
+            return not calls and not self.open_cards
         if source == "MODEL":  # a call's result, in the order they were made
             self.left_work = self.left_work or antigravity.is_background_handoff(step)
-            if self.pending:
+            if self.open_cards:
                 from openprogram.state.store.session.external_import.model import ANTIGRAVITY
                 from openprogram.state.store.session.external_import.tool_names import named_call
-                call_id = self.pending[0]
-                tool = self.open_cards[call_id]
+                call_id, tool = next(iter(self.open_cards.items()))
                 _, _, result = named_call(ANTIGRAVITY, str(tool.get("tool")), {}, antigravity._result(step.get("content")))
                 self._end_card(call_id, result or "", step.get("status") == "ERROR",
                                "error" if step.get("status") == "ERROR" else "success")
             return False
         if source == "SYSTEM" and kind == "ERROR_MESSAGE":
-            raise _failure(str(step.get("content") or "the turn failed").strip().splitlines()[0])
+            raise self._failed(str(step.get("content") or "the turn failed").strip().splitlines()[0])
         return False
 
     def _remember(self, db, *, seen: bool) -> None:
@@ -799,12 +754,6 @@ def _denied_note(lines: list[str]) -> str:
     listed = "\n".join(f"- {line}" for line in lines)
     return ("Antigravity did not run these: its permissions (`permissions.allow` in agy's settings.json) "
             f"do not allow them, and a headless run cannot ask.\n\n{listed}")
-
-
-def _signed_out(model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=f"{LABEL}: {agy.SIGN_IN_MESSAGE}", reason=ErrorReason.AUTHENTICATION,
-                    provider=PROVIDER, model=model)
 
 
 def _starting_model(model_id: Optional[str]) -> Optional[str]:

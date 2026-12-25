@@ -28,7 +28,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.host._platform import changes
+from openprogram.host._platform.language import tr
 from openprogram.state.store.project import command_settings, folder_trust
 
 _log = logging.getLogger(__name__)
@@ -41,6 +43,10 @@ class _Refused(Exception):
     def __init__(self, status: int, code: str, message: str, detail: str = "") -> None:
         super().__init__(message)
         self.status, self.code, self.detail = status, code, detail
+
+
+def _unreachable(machine: Any, exc: ConnectionError) -> _Refused:
+    return _Refused(503, "unreachable", tr(f"{machine.name} does not answer: {exc}", f"{machine.name} 没有响应：{said(exc)}"), machine.name)
 
 
 def folder_of(session_id: str = "", project_id: str = "", path: str = "") -> str:
@@ -67,11 +73,11 @@ def folder_of(session_id: str = "", project_id: str = "", path: str = "") -> str
     if project_id:
         project = get_project(project_id)
         if project is None:
-            raise _Refused(404, "not_found", "There is no such project.")
+            raise _Refused(404, "not_found", tr("There is no such project.", "没有这个项目。"))
         return str(project.path or "") if folder_is_here(project) else ""
     if path:
         if not os.path.isabs(path) or not os.path.isdir(path):
-            raise _Refused(404, "folder_missing", f"The folder {path} does not exist.", path)
+            raise _Refused(404, "folder_missing", tr(f"The folder {path} does not exist.", f"文件夹 {path} 不存在。"), path)
         return path
     if session_id:
         from openprogram.state.paths import get_default_workdir
@@ -158,8 +164,8 @@ def _change_commands(body: dict[str, Any]) -> dict[str, Any]:
     session_id = _text(body, "session_id")
     folder = folder_of(session_id, _text(body, "project_id"), _text(body, "path"))
     if not folder:
-        raise _Refused(409, "other_machine", "The commands of a project run on this computer, and this project is on "
-                                             "another machine.")
+        raise _Refused(409, "other_machine", tr("The commands of a project run on this computer, and this project is on "
+                                                "another machine.", "项目的命令在这台电脑上运行，而这个项目在另一台机器上。"))
     action, name = body.get("action"), _text(body, "name")
     answer: dict[str, Any] = {}
     if action == "run":
@@ -170,7 +176,8 @@ def _change_commands(body: dict[str, Any]) -> dict[str, Any]:
     elif action == "question":
         asked = project_commands.question(folder, name, chinese=body.get("language") == "zh")
         if not asked:
-            raise _Refused(404, "not_found", "The output of this run is not kept any more. Run the command again.")
+            raise _Refused(404, "not_found", tr("The output of this run is not kept any more. Run the command again.",
+                                                "这次运行的输出已不再保留，请重新运行命令。"))
         return {"question": asked}
     elif action == "save":
         command_settings.set_button(folder, body.get("name"), body.get("command"), below=body.get("folder"),
@@ -204,7 +211,7 @@ def _review_of(session_id: str, project_id: str, path: str, engine: str) -> fold
         try:
             return elsewhere.review(machine, there, engine)
         except ConnectionError as exc:
-            raise _Refused(503, "unreachable", f"{machine.name} does not answer: {exc}", machine.name) from exc
+            raise _unreachable(machine, exc) from exc
     folder = folder_of(session_id, project_id, path)
     return folder_trust.review(folder, engine) if folder else None
 
@@ -217,7 +224,7 @@ def _review(session_id: str, project_id: str, path: str, engine: str, file: str 
         return review.public()
     found = next((item for item in review.pending if item.path == file), None)
     if found is None:
-        raise _Refused(404, "not_found", "The file does not wait for a review any more.")
+        raise _Refused(404, "not_found", tr("The file does not wait for a review any more.", "这个文件已不需要审查。"))
     return found.public(whole=True)
 
 
@@ -235,11 +242,11 @@ def _decide(body: dict[str, Any]) -> dict[str, Any]:
         try:
             elsewhere.decide(machine, there, _text(body, "answer"), files, declined)
         except ConnectionError as exc:
-            raise _Refused(503, "unreachable", f"{machine.name} does not answer: {exc}", machine.name) from exc
+            raise _unreachable(machine, exc) from exc
     elif folder := folder_of(*about):
         folder_trust.decide(folder, _text(body, "answer"), files, declined)
     else:
-        raise _Refused(409, "other_machine", "The machine of this folder is not there any more.")
+        raise _Refused(409, "other_machine", tr("The machine of this folder is not there any more.", "这个文件夹所在的机器已不存在。"))
     return _review(*about, _text(body, "engine"))
 
 
@@ -284,12 +291,12 @@ def _carried_out(work, *args: Any) -> tuple[int, dict[str, Any]]:
     except _Refused as exc:
         return exc.status, {"error": str(exc), "code": exc.code, "detail": exc.detail}
     except NotStarted as exc:
-        return 409, {"error": str(exc), "code": exc.code, "detail": exc.detail}
+        return 409, {"error": said(exc), "code": exc.code, "detail": exc.detail}
     except ValueError as exc:
-        return 400, {"error": str(exc), "code": "invalid"}
+        return 400, {"error": said(exc), "code": "invalid"}
     except (OSError, RuntimeError) as exc:
         _log.warning("project folder request failed", exc_info=True)
-        return 503, {"error": str(exc), "code": "failed"}
+        return 503, {"error": said(exc), "code": "failed"}
 
 
 def register(app) -> None:

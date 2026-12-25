@@ -7,11 +7,11 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">状态</th><th scope="col">最后一行</th></tr></thead>
 <tbody>
-<tr><th scope="row">在跑一个调用</th><td>“Running xelatex pres.tex · 3m 12s”：最新一个还在跑的调用，从正在流式输出的回复里读；命令取第一段不是 <code translate="no">cd</code>、<code translate="no">export</code> 的部分，去掉选项和 <code translate="no">&amp;&amp;</code> 之后的内容；别的工具用这一步自己的说法，比如“Read notes.md”</td></tr>
+<tr><th scope="row">在跑一个调用</th><td>“Running xelatex pres.tex · 3m 12s”：最新一个还在跑的调用，从正在流式输出的回复里读；命令取第一段不是 <code translate="no">cd</code>、<code translate="no">export</code> 的部分，去掉选项和 <code translate="no">&amp;&amp;</code> 之后的内容；别的工具与它那组调用的标题说法相同，比如“Reading notes.md”</td></tr>
 <tr><th scope="row">子代理在跑</th><td>“Running 2 sub-agents · 3m 12s”</td></tr>
-<tr><th scope="row">没有调用在跑</th><td>“Thinking · 3m 12s”“Writing the reply · 3m 40s”“Retrying (2/3) · 1m 5s”：从对话里正在流式生成的那份回复读出。图表没有这份回复时写“Working”。</td></tr>
+<tr><th scope="row">没有调用在跑</th><td>“Thinking · 3m 12s”“Writing the reply · 3m 40s”“Retrying (2/3) · 1m 5s”：从对话里正在流式生成的那份回复读出，按<a href="../sidebar/session-status.zh.html#what-it-is-doing">回复在做什么的统一规则</a>判定。图表没有这份回复时，写最新一个在运行的调用或程序，没有则写“Working”。</td></tr>
 <tr><th scope="row">还没开始、正在停</th><td>“Queued”，不计时；“Stopping…”“Pausing…”</td></tr>
-<tr><th scope="row">等读者</th><td>“Waiting for your answer · 2m”“Waiting for approval · 2m”，从它最后一个事件算起。第二行换成它问的问题，加引号。</td></tr>
+<tr><th scope="row">等读者</th><td>“Waits for an answer · 2m”“Waits for approval · 2m”，从它最后一个事件算起。第二行换成它问的问题，加引号。</td></tr>
 <tr><th scope="row">已暂停</th><td>“Paused · 3m 12s”，是它做了多久</td></tr>
 <tr><th scope="row">完成</th><td>“2m 42s · 4 commands, 2 edits”；有命令、修改或子代理失败时加“, 1 failed”，用亮色。读文件不计数。</td></tr>
 <tr><th scope="row">其他结束方式</th><td>“Failed · 41s”，第二行是报错；“Stopped by you · 44s”；“Interrupted · 12s”；定时检查的 Nothing new、Skipped、Missed、Check failed</td></tr>

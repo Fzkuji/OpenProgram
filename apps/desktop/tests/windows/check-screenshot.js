@@ -5,6 +5,7 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { EventEmitter } = require("node:events");
+const { createAppLanguage } = require("../../main/app-language");
 const {
   createScreenshot, screenshotName, sourceWindowId, windowsForDisplay, zoomedBounds,
 } = require(path.join(__dirname, "..", "..", "main", "windows", "screenshot.js"));
@@ -42,8 +43,9 @@ assert.equal(sourceWindowId(""), 0);
   assert.equal(fx, 0.25);
 }
 
-assert.equal(screenshotName(new Date(2026, 10, 24, 9, 5, 7), false), "Screenshot 2026-11-24 09.05.07.png");
-assert.equal(screenshotName(new Date(2026, 10, 24, 9, 5, 7), true), "截图 2026-11-24 09.05.07.png");
+assert.equal(screenshotName(new Date(2026, 10, 24, 9, 5, 7)), "Screenshot 2026-11-24 09.05.07.png");
+createAppLanguage({ filePath: "", systemLocale: "zh" });
+assert.equal(screenshotName(new Date(2026, 10, 24, 9, 5, 7)), "截图 2026-11-24 09.05.07.png");
 
 // ---------------------------------------------------------------- the flow
 
@@ -122,7 +124,6 @@ async function flow() {
     },
     clipboard: { writeImage: (img) => clipboardImages.push(img) },
     dialog: { showSaveDialog: async (options) => { offered.push(options.defaultPath); return { canceled: true }; } },
-    chinese: () => true,
     nativeImage: { createFromBuffer: (buffer) => ({ buffer, isEmpty: () => buffer.length === 0 }) },
     path,
     fs: { promises: { writeFile: async () => {} } },

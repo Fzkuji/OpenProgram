@@ -31,6 +31,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.server.routes.dictation import MAX_REWRITE_CHARS, RewriteError, reply_about
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ def register(app):
         if (refused := _local_owner(request)) is not None:
             return refused
         if not body.text.strip():
-            return JSONResponse({"error": "There is no text.", "code": "empty"}, status_code=400)
+            return JSONResponse({"error": tr("There is no text.", "没有文本。"), "code": "empty"}, status_code=400)
         gone = threading.Event()
         work = asyncio.ensure_future(asyncio.to_thread(answer, body, gone.is_set))
         while not work.done():
@@ -161,11 +162,11 @@ def register(app):
         try:
             return JSONResponse({"text": work.result()})
         except RewriteError as exc:
-            return JSONResponse({"error": str(exc), "code": exc.code}, status_code=422)
+            return JSONResponse({"error": said(exc), "code": exc.code}, status_code=422)
         except Exception as exc:  # noqa: BLE001 - whatever the provider reports is shown in the toolbar
             if not gone.is_set():
                 logger.warning("the selected text was not answered: %s", exc)
-            return JSONResponse({"error": str(exc) or type(exc).__name__, "code": "failed"}, status_code=502)
+            return JSONResponse({"error": said(exc) or type(exc).__name__, "code": "failed"}, status_code=502)
 
 
 __all__ = ["AnswerRequest", "NextRequest", "answer", "register"]

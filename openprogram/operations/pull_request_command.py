@@ -121,14 +121,17 @@ def _repair(state: dict[str, Any]) -> str:
     if state["on"]:
         title, problem = state["session_title"], ""
         if state["problem"]:
-            said = state["problem"]["error"].splitlines()[0]
+            from openprogram.state.worktree.problem_words import problem_text
+
+            kept = state["problem"]
+            said = problem_text(FolderGitError(kept["error"], code=kept.get("code"), host=kept.get("host"))).splitlines()[0]
             problem = tr(f"; the last check failed: {said}", f"；上次查询失败：{said}")
         return tr(f"Automatic repair: on{f' in {chr(34)}{title}{chr(34)}' if title else ''}, {tried}{problem}.",
-                  f"自动修复：已开启{f'（会话“{title}”）' if title else ''}，{tried}{problem}。")
+                  f"自动修复：已开启{f'（对话“{title}”）' if title else ''}，{tried}{problem}。")
     reason = {
         "attempts": tr(f"ended, checks still failed after {tried}", f"已结束，{tried}后检查仍未通过"),
-        "conversation_deleted": tr("ended, its conversation was deleted", "已结束，它的会话已被删除"),
-        "no_chat": tr("ended, its conversation has no message to continue", "已结束，它的会话没有可以继续的消息"),
+        "conversation_deleted": tr("ended, its conversation was deleted", "已结束，它的对话已被删除"),
+        "no_chat": tr("ended, its conversation has no message to continue", "已结束，它的对话没有可以继续的消息"),
         "folder_missing": tr("ended, the folder it was switched on in is gone", "已结束，开启它时的文件夹已不存在"),
     }.get(state["ended"] or "", tr("off", "已关闭"))
     return tr(f"Automatic repair: {reason}.", f"自动修复：{reason}。")
@@ -209,7 +212,7 @@ def run(raw_args: str, *, session_id: str = "", cwd: str = "") -> str:
 
     folder, machine_id = _folder(session_id, cwd)
     if folder is None:
-        return tr("This conversation has no project folder.", "这个会话没有项目文件夹。")
+        return tr("This conversation has no project folder.", "这个对话没有项目文件夹。")
     with git_folders.where_folder_is(machine_id):
         return _reply(raw_args or "", folder, session_id)
 

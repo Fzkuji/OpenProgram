@@ -10,18 +10,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from openprogram.host._platform.language import read, said, tr
+from openprogram.interfaces.cli import worker_client
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
-_HEADINGS = (("attention", "Needs you"), ("working", "Working"), ("todo", "To do"), ("done", "Done"))
+_HEADINGS = {"attention": ("Needs you", "需要你处理"), "working": ("Working", "进行中"), "todo": ("To do", "待办"),
+             "done": ("Done", "已完成")}
 STATE_WORDS = {
-    "ready": "ready", "waiting": "waits", "queued": "queued", "split": "in parts", "sent_back": "sent back",
-    "starting": "starting", "working": "working", "claimed": "claimed", "needs_input": "asks you",
-    "review": "to review", "failed": "failed", "stopped": "stopped", "interrupted": "interrupted",
-    "budget": "cost limit", "not_started": "not started", "conversation_deleted": "conversation deleted",
-    "blocked": "blocked", "done": "done", "removed": "removed",
+    "ready": ("ready", "可以开始"), "waiting": ("waits", "等待中"), "queued": ("queued", "排队中"),
+    "split": ("in parts", "已拆分"), "sent_back": ("sent back", "已退回"), "starting": ("starting", "正在启动"),
+    "working": ("working", "进行中"), "claimed": ("claimed", "已领取"), "needs_input": ("asks you", "向你提问"),
+    "review": ("to review", "待验收"), "failed": ("failed", "失败"), "stopped": ("stopped", "已停止"),
+    "interrupted": ("interrupted", "已中断"), "budget": ("cost limit", "已达费用上限"), "not_started": ("not started", "未能启动"),
+    "conversation_deleted": ("conversation deleted", "对话已删除"), "blocked": ("blocked", "受阻"), "done": ("done", "已完成"),
+    "removed": ("removed", "已移除"),
 }
 _MARKS = {"attention": "needs_input", "working": "working", "todo": "idle", "done": "done"}
-_NOT_RUNNING = "OpenProgram is not running."
 
 
 class _Refused(Exception):
@@ -41,8 +45,9 @@ def _project_id(named: str | None, *, register: bool) -> str:
             p for p in projects if p.name.casefold() == named.casefold() or (p.path and os.path.realpath(p.path) == folder)]
         if len(found) == 1:
             return found[0].id
-        raise _Refused(f"More than one project is called {named!r}; use its id (openprogram projects list)." if found
-                       else f"There is no project {named!r}.")
+        raise _Refused(tr(f"More than one project is called {named!r}; use its id (openprogram projects list).",
+                          f"有多个项目名为 {named!r}；请使用项目 ID（openprogram projects list）。") if found
+                       else tr(f"There is no project {named!r}.", f"没有项目 {named!r}。"))
     here = Path.cwd().resolve()
     if here == Path.home().resolve():
         return project_store.get_default_project().id
@@ -52,7 +57,8 @@ def _project_id(named: str | None, *, register: bool) -> str:
         return max(around, key=lambda p: len(p.path)).id
     if register and (made := project_store.working_directory_project(here)):
         return made
-    raise _Refused(f"{here} is not a project yet; add a task to make it one, or name a project with --project.")
+    raise _Refused(tr(f"{here} is not a project yet; add a task to make it one, or name a project with --project.",
+                      f"{here} 还不是项目；添加一个任务即可使它成为项目，或用 --project 指定项目。"))
 
 
 def _endpoint() -> Any | None:
@@ -77,11 +83,13 @@ def _ask(method: str, project_id: str, rest: str = "", body: dict | None = None)
         if body is not None and request(endpoint, "GET", f"/api/projects/{quote(project_id, safe='')}/board", None,
                                         exit_if_unreachable=False, timeout=20.0)[0]:
             # It runs and may still carry the change out: doing it here too would do it twice.
-            raise _Refused("OpenProgram did not answer in time. Look at the board before you try again.", "unanswered")
+            raise _Refused(tr("OpenProgram did not answer in time. Look at the board before you try again.",
+                              "OpenProgram 没有及时响应。请先查看看板，再决定是否重试。"), "unanswered")
         return None
     if status >= 400 or not isinstance(payload, dict):
         fields = payload if isinstance(payload, dict) else {}
-        raise _Refused(str(fields.get("error") or fields.get("detail") or f"HTTP {status}"), str(fields.get("code") or ""))
+        raise _Refused(tr(str(fields.get("error") or fields.get("detail") or f"HTTP {status}"),
+                          worker_client.problem(fields, f"HTTP {status}")), str(fields.get("code") or ""))
     return payload
 
 
@@ -94,11 +102,11 @@ def _act(project_id: str, action: str, **args: Any) -> dict[str, Any]:
     if answer is not None:
         return answer
     if action in service.WORK:
-        raise _Refused(_NOT_RUNNING, "not_running")
+        raise _Refused(tr("OpenProgram is not running.", "OpenProgram 未运行。"), "not_running")
     try:
         return service.act(project_id, action, body, worker=False)
     except BoardError as exc:
-        raise _Refused(str(exc), exc.code) from exc
+        raise _Refused(said(exc), exc.code) from exc
 
 
 def _view(project_id: str) -> dict[str, Any]:
@@ -113,7 +121,8 @@ def _task_id(project_id: str, typed: str) -> str:
     ids = [row["id"] for row in _view(project_id)["items"]]
     alike = [known for known in ids if known == typed or known.startswith(typed) or known.removeprefix("wi_").startswith(typed)]
     if len(alike) != 1:
-        raise _Refused(f"There is no task {typed!r} on this board." if not alike else f"{typed!r} names more than one task.")
+        raise _Refused(tr(f"There is no task {typed!r} on this board.", f"看板上没有任务 {typed!r}。") if not alike
+                       else tr(f"{typed!r} names more than one task.", f"{typed!r} 匹配多个任务。"))
     return alike[0]
 
 
@@ -127,7 +136,7 @@ def _printable(row: dict[str, Any]) -> dict[str, Any]:
     changes = row["changes"] or {}
     return {**row, "title": _clean(row["title"]), "agent": _clean(row["agent"]), "agent_name": _clean(row["agent_name"]),
             "description": _clean(row["description"], lines=True), "result": _clean(row["result"], lines=True),
-            "problem_text": _clean(row["problem_text"], lines=True),
+            "problem_text": _clean(read(row, "problem_text"), lines=True),
             "changes": {**changes, "names": [_clean(name) for name in changes.get("names", [])]} if changes else None}
 
 
@@ -139,55 +148,65 @@ def _money(amount: float) -> str:
     return f"${amount:.2f}"
 
 
+def _state_words(state: str) -> str:
+    return tr(*STATE_WORDS.get(state, (state, state)))
+
+
 def _print(view: dict[str, Any], *, everything: bool = False) -> None:
     from openprogram.interfaces.cli import terminal
 
     pen, limits = terminal.style(), view["limits"]
     view = {**view, "items": [_printable(row) for row in view["items"]]}
     print(pen.bold(view["project"]["name"]))
-    facts = [f"{view['running']} of {limits['max_parallel']} running", f"{_money(view['spent_usd'])} spent"
-             + (f" of {_money(limits['budget_usd'])}" if limits["budget_usd"] else "")]
+    spent, limit = _money(view["spent_usd"]), _money(limits["budget_usd"]) if limits["budget_usd"] else ""
+    facts = [tr(f"{view['running']} of {limits['max_parallel']} running",
+                f"{view['running']} 个正在运行（最多 {limits['max_parallel']} 个）"),
+             tr(f"{spent} spent" + (f" of {limit}" if limit else ""), f"已用 {spent}" + (f"（上限 {limit}）" if limit else ""))]
     if limits["auto_start"]:
-        facts.append("ready tasks start by themselves")
+        facts.append(tr("ready tasks start by themselves", "自动启动可以开始的任务"))
     if view["coordinator"]:
-        facts.append("an agent coordinates")
+        facts.append(tr("an agent coordinates", "由 Agent 协调"))
     print("  " + pen.plain(" · ".join(facts)))
     if view["held"] == "budget":
-        terminal.say("needs_input", "The cost limit is reached; nothing more starts.", hint="openprogram board settings --budget <amount>")
+        terminal.say("needs_input", tr("The cost limit is reached; nothing more starts.", "已达到费用上限，不再启动任务。"),
+                     hint=tr("openprogram board settings --budget <amount>", "openprogram board settings --budget <金额>"))
     if not view["live"]:
-        print("  OpenProgram is not running; this is the last known state.")
+        print(tr("  OpenProgram is not running; this is the last known state.", "  OpenProgram 未运行；这里是最后已知的状态。"))
     rows = view["items"]
     titles = {row["id"]: row["title"] for row in rows}
     if not any(row["state"] != "removed" for row in rows):
-        print("\n  No tasks yet.")
-        print('  openprogram board add "<title>"        add one')
-        print('  openprogram board plan "<goal>"        let an agent split a goal into tasks')
-    groups = [*_HEADINGS, *((("removed", "Removed"),) if everything else ())]
-    for group, heading in groups:
+        print(tr("\n  No tasks yet.", "\n  还没有任务。"))
+        print(tr('  openprogram board add "<title>"        add one', '  openprogram board add "<标题>"         添加任务'))
+        print(tr('  openprogram board plan "<goal>"        let an agent split a goal into tasks',
+                 '  openprogram board plan "<目标>"        让 Agent 把目标拆分成任务'))
+    groups = {**_HEADINGS, **({"removed": ("Removed", "已移除")} if everything else {})}
+    for group, heading in groups.items():
         found = [row for row in rows if row["group"] == group]
         if not found:
             continue
         shown = found if everything or group != "done" else found[-10:]
-        print(f"\n{pen.bold(heading)} ({len(found)})")
+        print(f"\n{pen.bold(tr(*heading))} ({len(found)})")
         for row in shown:
-            notes = [] if row["state"] in ("ready", "done", "removed") else [STATE_WORDS.get(row["state"], row["state"])]
+            notes = [] if row["state"] in ("ready", "done", "removed") else [_state_words(row["state"])]
             if row["waiting_for"]:
-                notes = ["waits for " + ", ".join(titles.get(dep, dep) for dep in row["waiting_for"])]
+                notes = [tr("waits for ", "等待 ") + tr(", ", "、").join(titles.get(dep, dep) for dep in row["waiting_for"])]
             if row["parts"]:
-                notes.append(f"{row['parts']['done']} of {row['parts']['total']} parts done")
+                notes.append(tr(f"{row['parts']['done']} of {row['parts']['total']} parts done",
+                                f"{row['parts']['total']} 个部分中已完成 {row['parts']['done']} 个"))
             if row["agent_name"] or row["agent"]:
                 notes.append(str(row["agent_name"] or row["agent"]))
             if row["changes"] and row["changes"].get("files"):
-                notes.append(f"{row['changes']['files']} files changed")
+                notes.append(tr(f"{row['changes']['files']} files changed", f"改动 {row['changes']['files']} 个文件"))
             if row["cost_usd"]:
                 notes.append(_money(row["cost_usd"]))
             indent = "    " if row["parent_id"] in titles else "  "
             print(f"{indent}{pen.mark(_MARKS.get(group, 'idle'))} {short_id(row['id'])}  {row['title']}"
-                  + (f"  ({'; '.join(notes)})" if notes else ""))
+                  + (tr(f"  ({'; '.join(notes)})", f"（{'；'.join(notes)}）") if notes else ""))
             if row["problem_text"]:
                 print(f"{indent}          {' '.join(row['problem_text'].split())[:160]}")
         if len(shown) < len(found):
-            print(f"    {pen.ellipsis} and {len(found) - len(shown)} earlier (--all)")
+            print(tr(f"    {pen.ellipsis} and {len(found) - len(shown)} earlier (--all)",
+                     f"    {pen.ellipsis} 还有 {len(found) - len(shown)} 个更早的任务（--all）"))
 
 
 def _print_task(row: dict[str, Any], titles: dict[str, str]) -> None:
@@ -195,36 +214,40 @@ def _print_task(row: dict[str, Any], titles: dict[str, str]) -> None:
 
     pen = terminal.style()
     print(pen.bold(row["title"]))
-    print(pen.plain(f"  {short_id(row['id'])} · {STATE_WORDS.get(row['state'], row['state'])}"
+    print(pen.plain(f"  {short_id(row['id'])} · {_state_words(row['state'])}"
                     + (f" · {_money(row['cost_usd'])}" if row["cost_usd"] else "")))
     for label, value in (
-        ("Agent", row["agent_name"] or row["agent"]), ("Waits for", ", ".join(titles.get(d, d) for d in row["waiting_for"])),
-        ("Part of", titles.get(row["parent_id"] or "", "")), ("Conversation", row["session_id"]),
-        ("Problem", row["problem_text"]),
+        ("Agent", row["agent_name"] or row["agent"]),
+        (tr("Waits for", "等待"), tr(", ", "、").join(titles.get(d, d) for d in row["waiting_for"])),
+        (tr("Part of", "所属任务"), titles.get(row["parent_id"] or "", "")), (tr("Conversation", "对话"), row["session_id"]),
+        (tr("Problem", "问题"), row["problem_text"]),
     ):
         if value:
-            print(f"  {label}: {value}")
+            print(tr(f"  {label}: {value}", f"  {label}：{value}"))
     changes = row["changes"] or {}
     if changes.get("files"):
-        print(f"  Changes: {changes['files']} files on {changes.get('branch') or 'its branch'} ({changes.get('worktree_status')})")
+        print(tr(f"  Changes: {changes['files']} files on {changes.get('branch') or 'its branch'} ({changes.get('worktree_status')})",
+                 f"  改动：{changes.get('branch') or '它的分支'} 上的 {changes['files']} 个文件（{changes.get('worktree_status')}）"))
         for name in changes.get("names", [])[:20]:
             print(f"    {name}")
     if row["description"]:
         print(f"\n{row['description']}")
     if row["result"]:
-        print(f"\n{pen.bold('Result')}\n{row['result']}")
+        print(f"\n{pen.bold(tr('Result', '结果'))}\n{row['result']}")
 
 
 def _said(action: str, title: str, answer: dict[str, Any], row: dict[str, Any] | None) -> tuple[str, str]:
     """What the command line says after a change, and the state of the task it is about."""
     if row and action in ("start", "continue", "send_back") and row["state"] in ("not_started", "failed"):
-        return "failed", f"{title} did not start: {row['problem_text']}"
+        return "failed", tr(f"{title} did not start: {row['problem_text']}", f"{title} 未能启动：{row['problem_text']}")
     if row and action == "start" and row["state"] == "queued":
-        return "done", f"{title} is queued; it starts when a place is free."
-    words = {"add": "Added", "edit": "Changed", "move": "Moved", "split": "Split", "start": "Started", "stop": "Stopped",
-             "accept": "Accepted", "send_back": "Sent back", "continue": "Goes on:", "complete": "Marked as done:",
-             "reopen": "Reopened", "remove": "Removed", "restore": "Restored", "delete": "Deleted"}
-    return "done", f"{words.get(action, action)} {title}".strip()
+        return "done", tr(f"{title} is queued; it starts when a place is free.", f"{title} 正在排队，有空位时启动。")
+    words = {"add": ("Added", "已添加"), "edit": ("Changed", "已更改"), "move": ("Moved", "已移动"), "split": ("Split", "已拆分"),
+             "start": ("Started", "已启动"), "stop": ("Stopped", "已停止"), "accept": ("Accepted", "已验收"),
+             "send_back": ("Sent back", "已退回"), "continue": ("Goes on:", "继续进行："),
+             "complete": ("Marked as done:", "已标记为已完成："), "reopen": ("Reopened", "已重新打开"),
+             "remove": ("Removed", "已移除"), "restore": ("Restored", "已恢复"), "delete": ("Deleted", "已删除")}
+    return "done", f"{tr(*words.get(action, (action, action)))} {title}".strip()
 
 
 def dispatch_board(args: Any, parser: Any) -> int:
@@ -235,7 +258,7 @@ def dispatch_board(args: Any, parser: Any) -> int:
     except _Refused as exc:
         return emit_error(str(exc), as_json=as_json, hint="openprogram restart" if exc.code == "not_running" else "")
     except ValueError as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
 
 
 def _amount(typed: str) -> float:
@@ -244,7 +267,8 @@ def _amount(typed: str) -> float:
     except ValueError:
         amount = 0.0
     if not 0.01 <= amount < 1_000_000:
-        raise _Refused(f"--budget is an amount in US dollars such as 5 or 2.50, or none; it was {typed!r}.")
+        raise _Refused(tr(f"--budget is an amount in US dollars such as 5 or 2.50, or none; it was {typed!r}.",
+                          f"--budget 是美元金额，例如 5 或 2.50，或 none；给出的是 {typed!r}。"))
     return amount
 
 
@@ -282,10 +306,14 @@ def _run(verb: str, args: Any, as_json: bool) -> int:
         if as_json:
             emit_json(limits)
         else:
-            print(f"Tasks at the same time:       {limits['max_parallel']}")
-            print(f"Cost limit:                   {_money(limits['budget_usd']) if limits['budget_usd'] else 'none'}")
-            print(f"Ready tasks start themselves: {'on' if limits['auto_start'] else 'off'}")
-            print(f"The coordinator accepts:      {'on' if limits['agent_accepts'] else 'off'}")
+            on, off = tr("on", "开"), tr("off", "关")
+            for label, value in (
+                (tr("Tasks at the same time:", "同时运行的任务数："), limits["max_parallel"]),
+                (tr("Cost limit:", "费用上限："), _money(limits["budget_usd"]) if limits["budget_usd"] else tr("none", "不限")),
+                (tr("Ready tasks start themselves:", "自动启动可以开始的任务："), on if limits["auto_start"] else off),
+                (tr("The coordinator accepts:", "由协调 Agent 验收结果："), on if limits["agent_accepts"] else off),
+            ):
+                print(f"{terminal.fit(label, 29)} {value}")
         return 0
     action, body = verb.replace("-", "_"), {}
     if verb == "add":
@@ -300,7 +328,7 @@ def _run(verb: str, args: Any, as_json: bool) -> int:
     elif verb == "stop" and args.all:
         action = "stop_all"
     elif not args.task:
-        raise _Refused("Name a task (openprogram board shows them).")
+        raise _Refused(tr("Name a task (openprogram board shows them).", "请指定一个任务（openprogram board 会列出任务）。"))
     else:
         body = {"item_id": _task_id(project_id, args.task)}
         if verb == "edit":
@@ -323,17 +351,17 @@ def _run(verb: str, args: Any, as_json: bool) -> int:
         emit_json(answer)
         return 0
     if action == "start_ready":
-        terminal.say("done", "The ready tasks are started.")
+        terminal.say("done", tr("The ready tasks are started.", "已启动可以开始的任务。"))
     elif action == "stop_all":
-        terminal.say("done", "Everything on the board is stopped.")
+        terminal.say("done", tr("Everything on the board is stopped.", "看板上的工作已全部停止。"))
     elif action == "plan":
-        terminal.say("done", "An agent splits the goal into tasks.", hint=f"openprogram --resume {answer['session_id']}")
+        terminal.say("done", tr("An agent splits the goal into tasks.", "Agent 正在把目标拆分成任务。"), hint=f"openprogram --resume {answer['session_id']}")
     else:
         rows = before or {row["id"]: _printable(row) for row in _view(project_id)["items"]}
         row = rows.get(answer.get("item_id") or "")
-        state, said = _said(action, row["title"] if row else "", answer, row)
+        state, told = _said(action, row["title"] if row else "", answer, row)
         if state == "failed":
-            return emit_error(said)
-        terminal.say("done", said + (f" ({short_id(row['id'])})" if row else ""),
+            return emit_error(told)
+        terminal.say("done", told + (f" ({short_id(row['id'])})" if row else ""),
                      hint=f"openprogram board restore {short_id(row['id'])}" if row and action == "remove" else "")
     return 0

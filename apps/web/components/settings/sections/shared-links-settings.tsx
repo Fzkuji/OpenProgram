@@ -20,9 +20,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { Spinner } from "@/components/ui/spinner";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import {
   changeShare, endShare, ONLY_WHILE_ON, shareProblem, SHARES_URL, updateShare, wayText, type Reach, type SharedLink, type SharesReply,
@@ -73,7 +73,7 @@ export function SharedLinksSettings() {
       title={t("settings.tab.shares")}
       description={text(
         `Copies of conversations and pages that open by a link. ${ONLY_WHILE_ON.en}`,
-        `可以通过链接打开的会话和页面副本。${ONLY_WHILE_ON.zh}`,
+        `可以通过链接打开的对话和页面副本。${ONLY_WHILE_ON.zh}`,
       )}
       actions={page && page.shares.length > 1 ? (
         <Button variant="elevated" disabled={busy !== ""} onClick={() => void endAll()}>{text("End all", "全部结束")}</Button>
@@ -86,7 +86,7 @@ export function SharedLinksSettings() {
           <p className="py-3 text-fs-base text-text-muted">
             {text(
               "No links yet. Choose Share in a conversation's menu, Share up to here under a reply, or Share above the preview of an HTML file.",
-              "还没有链接。可在会话菜单中选择“分享”，在回复下方选择“分享到此处”，或在 HTML 文件预览上方选择“分享”。",
+              "还没有链接。可在对话菜单中选择“分享”，在回复下方选择“分享到此处”，或在 HTML 文件预览上方选择“分享”。",
             )}
           </p>
         ) : page.shares.map((one) => (
@@ -115,8 +115,8 @@ function LinkRow({ share, busy, onShow, onUpdate, onEnd }: {
   const url = share.links.find((link) => link.url)?.url ?? "";
   const name = share.title || text("Untitled", "未命名");
   const opened = share.views
-    ? text(`opened ${share.views} ${share.views === 1 ? "time" : "times"}, last ${formatRelativeTime(share.last_viewed_at ?? 0, "en")}`,
-      `已打开 ${share.views} 次，最近一次${formatRelativeTime(share.last_viewed_at ?? 0, "zh")}`)
+    ? text(`opened ${share.views} ${share.views === 1 ? "time" : "times"}, last ${agoText(text, share.last_viewed_at)}`,
+      `已打开 ${share.views} 次，最近一次${agoText(text, share.last_viewed_at)}`)
     : text("not opened yet", "尚未打开");
   const item = (glyph: MenuGlyph, label: string, onSelect: () => void, danger = false) => (
     <DropdownMenuItem className={cn(itemCls(false, danger), MENU_ITEM_STATES)} disabled={busy} onSelect={onSelect}>
@@ -128,7 +128,7 @@ function LinkRow({ share, busy, onShow, onUpdate, onEnd }: {
       label={(
         <span className="flex min-w-0 flex-wrap items-center gap-2" data-share={share.id}>
           <span className="min-w-0 truncate">{name}</span>
-          <Badge variant="secondary">{share.kind === "page" ? text("Page", "页面") : text("Conversation", "会话")}</Badge>
+          <Badge variant="secondary">{share.kind === "page" ? text("Page", "页面") : text("Conversation", "对话")}</Badge>
           {share.password ? <Badge variant="secondary">{text("Password", "有密码")}</Badge> : null}
           {url ? null : <Badge variant="warning">{text("Not reachable now", "当前无法打开")}</Badge>}
         </span>

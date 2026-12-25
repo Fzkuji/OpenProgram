@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.state.messages.call_state import state_of_call
 from openprogram.state.store import record as store
 from openprogram.state.store.record.nodes import Node
 from openprogram.state.store.record.nodes import Part as Stored
@@ -20,10 +21,11 @@ from tests.support.reply_corpus import CALL_NODES, REPLIES, reply
 
 def _view(node: Node, reply_says: dict | None = None) -> CallView:
     said = reply_says or {}
+    error = bool(said.get("is_error", node.attrs.get("is_error")))
     return CallView(
         node.attrs.get("tool_call_id"), said.get("tool", node.attrs.get("seen_name", node.name)), node.input, node.output,
-        said.get("input", node.seen_input), said.get("result", node.seen_output), "running" if node.open else node.status,
-        bool(said.get("is_error", node.attrs.get("is_error"))))
+        said.get("input", node.seen_input), said.get("result", node.seen_output),
+        state_of_call(node.status, node.attrs.get("outcome"), error)["state"], error)
 
 
 def _part(part: Stored) -> Part:
@@ -57,8 +59,9 @@ def test_a_reply_has_the_same_parts_in_the_record(record, name):
                 w.part(owner, part.type, part.text, attrs=part.attrs)
                 continue
             made = part.call
-            called = w.node(f"n{at}", "code", caller=owner, name=made.name, status=made.status,
-                            attrs={"tool_call_id": made.id, "is_error": made.error})
+            called = w.node(f"n{at}", "code", caller=owner, name=made.name,
+                            status="running" if made.status == "running" else "done",
+                            attrs={"tool_call_id": made.id, "is_error": made.error, "outcome": part.attrs.get("outcome")})
             w.body(called, INPUT, made.input)
             if made.output is not None:
                 w.body(called, OUTPUT, made.output)
@@ -74,7 +77,7 @@ def test_a_call_is_seen_the_same_in_the_record(record, name):
     seen = node.metadata.get(MODEL_CALL) or {}
     today = call_of(node)
     with record.write() as w:
-        status = {"paused": "suspended"}.get(node.metadata["status"], today.status)
+        status = {"paused": "suspended", "running": "running"}.get(node.metadata["status"], "done")
         called = w.node(node.id, "code", name=node.name, status=status,
                         attrs={"tool_call_id": today.id})
         w.body(called, INPUT, node.input)

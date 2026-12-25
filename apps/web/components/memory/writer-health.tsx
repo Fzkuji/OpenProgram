@@ -12,7 +12,7 @@ import { useEffect, useState } from "react";
 import { CircleAlert } from "lucide-react";
 
 import { translateText, useTranslation } from "@/lib/i18n";
-import { formatDate } from "./markdown/format";
+import { agoText } from "@/lib/i18n/format";
 import styles from "./memory-page.module.css";
 
 const REASONS: Record<string, [string, string]> = {
@@ -65,7 +65,7 @@ export function WriterHealthBanner({ statusUrl, revision = 0 }: {
   /** Changes when a topic save or delete lands; the status is read again. */
   revision?: number;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [writer, setWriter] = useState<WriterStatus | null>(null);
 
   useEffect(() => {
@@ -112,7 +112,7 @@ export function WriterHealthBanner({ statusUrl, revision = 0 }: {
     : text(`${pending} turns waiting`, `${pending} 轮对话待写入`);
   const detail = [
     since
-      ? text(`last written ${formatDate(since, locale)}`, `上次写入成功：${formatDate(since, locale)}`)
+      ? text(`last written ${agoText(text, since)}`, `上次写入成功：${agoText(text, since)}`)
       : text("nothing written yet", "还没有成功写入过"),
     pending > 0 ? waiting : "",
   ].filter(Boolean).join(" · ");

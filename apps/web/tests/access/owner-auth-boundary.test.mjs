@@ -11,7 +11,8 @@ installLoader({
 });
 
 installDom();
-const { OwnerAuthBoundary, OWNER_AUTH_FAILURE } = await import("../../lib/net/auth/owner-auth-boundary.tsx");
+const { OwnerAuthBoundary } = await import("../../lib/net/auth/owner-auth-boundary.tsx");
+const OWNER_AUTH_FAILURE = "Owner authentication failed. Open a new authenticated URL and try again.";
 const { PAIRING_FAILURE } = await import("../../lib/net/auth/owner-auth-bootstrap.ts");
 
 const views = [];

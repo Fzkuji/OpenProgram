@@ -603,6 +603,15 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
         return _snapshot_json(payload)
 
 
+    def job_released(self, job_id: str) -> bool:
+        """Whether a Job was handed to the dispatcher: it waits in no inbox any more."""
+        self.tables.ensure_execution(job_id)
+        with closing(self._connect()) as connection:
+            row = connection.first("job_admissions", job_id=job_id)
+        return row is not None and row["state"] != "preparing" and (
+            row["state"] != "queued" or bool(row["dispatch_ready"]))
+
+
     def _get_durable_agent_input(self, execution_id: str) -> dict[str, Any] | None:
         self.tables.ensure_execution(execution_id)
         with closing(self._connect()) as connection:

@@ -142,7 +142,7 @@ export function spawnFacts(cards: readonly ChatMsg[], text: (en: string, zh: str
   return {
     spawnNames: cards.map((card) => (card.attach?.label || "").trim()
       || (card.attach?.head_id || "").slice(0, 8)
-      || text("sub-agent", "子代理")),
+      || text("sub-agent", "子 Agent")),
     spawnStates: cards.map((card): string => card.attach?.status || "completed"),
     spawnHeads: cards.map((card) => card.attach?.head_id),
   };

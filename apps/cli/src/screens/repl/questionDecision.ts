@@ -2,7 +2,7 @@
  * question.asked frame → PendingDecision, and the answer/reject WS
  * payloads. Pure functions so the contract (kept in lock-step with the
  * web composer, apps/web/lib/use-ws.ts + question-mode.tsx) is unit-testable
- * without an Ink render. useWsEvents and QuestionPicker both route
+ * without an Ink render. useOpenQuestions and QuestionPicker both route
  * through these so there's one definition of the wire shape.
  */
 import type { QuestionAsked, WaitAnswerCommand, WaitDeclineCommand } from '../../ws/wire.generated.js';
@@ -17,13 +17,15 @@ export function decisionFromFrame(
   data: QuestionAsked | undefined,
 ): PendingDecision | null {
   if (!data?.id) return null;
+  // The Worker words an approval in both languages (permissions/approvals/card_text.py).
+  const said = (en: unknown, zh: unknown) => tr(String(en ?? ''), String(zh || (en ?? '')));
   return {
     id: String(data.id),
     executionId: String(data.execution_id ?? ''),
     waitGeneration: Number(data.wait_generation ?? 0),
     expectedVersion: Number(data.expected_version ?? 0),
     kind: (data.kind as PendingDecision['kind']) || 'ask',
-    prompt: String(data.prompt ?? ''),
+    prompt: said(data.prompt, data.prompt_zh),
     options: Array.isArray(data.options) ? data.options.map(String) : [],
     multi: Boolean(data.multi),
     allow_custom: data.allow_custom !== false,
@@ -31,7 +33,7 @@ export function decisionFromFrame(
     tool: data.tool ? String(data.tool) : undefined,
     args: (data.args as Record<string, unknown>) || undefined,
     ...(Array.isArray(data.allowed_scopes) ? { scopes: data.allowed_scopes.map(String) } : {}),
-    ...(data.write_root ? { writeRoot: String(data.write_root) } : {}),
+    ...(data.reason ? { reason: said(data.reason, data.reason_zh) } : {}),
     askedBy: data.asked_by || undefined,
     schema:
       data.schema && Object.keys(data.schema).length
@@ -59,16 +61,6 @@ export function enqueueDecision(
  *  (`DurableWaitStore._validate_answer`), and a scope the request offers:
  *  `session` holds for the conversation, `always` for the project. */
 export const approve = (scope: string): { answer: string; scope: string } => ({ answer: 'approve', scope });
-
-/** What an approval asks. The Worker words it in Chinese (permissions/approvals/). */
-export function approvalPrompt(prompt: string): string {
-  const [, tool] = /^允许执行 (.+)？$/.exec(prompt) ?? [];
-  if (tool) return ['bash', 'shell', 'exec_command'].includes(tool) ? tr('Run this command?', '运行此命令？') : tr(`Run ${tool}?`, `运行 ${tool}？`);
-  if (/^允许 .+ 在沙箱外执行？$/.test(prompt)) return tr('Run this command outside the sandbox?', '在沙箱之外运行此命令？');
-  if (prompt === '批准这个计划？') return tr('Approve this plan?', '批准此计划？');
-  if (prompt === '允许额外权限？') return tr('Allow more access?', '允许更多访问权限？');
-  return prompt;
-}
 
 /** The WS reply for an answered question. */
 export function replyAction(

@@ -20,11 +20,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent
 
 RUNNER_ON = "{app} runs {agent} on {agent}'s own settings, so {app} is on OpenProgram too."
+RUNNER_ON_ZH = "{app} 按 {agent} 自己的设置运行它，因此 {app} 也已使用 OpenProgram。"
 RUNNER_OFF = "{app} runs {agent} on {agent}'s own settings, so {app} is off OpenProgram too."
+RUNNER_OFF_ZH = "{app} 按 {agent} 自己的设置运行它，因此 {app} 也不再使用 OpenProgram。"
 RAN_OFF = "{app} runs {agent} on {agent}'s own settings, so turning {app} off took {agent} off OpenProgram too."
+RAN_OFF_ZH = "{app} 按 {agent} 自己的设置运行它，因此停用 {app} 时，{agent} 也不再使用 OpenProgram。"
 
 
 @dataclass(frozen=True)
@@ -86,13 +91,23 @@ def follows_said(app: str, agents: list[str]) -> str:
             f"is. To take {app} off OpenProgram, disconnect one of them. Nothing was changed")
 
 
-def follows(agent: Agent) -> str:
-    """The refusal of ``agent``'s disconnect (:func:`follows_said`) when it would
-    take off nothing OpenProgram connected along with it while it is on; ``""`` else."""
+def follows_said_zh(app: str, agents: list[str]) -> str:
+    """:func:`follows_said` in Chinese."""
+    if len(agents) == 1:
+        return (f"{app} 按 {agents[0]} 自己的设置运行它，因此只在 {agents[0]} 使用 OpenProgram 时使用 OpenProgram。"
+                f"要让 {app} 不再使用 OpenProgram，请断开 {agents[0]}。未作更改")
+    return (f"{app} 按 {'、'.join(agents)} 各自的设置运行它们，因此只在它们都使用 OpenProgram 时使用 OpenProgram。"
+            f"要让 {app} 不再使用 OpenProgram，请断开其中一个。未作更改")
+
+
+def follows(agent: Agent) -> tuple[str, str]:
+    """The refusal of ``agent``'s disconnect (:func:`follows_said`) in English and in Chinese when it would
+    take off nothing OpenProgram connected along with it while it is on; two empty texts else."""
     runner = _runner(agent.id)
     if runner is None or runner.off_takes() or not runner.on():
-        return ""
-    return follows_said(agent.name, [ran.name for ran in runner.runs()])
+        return "", ""
+    ran = [each.name for each in runner.runs()]
+    return follows_said(agent.name, ran), follows_said_zh(agent.name, ran)
 
 
 def ran_by(agents: list[Agent]) -> dict[str, list[Agent]]:
@@ -145,12 +160,12 @@ class Linked:
         for runner_agent in self.by:
             was, now = self.on.get(runner_agent.id, False), _on(runner_agent)
             if not was and now:
-                out.append(RUNNER_ON.format(app=runner_agent.name, agent=self.agent.name))
+                out.append(tr(RUNNER_ON, RUNNER_ON_ZH).format(app=runner_agent.name, agent=self.agent.name))
             elif was and not now:
-                out.append(RUNNER_OFF.format(app=runner_agent.name, agent=self.agent.name))
+                out.append(tr(RUNNER_OFF, RUNNER_OFF_ZH).format(app=runner_agent.name, agent=self.agent.name))
         for ran in self.runs:
             if self.on.get(ran.id) and not wired(ran.id):
-                out.append(RAN_OFF.format(app=self.agent.name, agent=ran.name))
+                out.append(tr(RAN_OFF, RAN_OFF_ZH).format(app=self.agent.name, agent=ran.name))
         return " ".join(out)
 
 

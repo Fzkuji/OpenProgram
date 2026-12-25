@@ -136,7 +136,7 @@ function installAnnotate(win, shortSelector, shadowMode) {
     queue.push(event);
   };
   const report = () => emit({ type: "state", active, count: notes.length });
-  const label = (key, fallback) => (typeof labels[key] === "string" && labels[key]) || fallback;
+  const label = (key) => (typeof labels[key] === "string" ? labels[key] : "");
 
   const clip = (value, limit) => {
     const flat = String(value || "").replace(/\s+/g, " ").trim();
@@ -204,12 +204,12 @@ function installAnnotate(win, shortSelector, shadowMode) {
       ? "region " + Math.round(note.doc.width) + "×" + Math.round(note.doc.height)
       : note.selector);
     sel.title = sel.textContent;
-    const del = el("button", "ghost", label("delete", "Delete"));
+    const del = el("button", "ghost", label("delete"));
     del.type = "button";
     del.addEventListener("click", () => removeNote(note));
     head.append(num, sel, del);
     const input = el("textarea");
-    input.placeholder = label("placeholder", "What should change?");
+    input.placeholder = label("placeholder");
     input.value = note.comment;
     input.addEventListener("input", () => { note.comment = input.value; });
     card.append(head, input);
@@ -217,7 +217,7 @@ function installAnnotate(win, shortSelector, shadowMode) {
       const toggle = el("button", "toggle");
       toggle.type = "button";
       toggle.setAttribute("aria-expanded", "false");
-      toggle.append(el("span", "chev", "›"), el("span", null, label("adjust", "Adjust")));
+      toggle.append(el("span", "chev", "›"), el("span", null, label("adjust")));
       const grid = el("div", "adjust");
       grid.hidden = true;
       toggle.addEventListener("click", () => {
@@ -235,9 +235,9 @@ function installAnnotate(win, shortSelector, shadowMode) {
       colorInput.type = "color";
       colorInput.value = note.adjust.color.from;
       grid.append(
-        ...adjustRow(note, "font-size", label("size", "Size"), sizeInput, () => note.adjust["font-size"].to),
-        ...adjustRow(note, "padding", label("spacing", "Spacing"), padInput, () => px(note.adjust.padding.to) + "px"),
-        ...adjustRow(note, "color", label("color", "Color"), colorInput, () => note.adjust.color.to),
+        ...adjustRow(note, "font-size", label("size"), sizeInput, () => note.adjust["font-size"].to),
+        ...adjustRow(note, "padding", label("spacing"), padInput, () => px(note.adjust.padding.to) + "px"),
+        ...adjustRow(note, "color", label("color"), colorInput, () => note.adjust.color.to),
       );
       card.append(toggle, grid);
     }
@@ -330,15 +330,15 @@ function installAnnotate(win, shortSelector, shadowMode) {
   const render = () => {
     layer.hidden = !active || capturing;
     hint.hidden = !active || capturing;
-    hint.textContent = label("hint", "Click an element or drag a box · Esc to finish");
+    hint.textContent = label("hint");
     if (!active || capturing) hover.hidden = true;
     drag.hidden = size.hidden = !dragRect;
     bar.hidden = capturing || notes.length === 0;
     count.textContent = notes.length === 1
-      ? label("countOne", "1 note on this page")
-      : label("countMany", "{n} notes on this page").replace("{n}", String(notes.length));
-    discardButton.textContent = label("discard", "Discard");
-    sendButton.textContent = label("send", "Send to chat");
+      ? label("countOne")
+      : label("countMany").replace("{n}", String(notes.length));
+    discardButton.textContent = label("discard");
+    sendButton.textContent = label("send");
     layout();
     if (!active && notes.length === 0) unmount();
   };

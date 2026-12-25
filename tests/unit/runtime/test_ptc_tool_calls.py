@@ -180,12 +180,12 @@ def test_a_call_that_would_ask_the_user_is_refused_and_on_record():
     )
     try:
         broker = _broker(_tool(ran), req=_request("ask", session_id="s-ask"))
-        answer = asyncio.run(broker.call("bash", {"command": "ls"}))
+        answer = asyncio.run(broker.call("bash", {"command": "make"}))
     finally:
         unsubscribe()
 
     assert answer["error"].startswith("PTC_PERMISSION_")
-    assert answer["message"].startswith("[blocked by ") and 'bash "ls" did not run' in answer["message"]
+    assert answer["message"].startswith("[blocked by ") and 'bash "make" did not run' in answer["message"]
     assert "call bash on its own instead of from code" in answer["message"]
     assert denied == [("bash", "s-ask")] and ran == []
 

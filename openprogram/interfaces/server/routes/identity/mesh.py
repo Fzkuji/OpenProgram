@@ -1261,7 +1261,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             res = await asyncio.to_thread(
                 get_mesh_approval_bridge().handle_incoming_wait_resolution,
                 wait_id,
-                decision=str(body.get("decision") or "approve"),
+                decision=str(body.get("decision") or ""),
                 reason=str(body.get("reason") or ""),
                 scope=str(body.get("scope") or "once"),
                 actor_principal=actor_principal,

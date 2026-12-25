@@ -795,6 +795,12 @@ for (const listed of [true, false]) test(`deleting a conversation ${listed ? "" 
   assert.deepEqual(chats(), []);
 });
 
+const deletedElsewhere = async () => {
+  wire().receive({ type: "session_deleted", session_id: sid });
+  // The frame loads this module before it forgets the conversation.
+  await import("../../../lib/tabs/navigation/open-session.ts");
+};
+
 test("a deletion made in another window releases a direct send's detached files once", async () => {
   const events = [];
   attachments = [doc];
@@ -805,7 +811,7 @@ test("a deletion made in another window releases a direct send's detached files 
   };
   await send("with files");
   assert.deepEqual(events, ["detached"]);
-  await act(() => wire().receive({ type: "sessions_batch_deleted", data: { session_ids: [sid] } }));
+  await act(deletedElsewhere);
   assert.deepEqual(events, ["detached", "released"]);
   await act(() => wire().receive(refusal("session_deleted", chats()[0].client_request_id)));
   assert.deepEqual(events, ["detached", "released"]);
@@ -815,7 +821,7 @@ test("a deletion made in another window releases a direct send's detached files 
 
 test("a deletion made in another window drops the queue before it clears the run", async () => {
   await act(() => { store().setRunningTaskFor(sid, running()); enqueueMessage(sid, queued("one")); });
-  await act(() => wire().receive({ type: "sessions_batch_deleted", data: { session_ids: [sid] } }));
+  await act(deletedElsewhere);
   assert.deepEqual(chats(), []);
   assert.equal(useSendQueue.getState().queues[sid], undefined);
 });

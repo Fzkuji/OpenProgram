@@ -8,7 +8,7 @@ result block of ``agent_result.render``: final reply, files changed and
 usage, the same shape the ``agent`` tool returns when the caller waits.
 A helper the person stopped, one a default limit stopped, and one that has
 stalled (``delegation_watch``) are told the same way. A conversation that is
-mid-turn gets the notice once its foreground turn ends, and every agent
+mid-turn gets the notice once the turn on its branch ends, and every agent
 that finished meanwhile arrives in that one notice. The notice is an
 automated event, never a message from the user.
 
@@ -41,6 +41,7 @@ import time
 from typing import Any, Optional
 
 from openprogram.host._platform import background_passes
+from openprogram.runtime.jobs.agent_result import NOT_DELIVERED, agent_name, clip_reply, not_delivered
 from openprogram.runtime.jobs.types import Job, JobStatus
 from openprogram.state.store.session.reading.parts import attach_of
 from openprogram.state.store.session.reading.text_clip import shorten
@@ -53,8 +54,8 @@ RETRY_SECONDS = 2.0
 _retry = threading.Event()
 #: Signalled when a notice or a queued message becomes due.
 NOTICES_TOPIC = "agent_notices"
-#: How often a notice turn that cannot be admitted is tried, and the longest
-#: wait between two tries.
+#: How often a turn nobody typed that cannot be admitted is tried, a notice's or
+#: a queued message's (``inbox.drain``), and the longest wait between two tries.
 ADMIT_ATTEMPTS = 8
 _ADMIT_WAIT_MAX_SECONDS = 60.0
 _REPLY_CHARS = 20_000
@@ -192,6 +193,11 @@ def hold(passing_on: Job, *, waits_on: Job) -> bool:
     return True
 
 
+def next_try(attempts: int) -> float:
+    """When a turn that failed to start ``attempts`` times is tried again."""
+    return time.time() + min(2.0 ** attempts, _ADMIT_WAIT_MAX_SECONDS)
+
+
 def _entry_ids(entry: dict[str, Any]) -> set[str]:
     return {str(entry[key]) for key in ("id", "job_id") if entry.get(key)}
 
@@ -283,8 +289,7 @@ def _return_batches(session_id: str, path) -> bool:
             told = told + sorted({i for e in given_up for i in _entry_ids(e)} - set(told))
             for entry in untold:
                 if not _entry_ids(entry) & set(told):
-                    wait = min(2.0 ** int(entry.get("attempts") or 0), _ADMIT_WAIT_MAX_SECONDS)
-                    entries.append({**entry, "not_before": time.time() + wait})
+                    entries.append({**entry, "not_before": next_try(int(entry.get("attempts") or 0))})
             _write(path, entries, told, in_flight=[b for b in _in_flight(path) if b["id"] != batch["id"]])
         if given_up:
             answered(session_id, [j.id for j in jobs])
@@ -469,6 +474,51 @@ def watch(
     return True
 
 
+def queue_returned(target_session_id: str, message: dict[str, Any], reason_code: str, *, detail: str = "") -> None:
+    """Tell the sender of an inbox ``message`` that has no Job (``peer_agents/inbox.py``) why it was
+    not delivered. One with a Job is told by the end of it (``queue``)."""
+    from openprogram.state.authority import normalize_authority
+    sender = str(message.get("sender_session_id") or "")
+    path = _path(sender) if sender else None
+    if path is None:
+        return
+    kept = ("message", "label", "agent_id", "chain_messages", "chain_generations", "chain_ancestors")
+    with _lock:
+        entries, done = _load(path) if path.exists() else ([], [])
+        entries.append({
+            "kind": "returned", "id": f"returned_{message['id']}", "target_session_id": target_session_id,
+            "caller_msg_id": message.get("sender_msg_id"), "reason_code": reason_code, "detail": detail,
+            "queued_at": time.time(), **{key: message.get(key) for key in kept}, **normalize_authority(message)})
+        _write(path, entries, done)
+        _due.add(sender)
+        announce_due()
+
+
+def _job_of(session_id: str, entry: dict[str, Any], **fields: Any) -> Job:
+    """An entry of ``session_id`` with no Job behind it, as the ended Job it is told like."""
+    from openprogram.state.authority import normalize_authority
+    target = str(entry.get("target_session_id") or "")
+    return Job(
+        id=str(entry["id"]), parent_session_id=target,
+        caller_session_id=session_id if target != session_id else None,
+        caller_msg_id=str(entry.get("caller_msg_id") or "") or None,
+        parent_job_id=str(entry.get("parent_job_id") or "") or None,
+        chain_ancestors=list(entry.get("chain_ancestors") or []) or None,
+        agent_id=str(entry.get("agent_id") or "main"), label=str(entry.get("label") or "") or None,
+        chain_messages=int(entry.get("chain_messages") or 0),
+        caller_chain_generations=int(entry.get("chain_generations") or 0),
+        **fields, **normalize_authority(entry),
+    )
+
+
+def _returned_job(session_id: str, entry: dict[str, Any]) -> Job:
+    """The message as the Job of one that was given back (``JobRunner.give_back``)."""
+    job = _job_of(session_id, entry, prompt=str(entry.get("message") or ""), status=JobStatus.ERRORED,
+                  reason_code=str(entry["reason_code"]), source="inbox")
+    job.error = f"{not_delivered(agent_name(job), str(entry['reason_code']))[0]} {entry.get('detail') or ''}".strip()
+    return job
+
+
 def tip_reply(session_id: str, tip_id: str) -> str:
     """The text of a branch's tip, for an idle notice."""
     from openprogram.runtime.context.session_database import default_db
@@ -481,7 +531,6 @@ def tip_reply(session_id: str, tip_id: str) -> str:
 def _idle_watch_job(session_id: str, entry: dict[str, Any]) -> Optional[Job]:
     """The watch as a finished Job once its target is idle, else None."""
     from openprogram.runtime import conversation_link
-    from openprogram.state.authority import normalize_authority
     inbox = conversation_link.inbox()
     target = str(entry.get("target_session_id") or "")
     if not target:
@@ -496,19 +545,8 @@ def _idle_watch_job(session_id: str, entry: dict[str, Any]) -> Optional[Job]:
         return None
     head_id = tip or ""
     reply = (tip_reply(target, head_id) if head_id else "") or "(no text)"
-    return Job(
-        id=str(entry["id"]), parent_session_id=target,
-        caller_session_id=session_id if target != session_id else None,
-        caller_msg_id=str(entry.get("caller_msg_id") or "") or None,
-        parent_job_id=str(entry.get("parent_job_id") or "") or None,
-        chain_ancestors=list(entry.get("chain_ancestors") or []) or None,
-        prompt="", agent_id=str(entry.get("agent_id") or "main"),
-        status=JobStatus.COMPLETED, head_id=head_id, result_text=reply,
-        label=str(entry.get("label") or "") or None, source="idle_watch",
-        chain_messages=int(entry.get("chain_messages") or 0),
-        caller_chain_generations=int(entry.get("chain_generations") or 0),
-        **normalize_authority(entry),
-    )
+    return _job_of(session_id, entry, prompt="", status=JobStatus.COMPLETED, head_id=head_id,
+                   result_text=reply, source="idle_watch")
 
 
 def _relayed_job(session_id: str, entry: dict[str, Any]) -> tuple[bool, Optional[Job]]:
@@ -658,6 +696,10 @@ def _pending_jobs(session_id: str, entries: list[dict[str, Any]]) -> tuple[list[
                 jobs.append(job)
                 settled.add(job.id)
             continue
+        if e.get("kind") == "returned":
+            jobs.append(_returned_job(session_id, e))
+            settled.add(jobs[-1].id)
+            continue
         if e.get("kind") == "relay":
             ready, job = _relayed_job(session_id, e)
             if ready:
@@ -667,29 +709,33 @@ def _pending_jobs(session_id: str, entries: list[dict[str, Any]]) -> tuple[list[
                     jobs.append(job)
             continue
         settled.add(str(e.get("job_id")))
-        job = load_job(str(e.get("job_session_id") or session_id), str(e.get("job_id") or ""))
+        # The conversation it ran in may be deleted; the copy beside the notices says the same.
+        job = (load_job(str(e.get("job_session_id") or session_id), str(e.get("job_id") or ""))
+               or load_job(session_id, str(e.get("job_id") or "")))
         if job is not None:
             jobs.append(job)
     return jobs, settled
 
 
+def return_branch(session_id: str, job: Job) -> Optional[str]:
+    """The branch of the turn that started ``job``, where its result goes even when
+    the person selected another one meanwhile; ``None`` for the selected branch."""
+    from openprogram.runtime import conversation_link
+    return conversation_link.branch_holding(session_id, job.caller_msg_id or job.parent_msg_id)
+
+
 def _busy(session_id: str, jobs: list[Job]) -> bool:
-    """True while the conversation has a foreground turn, or while an agent
+    """True while a turn has the branch the notice goes to, or while an agent
     that dispatched one of these jobs still runs and may read it itself.
-    Background agents running in the same session do not count: a
-    conversation waiting on three agents hears from each as it ends."""
+    Agents running beside it do not count: a conversation waiting on three
+    agents hears from each as it ends."""
     from openprogram.host.runtime_facts import worker_stopping
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.jobs.store import list_jobs
+    from openprogram.runtime.execution import branch_holder, default_store
+    from openprogram.runtime.jobs.store import load_job
     from openprogram.runtime.jobs.types import is_terminal
 
-    if worker_stopping():
+    if worker_stopping() or branch_holder.taken(default_store(), session_id, return_branch(session_id, jobs[0])):
         return True
-    background = {j.id for j in list_jobs(session_id) if not j.wait}
-    if any(r.execution_id not in background
-           for r in default_store().list_nonterminal(session_id=session_id)):
-        return True
-    from openprogram.runtime.jobs.store import load_job
     for job in jobs:
         if job.parent_job_id:
             parent = (
@@ -749,6 +795,8 @@ def _kind(job: Job) -> str:
         return "idle"
     if _stalled(job):
         return "stalled"
+    if job.reason_code in NOT_DELIVERED:
+        return "returned"
     # A spawn's attach pointer puts its report in context; a delivery to
     # an existing branch has no pointer, so its reply travels inline. So does
     # a waited-on spawn's: its card stays out of context, kept for the tool
@@ -806,6 +854,9 @@ def _first_line(job: Job) -> str:
         return (f"Agent \"{label}\" has had no activity for "
                 f"{job.notice_stalled_minutes} minutes and is marked stalled; it is "  # type: ignore[attr-defined]
                 f"still running (job {job.id}).")
+    if _kind(job) == "returned":
+        said = not_delivered(agent_name(job), job.reason_code or "")[0]
+        return said if job.source == "inbox" else f"{said} (job {job.id})"     # one from an entry has no Job to read
     if stopped_by_user(job):
         return f"Background agent \"{label}\" was stopped by the user (job {job.id})."
     if stopped_by_limit(job):
@@ -823,10 +874,11 @@ def _first_line(job: Job) -> str:
 
 def notice_items(jobs: list[Job]) -> list[dict[str, Any]]:
     """What the notice says, per job, for the chat to draw one row each:
-    ``kind`` (report / reply / idle / stalled), the agent or branch ``name``
+    ``kind`` (report / reply / idle / stalled / returned), the agent or branch ``name``
     (empty when it has none), whether it ``failed``, its ``status`` and
     ``reason``, its ``address``, and the ``line`` that starts its part of
-    the notice text."""
+    the notice text. A message that was not delivered has its sentence in
+    ``message`` and ``message_zh``."""
     from openprogram.runtime.jobs.agent_result import status_of
     items: list[dict[str, Any]] = []
     for job in jobs:
@@ -840,6 +892,8 @@ def notice_items(jobs: list[Job]) -> list[dict[str, Any]]:
             "address": _address(job),
             "line": _first_line(job),
         })
+        if items[-1]["kind"] == "returned":
+            items[-1]["message"], items[-1]["message_zh"] = not_delivered(agent_name(job), job.reason_code or "")
     return items
 
 
@@ -847,7 +901,10 @@ def notice_text(jobs: list[Job]) -> str:
     """The automated notice for one or more finished jobs."""
     from openprogram.runtime.jobs.agent_result import render
     many = len(jobs) > 1
-    if all(j.source == "idle_watch" for j in jobs):
+    returned = all(_kind(j) == "returned" for j in jobs)
+    if returned:
+        head = "Messages you sent were not delivered." if many else "A message you sent was not delivered."
+    elif all(j.source == "idle_watch" for j in jobs):
         head = "Agents you are watching are idle." if many else "An agent you are watching is idle."
     elif all(_stalled(j) for j in jobs):
         head = ("Agents you started have stalled." if many
@@ -863,6 +920,15 @@ def notice_text(jobs: list[Job]) -> str:
         kind, address = _kind(job), _address(job)
         lines.append("")
         lines.append(_first_line(job))
+        if kind == "returned":
+            lines.append("It was not read and waits no longer. When the reason no longer holds, send it again with send_message.")
+            if detail := (job.error or "").removeprefix(not_delivered(agent_name(job), job.reason_code or "")[0]).strip():
+                lines.append(f"Details: {detail}")
+            lines.append("The message:")
+            message = str((job.deferred_inbox or {}).get("message") or job.prompt)
+            # One from an entry has no Job that could be read for the rest.
+            lines.append(message.strip() if job.source == "inbox" else clip_reply(message, job.id))
+            continue
         if kind == "idle":
             lines.append("Its latest reply:")
             lines.append(shorten(job.result_text, _REPLY_CHARS + 1, fold_whitespace=False) or "(no text)")
@@ -895,6 +961,9 @@ def notice_text(jobs: list[Job]) -> str:
             lines.append(f"To continue with it, use send_message(to=\"{address}\").")
     lines.append("")
     lines.append(
+        "Carry on with the user's request from here: send it again, reach the agent another way, or tell the user "
+        "that it was not delivered."
+        if returned else
         "Carry on with the user's request from here: tell the user what "
         + ("they" if many else "it")
         + " found in your own words, or decide the next step. If you have "
@@ -987,7 +1056,7 @@ async def run_job_notices(stop: asyncio.Event) -> None:
 
     It wakes when a notice or a message is queued (``NOTICES_TOPIC``) and,
     while one waits for a busy conversation, when a conversation may have
-    gone quiet (``run_control/idle.py``: a turn ended, a run slot was given
+    gone quiet (``run_control/idle.py``: a turn ended, a branch was given
     back, an execution or a Job changed). Otherwise it looks on its own only
     every ``RESYNC_SECONDS``."""
     from openprogram.host._platform import changes

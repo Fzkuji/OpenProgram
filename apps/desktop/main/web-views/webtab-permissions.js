@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { text } = require("../app-language");
 
 // Web tabs ask before a site uses a device or private data, as Chrome does.
 // Electron grants every permission unless a handler says otherwise, so a page
@@ -20,24 +21,25 @@ const ALWAYS_ALLOWED = new Set([
   "openExternal",
 ]);
 
+const SITE_DATA = ["use cookies and site data in this context", "在此处使用 Cookie 和网站数据"];
 // These ask the user. Anything else is denied.
 const ASKED = {
-  media: "use your camera or microphone",
-  geolocation: "know your location",
-  notifications: "show notifications",
-  midiSysex: "control your MIDI devices",
-  "clipboard-read": "see text and images copied to the clipboard",
-  "idle-detection": "know when you are actively using this device",
-  "window-management": "manage windows on all your displays",
-  "storage-access": "use cookies and site data in this context",
-  "top-level-storage-access": "use cookies and site data in this context",
+  media: ["use your camera or microphone", "使用你的摄像头或麦克风"],
+  geolocation: ["know your location", "获取你的位置"],
+  notifications: ["show notifications", "显示通知"],
+  midiSysex: ["control your MIDI devices", "控制你的 MIDI 设备"],
+  "clipboard-read": ["see text and images copied to the clipboard", "查看复制到剪贴板的文字和图片"],
+  "idle-detection": ["know when you are actively using this device", "了解你何时在使用此设备"],
+  "window-management": ["manage windows on all your displays", "管理你所有显示器上的窗口"],
+  "storage-access": SITE_DATA,
+  "top-level-storage-access": SITE_DATA,
 };
 
 function mediaPurpose(details) {
   const types = new Set(details?.mediaTypes || []);
-  if (types.has("video") && types.has("audio")) return "use your camera and microphone";
-  if (types.has("video")) return "use your camera";
-  if (types.has("audio")) return "use your microphone";
+  if (types.has("video") && types.has("audio")) return ["use your camera and microphone", "使用你的摄像头和麦克风"];
+  if (types.has("video")) return ["use your camera", "使用你的摄像头"];
+  if (types.has("audio")) return ["use your microphone", "使用你的麦克风"];
   return ASKED.media;
 }
 
@@ -122,7 +124,7 @@ function registerWebTabPermissions(targetSession, { filePath, ask }) {
     if (!answer) {
       const purpose = permission === "media" ? mediaPurpose(details) : ASKED[permission];
       answer = Promise.resolve()
-        .then(() => ask({ origin, purpose, webContents }))
+        .then(() => ask({ origin, purpose: text(...purpose), webContents }))
         .then((allowed) => {
           // null: nobody was there to ask. Refused this time, asked again later.
           if (allowed === null) return false;

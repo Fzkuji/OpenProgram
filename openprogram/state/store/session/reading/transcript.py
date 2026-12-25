@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from openprogram.state.messages.call_state import WORDS
 from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
 from openprogram.state.store.session.reading.parts import CallView, call_of, input_text
 from openprogram.state.store.session.reading.text_clip import clip_with_count
@@ -36,8 +37,7 @@ def shown_arguments(call: CallView) -> str:
 def _call_line(msg: dict[str, Any]) -> list[str]:
     call = call_of(msg)
     name = msg.get("function") or call.name or "(unnamed call)"
-    status = "FAILED" if msg.get("is_error") else "ok"
-    lines = [f"  [call] {name} -> {status}"]
+    lines = [f"  [call] {name} -> {WORDS['en'][call.status]}"]
     args = shown_arguments(call)
     if args:
         lines.append(f"    args: {args}")

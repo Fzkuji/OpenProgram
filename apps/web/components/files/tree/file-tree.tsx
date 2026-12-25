@@ -24,16 +24,14 @@ import {
 
 import { useTranslation } from "@/lib/i18n";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
-import {
-  fileResponseMatchesOwner,
-  noteFileMtime,
-} from "@/lib/files/files-shared";
+import { fileResponseMatchesOwner } from "@/lib/files/files-shared";
 import { FILE_SEARCH_WAIT_MS, searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import {
   reconcileWsMutation,
   wsRequest,
 } from "@/lib/net/ws/ws-request";
+import { useChanged } from "@/lib/net/ws/changes";
 import { navigate } from "@/lib/nav/navigate";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -86,6 +84,7 @@ interface TreeResult {
   entries?: TreeEntry[];
   snapshot_id?: string | null;
   next_cursor?: string | null;
+  watch?: string;
   error_code?: string | null;
   error?: string;
 }
@@ -96,9 +95,13 @@ interface SearchResult extends TreeEntry {
   project_name?: string;
 }
 
-interface DirectoryPage {
+/** What is known of a listed folder: its rows, where its next page begins, and
+ *  the key the Worker tells when its entries change (host/file_changes.py). */
+interface Listing {
+  entries: TreeEntry[];
   snapshotId: string | null;
   nextCursor: string | null;
+  watch?: string;
 }
 
 interface SearchResultPayload {
@@ -122,7 +125,7 @@ const MAX_SEARCH_RESULTS = 500;
    child's visible glyph edge meet its parent label's start exactly. */
 
 /** Extension bucket → icon + colour (existing accent tokens only). */
-type DirState = TreeEntry[] | "loading" | "error";
+type DirState = TreeEntry[] | "loading";
 
 // Memoized: the panel around it redraws on every tab, route and project
 // answer; the tree redraws for its own project and state.
@@ -191,9 +194,8 @@ export const FileTree = memo(function FileTree({
   sortRef.current = sort;
   const [detailsPath, setDetailsPath] = useState<string | null>(null);
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
-  const [directoryPages, setDirectoryPages] = useState<Record<string, DirectoryPage>>({});
-  const [refreshErrors, setRefreshErrors] = useState<Set<string>>(new Set());
-  const [loadingMore, setLoadingMore] = useState<Set<string>>(new Set());
+  // Folders whose last reading failed; the rows already drawn stay.
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const treeStateRef = useRef({ dirs, expanded });
   treeStateRef.current = { dirs, expanded };
@@ -240,7 +242,9 @@ export const FileTree = memo(function FileTree({
     if (rootRef.current) observer.observe(rootRef.current);
     return () => observer.disconnect();
   }, [central]);
-  const directoryPagesRef = useRef<Record<string, DirectoryPage>>({});
+  const listings = useRef(new Map<string, Listing>());
+  // The reading of each folder that is on its way; the next one waits for it.
+  const readings = useRef(new Map<string, Promise<unknown>>());
   const queryControllers = useRef(new Set<AbortController>());
   const mutationControllers = useRef(new Set<AbortController>());
   const mutationRequestControllers = useRef(new Set<AbortController>());
@@ -273,21 +277,11 @@ export const FileTree = memo(function FileTree({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-
-  function abortSearchQueries(): void {
-    for (const controller of searchControllers.current) controller.abort();
-    searchControllers.current.clear();
-  }
-
   function abortMutationRequests(): void {
     for (const controller of mutationControllers.current) controller.abort();
     for (const key of mutationKeys.current) reconcileWsMutation(key);
     mutationControllers.current.clear();
   }
-
-  useEffect(() => {
-    directoryPagesRef.current = directoryPages;
-  }, [directoryPages]);
 
   function fileQuery<T>(
     action: string,
@@ -316,89 +310,90 @@ export const FileTree = memo(function FileTree({
     });
   }
 
-  const load = useCallback(
-    async (path: string, cursor?: string | null, retry = true, refreshedEntries?: TreeEntry[]): Promise<TreeResult | null> => {
-      const generation = queryGeneration.current;
-      if (cursor) {
-        setLoadingMore((previous) => new Set(previous).add(path));
-      } else if (!refreshedEntries) {
-        // A folder already listed keeps its rows while it is read again.
-        setDirs((d) => (Array.isArray(d[path]) ? d : { ...d, [path]: "loading" }));
-      }
-      const page = directoryPagesRef.current[path];
-      const data = await fileQuery<TreeResult>(
-        "project_file_tree",
-        {
-          project_id: projectId,
-          path,
-          sort: sortRef.current,
-          ...(cursor ? { cursor, snapshot_id: page?.snapshotId } : {}),
-        },
-        "project_file_tree_result",
-        () => generation === queryGeneration.current,
-      );
-      if (cursor) {
-        setLoadingMore((previous) => {
-          const next = new Set(previous);
-          next.delete(path);
-          return next;
-        });
-      }
-      if (generation !== queryGeneration.current) return null;
-      if (data?.error_code === "STALE_SNAPSHOT" && cursor && retry) {
-        if (refreshedEntries) refreshedEntries.length = 0;
-        // Keep the loaded range mounted while a new snapshot replaces it.
-        // Emptying this directory clamps the virtual tree's scroll position.
-        const previous = treeStateRef.current.dirs[path];
-        const retainedCount = Array.isArray(previous) ? previous.length : 0;
-        const nextPages = { ...directoryPagesRef.current };
-        delete nextPages[path];
-        directoryPagesRef.current = nextPages;
-        setDirectoryPages((pages) => {
-          const next = { ...pages };
-          delete next[path];
-          return next;
-        });
-        if (refreshedEntries) return load(path, null, false, refreshedEntries);
-        const replacement: TreeEntry[] = [];
-        let result = await load(path, null, false, replacement);
-        while (generation === queryGeneration.current && result?.next_cursor
-          && !result.error && !result.error_code && replacement.length <= retainedCount) {
-          result = await load(path, result.next_cursor, false, replacement);
-        }
+  /** No reading that is on its way counts any more. */
+  const abandonReadings = useCallback(() => {
+    for (const controller of queryControllers.current) controller.abort();
+    queryGeneration.current += 1;
+    readings.current.clear();
+  }, []);
+
+  const clearListings = useCallback(() => {
+    abandonReadings();
+    listings.current.clear();
+    setDirs({});
+    setFailed(new Set());
+  }, [abandonReadings]);
+
+  /** Keep no listing of these folders; each is listed when it is opened. */
+  const forget = useCallback((gone: (path: string) => boolean) => {
+    for (const path of [...listings.current.keys()]) if (gone(path)) listings.current.delete(path);
+    setDirs((d) => Object.fromEntries(Object.entries(d).filter(([path]) => !gone(path))));
+    setFailed((paths) => ([...paths].some(gone) ? new Set([...paths].filter((path) => !gone(path))) : paths));
+  }, []);
+
+  /** List a folder: its next page (``more``), or as many rows as it has now,
+   *  at least one page. Its rows stay until the new ones are complete. Null
+   *  when that failed or the tree was read anew meanwhile. */
+  const load = useCallback((path: string, more = false): Promise<Listing | null> => {
+    const generation = queryGeneration.current;
+    const before = readings.current.get(path);
+    setDirs((d) => (Array.isArray(d[path]) ? d : { ...d, [path]: "loading" }));
+    const read = async () => {
+      await before;
+      const held = listings.current.get(path);
+      let page = more ? held : undefined;
+      let restarted = false;
+      do {
         if (generation !== queryGeneration.current) return null;
-        if (result?.entries && !result.error && !result.error_code) {
-          setDirs(previous => ({ ...previous, [path]: uniqueByName(replacement) }));
-          setDirectoryPages(previous => ({ ...previous, [path]: {
-            snapshotId: result.snapshot_id ?? null, nextCursor: result.next_cursor ?? null,
-          } }));
+        const data = await fileQuery<TreeResult>(
+          "project_file_tree",
+          {
+            project_id: projectId,
+            path,
+            sort: sortRef.current,
+            ...(page ? { cursor: page.nextCursor, snapshot_id: page.snapshotId } : {}),
+          },
+          "project_file_tree_result",
+          () => true,
+        );
+        if (generation !== queryGeneration.current) return null;
+        if (data?.error_code === "STALE_SNAPSHOT" && page && !restarted) {
+          // The folder changed since its first page: it is listed from the start.
+          restarted = true;
+          page = undefined;
+          continue;
         }
-        return result;
-      }
-      if (path === "" && !cursor) setLocationUnavailable(Boolean(data?.error?.startsWith("project location unavailable")));
-      if (!data || data.project_id !== projectId || data.error || data.error_code
-        || data.path !== path || !data.entries) {
-        setDirs((d) => ({ ...d, [path]: (cursor || refreshedEntries) && Array.isArray(d[path]) ? d[path] : "error" }));
-        return data;
-      }
-      for (const e of data.entries) {
-        if (e.type === "file") noteFileMtime(projectId, joinPath(path, e.name), e.mtime);
-      }
-      if (refreshedEntries) refreshedEntries.push(...data.entries);
-      else setDirs((d) => {
-        const existing = cursor && Array.isArray(d[path]) ? d[path] : [];
-        return { ...d, [path]: uniqueByName([...existing, ...data.entries!]) };
-      });
-      const nextPage = {
-        snapshotId: data.snapshot_id ?? null,
-        nextCursor: data.next_cursor ?? null,
-      };
-      directoryPagesRef.current = { ...directoryPagesRef.current, [path]: nextPage };
-      if (!refreshedEntries) setDirectoryPages((pages) => ({ ...pages, [path]: nextPage }));
-      return data;
-    },
-    [projectId],
-  );
+        if (path === "") setLocationUnavailable(data?.error_code === "PROJECT_LOCATION_UNAVAILABLE");
+        if (path && data?.error_code === "NOT_FOUND") {
+          const gone = (other: string) => other === path || other.startsWith(`${path}/`);
+          forget(gone);
+          setExpanded((paths) => new Set([...paths].filter((other) => !gone(other))));
+          return null;
+        }
+        if (!data || data.project_id !== projectId || data.error || data.error_code
+          || data.path !== path || !data.entries) {
+          setFailed((paths) => new Set(paths).add(path));
+          return null;
+        }
+        page = {
+          entries: uniqueByName([...(page?.entries ?? []), ...data.entries]),
+          snapshotId: data.snapshot_id ?? null,
+          nextCursor: data.next_cursor ?? null,
+          watch: data.watch,
+        };
+      } while (!page || (page.nextCursor && page.entries.length < (held?.entries.length ?? 0)));
+      const listing = page;
+      listings.current.set(path, listing);
+      setDirs((d) => ({ ...d, [path]: listing.entries }));
+      setFailed((paths) => (paths.has(path) ? new Set([...paths].filter((other) => other !== path)) : paths));
+      return listing;
+    };
+    const reading = read().finally(() => {
+      if (readings.current.get(path) === reading) readings.current.delete(path);
+    });
+    readings.current.set(path, reading);
+    return reading;
+  }, [forget, projectId]);
 
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -406,16 +401,8 @@ export const FileTree = memo(function FileTree({
 
   // (Re)load the root whenever the project changes (when active).
   useEffect(() => {
-    abortSearchQueries();
-    for (const controller of queryControllers.current) controller.abort();
-    queryGeneration.current += 1;
-    searchGeneration.current += 1;
     loadedProjectRef.current = null;
-    setDirs({});
-    setDirectoryPages({});
-    directoryPagesRef.current = {};
-    setLoadingMore(new Set());
-    setRefreshErrors(new Set());
+    clearListings();
     setExpanded(new Set());
     // 组件跨项目复用（右栏不带 key 渲染）：上一个项目的选中行、
     // 内联新建/重命名、筛选词都指向旧根目录下的相对路径，留着会
@@ -441,16 +428,15 @@ export const FileTree = memo(function FileTree({
       loadedProjectRef.current = projectId;
       void load("");
     }
-    const controllers = queryControllers.current;
     return () => {
-      for (const controller of controllers) controller.abort();
+      abandonReadings();
       abortMutationRequests();
-      queryGeneration.current += 1;
       mutationLifecycleGeneration.current += 1;
     };
-  }, [load, projectId]);
+  }, [abandonReadings, clearListings, load, projectId]);
 
-  // Load the root on demand when an inactive/collapsed tree becomes active.
+  // Load the root on demand when an inactive/collapsed tree becomes active,
+  // and all that is listed when it changed meanwhile.
   useEffect(() => {
     if (!active) {
       for (const controller of queryControllers.current) controller.abort();
@@ -458,12 +444,12 @@ export const FileTree = memo(function FileTree({
     }
     if (loadedProjectRef.current !== projectId) {
       loadedProjectRef.current = projectId;
-      void load("");
+      if (listings.current.has("")) relist();
+      else void load("");
     }
   }, [active, projectId, load]);
 
   const locate = useEffectEvent((...args: Parameters<typeof locateTreePath>) => locateTreePath(...args));
-  const refetchTreeRoot = useEffectEvent(() => refetchRoot());
   useEffect(() => {
     if (!Array.isArray(dirs[""])) return;
     const initial = initialNavigation.current;
@@ -493,16 +479,10 @@ export const FileTree = memo(function FileTree({
   useEffect(() => {
     if (previousSort.current === sort) return;
     previousSort.current = sort;
-    for (const controller of queryControllers.current) controller.abort();
-    queryGeneration.current += 1;
-    setDirs({});
-    setDirectoryPages({});
-    directoryPagesRef.current = {};
-    setLoadingMore(new Set());
-    setRefreshErrors(new Set());
+    clearListings();
     void load("");
     for (const path of expanded) void load(path);
-  }, [sort, load, expanded]);
+  }, [sort, clearListings, load, expanded]);
 
   const projectRootForRef = useRef<string | null>(null);
   useEffect(() => {
@@ -529,20 +509,9 @@ export const FileTree = memo(function FileTree({
     };
   }, [projectId, active]);
 
-  const pendingPages = useRef(new Map<string, number>());
   function loadMore(path: string) {
-    const page = directoryPages[path];
-    const generation = queryGeneration.current;
-    if (!page?.nextCursor || loadingMore.has(path) || pendingPages.current.get(path) === generation || refreshErrors.has(path)) return;
-    pendingPages.current.set(path, generation);
-    const failed = () => {
-      if (queryGeneration.current === generation) setRefreshErrors(previous => new Set(previous).add(path));
-    };
-    void load(path, page.nextCursor).then(result => {
-      if (!result || result.error || result.error_code) failed();
-    }).catch(failed).finally(() => {
-      if (pendingPages.current.get(path) === generation) pendingPages.current.delete(path);
-    });
+    if (!listings.current.get(path)?.nextCursor || readings.current.has(path) || failed.has(path)) return;
+    void load(path, true);
   }
 
   /** Re-list the loaded directories. ``keepSizes`` leaves folder sizes
@@ -551,77 +520,41 @@ export const FileTree = memo(function FileTree({
     lastRefresh.current = Date.now();
     setSearchRefresh(value => value + 1);
     if (!keepSizes) invalidateFolderSizes(projectId);
-    abortSearchQueries();
-    for (const controller of queryControllers.current) controller.abort();
-    queryGeneration.current += 1;
-    searchGeneration.current += 1;
-    setSearchResults([]);
-    setSearchHasMore(false);
-    setSearchError(null);
-    setSearchLoading(false);
-    const previous = treeStateRef.current;
-    const retained = new Set(["", ...previous.expanded]);
-    for (const dir of previous.expanded) {
+    abandonReadings();
+    const retained = new Set(["", ...treeStateRef.current.expanded]);
+    for (const dir of treeStateRef.current.expanded) {
       let parent = parentOf(dir);
       while (parent) { retained.add(parent); parent = parentOf(parent); }
     }
-    const paths = [...retained];
-    // Keep visible rows during revalidation; collapsed caches must be reloaded
-    // on their next expansion. The event listener reads the latest view via ref.
-    setDirs(Object.fromEntries(paths.filter(path => previous.dirs[path] !== undefined).map(path => [path, previous.dirs[path]])));
-    setDirectoryPages({});
-    directoryPagesRef.current = {};
-    setLoadingMore(new Set());
-    setRefreshErrors(new Set());
     revealTarget.current = null;
     if (revealScrollTimer.current) clearTimeout(revealScrollTimer.current);
     revealScrollTimer.current = null;
-    const generation = queryGeneration.current;
-    for (const path of paths) void (async () => {
-      const oldRows = previous.dirs[path];
-      const count = Array.isArray(oldRows) ? oldRows.length : 0;
-      const entries: TreeEntry[] = [];
-      let page = await load(path, null, true, entries);
-      // Retain the user's loaded page range with fresh snapshot cursors.
-      while (generation === queryGeneration.current && page?.next_cursor && entries.length < count) {
-        page = await load(path, page.next_cursor, true, entries);
-      }
-      if (generation !== queryGeneration.current) return;
-      if (!page?.entries || page.error || page.error_code) {
-        setRefreshErrors(previous => new Set(previous).add(path));
-        return;
-      }
-      setDirs(previous => ({ ...previous, [path]: uniqueByName(entries) }));
-      const nextPage = { snapshotId: page.snapshot_id ?? null, nextCursor: page.next_cursor ?? null };
-      setDirectoryPages(previous => ({ ...previous, [path]: nextPage }));
-    })();
+    // Collapsed folders are listed on their next expansion.
+    forget(path => !retained.has(path));
+    for (const path of retained) void load(path);
   }
 
-  // Files changed outside the app show up when the window is used again:
-  // coming back to it re-lists what is open, at most every few seconds.
-  const lastRefresh = useRef(0);
-  // A listing that failed is read again, quietly, with backoff; the rows
-  // already drawn stay meanwhile.
-  const listingFailed = refreshErrors.size > 0 || Object.values(dirs).includes("error");
+  // A listing that failed is read again, quietly, with backoff.
   const failedListings = useRef(0);
-  const retryListings = useEffectEvent(() => refetchRoot({ keepSizes: true }));
   useEffect(() => {
-    if (!active || !listingFailed) { failedListings.current = 0; return; }
+    if (!active || !failed.size) { failedListings.current = 0; return; }
     console.warn("file tree listing failed; reading again", { projectId, attempt: failedListings.current });
-    const timer = setTimeout(() => retryListings(), Math.min(30_000, 1000 * 2 ** failedListings.current++));
+    const timer = setTimeout(() => { for (const path of failed) void load(path); }, Math.min(30_000, 1000 * 2 ** failedListings.current++));
     return () => clearTimeout(timer);
-  }, [active, listingFailed, projectId]);
-  const refetchRef = useRef(refetchRoot);
-  refetchRef.current = refetchRoot;
+  }, [active, load, projectId, failed]);
+
+  /** All that is listed may have changed. A tree that does not show is read when it shows. */
+  function readAgain() {
+    if (active) refetchRoot({ keepSizes: true });
+    else loadedProjectRef.current = null;
+  }
+  // Programs on a machine tell nothing (host/file_changes.py): coming back to
+  // the window re-lists what is open, at most every few seconds.
+  const lastRefresh = useRef(0);
+  const relist = useEffectEvent(readAgain);
   useEffect(() => {
     const onReturn = () => {
-      if (document.visibilityState === "hidden" || Date.now() - lastRefresh.current < 3000) return;
-      if (!activeRef.current) {
-        loadedProjectRef.current = null;
-        return;
-      }
-      if (treeStateRef.current.dirs[""] === undefined) return;
-      refetchRef.current({ keepSizes: true });
+      if (document.visibilityState !== "hidden" && Date.now() - lastRefresh.current >= 3000) relist();
     };
     window.addEventListener("focus", onReturn);
     document.addEventListener("visibilitychange", onReturn);
@@ -631,37 +564,32 @@ export const FileTree = memo(function FileTree({
     };
   }, []);
 
-  useEffect(() => {
-    const invalidate = (event: Event) => {
-      const detail = (event as CustomEvent<{ project_id?: string }>).detail;
-      if (detail?.project_id !== projectId) return;
-      abortSearchQueries();
-      for (const controller of queryControllers.current) controller.abort();
-      queryGeneration.current += 1;
-      searchGeneration.current += 1;
-      setSearchResults([]);
-      setSearchHasMore(false);
-      setSearchError(null);
-      setSearchLoading(false);
-      if (!activeRef.current) {
-        loadedProjectRef.current = null;
-        return;
-      }
-      refetchTreeRoot();
-    };
-    window.addEventListener("project-files-changed", invalidate);
-    return () => window.removeEventListener("project-files-changed", invalidate);
-  }, [projectId]);
+  // The Worker tells the key of a folder whose entries changed, whoever wrote.
+  useChanged("files", async (told) => {
+    if (!told || !active) return readAgain();
+    const shown = new Set(visibleDirectories);
+    const changed = new Set([...listings.current].filter(([, { watch }]) => watch && told.includes(watch)).map(([path]) => path));
+    forget(path => changed.has(path) && !shown.has(path));
+    await Promise.all([...changed].filter(path => shown.has(path)).map(path => load(path)));
+  }, [...listings.current.values()].flatMap(({ watch }) => watch ?? []));
 
   /* ---- file management ops ---------------------------------------- */
 
-  /** Run one worker file op; on success re-list the affected dirs and
-   *  broadcast ``project-files-changed`` (reveal mutates nothing, so it
-   *  passes no dirs and skips the event). */
-  const fileOp: FileOperation = (op, payload, refreshDirs) => runFileOperation({
-    projectId, text, fileQuery, mutationLifecycleGeneration, mutationKeys,
-    mutationControllers, mutationRequestControllers,
-  }, op, payload, refreshDirs);
+  /** An operation of this tree changed files: folder sizes are measured and an
+   *  open search is run again. The Worker tells which folders to list. */
+  function changedHere() {
+    invalidateFolderSizes(projectId);
+    setSearchRefresh(value => value + 1);
+  }
+
+  const fileOp: FileOperation = async (op, payload) => {
+    const result = await runFileOperation({
+      projectId, text, fileQuery, mutationLifecycleGeneration, mutationKeys,
+      mutationControllers, mutationRequestControllers,
+    }, op, payload);
+    if (op !== "reveal" && result.status === "ready") changedHere();
+    return result;
+  };
 
   /** Expand + lazily load every dir along the "/"-chain ending at
    *  `dir` ("" = root, always rendered). Called before showing an
@@ -691,10 +619,10 @@ export const FileTree = memo(function FileTree({
       const cached = treeStateRef.current.dirs[directory];
       if (Array.isArray(cached) && cached.some(matches)) return true;
       let loaded = await load(directory);
-      while (generation === queryGeneration.current && isCurrent() && loaded?.next_cursor && !loaded.entries?.some(matches)) {
-        loaded = await load(directory, loaded.next_cursor);
+      while (generation === queryGeneration.current && isCurrent() && loaded?.nextCursor && !loaded.entries.some(matches)) {
+        loaded = await load(directory, true);
       }
-      return generation === queryGeneration.current && isCurrent() && Boolean(loaded?.entries?.some(matches));
+      return generation === queryGeneration.current && isCurrent() && Boolean(loaded?.entries.some(matches));
     };
     const parts = path.split("/");
     let directory = "";
@@ -796,6 +724,7 @@ export const FileTree = memo(function FileTree({
     if (!files.length) return;
     if (dir) expandChain(dir);
     await (await import("@/lib/files/uploads")).uploadFiles(projectId, dir, files, text);
+    changedHere();
   }
 
   /** Opens the system's file dialog; the choice is added to `dir`. */
@@ -810,7 +739,7 @@ export const FileTree = memo(function FileTree({
   /** "Move to…": the chosen folder is remembered for next time and
    *  opened so the moved entries show where they landed. */
   async function moveInto(paths: string[], targetDir: string, create = false) {
-    if (create && (await fileOp("create", { path: targetDir, kind: "dir" }, [parentOf(targetDir)])).status !== "ready") return;
+    if (create && (await fileOp("create", { path: targetDir, kind: "dir" })).status !== "ready") return;
     rememberMoveTarget(projectId, targetDir);
     const moved = await moveEntries(paths, targetDir);
     expandChain(targetDir);
@@ -856,7 +785,7 @@ export const FileTree = memo(function FileTree({
     const targetDir = type === "dir" ? path : parentOf(path);
     return {
       info: () => setDetailsPath(path),
-      reveal: () => void fileOp("reveal", { path }, []),
+      reveal: () => void fileOp("reveal", { path }),
       searchIn: () => { setSearchFolder(path); openSearch(); },
       newFile: () => startCreate("file", targetDir),
       newFolder: () => startCreate("dir", targetDir),

@@ -12,6 +12,7 @@
  * docs/reference/design/cli/tui-upgrade.html.
  */
 import type { ToolCall, TodoItem } from '../Turn.js';
+import { callNote, callWords } from '../../../../web/lib/chat/transcript/model/call-state.ts';
 import { changeSummary, lineDiff, patchRows, type DiffRow } from './diff.js';
 import { tr } from '../../i18n.js';
 
@@ -245,14 +246,21 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
   const result = call.result;
   const lines = outputLines(result);
 
-  if (call.status === 'error') {
+  const said = callNote(call, tr);
+  if (said) {
+    // What was declined is said with the person's words; for the others the output says more.
+    const more = call.reason === 'declined' ? [] : folded(lines, expanded, expandKey, 'muted', call.totalLines);
+    view.lines = [summary(said, callWords(call).tone === 'error' ? 'error' : 'muted'), ...more];
+    return view;
+  }
+  if (call.state === 'failed') {
     view.lines = folded(lines.length ? lines : [tr('failed', '失败')], expanded, expandKey, 'error', call.totalLines);
     return view;
   }
 
   switch (kind) {
     case 'bash': {
-      if (call.status === 'running') {
+      if (call.state === 'running') {
         view.lines = lines.length ? folded(lines, expanded, expandKey, 'muted') : [summary(tr('Running…', '正在运行…'))];
       } else {
         view.lines = lines.length
@@ -262,7 +270,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
       return view;
     }
     case 'read': {
-      if (call.status === 'running') { view.lines = [summary(tr('Reading…', '正在读取…'))]; return view; }
+      if (call.state === 'running') { view.lines = [summary(tr('Reading…', '正在读取…'))]; return view; }
       const numbered = lines.filter((l) => /^\s*\d+\t/.test(l));
       view.lines = [summary(numbered.length ? tr(`Read ${plural(numbered.length, 'line')}`, `读取了 ${plural(numbered.length, 'line')}`) : firstLine(result ?? '') || tr('Read', '已读取'))];
       if (expanded) view.lines.push(...lines.map((text) => ({ kind: 'text' as const, text, tone: 'muted' as const })));
@@ -270,7 +278,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
     }
     case 'search':
     case 'list': {
-      if (call.status === 'running') { view.lines = [summary(tr('Searching…', '正在搜索…'))]; return view; }
+      if (call.state === 'running') { view.lines = [summary(tr('Searching…', '正在搜索…'))]; return view; }
       if (kind === 'search' && /^Error: /.test(result ?? '')) {
         view.lines = folded(lines, expanded, expandKey, 'error', call.totalLines);
         return view;
@@ -294,7 +302,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
     case 'edit': {
       const before = str(args.old_string) ?? str(args.old_str) ?? '';
       const after = str(args.new_string) ?? str(args.new_str) ?? '';
-      if (call.status === 'running') { view.lines = [summary(tr('Editing…', '正在编辑…'))]; return view; }
+      if (call.state === 'running') { view.lines = [summary(tr('Editing…', '正在编辑…'))]; return view; }
       if (result && /^error/i.test(result.trim())) {
         view.lines = folded(lines, expanded, expandKey, 'error');
         return view;
@@ -312,7 +320,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
     }
     case 'patch': {
       const patch = str(args.patch) ?? str(args.input) ?? '';
-      if (call.status === 'running') { view.lines = [summary(tr('Applying patch…', '正在应用补丁…'))]; return view; }
+      if (call.state === 'running') { view.lines = [summary(tr('Applying patch…', '正在应用补丁…'))]; return view; }
       const diff = patchRows(patch);
       view.lines = [
         { kind: 'text', text: changeSummary(diff.added, diff.removed), tone: 'muted', diffStats: { added: diff.added, removed: diff.removed } },
@@ -321,7 +329,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
       return view;
     }
     case 'write': {
-      if (call.status === 'running') { view.lines = [summary(tr('Writing…', '正在写入…'))]; return view; }
+      if (call.state === 'running') { view.lines = [summary(tr('Writing…', '正在写入…'))]; return view; }
       const content = outputLines(str(args.content));
       view.lines = [summary(content.length ? tr(`Wrote ${plural(content.length, 'line')}`, `写入了 ${plural(content.length, 'line')}`) : firstLine(result ?? '') || tr('Wrote', '已写入'))];
       const rows: DiffRow[] = content.map((text, i) => ({ kind: 'add', text, newNo: i + 1 }));
@@ -335,7 +343,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
     }
     case 'agent': {
       const elapsed = call.startedAt !== undefined && call.endedAt !== undefined ? formatDuration(call.endedAt - call.startedAt) : undefined;
-      if (call.status === 'running') {
+      if (call.state === 'running') {
         view.lines = [summary(tr('Running…', '正在运行…'), 'active')];
         return view;
       }
@@ -352,11 +360,11 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
         view.lines = boardLines(board ?? [], call.boardTitle);
         return view;
       }
-      view.lines = call.status === 'running' ? [summary(tr('Updating…', '正在更新…'))] : folded(lines, expanded, expandKey, 'muted');
+      view.lines = call.state === 'running' ? [summary(tr('Updating…', '正在更新…'))] : folded(lines, expanded, expandKey, 'muted');
       return view;
     }
     default: {
-      if (call.status === 'running') {
+      if (call.state === 'running') {
         // How far it is stands in the activity line, as for every call that says so.
         view.lines = call.tool === 'translate_document' ? [summary(tr('Translating…', '正在翻译…'))] : [];
         return view;

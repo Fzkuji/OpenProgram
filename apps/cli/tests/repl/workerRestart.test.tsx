@@ -83,7 +83,7 @@ const screen = async (): Promise<string> => {
   const rows = [...shown.committed, ...(shown.streaming ? [shown.streaming] : [])];
   return [
     ...rows.map((turn) => `${turn.role}: ${turn.blocks?.length
-      ? turn.blocks.map((block) => (block.kind === 'tool' ? `[${block.call.tool} ${block.call.status}]` : block.text)).join('')
+      ? turn.blocks.map((block) => (block.kind === 'tool' ? `[${block.call.tool} ${block.call.state}]` : block.text)).join('')
       : turn.text}`),
     ...(shown.spinner ? [`${SPINNER} ${shown.spinner}`] : []),
   ].join('\n');
@@ -194,7 +194,7 @@ it('keeps the tool calls the stored text rows do not have', async () => {
     }
   });
   // The call has no result and none can come any more.
-  await vi.waitFor(async () => expect(await screen()).toContain('assistant: [read error]Partial and more'));
+  await vi.waitFor(async () => expect(await screen()).toContain('assistant: [read unknown]Partial and more'));
 }, 15000);
 
 it.each(['before', 'after'] as const)('marks a stored partial reply when the replay %s the load says interrupted', async (order) => {

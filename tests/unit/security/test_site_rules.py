@@ -176,9 +176,10 @@ def test_allow_this_conversation_covers_the_site_the_rule_names():
 
 
 def test_the_card_names_the_site_and_why():
-    text = site_rules.card_text([("a.test", _rule("a.test")), ("b.test", "payment")])
-    assert "a.test (set to ask), b.test (a payment page)" in text
-    assert "a.test（设为询问）、b.test（付款页面）" in text
+    from openprogram.runtime.permissions.approvals.card_text import reasons
+    english, chinese = reasons({"tool": NAME, "asked_sites": [("a.test", _rule("a.test")), ("b.test", "payment")]})
+    assert english == "Your website rules ask first: a.test (set to ask), b.test (a payment page)."
+    assert chinese == "网站规则要求先询问：a.test（设为询问）、b.test（付款页面）。"
 
 
 # -- where a step runs ---------------------------------------------------------------

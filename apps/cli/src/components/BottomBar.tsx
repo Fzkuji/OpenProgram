@@ -184,7 +184,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   }
 
   if (showSession) {
-    const sessionLabel = compact(conversationId ?? tr('new chat', '新会话'), 18) ?? tr('new chat', '新会话');
+    const sessionLabel = compact(conversationId ?? tr('new chat', '新对话'), 18) ?? tr('new chat', '新对话');
     const dotColor = sessionStatus === 'active' ? colors.success : colors.muted;
     candidates.push({
       key: 'session',

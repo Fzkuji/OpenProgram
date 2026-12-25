@@ -1,6 +1,6 @@
 <title>空闲时的工作</title>
 <meta name="description" content="没有人使用时 Worker 做什么：mesh、控制面、辅助进程和监视各在什么时候运行、被什么唤醒，以及测试用来约束它们的次数。">
-<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
+<meta name="covers" content="openprogram/state/mesh_use.py openprogram/operations/mesh/use.py openprogram/operations/mesh/transport.py openprogram/operations/mesh/continuity.py openprogram/operations/mesh/lan_discovery.py openprogram/operations/worker/control_plane_daemons.py openprogram/operations/worker/fleet.py openprogram/operations/worker/config_reloader.py openprogram/operations/worker/idle_reaper.py openprogram/state/work.py openprogram/interfaces/server/ws_protocol.py openprogram/programs/_host/ui/windows.py openprogram/programs/_host/ui/service.py openprogram/models/gateway/agents/lifecycle.py openprogram/models/gateway/codex/app.py tests/component/worker/test_idle_worker_limits.py">
 <h1>空闲时的工作</h1>
 
 <p>Worker 整天运行，真正被使用的只有几分钟。它的任何部分只要在空闲时有开销（套接字、定时器、辅助进程、写入），就要有一个明确的运行条件，条件结束就停下。文件或数据表存在不算这样的条件。</p>
@@ -84,8 +84,18 @@
 <tr><th scope="row"><a href="../../integrations/browser/tab-driver.zh.html#连接">标签页驱动</a>的 Playwright 进程</th><td>最后一次操作 30 分钟后，或某次操作后它超过 768 MB。被占用的标签页、等待中的文件选择、录制和正在运行的脚本会让它保留。下一次操作重新启动它</td></tr>
 <tr><th scope="row"><a href="../programs/application-runtime.zh.html">应用</a>的待命 runner</th><td>最后一个显示这个应用的窗口关闭 5 分钟后；没有窗口时，智能体最后一次操作 5 分钟后。每个应用最多 2 个，总共最多 6 个</td></tr>
 <tr><th scope="row"><a href="worker-processes.zh.html#utility-host">Utility host</a></th><td>最后一个任务 60 秒后</td></tr>
+<tr><th scope="row"><a href="../../../../capabilities/lsp.zh.html">语言服务器</a></th><td>最后一次使用 15 分钟后。最多保留四个：超出时，闲置最久的在闲置满一分钟后结束</td></tr>
+<tr><th scope="row"><a href="../../integrations/extensions/mcp-integration.zh.html#startup">本地 MCP 服务</a></th><td>最后一次请求 30 分钟后，或按条目的 <code translate="no">idle_minutes</code>；<code translate="no">keep_running</code> 让它一直运行</td></tr>
+<tr><th scope="row">容器</th><td>其中最后一条命令 30 分钟后；没有会话用过的预热容器在 15 分钟后</td></tr>
+<tr><th scope="row">等待中的 <a href="../../integrations/model-gateway.zh.html">Claude 套餐运行</a></th><td>回复一小时后。最多六个同时等待；提前结束的运行，其会话在这一小时剩余的时间里留在磁盘上，下一轮从它恢复</td></tr>
 </tbody>
 </table>
+
+<p>前三种由所有者自己的定时器结束。后四种保留得更久，由空闲回收器结束（<code translate="no">operations/worker/idle_reaper.py</code>）。它每 5 分钟检查一次，调用每个所有者的 <code translate="no">end_idle()</code>，时限由所有者掌握；因此辅助进程最多晚 5 分钟结束。</p>
+
+<p>只有回收器询问内存是否不足：空闲内存少于电脑内存的十分之一，并且少于 2 GB。这时语言服务器、等待中的套餐运行和预热容器闲置一分钟就结束，因为它们可以重新创建而没有损失。</p>
+
+<p>MCP 服务和用过的容器仍按自己的时限：其中的页面、登录或文件不会随重新启动恢复。</p>
 
 <p>窗口在每次变化时、每次连上 socket 时，报告自己显示的全部应用（<code translate="no">application_windows</code>）；连接结束时这些报告一起收回。</p>
 
@@ -98,6 +108,7 @@
 <tr><th scope="row">默认找不到</th><td>在加入的每个网络里广播每个 Worker，会为一个多数人从不使用的功能把它告诉别人。要配对的人本来就开着那个页面</td></tr>
 <tr><th scope="row">每个队列一个跟随任务，不用一个循环</th><td>一个循环要等最长的那项工作做完，才能知道下一项</td></tr>
 <tr><th scope="row">监听不用 uvicorn 的定时器</th><td>uvicorn 每秒醒十次，查看 <code translate="no">should_exit</code>，并记下 Date 头要用的时间。这里改成设置 <code translate="no">should_exit</code> 时唤醒它，回答在生成时取时间（<code translate="no">ws_protocol.listener</code>）</td></tr>
+<tr><th scope="row">不为全部辅助进程设登记表</th><td>前三种的定时器工作正常，runner 的定时器属于一个事件循环。只有保留得久的四种需要一个统一检查的地方</td></tr>
 <tr><th scope="row">上限按次数定</th><td>处理器时间随电脑和负载变化。多一个每秒查看的循环，测试的每个窗口就多十个轮次</td></tr>
 </tbody>
 </table>

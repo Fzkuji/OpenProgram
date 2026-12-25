@@ -1,20 +1,22 @@
+import { callWords } from "../../../../lib/chat/transcript/model/call-state.ts";
 import type { AssistantBlock, TurnFileSummary } from "../../../../lib/session-store/types.ts";
 
 const FILE_WRITING_TOOLS = new Set(["write", "edit", "apply_patch", "translate_document"]);
 
 export type FileWriteState = "none" | "attempted" | "failed";
 
+/** The calls that write files and run or ran: one that was declined or waits changed none. */
 function fileWritingBlocks(blocks?: AssistantBlock[]): AssistantBlock[] {
   return (blocks ?? []).filter(
     (block) => block.type === "tool"
-      && FILE_WRITING_TOOLS.has((block.tool || "").toLowerCase()),
+      && FILE_WRITING_TOOLS.has((block.tool || "").toLowerCase()) && !callWords(block).heading,
   );
 }
 
 export function fileWriteState(blocks?: AssistantBlock[]): FileWriteState {
   const writes = fileWritingBlocks(blocks);
   if (writes.length === 0) return "none";
-  return writes.every((block) => block.is_error === true) ? "failed" : "attempted";
+  return writes.every((block) => block.state === "failed") ? "failed" : "attempted";
 }
 
 export function shouldRenderTurnFiles(

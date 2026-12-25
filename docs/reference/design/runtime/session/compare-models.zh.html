@@ -12,7 +12,7 @@
 <tr><th scope="row">其他各列</th><td>新的旁支上的轮次（<code translate="no">side_branch</code>、<code translate="no">advance_head=False</code>）：同一条消息，接在同一个前驱之后（<code translate="no">append_on_new_branch</code>）。分支以模型命名，并保存其模型和思考强度</td></tr>
 </tbody>
 </table>
-<p>因此各分支的运行槽位、取消、用量账本、重启后的恢复、删除、导出和 transcript 发布器都不需要额外处理。</p>
+<p>因此各分支由谁占用、取消、用量账本、重启后的恢复、删除、导出和 transcript 发布器都不需要额外处理。</p>
 <p>其他列在第一个轮次启动之后开始；启动失败的列保存原因，不影响第一列。在轮次被接纳之前，列的状态为 <code translate="no">running</code>（<code translate="no">comparison.starting</code>，保存在进程内），此时停止请求同样有效。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">原因</th></tr></thead>

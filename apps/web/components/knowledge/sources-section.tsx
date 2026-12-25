@@ -88,7 +88,7 @@ export function SourcesSection({ collection, onChanged }: { collection: Collecti
   };
   const describe = (source: KnowledgeSource) => [
     source.kind === "note" ? text("Note", "笔记") : source.kept ? text("Copy in this collection", "保存在此知识库中的副本") : source.target,
-    source.state === "missing" || source.state === "failed" || source.reason ? reasonText(source.reason, text) : "",
+    reasonText(source, text),
     source.left_out ? text(`${source.left_out} files of other kinds are not read`, `${source.left_out} 个其他类型的文件不读取`) : "",
   ].filter(Boolean).join(" · ");
   const badge = (source: KnowledgeSource) => source.state === "missing" ? <Badge variant="warning">{text("Not found", "未找到")}</Badge>

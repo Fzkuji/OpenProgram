@@ -48,6 +48,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText, load
 from .base import Agent, App, Field, Members, Pick, Wiring, Write
@@ -84,11 +86,13 @@ def _usable() -> dict[str, Any]:
     try:
         doc = read_doc(path)
     except Exception as exc:  # noqa: BLE001 - said as why nothing was written
-        raise AgentConfigError(f"{path} isn't a config Craft Agents loads, so it was left alone") from exc
+        raise AgentConfigError(f"{path} isn't a config Craft Agents loads, so it was left alone",
+                               zh=f"Craft Agents 无法加载 {path}，因此保持原样") from exc
     if not doc:
-        raise AgentConfigError(f"open Craft Agents once first: it has no {path} yet")
+        raise AgentConfigError(f"open Craft Agents once first: it has no {path} yet", zh=f"请先打开一次 Craft Agents：它还没有 {path}")
     if not isinstance(doc.get("workspaces"), list):
-        raise AgentConfigError(f"{path} isn't a config Craft Agents loads, so it was left alone")
+        raise AgentConfigError(f"{path} isn't a config Craft Agents loads, so it was left alone",
+                               zh=f"Craft Agents 无法加载 {path}，因此保持原样")
     return doc
 
 
@@ -208,7 +212,8 @@ def _set_own(model: str) -> None:
     doc = doc if isinstance(doc, dict) else {}
     theirs = _theirs(doc)
     if not theirs:
-        raise AgentConfigError(f"Craft Agents has no connection of its own to use {model} with: add one in its Settings")
+        raise AgentConfigError(f"Craft Agents has no connection of its own to use {model} with: add one in its Settings",
+                               zh=f"Craft Agents 没有自己的连接可以使用 {model}：请在它的 Settings 中添加")
     if _model_of(theirs) == model:
         return
     listed = doc[CONNECTIONS]
@@ -226,7 +231,8 @@ def _is_own(value: str) -> bool:
 def _notice() -> str:
     from .running import any_running
     if any_running(*PROCESSES):
-        return "Craft Agents starts its new sessions on this; a session already open stays on the connection it started on."
+        return tr("Craft Agents starts its new sessions on this; a session already open stays on the connection it started on.",
+                  "Craft Agents 的新对话使用这里的设置；已打开的对话仍使用开始时的连接。")
     return ""
 
 

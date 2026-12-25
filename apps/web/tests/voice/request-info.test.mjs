@@ -9,7 +9,7 @@ const { requestInfo } = await import('../../components/chat/composer/voice/reque
 const { SpokenRequest } = await import('../../lib/voice/spoken-request.ts');
 const en = (text) => text;
 const approval = (tool, args, over = {}) => ({
-  id: 'q', kind: 'approval', prompt: `允许执行 ${tool}？`, options: [], risk_level: 'medium', tool, args, ...over });
+  id: 'q', kind: 'approval', prompt: tool === 'bash' ? 'Run this command?' : `Run ${tool}?`, promptZh: `允许执行 ${tool}？`, options: [], risk_level: 'medium', tool, args, ...over });
 const spoken = (q, unconfirmed = false) => new SpokenRequest(requestInfo(q, unconfirmed, en));
 
 test('a command is said as it is, and an operation by what it works on', () => {

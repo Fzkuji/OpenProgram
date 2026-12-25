@@ -9,7 +9,7 @@ there is no branch to keep. A retry of a turn whose reply is only an error
 (the model was refused, the request timed out, nothing was written or run)
 takes that turn's place: the caller removes the failed turn once the new
 one is written, so trying again after an error does not leave a branch per
-attempt. The caller holds the branch's slot, admits the
+attempt. The caller has the branch, admits the
 turn and writes the message; this module only decides what to write.
 """
 from __future__ import annotations
@@ -18,6 +18,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
+
+from openprogram.host._platform.language import Both
 
 
 class ForkError(ValueError):
@@ -85,12 +87,12 @@ def plan_fork(messages: list[dict[str, Any]], pivot_id: str, new_content: Option
     by_id = {m.get("id"): m for m in messages}
     pivot = by_id.get(pivot_id)
     if pivot is None:
-        raise ForkError("unknown msg", 404)
+        raise ForkError(Both("unknown msg", "没有这条消息"), 404)
     cur = pivot
     while cur is not None and cur.get("role") != "user":
         cur = by_id.get(cur.get("predecessor"))
     if cur is None:
-        raise ForkError("no user message to fork from", 400)
+        raise ForkError(Both("no user message to fork from", "没有可以重试的用户消息"), 400)
     source = cur
     has_reply = any(m.get("predecessor") == source.get("id") and m.get("role") == "assistant"
                     for m in messages)

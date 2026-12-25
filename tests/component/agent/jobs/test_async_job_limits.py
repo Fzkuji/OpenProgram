@@ -293,10 +293,6 @@ def test_canonical_driver_termination_returns_exact_receipt(monkeypatch, tmp_pat
             session_id == "session-1" and execution_id == "job-1"
         ),
     )
-    monkeypatch.setattr(
-        "openprogram.runtime.conversation.run_control.kill_active_runtime",
-        lambda *_args, **_kwargs: None,
-    )
     driver = AgentProductionDriver(store, question_registry=questions)
     binding = asyncio.run(driver.activate(active, None))
     receipt = asyncio.run(

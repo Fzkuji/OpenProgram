@@ -189,7 +189,6 @@ def mesh_remote_projects(
             "machine_name": peer.display_name,
             "is_default": False,
             "session_count": len(sids),
-            "unarchived_session_count": len(sids),
             "session_ids": sids,
             "status": "active",
             "hidden": False,

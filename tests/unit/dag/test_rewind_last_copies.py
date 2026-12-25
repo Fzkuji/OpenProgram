@@ -25,7 +25,7 @@ posix = pytest.mark.skipif(os.name == "nt", reason="a folder has access bits on 
 def _delete(path):
     helpers.checkpoint_before_edit(str(path))
     path.unlink()
-    helpers.checkpoint_after_edit(str(path), "delete")
+    helpers.checkpoint_after_edit(str(path), "delete", after=None)
 
 
 def _move(source, target):
@@ -33,9 +33,9 @@ def _move(source, target):
     for path in (source, target):
         helpers.checkpoint_before_edit(str(path))
     target.write_text(source.read_text())
-    helpers.checkpoint_after_edit(str(target), "edit")
+    helpers.checkpoint_after_edit(str(target), "edit", after=target.read_bytes())
     source.unlink()
-    helpers.checkpoint_after_edit(str(source), "delete")
+    helpers.checkpoint_after_edit(str(source), "delete", after=None)
 
 
 def _restores(plan, work):

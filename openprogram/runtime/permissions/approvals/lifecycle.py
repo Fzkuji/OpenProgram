@@ -6,7 +6,6 @@ import copy
 import dataclasses
 import os
 
-from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.state import one_reading, permission_state, read_once
 from openprogram.state.worktree.context import current_worktree_path
 
@@ -94,19 +93,19 @@ def _current_permission_request(request):
     return req
 
 
-def policy_changed(before, after, *tool_names: str) -> bool:
-    """Whether the policy that decides a call known as ``tool_names`` differs between two requests.
+def policy_changed(before, after, name: str, args: dict) -> bool:
+    """Whether the policy that decides a call of ``name`` differs between two requests.
 
     Mode and version decide every call; of the rules, only those naming this
-    call do. A rule added or removed for another tool meanwhile (an agent
+    call or one it amounts to do. A rule added or removed for another tool meanwhile (an agent
     started with a computer_use grant takes it back when it ends) leaves
     the call's decision as reviewed.
     """
-    from openprogram.runtime.permissions.policy import rules_for_tool
+    from openprogram.runtime.permissions.policy import judged_names, rules_for_tool
     if any(getattr(before, key, None) != getattr(after, key, None) for key in ("permission_mode", "_permission_version")):
         return True
-    return any(rules_for_tool(getattr(before, "permission_rules", None), name)
-               != rules_for_tool(getattr(after, "permission_rules", None), name) for name in tool_names)
+    return any(rules_for_tool(getattr(before, "permission_rules", None), tool)
+               != rules_for_tool(getattr(after, "permission_rules", None), tool) for tool in judged_names(name, args))
 
 
 def spawn_permission_snapshot(store, parent, child):
@@ -285,7 +284,7 @@ def wrap_live_permission(tool, request, on_event):
         if operation is not None and operation[0] == call_id:
             current = current_permission_request(request)
             stale = operation[2] != args or operation[4] != (current_worktree_path() or os.getcwd())
-            if not stale and policy_changed(operation[3], current, *tool_profiles.call_names(tool.name, args)):
+            if not stale and policy_changed(operation[3], current, tool.name, args):
                 # The policy moved while this operation waited (the owner switched
                 # mode during an approval, say). The review stands only where the
                 # policy now allows the call outright; anything else reviews anew.
@@ -351,8 +350,6 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
     from openprogram.runtime.permissions.policy import permission_decision
     from openprogram.runtime.permissions.session_facts import facts
     from openprogram.runtime.execution import default_control_service
-    from openprogram.runtime.events import emit_ws_frame
-    from openprogram.runtime.execution.model import CommandStatus
     from openprogram.runtime.execution.store import ExecutionConflict
     from openprogram.runtime.execution.waits import DurableWaitStore
     from openprogram.state.worktree.context import set_worktree, reset_worktree
@@ -405,7 +402,7 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
         if decision != "allow" and (force or not (decision == "auto" and wait.request.get("approval_reason") == "MODE_APPROVAL")):
             continue
         try:
-            dispatch = await service.request_wait_answer(
+            await service.request_wait_answer(
                 command_id=f"permission:{wait.wait_id}:{version}", execution_id=wait.execution_id,
                 expected_version=execution.status_version, actor={
                     "principal_id": current.principal_id, "authority_tier": "owner",
@@ -413,11 +410,6 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
                 }, wait_id=wait.wait_id, generation=wait.claim_generation,
                 answer={"answer": "approve", "scope": "once"},
             )
-            if dispatch.command.status is CommandStatus.APPLIED:
-                emit_ws_frame({"type": "question.replied", "data": {
-                    "id": wait.wait_id, "session_id": session_id,
-                    "execution_id": wait.execution_id,
-                }})
         except (ExecutionConflict, PermissionError):
             # A concurrent answer, cancellation, timeout, or quorum policy owns the outcome.
             continue

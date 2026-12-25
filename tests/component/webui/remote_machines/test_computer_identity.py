@@ -174,7 +174,7 @@ def network(monkeypatch):
     for method in ("get", "post", "delete"):
         monkeypatch.setattr(httpx, method, carry(method.upper()))
     monkeypatch.setattr(here, "is_this_computer", lambda host: False)
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     proof._recent.clear()
     yield at
     proof._recent.clear()

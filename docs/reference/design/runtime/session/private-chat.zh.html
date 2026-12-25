@@ -16,7 +16,7 @@
 <tr><th scope="row">HTTP 与 CLI 导出</th><td>拒绝</td><td><code translate="no">routes/files/export.py</code></td></tr>
 <tr><th scope="row">备份归档</th><td>不包含该文件夹；<code translate="no">harnesses.db</code> 里它所用的外部智能体会话的标题和第一条消息也不包含</td><td><code translate="no">operations/backup.py</code></td></tr>
 <tr><th scope="row">同步到其他电脑</th><td>不包含</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
-<tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
+<tr><th scope="row">执行记录、文件历史、容器</th><td>由普通删除流程移除</td><td><code translate="no">websocket_actions/session/deletion.py</code></td></tr>
 <tr><th scope="row">命令及其输出</th><td>结束时停止并删除</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">等待用量限制重置的自动继续</th><td>结束时删除。只有编号和时间，没有文字</td><td><code translate="no">limit_continuations.json</code></td></tr>
 <tr><th scope="row">命令前后的项目快照</th><td>结束时删除它的改动，以及只有这些改动指向的内容；删除失败时在一天内补做。其他对话同一时间在该文件夹中记录的改动保留</td><td><code translate="no">project-snapshots/</code></td></tr>
@@ -45,6 +45,7 @@
 <tr><th scope="row">窗口没有连接</th><td>连接恢复后发送</td></tr>
 <tr><th scope="row">终端离开它，或退出</th><td>对在终端里新建的对话立即发送，程序收到信号时也发送。没有答复时说明 Worker 稍后会删除</td></tr>
 <tr><th scope="row"><code translate="no">--print --private</code> 调用写出了输出</th><td>由运行该轮次的 Worker 删除；轮次在调用进程里运行时由该进程删除（<code translate="no">print_mode/print_private.py</code>）。调用等待期间告知自己开着它，Worker 重启后也是如此</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions delete</code></th><td>由 Worker 删除；没有 Worker 运行时由调用进程删除。两种情况下，它的痕迹和从它开始的对话都一起移除</td></tr>
 <tr><th scope="row">Worker 启动</th><td>窗口和终端重新连接并告知正在显示哪些，这些对话接着进行。其余的在启动 5 分钟后删除</td></tr>
 <tr><th scope="row">24 小时没有轮次</th><td>删除，有轮次在运行或有窗口开着它时除外</td></tr>
 <tr><th scope="row">触屏手机</th><td>返回后标签页仍在。项目页在“打开的私密对话”里列出它，可以重新打开或结束（<code translate="no">components/phone/phone-private-chats.tsx</code>）</td></tr>
@@ -52,7 +53,7 @@
 </table>
 
 <h2 id="hint">会留下副本的 agent</h2>
-<p><code translate="no">GET /api/harnesses</code> 用 <code translate="no">keepsPrivateCopy</code> 标出已安装、但会话无法删除的 agent。按钮、标记和手机开关的提示会写出对话所用的 agent；还没有选择时，列出 Harness 菜单此前读到的全部已安装的这类 agent；这个按钮不会为此启动任何 agent。</p>
+<p><code translate="no">GET /api/harnesses</code> 用 <code translate="no">keepsPrivateCopy</code> 标出已安装、但对话无法删除的 agent。按钮、标记和手机开关的提示会写出对话所用的 agent；还没有选择时，列出 Harness 菜单此前读到的全部已安装的这类 agent；这个按钮不会为此启动任何 agent。</p>
 <p>agent 是否提供 <code translate="no">session/delete</code>，要等它的服务启动过一次才知道；在此之前按会留下副本处理。</p>
 
 <h2 id="status">实现状态</h2>

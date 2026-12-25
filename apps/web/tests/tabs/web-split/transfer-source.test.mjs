@@ -212,7 +212,6 @@ export async function run(testContext) {
   {
     const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
     const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-    const filesShared = await import("../../../lib/files/files-shared.ts");
     useCenterTabs.setState({
       tabs: [
         {
@@ -245,8 +244,6 @@ export async function run(testContext) {
     channelHostModule.draftChannelChoiceHost.__pendingChannelChoices = {
       chatA: { channel: "web" },
     };
-    const draftKey = filesShared.fileDraftKey("proj", "README.md");
-    filesShared.fileDrafts.set(draftKey, { content: "edited", baseMtime: 1 });
 
     const group = {
       id: "g:one",
@@ -267,9 +264,6 @@ export async function run(testContext) {
       visibleIds: ["s:chatA"],
       focusedId: "s:chatA",
     });
-    testContext.assert.deepEqual(payload.fileDrafts, [
-      { key: draftKey, value: { content: "edited", baseMtime: 1 } },
-    ]);
     testContext.assert.deepEqual(payload.chats, [
       {
         chatKey: "chatA",
@@ -307,7 +301,6 @@ export async function run(testContext) {
       "an unknown tab id must not produce a partial payload",
     );
     delete window.__pendingChannelChoices;
-    filesShared.fileDrafts.delete(draftKey);
 
     testContext.assert.deepEqual(
       testContext.bridgeModule.placementForDropIntent({ mode: "before", targetTabId: "x" }),

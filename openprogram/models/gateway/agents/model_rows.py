@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from openprogram.host._platform.language import tr
+
 #: The provider id OpenProgram's entry has in an agent's own config (magpie ``magpieID``).
 PROVIDER_ID = "openprogram"
 #: How the entry is named where an agent shows it.
@@ -224,13 +226,13 @@ def listed_field() -> Any:
     return Field(LISTED_KEY, "Models", quiet=True, options=options, multi=True)
 
 
-def provider_field(note: str) -> Any:
+def provider_field(note: str, note_zh: str) -> Any:
     """The "Provider" choice of an agent OpenProgram is turned on in as one
     provider (magpie's ``provider`` field of Avibe and Claude Science): its
     one option, OpenProgram, carries ``note``, what turning it on does, shown
     before connecting (magpie ``Option.Note``)."""
     from .base import Field
-    return Field("provider", "Provider", options=lambda: [(PROVIDER_ID, PROVIDER_NAME, note)])
+    return Field("provider", "Provider", options=lambda: [(PROVIDER_ID, PROVIDER_NAME, tr(note, note_zh))])
 
 
 def listed(values: dict[str, str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

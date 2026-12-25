@@ -18,7 +18,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "OpenProgram",
     short_name: "OpenProgram",
-    description: "Agentic programming runtime",
+    description: "Agentic programming runtime", // one language: written when the page is built
     start_url: "/",
     scope: "/",
     display: "standalone",

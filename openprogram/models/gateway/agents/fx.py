@@ -29,6 +29,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Wiring, Write, find_tool, tool_env
 from .json_kept import read_json
 
@@ -142,7 +144,7 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)fx( |$)"):
-        return "fx reads its settings at start-up — restart open fx sessions to use this."
+        return tr("fx reads its settings at start-up — restart open fx sessions to use this.", "fx 在启动时读取设置；请重启已打开的 fx 对话。")
     return ""
 
 

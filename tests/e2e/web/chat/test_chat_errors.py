@@ -30,14 +30,14 @@ import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 import {AssistantBubble} from './components/chat/messages/bubbles/assistant-bubble';
 import {useSessionStore,selectRow} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
+import {withCallStates} from './lib/chat/transcript/model/turn-rows';
 import {publishedTurn} from './tests/_support/published-turn.mjs';
 window.fetch=async()=>new Response('{}',{headers:{'content-type':'application/json'}});
 const sid='error-test',uid='turn',rid='turn_reply';
 useSessionStore.setState({currentSessionId:sid,activeChatKey:sid});
 // What a read of the reply sends, by name: the server's rows for each stored reply.
 const READS=READS_JSON;
-window.load=name=>useSessionStore.getState().applyRead(sid,READS[name].map(withToolBodies));
+window.load=name=>useSessionStore.getState().applyRead(sid,READS[name].map(withCallStates));
 window.historyPayload={error_detail:READS.history[0].errorDetail};
 if(sessionStorage.getItem('reload')) load('history');
 else {window.turn=publishedTurn(sid,{id:uid,role:'user',rowKind:'user',content:'go',status:'done'});turn.startReply();}
@@ -60,7 +60,7 @@ createRoot(document.getElementById('root')).render(<QueryClientProvider client={
             page.goto('http://errors.test/'); inject()
             # Live: the reply's rows and text arrive as published, then the
             # error frame, then the update that settles the row as failed.
-            page.evaluate("turn.event({type:'tool_use',tool:'bash',tool_call_id:'tool',input:'{}'}); turn.event({type:'tool_result',tool:'bash',tool_call_id:'tool',result:'ok'}); turn.event({type:'text',text:'Partial answer'}); turn.frame({type:'error',content:historyPayload.error_detail,reason:'transport',retryable:true}); turn.publishReply({status:'error',errorDetail:historyPayload.error_detail,errorReason:'transport',errorRetryable:true})")
+            page.evaluate("turn.event({type:'tool_use',tool:'bash',tool_call_id:'tool',input:'{}'}); turn.event({type:'tool_result',tool:'bash',tool_call_id:'tool',result:'ok'}); turn.event({type:'text',text:'Partial answer'}); turn.frame({type:'error',content:historyPayload.error_detail,reason:'transport',retryable:true}); turn.publishReply({status:'error',errorDetail:historyPayload.error_detail,errorHeadline:'Temporary network error. Try again.',errorReason:'transport',errorRetryable:true})")
             def check():
                 expect(page.locator('.chat-text')).to_have_text('Partial answer')
                 expect(page.locator('.turn-error')).to_have_count(1)

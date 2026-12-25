@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { installLoader } from "../../_support/load.mjs";
 import { installDom, render } from "../../_support/dom.mjs";
+import { fakeDatabase } from "./_fake-indexeddb.mjs";
 
 const dialogStub = `
 import { createElement as h } from "react";
@@ -54,13 +55,17 @@ installDom();
 const { createElement: h } = await import("react");
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
-const { documentIdentityKey } = await import("../../../lib/files/document/document-controller.ts");
+const { documentNotice } = await import("../../../lib/files/document/document-notice.ts");
+const toasts = [];
+window.addEventListener("op:toast", (event) => toasts.push(event.detail.message));
+const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
+const { documentIdentityKey } = await import("../../../lib/files/document/document-types.ts");
 
 function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg" })) {
   const state = {
     identity: { kind: "project", projectId: "p1", path },
     status: "idle",
-    snapshot: { bytes, mtime: 1, revision: "r1", binary: true },
+    snapshot: { bytes, mtime: 1, revision: "r1" },
     draft: null,
     generation: 1,
     editorRevision: 1,
@@ -76,6 +81,8 @@ function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg
     getState: () => state,
     subscribe: () => () => {},
     load: async () => {},
+    follow: async () => null,
+    checkForUpdates: async () => {},
     flush: async () => {},
     reload: async () => {},
     listVersions: async () => [],
@@ -91,7 +98,7 @@ test("BROW-02 & BROW-11: DocumentWindow source has zero window.prompt calls, zer
   assert.doesNotMatch(src, /<select\b/, "DocumentWindow must use shared SimpleSelect instead of native <select>");
   assert.match(src, /MotionDrawer/, "DocumentWindow history aside must use MotionDrawer");
   const openCalls = src.match(/openPrompt\(\{[\s\S]*?\}\)/g) ?? [];
-  assert.equal(openCalls.length, 3, "all 3 former window.prompt callsites use openPrompt");
+  assert.equal(openCalls.length, 4, "the converted file, the PNG copy, the copy of a draft and the text on an image use openPrompt");
   for (const call of openCalls) {
     assert.match(call, /\bdescription:/, `every openPrompt call must supply a DialogDescription: ${call}`);
   }
@@ -174,10 +181,98 @@ test("an image opened as a file is named to the chat after its edits are saved",
   assert.match(draft(), /^Typed before\.\n\nEdit the image "\/work\/p1\/img\/a\.png"\. Change:/);
 
   const before = draft();
-  controller.flush = async () => { throw new Error("The file changed on disk"); };
+  toasts.length = 0;
+  controller.flush = async () => { throw new Error("The file cannot be saved"); };
   await press();
   assert.equal(draft(), before, "the tool would read the picture without the edits");
-  assert.match(view.container.querySelector('[role="alert"]').textContent, /The file changed on disk/);
+  assert.deepEqual(toasts.splice(0), ["The file cannot be saved"]);
+  await view.unmount();
+  documentControllers.delete(key);
+});
+
+test("a text of 6 MB is saved, and a draft of a file that another program changed can be saved as a copy", async () => {
+  const { createHash } = await import("node:crypto");
+  const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
+  const database = globalThis.indexedDB = fakeDatabase();
+  const files = new Map([["notes/a.txt", "old"]]);
+  const revision = (path) => files.has(path) ? createHash("sha256").update(files.get(path)).digest("hex") : "absent";
+  const fetchImpl = async (url, init) => {
+    const path = new URLSearchParams(url.split("?")[1]).get("path");
+    if (url.includes("/stat?")) return Response.json({ version: revision(path) });
+    if (init.method !== "PUT") return new Response(files.get(path), { headers: {
+      "x-document-revision": revision(path), "x-document-version": revision(path), "x-document-encoding": "utf-8" } });
+    if (init.headers["x-baseline-revision"] !== revision(path)) return Response.json({ error: "CONFLICT" }, { status: 409 });
+    files.set(path, await init.body.text());
+    return Response.json({ ok: true, status: "committed", revision: revision(path) });
+  };
+  const controller = new DocumentController({ projectId: "p1", path: "notes/a.txt", fetchImpl, debounceMs: 60000, maxDebounceMs: 60000 });
+  const leave = controller.subscribe(() => {});
+  await controller.load();
+  const large = "0123456789abcde\n".repeat(6 * 65536);
+  controller.update(large);
+  await controller.flush();
+  assert.ok(files.get("notes/a.txt") === large);
+  assert.equal(database.stores.document_drafts.size, 0);
+
+  controller.update("mine");
+  files.set("notes/a.txt", "theirs");
+  await assert.rejects(controller.flush(), /Another program changed this file/);
+  const view = await render(h(DocumentWindow, { projectId: "p1", path: "notes/a.txt" }));
+  const button = (label) => [...view.container.querySelectorAll("button")].find((each) => each.textContent === label);
+  assert.equal(button("Retry"), undefined, "the file has another content, so the same save fails again");
+  const saveCopy = async () => {
+    await view.act(async () => { button("Save a copy").click(); });
+    const dialog = view.container.querySelector('[role="dialog"]');
+    assert.equal(dialog.querySelector("input").value, "notes/a 2.txt");
+    await view.act(async () => {
+      dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+  };
+  files.set("notes/a 2.txt", "taken");
+  toasts.length = 0;
+  await saveCopy();
+  assert.deepEqual([toasts.length, files.get("notes/a 2.txt")], [1, "taken"]);
+  assert.match(toasts[0], /destination already exists/);
+  const notices = [...view.container.querySelectorAll("[data-document-notice]")];
+  assert.deepEqual(notices.map((notice) => [...notice.querySelectorAll("button")].map((each) => each.textContent)),
+    [["Save a copy", "View disk version", "Export draft", "Discard draft"]]);
+  files.delete("notes/a 2.txt");
+  await saveCopy();
+  assert.deepEqual([...files], [["notes/a.txt", "theirs"], ["notes/a 2.txt", "mine"]]);
+  assert.ok(useCenterTabs.getState().tabs.some((tab) => tab.path === "notes/a 2.txt"));
+  assert.equal(controller.hasLocalChanges(), false);
+  assert.equal(await controller.getState().snapshot.bytes.text(), "theirs");
+  await view.unmount();
+  leave();
+  delete globalThis.indexedDB;
+});
+
+test("for every state of a file the window has at most one notice, and a changed file comes first", async () => {
+  const path = "notes/states.txt";
+  const controller = makeController(path, new Blob(["text"], { type: "text/plain" }));
+  let show;
+  controller.subscribe = (listener) => { show = listener; return () => {}; };
+  const key = documentIdentityKey(controller.identity);
+  documentControllers.set(key, controller);
+  const view = await render(h(DocumentWindow, { projectId: "p1", path }));
+  const failure = (more) => Object.assign(new Error("reason"), more);
+  const idle = { reading: false, changed: false };
+  for (const externalChanged of [false, true]) for (const draft of [null, new Blob(["mine"], { type: "text/plain" })])
+    for (const error of [null, failure({ status: 409, code: "CONFLICT" }), failure({ status: 422, code: "NOT_IN_ENCODING" }), failure({ status: 503 }), new TypeError("offline")])
+      for (const encoding of ["utf-8", "unknown", null]) {
+        const { snapshot } = controller.getState();
+        const state = { ...controller.getState(), externalChanged, draft, error, status: error ? "error" : draft ? "dirty" : "idle",
+          snapshot: encoding && { ...snapshot, encoding } };
+        const expected = externalChanged ? "changed" : error?.status === 422 ? "encoding" : error && (encoding || error.status === 409) ? "failed" : encoding === "unknown" ? "unknown-encoding" : null;
+        await view.act(async () => { show(state); });
+        const drawn = [...view.container.querySelectorAll("[data-document-notice]")];
+        assert.deepEqual(drawn.map((each) => each.getAttribute("data-document-notice")), expected ? [expected] : []);
+        assert.equal(documentNotice(state, idle)?.kind ?? null, expected);
+        if (expected === "changed") assert.equal(drawn[0].querySelector("button").textContent, draft ? "Save a copy" : "Refresh");
+        assert.equal(documentNotice(state, { reading: true, changed: false })?.kind ?? null, externalChanged ? null : expected, "the window reads the change itself");
+        assert.equal(documentNotice(state, { reading: false, changed: true }).kind, expected ?? "read-change");
+      }
   await view.unmount();
   documentControllers.delete(key);
 });

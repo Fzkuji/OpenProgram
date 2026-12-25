@@ -21,7 +21,7 @@ the person's own (``_is_own``):
   POST  …/departures/look, /departures/{id}; GET …/departures/{id}/files/{name};
   POST  …/departures/{id}/left; DELETE …/departures/{id}    one is fetched from here
 
-A refusal is ``{"error", "code"}``. The work is in :mod:`openprogram.operations.own_computers`.
+A refusal is ``{"error", "message_zh", "code"}``. The work is in :mod:`openprogram.operations.own_computers`.
 """
 from __future__ import annotations
 
@@ -67,9 +67,9 @@ def _refused(exc: Exception) -> tuple[dict[str, Any], int]:
     if isinstance(exc, (departures.CannotGo, project_files.NotPlaced)):
         return {"error": exc.message, "message_zh": in_chinese(exc.code), "code": exc.code}, 409
     if isinstance(exc, conversation.NoSuchConversation):
-        return {"error": "The conversation is no longer there.", "code": "gone"}, 404
+        return {"error": "The conversation is no longer there.", "message_zh": in_chinese("gone"), "code": "gone"}, 404
     if isinstance(exc, LookupError):
-        return {"error": "It is no longer there.", "code": "gone"}, 404
+        return {"error": "It is no longer there.", "message_zh": in_chinese("gone"), "code": "gone"}, 404
     if isinstance(exc, (ValueError, TypeError)):
         return {"error": str(exc) or "invalid request", "code": "invalid"}, 400
     _log.warning("own computers: a request failed", exc_info=exc)
@@ -154,20 +154,10 @@ def _load(changed: list[str]) -> None:
         asyncio.run_coroutine_threadsafe(_start_servers(list(dict.fromkeys(servers))), loop)
 
 
-def _list(changed: list[str], removed: list[str], machine_id: str) -> None:
-    from openprogram.interfaces.server import server
+def _claim(session_id: str, machine_id: str) -> None:
     from openprogram.interfaces.server.remote_machines import links
-    from openprogram.interfaces.server.websocket_actions.project import _projects_changed
-    from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_changed
 
-    if machine_id:
-        for session_id in changed:
-            links.claim(session_id, machine_id)
-        return
-    for session_id in removed:
-        server._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
-    broadcast_sessions_changed(changed)
-    _projects_changed()
+    links.claim(session_id, machine_id)
 
 
 def register(app: Any) -> None:
@@ -175,7 +165,7 @@ def register(app: Any) -> None:
     from openprogram.operations.own_computers import answers, kept
 
     changes.publish(kept.TOPIC)
-    answers.loads_with(_load, _list)
+    answers.loads_with(_load, _claim)
     _register_own(app)
     _register_setup(app)
     _register_conversations(app)

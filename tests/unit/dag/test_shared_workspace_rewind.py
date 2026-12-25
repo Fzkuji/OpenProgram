@@ -168,7 +168,7 @@ def test_http_checkout_rejects_withdrawn_version_and_clears_reads_on_switch(stor
     read_tracking.mark_seen(str(file), session_id="s")
     response = asyncio.run(post_chat_checkout({"session_id": "s", "msg_id": "ab"}))
     assert response.status_code == 200
-    assert read_tracking.check_fresh(str(file), session_id="s") == read_tracking.NEVER_READ
+    assert read_tracking.check_fresh(str(file), file.read_bytes(), session_id="s") == read_tracking.NEVER_READ
     assert take_rewind_note("s").strip().startswith("The user selected another conversation version")
     assert file.read_text() == "current"
 

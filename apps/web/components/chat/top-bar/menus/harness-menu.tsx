@@ -208,7 +208,7 @@ export function HarnessBadge({ id }: { id: string }) {
       <HoverTip
         label={<TipBody
           title={text(`Harness: ${label}`, `Harness：${label}`)}
-          detail={text("The engine that runs this conversation's turns. Click to change.", "运行这个会话的引擎。点击更换。")}
+          detail={text("The engine that runs this conversation's turns. Click to change.", "运行这个对话的引擎。点击更换。")}
         />}
       >
         <DropdownMenuTrigger asChild>
@@ -344,7 +344,7 @@ export function HarnessAgentBadge({ id, state }: { id: string; state: HarnessSta
       <HoverTip
         label={<TipBody
           title={text(`Agent: ${label}`, `Agent：${label}`)}
-          detail={text(`What ${runner} runs this conversation with. Click to change.`, `${runner} 运行这个会话所用的设置。点击更换。`)}
+          detail={text(`What ${runner} runs this conversation with. Click to change.`, `${runner} 运行这个对话所用的设置。点击更换。`)}
         />}
       >
         <DropdownMenuTrigger asChild>

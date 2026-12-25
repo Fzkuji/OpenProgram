@@ -11,8 +11,10 @@
 <tbody>
 <tr><th scope="row">启动快照</th><td>WebSocket 连接时请求前 150 条未归档会话。置顶、未读、运行中、等待输入及含外部应用活动的优先行始终落在第一页，其余由最新会话补足。</td></tr>
 <tr><th scope="row">游标分页</th><td>向下滚动或展开被折叠的项目时，通过 <code translate="no">before_ts</code>、<code translate="no">exclude_ids</code>、<code translate="no">project_id</code> 与 <code translate="no">include_archived</code> 按需拉取下一页。分页帧标记为关键帧，合并进现有状态而不覆盖已加载数据。</td></tr>
-<tr><th scope="row">客户端缓存</th><td>桌面端、Web 端和移动端均在本地按 profile 缓存最多 200 条未归档摘要，实现冷启动秒开后再由服务端状态追平。</td></tr>
-<tr><th scope="row">增量同步</th><td>发起 turn、修改标记、远程机器变更及实时同步仅广播 <code translate="no">session_updated</code>、<code translate="no">sessions_batch_updated</code>、<code translate="no">sessions_batch_deleted</code> 或有界首屏页，不再下发全量历史。</td></tr>
+<tr><th scope="row">客户端缓存</th><td>桌面端、Web 端和移动端均在本地按 profile 缓存最多 200 条未归档摘要。它们只是占位：服务端的第一次回答会全部替换它们。</td></tr>
+<tr><th scope="row">增量同步</th><td>一行的每次变化，不论来自哪个进程或功能，都以一个 <code translate="no">session_updated</code> 或 <code translate="no">session_deleted</code> 帧到达客户端（<a href="#change">见下</a>）。一次变化的行多于第一页的行数时，改发一个带 <code translate="no">broadcast</code> 标记的 <code translate="no">sessions_list</code>，网页和终端随即重新请求列表。其中的第一页供 1.17.0 及更早的客户端使用，它们直接采用这些行。</td></tr>
+<tr id="absence"><th scope="row">断开之后</th><td>第一页的回答带有 <code translate="no">stamp</code>，表示它反映到目录变更日志的哪个位置。网页把它保存在内存中，下次请求第一页时以 <code translate="no">since</code> 发出。这时除第一页外，回答还有 <code translate="no">changed</code>（其他有变化的行）和 <code translate="no">removed</code>（已删除对话的 id，处理方式与 <code translate="no">session_deleted</code> 相同）。本机的其他行保留；已连接的其他计算机的行不在 stamp 的范围内，会重新读取。</td></tr>
+<tr><th scope="row">没有可用的 stamp</th><td>第一次连接、stamp 超过 29 天，或目录重新比较过时，回答只有第一页：只保留第一页、打开的会话和私密对话。</td></tr>
 <tr><th scope="row">删除单个会话</th><td>Web 收到匹配的 <code translate="no">session_delete_result</code> 且状态为 <code translate="no">deleted</code>，或收到该会话的 <code translate="no">session_deleted</code> 广播后，执行删除清理。列表刷新可能先移除该行，草稿会保留到删除确认时。详见<a href="../../runtime/session/operations.zh.html#deleting">会话操作</a>。</td></tr>
 </tbody>
 </table>
@@ -22,8 +24,16 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">环节</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">服务端</th><td>变了的行由它在<a href="../../runtime/session/conversation-catalog.zh.html">目录</a>中的行和它自己的项目生成，作为一个 <code translate="no">session_updated</code> 帧发出。一个回合、一个分支、移动和更换 Agent 都只发一行，从不发整个列表。</td></tr>
+<tr><th scope="row">服务端</th><td>一个线程，即 <code translate="no">websocket_actions/session/listing.py</code> 里的 <code translate="no">ListSender</code>，发送列表的行和删除，<a href="../../integrations/remote-openprogram.zh.html#decisions">已连接的其他计算机</a>的也由它发送，其他代码都不发。它把 0.1 秒内的变化合在一起，由每一行在<a href="../../runtime/session/conversation-catalog.zh.html">目录</a>中的行和它自己的项目生成这一行，整行发出。</td></tr>
+<tr><th scope="row">它从哪里得知</th><td>存储在每次写入后发出 <code translate="no">session_rows</code> 信号，目录的变更日志给出任何进程改变或删除的对话。带 id 的信号用于日志无法给出的情况：本进程开始或结束运行这个对话，它开始或不再等待用户，一次改动被拒绝而客户端可能已经显示了它，或者已连接的其他计算机上某个对话的行变了。</td></tr>
+<tr><th scope="row">一次删除</th><td>它告知客户端，并让属于这个对话的其他内容<a href="../../runtime/session/operations.zh.html#clean-up">一起清理</a>。</td></tr>
+<tr><th scope="row">它何时查看</th><td>每次收到信号时；没有信号时每 300 秒一次。本进程的写入都会发出信号。其他进程的变化，在本进程下一次收到信号、列出列表或<a href="../../runtime/session/storage-consistency.zh.html#registry-sweep">对账</a>时看到。一次查看失败后，下一次从变更日志的同一位置开始，不会漏掉变化。</td></tr>
+<tr><th scope="row">它不发什么</th><td>在这里运行的回合，每一步只改变这一行的时间和最后一句话；它们随回合结束一起发出。私密对话和仍在从其他计算机传入的对话不在任何列表里，所以只告知它们的删除。</td></tr>
 <tr><th scope="row">一行</th><td>和列表里的行一样。目录记着对话从哪个代理导入（<code translate="no">origin</code>），也包含其他进程建立的对话。</td></tr>
+<tr><th scope="row">计数</th><td><code translate="no">list_counts()</code> 是唯一计算会话数的地方：活跃的、已归档的，以及每个项目的活跃会话数，范围是列表显示的全部会话，包括已连接的其他计算机上的。没有项目的会话，或者项目不存在的会话，计入主目录项目。目录读不出时，项目列表是错误，而不是没有会话的项目。</td></tr>
+<tr><th scope="row">告知计数</th><td><code translate="no">list_sessions</code> 的回答以 <code translate="no">counts</code> 给出它们，<code translate="no">list_projects</code> 以 <code translate="no">unarchived_session_count</code> 给出每个项目的数；列表变化后，这些数有不同时发送线程发出 <code translate="no">session_counts</code>。网页原样显示，自己不计算；收到第一次回答之前，侧栏中的项目显示已加载的行数。</td></tr>
+<tr><th scope="row">何时计数</th><td>列表变化后，以及每次发出 <code translate="no">projects_changed</code> 后，因为计数写明每个项目。列表的变化带来另一个项目时，由发送线程自己发出这个帧。</td></tr>
+<tr><th scope="row">接收一行</th><td><code translate="no">lib/net/ws/frames/session-list.ts</code> 里的 <code translate="no">takeRow()</code> 用服务端的行替换已有的行。它保留只有页面知道的两件事：工作区文件与分支的对应状态，以及正在屏幕上的会话不是未读。变化之前生成的列表可能晚于这一行到达，这时较旧的行会显示到该会话下一次变化。</td></tr>
 <tr><th scope="row">Store</th><td><code translate="no">conversations</code> 是一张带变更日志的表（<code translate="no">lib/session-store/conversation-table.ts</code>）。一次写入替换变了的行并记入日志，不复制其余内容。需要一个会话的地方像选取普通状态一样选它的行，需要许多会话的地方读日志。</td></tr>
 <tr><th scope="row">顺序</th><td>活动视图（<code translate="no">conversation-views.ts</code>）保持各分组的顺序：置顶、日期或项目分组、Activity、标题上的总数。变了的行离开原位，用二分查找进入新位置。没碰到的分组仍是同一个对象，画它的部分不用做事。筛选或分组方式变了，或日志已不够回溯时，视图才重新开始。</td></tr>
 <tr><th scope="row">绘制</th><td>超过 100 行后，每一串行或项目只画视野附近的（<code translate="no">components/sidebar/sessions/list-window.ts</code>），中间每一段由一个空盒子代表，高度与那些行相同。当前会话、正在拖的行和有焦点的行始终画出。</td></tr>
@@ -36,7 +46,7 @@
 
 <h2>侧栏展示</h2>
 <ul>
-<li>按项目分组下每个项目默认最多显示 8 条预览，始终保留当前选中、未读与运行中的会话，并结合 <code translate="no">unarchived_session_count</code> 按需展开。</li>
+<li>按项目分组下每个项目默认最多显示 8 条预览，始终保留当前选中、未读与运行中的会话，服务端计数多于已加载的会话时按需继续加载。</li>
 <li>当活跃会话达到 250 条及以上时，侧栏顶部显示可关闭的清理轻提示，一键打开旧会话归档。</li>
 <li>按日期分组默认折叠超过 7 天的旧分桶（更早及按月分桶），当当前会话位于其中时自动展开。</li>
 <li>外部 Harness 与消息渠道会话统一归入侧栏来源筛选，不再占用顶层入口。</li>
@@ -52,7 +62,7 @@
 <tr><th scope="row">每个对话一行</th><td>项目、agent、归档过滤和按对话分组都在搜索内部完成，一次很长的 agent 运行不会占满结果。对话以最新匹配的用户或助手消息代表，只有工具输出匹配时才用工具输出。同一个搜索框的新查询会停止前一个查询。</td></tr>
 <tr><th scope="row">搜索恢复</th><td>命令行与服务端共用 <code translate="no">SessionStore.search_messages</code>。只有 SQLite 报告文件损坏或不是数据库时，才删除索引并重建；锁冲突时文件保留，搜索按索引现有的内容回答。表或触发器缺失时，写入方取得锁后再次检查表结构，确认仍有缺失时才重建。</td></tr>
 <tr><th scope="row">顺序与分页</th><td>按时间从新到旧，时间相同时依次按会话 ID 和消息 ID 排序，因此翻页不会重复或漏掉结果。</td></tr>
-<tr><th scope="row">命令面板</th><td>空查询只列出最近 30 条活跃会话；输入关键字时在已加载会话内无限筛选，并防抖触发服务端 <code translate="no">search_messages</code>，覆盖标题、命中片段和已归档会话。</td></tr>
+<tr><th scope="row">命令面板</th><td>空查询只列出最近 30 条活跃会话；输入关键字时在已加载会话内无限筛选，并防抖触发服务端 <code translate="no">search_messages</code>，覆盖标题、命中片段和已归档会话。会话显示<a href="session-status.zh.html">侧栏中那一行的状态</a>，项目显示服务端计算的会话数。</td></tr>
 <tr><th scope="row">历史页面</th><td>挂载时拉取已归档会话，将分页的 <code translate="no">search_messages</code> 高亮片段合入项目列表，并在宽屏下提供多选批量整理。</td></tr>
 <tr><th scope="row">归档旧会话</th><td>支持 <code translate="no">dry_run</code> 预览后一键归档 7 / 30 / 90 天未活动会话，同时保护置顶、未读、运行中及含活跃 Always-on Goal 的会话。</td></tr>
 <tr><th scope="row">自动归档</th><td>通过 <code translate="no">sessions.auto_archive_after_days</code> 配置（默认关闭）。从网页、HTTP 或外部渠道向已归档会话发消息时都会自动取消归档并回到侧栏。</td></tr>

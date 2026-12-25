@@ -14,11 +14,13 @@ WebSocket's file actions name a project and a path inside it, and
 """
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from openprogram.host._platform.language import tr
 from openprogram.state import attachments
 from openprogram.state.authority import is_scoped_principal
 
@@ -52,7 +54,7 @@ def is_home_project(project_id: str) -> bool:
 def refuse_home_project(request: Request, project_id: object) -> None:
     """403 when a limited caller names the home project."""
     if _is_limited(request) and isinstance(project_id, str) and is_home_project(project_id):
-        raise HTTPException(status_code=403, detail="path not allowed")
+        raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
 
 
 def refuse_outside_projects(request: Request) -> None:
@@ -60,8 +62,10 @@ def refuse_outside_projects(request: Request) -> None:
     caller names a file it may not read. What it may read, the route itself still checks as for the owner."""
     if not _is_limited(request):
         return
+
     asked = request.query_params
-    if asked.get("project_id"):
+    # Only where the route itself looks for the path in that project: another one does not read the name.
+    if asked.get("project_id") and "project_id" in inspect.signature(request.scope["endpoint"]).parameters:
         refuse_home_project(request, asked["project_id"])
         return
     path = asked.get("path") or ""
@@ -70,7 +74,7 @@ def refuse_outside_projects(request: Request) -> None:
     session_id = asked.get("session_id") or ""
     if attachments.resolve_session_attachment(
             path, session_id or None, _roots(session_id), allow_missing=True) is None:
-        raise HTTPException(status_code=403, detail="path not allowed")
+        raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
 
 
 __all__ = ["folders_within", "is_home_project", "refuse_home_project", "refuse_outside_projects"]

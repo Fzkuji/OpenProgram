@@ -13,61 +13,74 @@ import sys
 import time
 from typing import Any
 
+from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 _KINDS = {
-    "mcp": "MCP servers", "skill": "Skills", "command": "Commands", "plugin": "Plugins", "hook": "Hooks",
-    "instructions": "Instructions", "rule_file": "Rule files", "memory": "Memories", "setting": "Settings",
+    "mcp": ("MCP servers", "MCP 服务器"), "skill": ("Skills", "技能"), "command": ("Commands", "命令"),
+    "plugin": ("Plugins", "插件"), "hook": ("Hooks", "Hook"), "instructions": ("Instructions", "指令"),
+    "rule_file": ("Rule files", "规则文件"), "memory": ("Memories", "记忆"), "setting": ("Settings", "设置"),
 }
 _SETTINGS = {
-    "output_style": "Output style: {}", "active_output_style": "Use the output style {}",
-    "vim_mode": "Vim mode in the message box", "permission_deny": "Commands and tools never allowed",
-    "permission_ask": "Commands and tools to ask about", "permission_allow": "Commands and tools allowed without asking",
-    "permission_mode": "Default permission mode: {}", "model": "New conversations start on {}",
+    "output_style": ("Output style: {}", "输出风格：{}"),
+    "active_output_style": ("Use the output style {}", "使用输出风格 {}"),
+    "vim_mode": ("Vim mode in the message box", "消息输入框的 Vim 模式"),
+    "permission_deny": ("Commands and tools never allowed", "始终禁止的命令和工具"),
+    "permission_ask": ("Commands and tools to ask about", "需要询问的命令和工具"),
+    "permission_allow": ("Commands and tools allowed without asking", "无需询问即可运行的命令和工具"),
+    "permission_mode": ("Default permission mode: {}", "默认权限模式：{}"),
+    "model": ("New conversations start on {}", "新对话使用 {}"),
 }
-_STATES = {"new": "new", "present": "here", "taken": "differs", "update": "update"}
+_STATES = {"new": ("new", "新"), "present": ("here", "已有"), "taken": ("differs", "不同"), "update": ("update", "更新")}
 _LEFT_OUT = {
-    "hook_kind": "hooks for events or of types OpenProgram does not have",
-    "plugin": "plugins with nothing OpenProgram can use",
-    "rule": "permission rules without a counterpart here",
+    "hook_kind": ("hooks for events or of types OpenProgram does not have", "OpenProgram 没有这些 Hook 使用的事件或类型"),
+    "plugin": ("plugins with nothing OpenProgram can use", "这些插件中没有 OpenProgram 可以使用的内容"),
+    "rule": ("permission rules without a counterpart here", "这些权限规则在这里没有对应的规则"),
 }
-_UNDONE = {"undone": "taken back", "kept": "changed here since, and kept", "gone": "no longer here"}
+_UNDONE = {"undone": ("taken back", "已撤销"), "kept": ("changed here since, and kept", "之后在这里改动过，已保留"),
+           "gone": ("no longer here", "已不在这里")}
+_BROUGHT = {"added": ("added", "已添加"), "updated": ("updated", "已更新")}
 #: Copying and starting to index many memories takes a while on a slow disk.
 _TIMEOUT = 600.0
 
 
 def _note(note: dict[str, Any]) -> str:
-    return {
-        "renamed": "another one has this name here; added as {name}",
-        "own_name": "OpenProgram uses this name itself; added as {name}",
-        "same_name": "another one in this list has this name; added as {name}",
-        "edited": "the copy here was edited; an update replaces it",
-        "removed_here": "imported before and removed here",
-        "plugin_taken": "another plugin of this name is installed; uninstall it first",
-        "rule_files": "applies to the files it names",
-        "rule_described": "read when its description fits the task",
-        "replaces": "replaces the present value {value}",
-        "cwd": "was started in {folder}, which has no meaning here; it starts in OpenProgram's own folder",
-        "off": "switched off there, and here",
-        "sign_in": "if it asks for a sign-in, sign in on the MCP page",
-        "extension": "runs from Claude Desktop's own folder, and stops working when the extension is removed there",
-        "size": "AGENTS.md grows to {kilobytes} KB; {limit} KB of all instructions reach the model",
-        "rules": "{shown}",
-    }.get(note["code"], "").format(**note, shown=_rules(note))
+    return tr(*{
+        "renamed": ("another one has this name here; added as {name}", "这里已有同名的另一项，将以 {name} 添加"),
+        "own_name": ("OpenProgram uses this name itself; added as {name}", "OpenProgram 自己使用这个名称，将以 {name} 添加"),
+        "same_name": ("another one in this list has this name; added as {name}", "列表中的另一项使用这个名称，将以 {name} 添加"),
+        "edited": ("the copy here was edited; an update replaces it", "这里的副本被修改过，更新会替换它"),
+        "removed_here": ("imported before and removed here", "之前导入过，已在这里移除"),
+        "plugin_taken": ("another plugin of this name is installed; uninstall it first", "已安装同名的另一个插件，请先卸载它"),
+        "rule_files": ("applies to the files it names", "对它指定的文件生效"),
+        "rule_described": ("read when its description fits the task", "描述与任务相符时读取"),
+        "replaces": ("replaces the present value {value}", "将替换当前的值 {value}"),
+        "cwd": ("was started in {folder}, which has no meaning here; it starts in OpenProgram's own folder",
+                "原来在 {folder} 中启动，该位置在这里没有意义；将从 OpenProgram 自己的文件夹启动"),
+        "off": ("switched off there, and here", "在原应用中已停用，在这里也停用"),
+        "sign_in": ("if it asks for a sign-in, sign in on the MCP page", "如果它要求登录，请在 MCP 页面登录"),
+        "extension": ("runs from Claude Desktop's own folder, and stops working when the extension is removed there",
+                      "从 Claude Desktop 自己的文件夹运行，在那里移除扩展后将无法使用"),
+        "size": ("AGENTS.md grows to {kilobytes} KB; {limit} KB of all instructions reach the model",
+                 "AGENTS.md 将增至 {kilobytes} KB；所有指令合计只有 {limit} KB 会发给模型"),
+        "rules": ("{shown}", "{shown}"),
+    }.get(note["code"], ("", ""))).format(**note, shown=_rules(note))
 
 
 def _rules(note: dict[str, Any]) -> str:
     if note["code"] != "rules":
         return ""
-    left = f"; {note['left_out']} without a counterpart here are not copied" if note["left_out"] else ""
+    left = tr(f"; {note['left_out']} without a counterpart here are not copied",
+              f"；{note['left_out']} 条在这里没有对应的规则，未复制") if note["left_out"] else ""
     return ", ".join(note["rules"]) + left
 
 
 def _title(item: dict[str, Any]) -> str:
     if item["kind"] == "setting":
-        return _SETTINGS.get(item["detail"], "{}").format(item["name"])
+        return tr(*_SETTINGS.get(item["detail"], ("{}", "{}"))).format(item["name"])
     if item["kind"] == "memory":
-        return f"{item['name']} ({item['detail']})"
+        return tr(f"{item['name']} ({item['detail']})", f"{item['name']}（{item['detail']} 条）")
     return f"{item['name']}  {item['detail']}".rstrip()
 
 
@@ -77,16 +90,17 @@ def _print(items: list[dict[str, Any]], chosen: set[str]) -> None:
         if (item["app"], item["folder"], item["kind"]) != group:
             group = (item["app"], item["folder"], item["kind"])
             place = f" · {item['folder']}" if item["folder"] else ""
-            print(f"\n{item['app_label']}{place} · {_KINDS[item['kind']]}")
+            print(f"\n{item['app_label']}{place} · {tr(*_KINDS[item['kind']])}")
         mark = "*" if item["id"] in chosen else " "
-        print(f" {mark} [{_STATES[item['state']]:>7}] {_title(item)[:110]}")
+        print(f" {mark} [{terminal.fit(tr(*_STATES[item['state']]), 7, right=True)}] {_title(item)[:110]}")
         print(f"             {item['id']}")
         if item["secrets"]:
-            print(f"             secrets: {', '.join(item['secrets'])}")
+            print(tr(f"             secrets: {', '.join(item['secrets'])}", f"             密钥：{'、'.join(item['secrets'])}"))
         if item["missing"]:
-            print(f"             no value here: {', '.join(item['missing'])}")
+            print(tr(f"             no value here: {', '.join(item['missing'])}",
+                     f"             这里没有它们的值：{'、'.join(item['missing'])}"))
         if item["same_as"]:
-            print(f"             the same as in {item['same_as']}")
+            print(tr(f"             the same as in {item['same_as']}", f"             与 {item['same_as']} 中的相同"))
         for note in _notes(item):
             print(f"             {note}")
 
@@ -95,7 +109,7 @@ def _notes(item: dict[str, Any]) -> list[str]:
     notes = list(filter(None, map(_note, item["notes"])))
     if item["state"] == "present" or item["kind"] == "plugin":
         # A plugin's parts have no note each, and what is here already has none.
-        notes += [f"{name['from']} is {name['to']} here" for name in item["renamed"]]
+        notes += [tr(f"{name['from']} is {name['to']} here", f"{name['from']} 在这里的名称是 {name['to']}") for name in item["renamed"]]
     return notes
 
 
@@ -110,8 +124,8 @@ def _worker():
     def ask(method: str, body: dict[str, Any] | None = None, part: str = "") -> dict[str, Any]:
         code, payload = _worker_http(endpoint, method, f"/api/app-import{part}", body, timeout=_TIMEOUT)
         if code != 200 or not isinstance(payload, dict):
-            said = payload.get("error") if isinstance(payload, dict) else ""
-            raise RuntimeError(said or f"the worker answered {code}")
+            reason = payload.get("error") if isinstance(payload, dict) else ""
+            raise RuntimeError(reason or tr(f"the worker answered {code}", f"Worker 返回了 {code}"))
         return payload
     return ask
 
@@ -122,8 +136,8 @@ def _show(ident: str, ask: Any, as_json: bool) -> int:
     try:
         item = ask("POST", {"id": ident}, "/preview") if ask else app_import.preview(ident)
     except (LookupError, RuntimeError):
-        return emit_error(f"not found: {ident}", as_json=as_json, code=2,
-                          hint="openprogram import --list shows the ids")
+        return emit_error(tr(f"not found: {ident}", f"未找到：{ident}"), as_json=as_json, code=2,
+                          hint=tr("openprogram import --list shows the ids", "openprogram import --list 可查看编号"))
     if as_json:
         emit_json(item)
         return 0
@@ -132,11 +146,12 @@ def _show(ident: str, ask: Any, as_json: bool) -> int:
         print(f"  {note}")
     for part in item["parts"]:
         print(f"\n--- {part['name']}")
-        print(f"({part['bytes']} bytes, not text)" if "bytes" in part else part["diff"] or part["text"])
+        print(tr(f"({part['bytes']} bytes, not text)", f"（{part['bytes']} 字节，不是文本）") if "bytes" in part
+              else part["diff"] or part["text"])
         if part["cut"]:
-            print("(shortened)")
+            print(tr("(shortened)", "（已截短）"))
     if item["more"]:
-        print(f"\n{item['more']} more files")
+        print(tr(f"\n{item['more']} more files", f"\n还有 {item['more']} 个文件"))
     return 0
 
 
@@ -148,16 +163,17 @@ def _show_history(ask: Any, as_json: bool) -> int:
         emit_json({"runs": runs})
         return 0
     if not runs:
-        print("Nothing has been imported yet.")
+        print(tr("Nothing has been imported yet.", "还没有导入过内容。"))
     for run in runs:
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(run["at"]))
-        print(f"{run['id']}  {when}{'  undone' if run['undone_at'] else ''}")
+        print(f"{run['id']}  {when}{tr('  undone', '  已撤销') if run['undone_at'] else ''}")
         for row in run["items"]:
-            said = _UNDONE.get(row["undo"], row["status"])
-            here = "".join(f", {name['from']} is {name['to']}" for name in row["renamed"]) if not row["undo"] else ""
-            print(f"  {row['app_label']} · {_KINDS[row['kind']]} · {row['name']}: {said}{here}")
+            outcome = tr(*(_UNDONE.get(row["undo"]) or _BROUGHT.get(row["status"]) or (row["status"],) * 2))
+            here = "".join(tr(f", {name['from']} is {name['to']}", f"，{name['from']} 的名称改为 {name['to']}")
+                           for name in row["renamed"]) if not row["undo"] else ""
+            print(f"  {row['app_label']} · {tr(*_KINDS[row['kind']])} · {row['name']}{tr(': ', '：')}{outcome}{here}")
         if run["conversations"]:
-            print(f"  {run['conversations']} conversations")
+            print(tr(f"  {run['conversations']} conversations", f"  {run['conversations']} 个对话"))
     return 0
 
 
@@ -166,15 +182,16 @@ def _undo(run: str, ask: Any, args: Any) -> int:
 
     if not args.yes:
         if args.json or not sys.stdin.isatty():
-            return emit_error("nothing was undone", as_json=args.json, code=2, hint="add --yes to undo the import")
-        print("Take back what this import added and restore what it replaced? What was changed here since stays. [y/N] ",
-              end="", flush=True)
+            return emit_error(tr("nothing was undone", "没有撤销任何内容"), as_json=args.json, code=2,
+                              hint=tr("add --yes to undo the import", "加 --yes 撤销这次导入"))
+        print(tr("Take back what this import added and restore what it replaced? What was changed here since stays. [y/N] ",
+                 "移除这次导入添加的内容，并恢复它替换的内容？之后在这里改动过的会保留。[y/N] "), end="", flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             return 1
     try:
         outcome = ask("POST", {"run": run}, "/undo") if ask else app_import.undo(run)
     except (LookupError, RuntimeError) as exc:
-        return emit_error(str(exc), as_json=args.json)
+        return emit_error(said(exc), as_json=args.json)
     if not ask:
         # Without a worker nothing has these conversations open.
         from openprogram.state.store.current import current_store
@@ -187,10 +204,14 @@ def _undo(run: str, ask: Any, args: Any) -> int:
         emit_json(outcome)
         return 1 if failed else 0
     for row in outcome["results"]:
-        print(f"  {row['name']}: {_UNDONE.get(row['status']) or 'not taken back: ' + row.get('error', '')}")
+        done = _UNDONE.get(row["status"])
+        print(f"  {row['name']}{tr(': ', '：')}"
+              + (tr(*done) if done else tr("not taken back: ", "未能撤销：") + row.get("error", "")))
     if outcome["conversations_deleted"] or outcome["conversations_kept"]:
-        print(f"  conversations: {outcome['conversations_deleted']} deleted, "
-              f"{outcome['conversations_kept']} that went on here kept")
+        print(tr(f"  conversations: {outcome['conversations_deleted']} deleted, "
+                 f"{outcome['conversations_kept']} that went on here kept",
+                 f"  对话：已删除 {outcome['conversations_deleted']} 个，"
+                 f"保留 {outcome['conversations_kept']} 个在这里继续过的"))
     return 1 if failed else 0
 
 
@@ -208,15 +229,15 @@ def cmd_import(args) -> int:
             return _undo(args.undo, ask, args)
         found = ask("GET") if ask else app_import.scan()
     except (WorkerError, RuntimeError) as exc:
-        return emit_error(str(exc), as_json=args.json)
+        return emit_error(said(exc), as_json=args.json)
     items = [i for i in found["items"]
              if args.import_from in ("all", i["app"]) and (not args.only or i["kind"] in args.only)]
     if args.items:
         known = {i["id"]: i for i in items}
         unknown = [i for i in args.items if i not in known]
         if unknown:
-            return emit_error(f"not found: {', '.join(unknown)}", as_json=args.json, code=2,
-                              hint="openprogram import --list shows the ids")
+            return emit_error(tr(f"not found: {', '.join(unknown)}", f"未找到：{'、'.join(unknown)}"), as_json=args.json, code=2,
+                              hint=tr("openprogram import --list shows the ids", "openprogram import --list 可查看编号"))
         chosen = [i for i in args.items if known[i]["state"] != "present"]
     else:
         chosen = [i["id"] for i in items if i["suggested"]]
@@ -226,28 +247,31 @@ def cmd_import(args) -> int:
             return 0
     if not args.json:
         if not items:
-            print("Nothing to bring over was found.")
+            print(tr("Nothing to bring over was found.", "没有找到可以导入的内容。"))
         _print(items, set(chosen))
         for file in found["unreadable"]:
-            print(f"\n[warn] could not read: {file['path'] or app_import.APPS.get(file['app'], file['app'])}",
-                  file=sys.stderr)
+            unread = file["path"] or app_import.APPS.get(file["app"], file["app"])
+            print(tr(f"\n[warn] could not read: {unread}", f"\n[警告] 无法读取：{unread}"), file=sys.stderr)
         for row in found["left_out"]:
             if args.import_from in ("all", row["app"]):
-                print(f"\n{app_import.APPS[row['app']]}: {row['count']} not listed: {_LEFT_OUT[row['reason']]}")
+                print(tr(f"\n{app_import.APPS[row['app']]}: {row['count']} not listed: ",
+                         f"\n{app_import.APPS[row['app']]}：{row['count']} 项未列出：") + tr(*_LEFT_OUT[row["reason"]]))
     if args.list_only:
         return 0
     if not chosen:
         if args.json:
             emit_json({"results": [], "servers": [], "run": ""})
         else:
-            print("\nNothing new to import.")
+            print(tr("\nNothing new to import.", "\n没有新内容可以导入。"))
         return 0
     if not args.yes:
         if args.json or not sys.stdin.isatty():
-            return emit_error("nothing was imported", as_json=args.json, code=2, hint="add --yes to import")
-        with_them = ", with their secrets" if args.with_secrets else ", secrets left out"
-        print(f"\nImport the {len(chosen)} marked with *{with_them}? The other apps' files are not changed. [y/N] ",
-              end="", flush=True)
+            return emit_error(tr("nothing was imported", "没有导入任何内容"), as_json=args.json, code=2,
+                              hint=tr("add --yes to import", "加 --yes 开始导入"))
+        with_them = (tr(", with their secrets", "（包含其中的密钥）") if args.with_secrets
+                     else tr(", secrets left out", "（不包含密钥）"))
+        print(tr(f"\nImport the {len(chosen)} marked with *{with_them}? The other apps' files are not changed. [y/N] ",
+                 f"\n导入标有 * 的 {len(chosen)} 项{with_them}？不会改动其他应用的文件。[y/N] "), end="", flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             return 1
     secrets = chosen if args.with_secrets else []
@@ -255,25 +279,27 @@ def cmd_import(args) -> int:
         outcome = (ask("POST", {"items": chosen, "with_secrets": secrets}) if ask
                    else app_import.bring(chosen, secrets))
     except RuntimeError as exc:
-        return emit_error(str(exc), as_json=args.json)
+        return emit_error(said(exc), as_json=args.json)
     results = outcome["results"]
     failed = [r for r in results if r["status"] == "failed"]
     if args.json:
         emit_json(outcome)
         return 1 if failed else 0
     for result in failed:
-        print(f"[error] {result['id']}: {result['error']}", file=sys.stderr)
+        print(tr("[error] ", "[错误] ") + f"{result['id']}: {result['error']}", file=sys.stderr)
     names = {i["id"]: i for i in items}
     for result in results:
         item = names.get(result["id"])
         if result["status"] in ("added", "updated") and item and item["kind"] == "mcp" and (
                 item["missing"] or item["secrets"] and not secrets):
-            print(f"  {result['target']} is switched off until it has "
-                  f"{', '.join(dict.fromkeys([*item['secrets'], *item['missing']]))} (MCP page).")
+            needs = list(dict.fromkeys([*item["secrets"], *item["missing"]]))
+            print(tr(f"  {result['target']} is switched off until it has {', '.join(needs)} (MCP page).",
+                     f"  {result['target']} 已停用，在 MCP 页面填写 {'、'.join(needs)} 后可启用。"))
     for result in results:
         for name in result.get("renamed") or ():
-            print(f"  {name['from']} is {name['to']} here.")
-    print(f"Imported {sum(r['status'] in ('added', 'updated') for r in results)}.")
+            print(tr(f"  {name['from']} is {name['to']} here.", f"  {name['from']} 在这里的名称是 {name['to']}。"))
+    brought = sum(r["status"] in ("added", "updated") for r in results)
+    print(tr(f"Imported {brought}.", f"已导入 {brought} 项。"))
     if outcome["run"]:
-        print("`openprogram import --undo` takes it back.")
+        print(tr("`openprogram import --undo` takes it back.", "`openprogram import --undo` 可以撤销这次导入。"))
     return 1 if failed else 0

@@ -1,137 +1,45 @@
 """Server context stats."""
 from __future__ import annotations
+
+import logging
+import threading
+from collections import defaultdict
+
 from .. import server as state
 
+_log = logging.getLogger(__name__)
 
-def _append_msg(conv: dict, msg: dict, *, strict: bool = False) -> None:
-    """Append ``msg`` to ``conv``: in-memory mirror + SessionDB.
+#: One count of a conversation at a time: each looks first whether it is still due.
+_counting: dict[str, threading.RLock] = defaultdict(threading.RLock)
+_rev_lock = threading.Lock()
 
-    Single source of truth path for non-dispatcher webui writes (run /
-    create / error / system messages). Dispatcher already writes
-    user+assistant rows itself; this helper covers everything else.
 
-    Order matters:
-      1. ``_raw_advance_head`` mutates ``conv["messages"]`` and
-         ``conv["head_id"]`` so existing readers see it immediately.
-      2. SessionDB.append_message persists for cross-process readers.
-      3. SessionDB.set_head bumps the active leaf — without this,
-         the next read would walk back from the old head and miss the
-         just-appended row.
+def counting(session_id: str) -> threading.RLock:
+    """Held while the context of ``session_id`` is counted and its stats are replaced."""
+    with _rev_lock:
+        return _counting[session_id]
 
-    Failures in steps 2-3 are logged but non-fatal; the in-memory
-    mirror stays consistent for display. The store is the source of
-    truth — mirror rows never sync back (context/compaction.md §5).
 
-    ``strict`` is for a user message that starts a turn: a store failure
-    is raised after the mirror is put back, so the caller can refuse the
-    turn instead of running one whose message is gone on reload.
-    """
-    # Streaming-resume: if a placeholder with this id already lives
-    # in ``conv["messages"]`` (e.g. ``run.py`` wrote a status=running
-    # row before kicking off the function, and now we're back with
-    # the final reply), update the existing entry in place instead of
-    # appending a duplicate. The on-disk side handles its own
-    # dedup — ``SessionStore.append_message`` is idempotent on id
-    # and the final reply uses ``SessionNodeWriter.update()`` to patch
-    # the persisted node.
-    # Dispatcher completion advances the durable head without updating this
-    # server's conversation mirror. Resolve an ordinary user append before
-    # advance_head fills in a predecessor from that potentially stale mirror.
-    # Explicit predecessors, including None for a root fork, remain exact.
-    if msg.get("role") == "user" and "predecessor" not in msg and conv.get("id"):
-        from openprogram.runtime.context.session_database import default_db
-        session = default_db().get_session(conv["id"]) or {}
-        msg["predecessor"] = session.get("head_id") or "ROOT"
+def note_change(conv: dict | None) -> None:
+    """What the shown branch sends changed: from now on its last count is of what it was."""
+    if conv is not None:
+        with _rev_lock:
+            conv["_context_rev"] = int(conv.get("_context_rev") or 0) + 1
 
-    if strict:
-        _prior_messages = list(conv.get("messages") or [])
-        _prior_head = conv.get("head_id")
-    _existing_idx = -1
-    if msg.get("id"):
-        for _i, _existing in enumerate(conv.get("messages") or []):
-            if _existing.get("id") == msg["id"]:
-                _existing_idx = _i
-                break
-    if _existing_idx >= 0:
-        conv["messages"][_existing_idx] = {**conv["messages"][_existing_idx], **msg}
-        conv["head_id"] = msg["id"]
-    else:
-        state._raw_advance_head(conv, msg)
-    cid = conv.get("id")
-    msg_id = msg.get("id")
-    if not cid or not msg_id:
-        return
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        db = default_db()
-        if db.get_session(cid) is None:
-            create_kwargs = {}
-            # Channel binding + presentational fields — these no longer
-            # live in the _sessions dict, so pull from the message itself
-            # or from run-config fields still on the dict.
-            for fld in ("source", "peer_display"):
-                v = msg.get(fld)
-                if v:
-                    create_kwargs[fld] = v
-            # Per-session run config — these used to be written via
-            # save_session_run_config which create_session'd a ghost row
-            # even when the user never sent a real message. Now folded
-            # into the same create_session call as the first message so
-            # SessionDB only ever holds rows for sessions with content.
-            for fld in (
-                "tools_override", "thinking_effort",
-                "permission_mode", "sandbox_enabled",
-            ):
-                v = conv.get(fld)
-                if v is not None:
-                    create_kwargs[fld] = v
-            db.create_session(cid, msg.get("agent_id") or state._default_agent_id(), **create_kwargs)
-        # Ensure ROOT node + user caller=ROOT for session DAG.
-        if msg.get("role") == "user":
-            try:
-                from openprogram.state.store.session.nodes import Call as _C, ROLE_USER as _RU
-                from openprogram.state.store import SessionNodeWriter as _GS
-                _ROOT_ID = "ROOT"
-                if not db.message_exists(cid, _ROOT_ID):
-                    # The root marker is no branch's message: a conversation
-                    # whose earlier messages were written without it keeps
-                    # its branch where it is, and this message continues it.
-                    _GS(db, cid, advance_head=False).append(_C(
-                        id=_ROOT_ID, role=_RU, output="",
-                        metadata={"display": "root"},
-                    ))
-                # The predecessor was resolved before mirror mutation above,
-                # or supplied explicitly by the caller (None means a root fork).
-                _pred = msg.get("predecessor")
-                _umeta = {k: v for k, v in msg.items()
-                          if k not in {"id", "role", "content", "timestamp",
-                                       "predecessor"}
-                          and v is not None}
-                # The conv edge is the top-level Call field (Decision 1):
-                # a real prior turn's reply id, or ROOT explicitly for a
-                # first turn / root-level fork.
-                _GS(db, cid).append(_C(
-                    id=msg_id,
-                    role=_RU,
-                    output=msg.get("content") or "",
-                    caller=_ROOT_ID,
-                    predecessor=_pred or _ROOT_ID,
-                    metadata=_umeta,
-                ))
-            except Exception:
-                db.append_message(cid, msg)
-        else:
-            db.append_message(cid, msg)
-        db.set_head(cid, msg_id)
-    except Exception as e:
-        state._log(f"_append_msg: SessionDB write failed for {cid}/{msg_id}: {e}")
-        if strict:
-            conv["messages"] = _prior_messages
-            conv["head_id"] = _prior_head
-            raise
+
+def is_behind(conv: dict) -> bool:
+    """Whether the shown branch changed since the last count that was sent."""
+    stats = conv.get("_last_context_stats") or {}
+    return int(stats.get("_context_rev") or 0) != int(conv.get("_context_rev") or 0)
 
 
 def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, exec_runtime=None):
+    """Broadcast a measured count (:func:`_measured_count`)."""
+    with counting(session_id):
+        _measured_count(session_id, msg_id, chat_runtime, exec_runtime)
+
+
+def _measured_count(session_id: str, msg_id: str, chat_runtime, exec_runtime) -> None:
     """Broadcast chat & exec token usage stats to frontend: the numbers of the ring.
 
     What the count is made of stays here (``_last_context_breakdown``); the
@@ -146,6 +54,7 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
     conv = state._sessions.get(session_id)
     if not conv:
         return
+    rev, head_id = int(conv.get("_context_rev") or 0), _counted_head(session_id)
 
     _zero = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0}
 
@@ -202,7 +111,7 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
     # previous reading as the conversation's last measurement.
     measured = int((conv.get("_chat_usage") or {}).get("context_tokens") or 0)
     occupancy = state._build_context_occupancy(
-        session_id, conv, measured_total=measured, window=context_window,
+        session_id, conv, head_id=head_id, measured_total=measured, window=context_window,
         request_input_estimate=int((conv.get("_chat_usage") or {}).get("request_input_estimate") or 0),
         running_turn=bool(getattr(chat_runtime, "running_turn", False)),
         store=True,
@@ -222,7 +131,8 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
         "model": chat_model,
         "context_window": occupancy["window"],
         **occupancy,
-        "_context_rev": int(conv.get("_context_rev") or 0),
+        "head_id": head_id,
+        "_context_rev": rev,
     }
     conv["_last_context_stats"] = stats
     state._broadcast_chat_response(session_id, msg_id, stats)
@@ -241,11 +151,29 @@ def _resolve_context_window(provider_name, model) -> int | None:
     return model_ref_window(str(model) if model else None, provider_name or None)
 
 
-def _build_context_occupancy(session_id, conv, *, measured_total=None,
+def _counted_head(session_id: str) -> str | None:
+    """The message a count of the selected branch ends at: the head, or the
+    message that a reply still being written answers. That reply grows under
+    the same id, so a count of it would not hold. ``None`` when it cannot be read."""
+    from openprogram.runtime.context.session_database import default_db
+
+    try:
+        head_id = state._selected_head(session_id)
+        node = default_db().get_node(session_id, head_id) if head_id else None
+    except Exception:  # noqa: BLE001 - the last record is shown then
+        _log.debug("head of %s not read", session_id, exc_info=True)
+        return None
+    if node is not None and node.predecessor and (node.metadata or {}).get("status") == "running":
+        return node.predecessor
+    return head_id
+
+
+def _build_context_occupancy(session_id, conv, *, head_id=None, measured_total=None,
                              window=None, estimated_total=None,
                              request_input_estimate=None, offset=None,
                              running_turn=False, store=False) -> dict:
-    """``{window, total_used, basis, estimated[, offset]}`` for a session.
+    """``{window, total_used, basis, estimated[, offset]}`` for a session,
+    at ``head_id`` or, without one, at the selected branch's end.
 
     Falls back to the last broadcast record when the estimate cannot be
     computed (a brand-new session with no branch yet, a DB read failure),
@@ -263,11 +191,9 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
     """
     from openprogram.runtime.context.token_accounting import session_stats as _cs
 
+    rev = int((conv or {}).get("_context_rev") or 0)
     try:
-        head_id = (conv or {}).get("head_id")
-        if store and not head_id:
-            from openprogram.runtime.context.session_database import default_db
-            head_id = (default_db().get_session(session_id) or {}).get("head_id")
+        head_id = head_id or _counted_head(session_id)
         key = (_cs.breakdown_key(session_id, head_id, window)
                if running_turn and conv is not None and estimated_total is None else None)
         known_key, known_rows = (conv or {}).get("_turn_context_rows") or (None, None)
@@ -299,12 +225,12 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
                 snapshot, occ, running_turn=running_turn,
                 request_estimate=request_input_estimate,
             )
-            finalized["head_id"] = conv.get("head_id")
-            finalized["_context_rev"] = int(conv.get("_context_rev") or 0)
+            finalized["head_id"] = head_id
+            finalized["_context_rev"] = rev
             conv["_last_context_breakdown"] = finalized
             if store and estimated_total is None and rows is None:
                 from openprogram.runtime.context.token_accounting import context_record
-                context_record.write(session_id, head_id, {**finalized, "head_id": head_id})
+                context_record.write(session_id, head_id, finalized)
         return occupancy
     except Exception:
         prev = (conv or {}).get("_last_context_stats") or {}
@@ -351,7 +277,7 @@ def _branch_at_head(conv, head_id) -> dict | None:
     branch ends at: the conversation's own model then answers.
     """
     conv = conv or {}
-    if not head_id or not conv.get("id") or head_id == conv.get("head_id"):
+    if not head_id or not conv.get("id"):
         return None
     from openprogram.state.store.session.branch_config import (
         BranchConfigConflict, config_for_branch,
@@ -360,6 +286,8 @@ def _branch_at_head(conv, head_id) -> dict | None:
         from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(conv["id"]) or {}
     except Exception:
+        return None
+    if head_id == row.get("head_id"):
         return None
     active = row.get("active_branch_id")
     for branch_id, ref in (row.get("branch_refs") or {}).items():
@@ -490,8 +418,7 @@ def session_context_stats(
 
     ``/context`` calls this so the panel's headline total is byte-identical
     to the ring's. A measured reading stays measured only while the graph
-    has not moved since; ``refresh_context_stats`` is what flips it back to
-    ``estimated`` when it has.
+    has not moved since (``note_change`` says that it has).
 
     The window is resolved now from the model of the branch ``head_id``
     ends (the session's selected one without it), never taken from the
@@ -505,7 +432,7 @@ def session_context_stats(
         conv.get("_context_rev") or 0
     )
     if prev.get("context_usage_version") == 2 and prev.get("basis") in ("measured", "estimated") and (
-        head_id is None or head_id == conv.get("head_id")
+        head_id is None or head_id == state._selected_head(session_id)
     ) and same_rev:
         out = {k: prev[k] for k in
                 ("window", "total_used", "basis", "estimated", "offset", "_context_rev")
@@ -516,27 +443,38 @@ def session_context_stats(
         return out
     return state._build_context_occupancy(
         session_id,
-        {**conv, "head_id": head_id or conv.get("head_id")},
+        dict(conv),
+        head_id=head_id,
         window=window,
         estimated_total=estimated_total,
     )
 
 
 def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
-    """Re-estimate and broadcast after the graph moved under the session.
-
-    Compaction landing, a model switch, a branch checkout or delete all
-    change what the next request will carry while no request is in flight.
-    Each one calls this, and the ring follows the graph immediately instead
-    of waiting for the next reply.
+    """Re-estimate and broadcast after a change of what the next request
+    carries that moved no message: a compaction, another model, a sub-agent's
+    card. A moved branch and an ended turn are counted without a call
+    (``context_count``).
     """
-    conv = state._sessions.get(session_id)
-    if conv is None:
-        return
-    conv["_context_rev"] = int(conv.get("_context_rev") or 0) + 1
-    # Older canonical WebSocket turns persisted provider usage but never
-    # broadcast context_stats. Recover that measurement on session load when
-    # it is newer than the saved badge and no later branch edit occurred.
+    note_change(state._sessions.get(session_id))
+    estimate(session_id, msg_id)
+
+
+def estimate(session_id: str, msg_id: str = "") -> None:
+    """Count the shown branch as it is now, and broadcast the estimate."""
+    with counting(session_id):
+        conv = state._sessions.get(session_id)
+        if conv is not None:
+            _estimated_count(session_id, msg_id, conv)
+
+
+def _estimated_count(session_id: str, msg_id: str, conv: dict) -> None:
+    rev, head_id = int(conv.get("_context_rev") or 0), _counted_head(session_id)
+    # A turn that ran while the conversation was not open here (another
+    # process, an older version) stored its usage and sent no count. That
+    # measurement is taken when it is newer than the saved count, of the
+    # shown branch, and nothing was written since. A count made here
+    # (``_context_rev``) already had what the turns here reported.
     measured_total = None
     try:
         import json
@@ -549,7 +487,8 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         usage_at = float(usage.get("last_updated_at") or 0)
         previous_at = float(previous.get("timestamp") or 0)
         session_at = float(session.get("updated_at") or 0)
-        if (usage.get("context_usage_version") == 2
+        if ("_context_rev" not in previous and usage.get("context_usage_version") == 2
+                and usage.get("branch_id") in (None, session.get("active_branch_id"))
                 and usage_at > previous_at and session_at <= usage_at
                 and int(usage.get("last_prompt_tokens") or 0) > 0):
             measured_total = (int(usage["last_prompt_tokens"])
@@ -570,7 +509,7 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         else None
     )
     occupancy = state._build_context_occupancy(
-        session_id, conv, measured_total=measured_total,
+        session_id, conv, head_id=head_id, measured_total=measured_total,
         window=state._conv_context_window(conv),
         offset=reusable_offset,
         store=True,
@@ -586,7 +525,8 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         # Resolved now; the stored record's window is never carried over.
         "context_window": occupancy["window"],
         **occupancy,
-        "_context_rev": conv["_context_rev"],
+        "head_id": head_id,
+        "_context_rev": rev,
     }
     # A last measurement the window cannot hold was a sum of several
     # passes, recorded before such counts were refused; it is not shown.

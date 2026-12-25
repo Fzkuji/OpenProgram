@@ -129,9 +129,9 @@ test('result text is rendered as text', () => {
 });
 
 test('GUI activity participates in collapsed conversation summaries', () => {
-  const block = {type:'tool',tool:'gui_agent',tool_call_id:'g1'};
+  const block = {type:'tool',tool:'gui_agent',tool_call_id:'g1',state:'done'};
   assert.equal(summarizeToolGroup([block],{text:en}).label,'Ran a GUI call');
-  assert.equal(summarizeToolGroup([block],{text:en,active:true,runningIds:new Set(['g1'])}).label,'Running a GUI call…');
+  assert.equal(summarizeToolGroup([{...block,state:'running'}],{text:en}).label,'Running a GUI call…');
 });
 
 test('the public computer_use tool is not a GUI Agent step', () => {

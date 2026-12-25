@@ -8,7 +8,7 @@ from openprogram.host._platform import environment
 from openprogram.host.backend.docker import DockerBackend
 from openprogram.host.machines.remote import MAX_READ_BYTES, RemoteFS
 from openprogram.host.sandbox import SandboxPolicy, _bwrap_args, _wsl_bwrap_args
-from openprogram.programs.tools.files import _remote
+from openprogram.programs.tools.files import _remote, apply_patch
 
 
 def test_bwrap_and_wsl_expand_wildcard_deny_read_and_respect_allow_read(tmp_path, monkeypatch):
@@ -160,13 +160,12 @@ def test_remotefs_single_rtt_read_apply_patch_and_glob(monkeypatch):
     assert "/proj/a.py" in out
     assert len(b_glob.calls) == 1
 
-    # apply_patch does NOT issue a separate stat before read_bytes
-    b_patch = _Backend(lambda cmd, _d: (22, b"", b"") if "cat -- /proj/new.txt" in cmd else (0, b"", b""))
-    monkeypatch_mod = sys.modules["openprogram.programs.tools.files._remote"]
-    assert hasattr(monkeypatch_mod, "apply_patch")
-    res = _remote.apply_patch(RemoteFS(_Machine(b_patch)), [("add", "/proj/new.txt", ["+hi"])])
+    # A new file in a patch takes one question and one write
+    b_patch = _Backend(lambda _cmd, _d: (0, b"", b""))
+    monkeypatch.setattr(_remote, "remote_target", lambda: RemoteFS(_Machine(b_patch)))
+    res = apply_patch.execute("*** Begin Patch\n*** Add File: /proj/new.txt\n+hi\n*** End Patch")
     assert "Added m1:/proj/new.txt" in res
-    assert len(b_patch.calls) == 2  # 1 read_bytes + 1 write_bytes (no separate stat!)
+    assert len(b_patch.calls) == 2
 
     # RemoteFS.read_bytes preserves wc exit code without masking behind pipe to tr
     assert "wc -c < /tmp/a.txt) || exit 23" in b_ok.calls[0]

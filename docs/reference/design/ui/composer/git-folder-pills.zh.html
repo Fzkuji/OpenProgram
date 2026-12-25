@@ -95,7 +95,7 @@
 <tr><th scope="row">审阅</th><td>对自己的拉取请求不能批准或要求修改（GitHub 会拒绝），但可以发送对各行的评论。审阅针对屏幕上的那个提交。</td></tr>
 <tr><th scope="row">审阅讨论串</th><td>先读最新的 100 条，每次“显示更早的”再读 100 条，最多 1000 条。讨论串的 id 在整个 GitHub 上有效，所以 Worker 只接受属于这个拉取请求的 id。</td></tr>
 <tr><th scope="row">自动修复</th><td>默认关闭，从一个对话里为一个拉取请求开启。拉取请求打开期间，控制面大约每分钟读取一次检查，每次最多十个拉取请求，最久没有读取的在前。有未通过的检查时，在那个对话里按它最后一条消息的设置启动一轮：每个提交一轮，最多三轮；之后结束，直到再次开启。对话忙时等待；检查还在运行时最多等十分钟。被取消的检查不算。不适用于 fork。</td></tr>
-<tr><th scope="row">自动修复的状态</th><td>开关旁说明它在哪个对话中运行、尝试了几次、正在等待什么。列表和 git 菜单都会标出它。删除对话时立即结束（<code translate="no">end_for_sessions</code>）；由其他进程删除时，在下一次读取时发现；检出（例如 worktree）被删除时也是如此。无法访问 GitHub 时保持开启并说明原因。在 macOS 上，开启它即允许 <code translate="no">gh</code> 在后台从钥匙串读取登录信息。</td></tr>
+<tr><th scope="row">自动修复的状态</th><td>开关旁说明它在哪个对话中运行、尝试了几次、正在等待什么。列表和 git 菜单都会标出它。删除对话时结束，<a href="../../runtime/session/operations.zh.html#clean-up">不论由谁删除</a>（<code translate="no">end_for_sessions</code>）；没有 Worker 运行时的删除，在下一次读取时发现；检出（例如 worktree）被删除时也是如此。无法访问 GitHub 时保持开启并说明原因。在 macOS 上，开启它即允许 <code translate="no">gh</code> 在后台从钥匙串读取登录信息。</td></tr>
 <tr><th scope="row">拒绝</th><td><code translate="no">github_problems.py</code> 从 <code translate="no">gh</code> 和 git 的输出中识别原因：没有安装、没有登录、单点登录、没有网络、请求次数上限、没有或有多个仓库、没有权限、提交已变化、规则未满足、推送被拒绝。窗口用自己的话说明并给出下一步，下面是程序的原话。</td></tr>
 </tbody>
 </table>
@@ -173,7 +173,7 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">GIT_OPTIONAL_LOCKS=0</code> 让状态读取不与用户的 git 争用。<code translate="no">GIT_TERMINAL_PROMPT=0</code> 让需要凭据的推送失败而不是挂起。</p>
-<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 forge 存储里的一条绑定，代表 <code translate="no">gh</code> 的登录而不是 GitHub App，尝试次数由拉取请求看护（watchdog）记录。</p>
+<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 forge 存储里的一条绑定，代表 <code translate="no">gh</code> 的登录而不是 GitHub App，尝试次数由拉取请求看护（watchdog）记录。它那一轮的提示由运行时写出（<code translate="no">display="runtime"</code>）：聊天只显示回复，记忆跳过它。</p>
 </details>
 
 <h2>实现状态</h2>

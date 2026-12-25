@@ -31,7 +31,7 @@ const OWN = () => tr('`openprogram redaction add NAME` hides a value of your own
 
 export function describeSecrets(view: Secrets): string {
   if (!view.enabled) return OFF();
-  if (!view.secrets.length) return tr(`Nothing had to be hidden from the model provider in this conversation.\n${OWN()}`, `此会话中没有需要对模型服务商隐藏的内容。\n${OWN()}`);
+  if (!view.secrets.length) return tr(`Nothing had to be hidden from the model provider in this conversation.\n${OWN()}`, `此对话中没有需要对模型服务商隐藏的内容。\n${OWN()}`);
   const rows = view.secrets.map((row) =>
     tr(`  ${plainText(row.id)}  ${state(row, view.project.name)}  ${called(row)}, in ${PLACES[row.place] ?? tr('a request', '请求')}`, `  ${plainText(row.id)}  ${state(row, view.project.name)}  ${called(row)}，位于${PLACES[row.place] ?? tr('a request', '请求')}`));
   return [tr('Secrets hidden from the model provider:', '对模型服务商隐藏的机密：'), ...rows,
@@ -39,7 +39,7 @@ export function describeSecrets(view: Secrets): string {
 }
 
 export function redactionCommand(session: string | undefined, rest: string[], push: (text: string) => void): void {
-  if (!session) { push(tr('/redaction needs an active conversation.', '/redaction 需要一个活动会话。')); return; }
+  if (!session) { push(tr('/redaction needs an active conversation.', '/redaction 需要一个活动对话。')); return; }
   const [verb, id, scope] = rest.map((part) => part.toLowerCase());
   let change: { id: string; allow: string } | undefined;
   if (verb === 'show' && id && scope && SCOPES.includes(scope) && rest.length === 3) change = { id, allow: scope };

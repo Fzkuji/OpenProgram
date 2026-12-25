@@ -15,57 +15,73 @@ from __future__ import annotations
 import logging
 import os
 
+from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.cli.terminal import cells
+
 _log = logging.getLogger(__name__)
 
 
-# Builtin REPL actions: (name, aliases, argument_hint, description).
-# Registered into the commands registry at dispatch time; /help reads
-# back from the registry, never from this table.
-_BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
-    ("help", ("h", "?"), "", "list all slash commands"),
-    ("web", (), "[port]", "launch the Web UI in your browser"),
-    ("model", (), "[provider/id]", "show or switch the chat model"),
-    ("agent", (), "[id]", "list agents or set the default"),
-    ("new", (), "", "start a fresh session (TUI; the Rich REPL prints a hint)"),
-    ("copy", (), "", "copy the last assistant reply to the clipboard"),
-    ("tools", (), "", "list available tools"),
-    ("skills", (), "", "list discovered skills"),
+# Builtin REPL actions: (name, aliases, argument_hint, description in English
+# and Chinese). Registered into the commands registry at dispatch time; /help
+# reads back from the registry, never from this table.
+_BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, tuple[str, str]]] = [
+    ("help", ("h", "?"), "", ("list all slash commands", "列出所有斜杠命令")),
+    ("web", (), "[port]", ("launch the Web UI in your browser", "在浏览器中打开网页界面")),
+    ("model", (), "[provider/id]", ("show or switch the chat model", "查看或切换对话模型")),
+    ("agent", (), "[id]", ("list agents or set the default", "列出 Agent，或设置默认 Agent")),
+    ("new", (), "", ("start a fresh session (TUI; the Rich REPL prints a hint)", "开始新对话（用于终端界面；纯文本聊天只显示提示）")),
+    ("copy", (), "", ("copy the last assistant reply to the clipboard", "把最近一条回复复制到剪贴板")),
+    ("tools", (), "", ("list available tools", "列出可用的工具")),
+    ("skills", (), "", ("list discovered skills", "列出找到的技能")),
     ("programs", (), "",
-     "list Programs: tools, applications, your packages and harnesses"),
+     ("list Programs: tools, applications, your packages and harnesses",
+      "列出 Program：工具、应用、你的包和 Harness")),
     ("mcp", (), "[verb]",
-     "manage MCP servers: list (default), show <name>, restart <name>, "
-     "enable <name>, disable <name>, rm <name>, services, connect <service>, "
-     "signin <name>, finish <name>, cancel <name>"),
-    ("session", (), "", "show the current session id + agent"),
-    ("jobs", (), "[job_id]", "show canonical resource state for background jobs"),
+     ("manage MCP servers: list (default), show <name>, restart <name>, "
+      "enable <name>, disable <name>, rm <name>, services, connect <service>, "
+      "signin <name>, finish <name>, cancel <name>",
+      "管理 MCP 服务器：list（默认）、show <名称>、restart <名称>、"
+      "enable <名称>、disable <名称>、rm <名称>、services、connect <服务>、"
+      "signin <名称>、finish <名称>、cancel <名称>")),
+    ("session", (), "", ("show the current session id + agent", "显示当前对话的 ID 和 Agent")),
+    ("jobs", (), "[job_id]", ("show canonical resource state for background jobs", "显示后台任务的资源状态")),
     ("login", (), "<channel> [--id X]",
-     "log in to a channel bot (wechat: QR, others: paste token). "
-     "Also wires inbound messages to this agent."),
+     ("log in to a channel bot (wechat: QR, others: paste token). "
+      "Also wires inbound messages to this agent.",
+      "登录渠道机器人（wechat 扫码，其他渠道粘贴 token），并把收到的消息交给此 Agent。")),
     ("attach", (), "<channel> <peer> [--account X] [--kind direct|group]",
-     "route a specific channel peer's messages into this session "
-     "(auto-starts the channels worker)"),
+     ("route a specific channel peer's messages into this session "
+      "(auto-starts the channels worker)",
+      "把某个渠道对端的消息转入此对话（自动启动渠道 worker）")),
     ("detach", (), "<channel> <peer> [--account X] [--kind ...]",
-     "remove the alias for a channel peer"),
+     ("remove the alias for a channel peer", "解除渠道对端的绑定")),
     ("connections", ("conns",), "",
-     "list every channel peer currently aliased to this session"),
+     ("list every channel peer currently aliased to this session", "列出绑定到此对话的所有渠道对端")),
     ("goal", (), "[prompt | clear]",
-     "run the Goal Workflow with current session context "
-     "(bare /goal shows status; clear/stop/off/cancel removes it)"),
+     ("run the Goal Workflow with current session context "
+      "(bare /goal shows status; clear/stop/off/cancel removes it)",
+      "以当前对话的上下文运行 Goal 工作流（只输入 /goal 显示状态；clear、stop、off、cancel 移除它）")),
     ("compact", (), "[tokens]",
-     "compress conversation history (optionally keep this many recent tokens)"),
-    ("btw", (), "<question>", "ask a side question about the conversation; it is not part of it"),
+     ("compress conversation history (optionally keep this many recent tokens)",
+      "压缩对话历史（可指定保留最近多少 token）")),
+    ("btw", (), "<question>",
+     ("ask a side question about the conversation; it is not part of it", "就当前对话提一个附带问题，它不会加入对话")),
     ("compare", (), "<message> | take N",
-     "send a message to the models compared last, and go on from reply N; `openprogram compare -h` names others"),
-    ("context", (), "", "show token distribution across context window"),
-    ("rewind", (), "[n]", "roll back code + conversation to a chosen point"),
+     ("send a message to the models compared last, and go on from reply N; `openprogram compare -h` names others",
+      "把一条消息发给上次比较的模型，并从第 N 个回复继续；`openprogram compare -h` 说明怎样换用其他模型")),
+    ("context", (), "", ("show token distribution across context window", "显示上下文窗口的 token 分布")),
+    ("rewind", (), "[n]", ("roll back code + conversation to a chosen point", "把代码和对话回退到选定的位置")),
     ("sandbox", (), "",
-     "toggle system sandbox (restrict bash to cwd writes only)"),
+     ("toggle system sandbox (restrict bash to cwd writes only)", "开关系统沙箱（bash 只能写入当前目录）")),
     ("profile", (), "[name]",
-     "show or switch active profile (restart required to switch)"),
-    ("run", (), "[name]", "list the commands of this project, or run one: start, test, build, prepare"),
-    ("trust", (), "", "review the files of this folder that instruct the agent or run programs"),
-    ("clear", (), "", "clear the screen"),
-    ("quit", ("q", "exit"), "", "exit"),
+     ("show or switch active profile (restart required to switch)", "查看或切换当前 profile（切换后需要重新启动）")),
+    ("run", (), "[name]",
+     ("list the commands of this project, or run one: start, test, build, prepare",
+      "列出此项目的命令，或运行其中一个：start、test、build、prepare")),
+    ("trust", (), "",
+     ("review the files of this folder that instruct the agent or run programs", "检查此文件夹中会指示 Agent 或运行程序的文件")),
+    ("clear", (), "", ("clear the screen", "清屏")),
+    ("quit", ("q", "exit"), "", ("exit", "退出")),
 ]
 
 
@@ -78,7 +94,7 @@ def register_repl_builtins() -> None:
     from openprogram.runtime.commands.registry import register_builtin
     for name, aliases, hint, desc in _BUILTIN_SPECS:
         register_builtin(
-            name, handler=name, description=desc,
+            name, handler=name, description=tr(*desc),
             argument_hint=hint, aliases=list(aliases),
         )
 
@@ -153,8 +169,9 @@ def _handle_slash(cmd: str, console, rt,
                 _run_turn_with_history(agent, session_id, str(out["send_text"]), console=console)
             return bool(isinstance(out, dict) and out.get("exit"))
         console.print(
-            f"[yellow]/{res.command_name} has no local implementation "
-            "in this REPL.[/]"
+            tr(f"[yellow]/{res.command_name} has no local implementation "
+               "in this REPL.[/]",
+               f"[yellow]纯文本聊天中不能使用 /{res.command_name}。[/]")
         )
         return False
 
@@ -164,10 +181,11 @@ def _handle_slash(cmd: str, console, rt,
         # Web composer (which drops the rendered text into the textarea
         # and the user sends it).
         if agent is None or not session_id:
-            console.print("[yellow]No active session to run this command in.[/]")
+            console.print(tr("[yellow]No active session to run this command in.[/]", "[yellow]没有可以运行此命令的对话。[/]"))
             return False
         from openprogram.interfaces.cli.repl.turn import _run_turn_with_history
-        console.print(f"[dim]Expanding /{res.command_name} ({res.source})...[/]")
+        console.print(tr(f"[dim]Expanding /{res.command_name} ({res.source})...[/]",
+                         f"[dim]正在展开 /{res.command_name}（{res.source}）...[/]"))
         _run_turn_with_history(agent, session_id, res.rendered, console=console)
         return False
 
@@ -175,8 +193,10 @@ def _handle_slash(cmd: str, console, rt,
         # MCP prompt bodies live on the server; live clients run in the
         # worker process, which this Rich REPL doesn't have.
         console.print(
-            f"[yellow]/{res.command_name} is an MCP prompt — it needs a "
-            "running worker. Use the TUI (openprogram tui) or the Web UI.[/]"
+            tr(f"[yellow]/{res.command_name} is an MCP prompt — it needs a "
+               "running worker. Use the TUI (openprogram tui) or the Web UI.[/]",
+               f"[yellow]/{res.command_name} 是 MCP 提示词，需要正在运行的 worker。"
+               "请使用终端界面（openprogram tui）或网页界面。[/]")
         )
         return False
 
@@ -184,7 +204,8 @@ def _handle_slash(cmd: str, console, rt,
         console.print(res.error, style="yellow", markup=False)
         return False
 
-    console.print(f"[yellow]Unknown command: /{raw.split()[0]}[/]  (try /help)")
+    console.print(tr(f"[yellow]Unknown command: /{raw.split()[0]}[/]  (try /help)",
+                     f"[yellow]没有命令 /{raw.split()[0]}[/]（用 /help 查看命令）"))
     return False
 
 
@@ -207,7 +228,7 @@ def _handle_help(console, session_id: str = "") -> bool:
             continue
         hint = spec.raw.argument_hint if spec.raw else ""
         name = f"/{spec.name}" + (f" {hint}" if hint else "")
-        desc = spec.description
+        desc = spec.to_view()["description"]
         if spec.source != "builtin":
             # Skill/plugin descriptions run to paragraphs — keep help scannable.
             if len(desc) > 100:
@@ -219,7 +240,7 @@ def _handle_help(console, session_id: str = "") -> bool:
 
 
 def _handle_quit(console) -> bool:
-    console.print("[dim]Goodbye.[/]")
+    console.print(tr("[dim]Goodbye.[/]", "[dim]再见。[/]"))
     return True
 
 
@@ -230,9 +251,10 @@ def _handle_web(args: list[str], console) -> bool:
         try:
             port = int(args[0])
         except ValueError:
-            console.print(f"[yellow]Invalid port: {args[0]!r}[/]")
+            console.print(tr(f"[yellow]Invalid port: {args[0]!r}[/]", f"[yellow]端口无效：{args[0]!r}[/]"))
             return False
-    console.print(f"[dim]Starting Web UI at http://localhost:{port} ...[/]")
+    console.print(tr(f"[dim]Starting Web UI at http://localhost:{port} ...[/]",
+                     f"[dim]正在启动网页界面 http://localhost:{port} ...[/]"))
     from openprogram.interfaces.cli.application import _cmd_web  # lazy to avoid cycle
     _cmd_web(port, True)
     return True
@@ -241,7 +263,7 @@ def _handle_web(args: list[str], console) -> bool:
 def _handle_tools_list(console) -> bool:
     from openprogram.interfaces.cli.repl.banner import _tool_inventory
     count, names = _tool_inventory()
-    console.print(f"[bold]{count} tools[/]")
+    console.print(tr(f"[bold]{count} tools[/]", f"[bold]{count} 个工具[/]"))
     for n in names:
         console.print(f"  [cyan]{n}[/]")
     return False
@@ -250,25 +272,35 @@ def _handle_tools_list(console) -> bool:
 def _handle_skills_list(console) -> bool:
     from openprogram.interfaces.cli.repl.banner import _skill_inventory
     count, items = _skill_inventory()
-    console.print(f"[bold]{count} skills[/]")
+    console.print(tr(f"[bold]{count} skills[/]", f"[bold]{count} 个技能[/]"))
     for name, desc in items:
         short = (desc[:80] + "...") if len(desc) > 80 else desc
         console.print(f"  [magenta]{name}[/]  [dim]{short}[/]")
     return False
 
 
+#: The kinds and states of ``program_rows`` in Chinese.
+_PROGRAM_WORDS_ZH = {
+    "application": "应用", "package": "包", "harness": "Harness", "loaded": "已加载", "installed": "已安装",
+    "enabled": "已启用", "disabled": "已停用", "error": "出错", "needs trust": "需要信任", "not recorded": "未登记",
+}
+
+
 def _handle_programs_list(console) -> bool:
     from openprogram.interfaces.cli.commands.capabilities.programs import program_rows
     rows = [row for row in program_rows() if row["kind"] != "tool"]
-    console.print(f"[bold]{len(rows)} programs[/] [dim](tools: /tools)[/]")
+    console.print(tr(f"[bold]{len(rows)} programs[/] [dim](tools: /tools)[/]",
+                     f"[bold]{len(rows)} 个 Program[/] [dim]（工具见 /tools）[/]"))
     for row in rows:
-        console.print(f"  [yellow]{row['name']}[/]  [dim]{row['kind']}, {row['state']}[/]")
+        kind, state = (tr(word, _PROGRAM_WORDS_ZH.get(word, word)) for word in (row["kind"], row["state"]))
+        console.print(f"  [yellow]{row['name']}[/]  [dim]{kind}, {state}[/]")
     return False
 
 
 def _handle_session_info(console, agent, session_id: str) -> bool:
-    console.print(f"[bold]session:[/] {session_id or '(none)'}")
-    console.print(f"[bold]agent:[/]   {agent.id if agent else '(none)'}")
+    none = tr("(none)", "（无）")
+    console.print(tr(f"[bold]session:[/] {session_id or none}", f"[bold]对话：[/]  {session_id or none}"))
+    console.print(tr(f"[bold]agent:[/]   {agent.id if agent else none}", f"[bold]Agent：[/] {agent.id if agent else none}"))
     return False
 
 
@@ -281,23 +313,25 @@ def _handle_profile(args: list[str], console) -> bool:
     from openprogram.state.paths import get_active_profile, get_state_dir, set_active_profile
     if not args:
         profile = get_active_profile() or "default"
-        console.print(f"[bold]profile:[/] {profile}")
-        console.print(f"[dim]state dir: {get_state_dir()}[/]")
+        console.print(tr(f"[bold]profile:[/] {profile}", f"[bold]profile：[/]{profile}"))
+        console.print(tr(f"[dim]state dir: {get_state_dir()}[/]", f"[dim]状态目录：{get_state_dir()}[/]"))
         return False
     target = args[0]
     set_active_profile(None if target == "default" else target)
     console.print(
-        f"[yellow]Profile set to {target!r}.[/]  "
-        "Switching mid-session leaves your chat runtime bound to the "
-        "old profile's credentials. Re-launch to pick up the new "
-        "profile fully:"
+        tr(f"[yellow]Profile set to {target!r}.[/]  "
+           "Switching mid-session leaves your chat runtime bound to the "
+           "old profile's credentials. Re-launch to pick up the new "
+           "profile fully:",
+           f"[yellow]profile 已设为 {target!r}。[/]"
+           "当前聊天仍在使用原来 profile 的凭据，重新启动后才会完全切换：")
     )
     restart_hint = (
         f"  openprogram --profile {target}"
         if target != "default" else "  openprogram"
     )
     console.print(f"[cyan]{restart_hint}[/]")
-    console.print("[dim]Exiting so you can restart cleanly.[/]")
+    console.print(tr("[dim]Exiting so you can restart cleanly.[/]", "[dim]即将退出，以便你重新启动。[/]"))
     return True
 
 
@@ -372,7 +406,7 @@ def _handle_run(args: list[str], console, agent, session_id: str) -> bool:
     if run is None or run["status"] != "failed":
         return False
     try:
-        wanted = console.input("Ask the agent about this failure? [y/N] ").strip().lower() in ("y", "yes")
+        wanted = console.input(tr("Ask the agent about this failure? [y/N] ", "让 Agent 看看这次失败吗？[y/N] ")).strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
         console.print()
         return False
@@ -387,8 +421,7 @@ def _handle_run(args: list[str], console, agent, session_id: str) -> bool:
 def _handle_goal(args: list[str], console, rt, session_id: str) -> bool:
     """Start ordinary Goal chat work through canonical admission."""
     if not session_id:
-        console.print("[yellow]No active session.[/]")
-        return False
+        return _no_session(console)
     from openprogram.programs.tools.planning.goal import handle_goal_command
     out = handle_goal_command(session_id, " ".join(args))
     if out.get("text"):
@@ -398,18 +431,24 @@ def _handle_goal(args: list[str], console, rt, session_id: str) -> bool:
     try:
         from openprogram.programs.tools.planning.goal import chat
         result = chat.start_from_controls(session_id, source="tui")
-        console.print(f"Goal chat started: {result['execution_id']}", markup=False)
+        console.print(tr(f"Goal chat started: {result['execution_id']}", f"Goal 已开始：{result['execution_id']}"), markup=False)
     except Exception as e:  # noqa: BLE001 — surface, don't kill the REPL
-        console.print(f"\n[red]Goal failed: {type(e).__name__}: {e}[/]")
+        console.print(tr(f"\n[red]Goal failed: {type(e).__name__}: {e}[/]", f"\n[red]Goal 失败：{type(e).__name__}: {e}[/]"))
+    return False
+
+
+def _no_session(console) -> bool:
+    console.print(tr("[yellow]No active session.[/]", "[yellow]当前没有对话。[/]"))
     return False
 
 
 _NO_SIDE_ANSWER = {
-    "no_question": "Usage: /btw <question>",
-    "too_long": "The question is too long.",
-    "no_conversation": "There is nothing in this conversation to ask about yet.",
-    "no_model": "No model is available. Choose one with /model first.",
+    "no_question": ("Usage: /btw <question>", "用法：/btw <问题>"),
+    "too_long": ("The question is too long.", "问题太长。"),
+    "no_conversation": ("There is nothing in this conversation to ask about yet.", "这个对话还没有可以提问的内容。"),
+    "no_model": ("No model is available. Choose one with /model first.", "没有可用的模型。请先用 /model 选择一个。"),
 }
+_NO_ANSWER = ("The model gave no answer. Ask again.", "模型没有给出回答，请再问一次。")
 
 
 def _handle_side_question(args: list[str], console, session_id: str) -> bool:
@@ -419,19 +458,20 @@ def _handle_side_question(args: list[str], console, session_id: str) -> bool:
     from openprogram.runtime.conversation.turn_runtime import side_question
 
     try:
-        with console.status("Answering the side question..."):
-            said = side_question.answer(session_id, " ".join(args))
+        with console.status(tr("Answering the side question...", "正在回答附带问题...")):
+            answer = side_question.answer(session_id, " ".join(args))
     except KeyboardInterrupt:
-        console.print("[yellow]Stopped.[/]")
+        console.print(tr("[yellow]Stopped.[/]", "[yellow]已停止。[/]"))
     except side_question.SideQuestionError as exc:
         if exc.code == "failed":
-            console.print(Text(f"{exc.model or 'The model'} gave no answer: {exc.__cause__}", style="red"))
+            console.print(Text(tr(f"{exc.model or 'The model'} gave no answer: {exc.__cause__}",
+                                  f"{exc.model or '模型'}没有给出回答：{exc.__cause__}"), style="red"))
             return False
-        console.print(f"[yellow]{_NO_SIDE_ANSWER.get(exc.code, 'The model gave no answer. Ask again.')}[/]")
+        console.print(f"[yellow]{tr(*_NO_SIDE_ANSWER.get(exc.code, _NO_ANSWER))}[/]")
     except Exception as exc:  # noqa: BLE001 - said here; the chat goes on
-        console.print(Text(f"The model gave no answer: {exc}", style="red"))
+        console.print(Text(tr("The model gave no answer: ", "模型没有给出回答：") + said(exc), style="red"))
     else:
-        console.print(Text(said))
+        console.print(Text(answer))
     return False
 
 
@@ -442,7 +482,8 @@ def _handle_compare(args: list[str], console, session_id: str) -> bool:
     from openprogram.interfaces.cli.commands.conversations.compare import dispatch_compare
 
     if not args:
-        console.print("[yellow]Usage: /compare <message>, then /compare take N[/]")
+        console.print(tr("[yellow]Usage: /compare <message>, then /compare take N[/]",
+                         "[yellow]用法：先 /compare <消息>，再 /compare take N[/]"))
         return False
     place = int(args[1]) if len(args) == 2 and args[0].lower() == "take" and args[1].isdigit() else None
     dispatch_compare(Namespace(message=None if place else " ".join(args), models=None, tools=None, session=session_id,
@@ -453,7 +494,7 @@ def _handle_compare(args: list[str], console, session_id: str) -> bool:
 def _handle_compact(args: list[str], console, session_id: str) -> bool:
     """Manual compaction — compress conversation history via LLM summary."""
     if not session_id:
-        console.print("[yellow]No active session[/]")
+        console.print(tr("[yellow]No active session[/]", "[yellow]当前没有对话[/]"))
         return False
     try:
         from openprogram.runtime.conversation.turn_runtime.titles import trigger_compaction
@@ -465,14 +506,15 @@ def _handle_compact(args: list[str], console, session_id: str) -> bool:
             try:
                 keep_recent_tokens = int(args[0])
             except ValueError:
-                console.print("[yellow]Usage: /compact [recent tokens to keep][/]")
+                console.print(tr("[yellow]Usage: /compact [recent tokens to keep][/]", "[yellow]用法：/compact [保留的最近 token 数][/]"))
                 return False
-        console.print("[dim]Compacting conversation history...[/]")
+        console.print(tr("[dim]Compacting conversation history...[/]", "[dim]正在压缩对话历史...[/]"))
+        summarizing = tr("[dim]  LLM summarizing...[/]", "[dim]  模型正在生成摘要...[/]")
 
         def _emit(envelope: dict) -> None:
             data = envelope.get("data") or {}
             if data.get("type") == "compaction_started":
-                console.print("[dim]  LLM summarizing...[/]")
+                console.print(summarizing)
 
         result = trigger_compaction(
             session_id,
@@ -484,11 +526,11 @@ def _handle_compact(args: list[str], console, session_id: str) -> bool:
         # ``covered_count`` is how many messages the summary replaced.
         covered = result.get("covered_count") or result.get("message_count", 0)
         preview = summary[:200] + "..." if len(summary) > 200 else summary
-        console.print(f"[green]Compacted.[/]  Summarized {covered} messages.")
+        console.print(tr(f"[green]Compacted.[/]  Summarized {covered} messages.", f"[green]已压缩。[/]  为 {covered} 条消息生成了摘要。"))
         if preview:
-            console.print(f"[dim]Summary: {preview}[/]")
+            console.print(tr("Summary: ", "摘要：") + preview, style="dim", markup=False)
     except Exception as e:
-        console.print(f"[red]Compact failed: {type(e).__name__}: {e}[/]")
+        console.print(tr(f"[red]Compact failed: {type(e).__name__}: {e}[/]", f"[red]压缩失败：{type(e).__name__}: {e}[/]"))
     return False
 
 
@@ -554,64 +596,74 @@ def _handle_context(console, agent, session_id: str) -> bool:
                 return f"{n / 1000:.1f}k"
             return str(n)
 
-        console.print(f"\n[bold]Context Usage: {_fmt(total_used + output_reserve)}/{_fmt(ctx_window)} tokens ({pct:.1f}%)[/]\n")
-        console.print(f"  [cyan]System prompt:[/]   {_fmt(sys_tokens):>8} tokens  ({sys_tokens / ctx_window * 100:.1f}%)")
-        console.print(f"  [cyan]Tools schema:[/]    {_fmt(tools_tokens):>8} tokens  ({tools_tokens / ctx_window * 100:.1f}%)")
-        console.print(f"  [cyan]History:[/]         {_fmt(hist_tokens):>8} tokens  ({hist_tokens / ctx_window * 100:.1f}%)")
-        console.print(f"  [cyan]Output reserve:[/]  {_fmt(output_reserve):>8} tokens  ({output_reserve / ctx_window * 100:.1f}%)")
-        console.print(f"  [dim]Free space:[/]      {_fmt(free):>8} tokens  ({free / ctx_window * 100:.1f}%)")
+        used = f"{_fmt(total_used + output_reserve)}/{_fmt(ctx_window)}"
+        console.print(tr(f"\n[bold]Context Usage: {used} tokens ({pct:.1f}%)[/]\n", f"\n[bold]上下文用量：{used} token（{pct:.1f}%）[/]\n"))
+        unit = tr("tokens", "token")
+        for style, label, count in (
+                ("cyan", tr("System prompt:", "系统提示词："), sys_tokens),
+                ("cyan", tr("Tools schema:", "工具定义："), tools_tokens),
+                ("cyan", tr("History:", "对话历史："), hist_tokens),
+                ("cyan", tr("Output reserve:", "预留给输出："), output_reserve),
+                ("dim", tr("Free space:", "可用空间："), free)):
+            console.print(f"  [{style}]{label}[/]{' ' * (17 - cells(label))}{_fmt(count):>8} {unit}  ({count / ctx_window * 100:.1f}%)")
 
         if pct > 60:
-            console.print("\n  [yellow]Tip: consider /compact to free space[/]")
+            console.print(tr("\n  [yellow]Tip: consider /compact to free space[/]", "\n  [yellow]提示：可以用 /compact 腾出空间[/]"))
         console.print()
 
     except Exception as e:
-        console.print(f"[red]Failed to compute context: {e}[/]")
+        console.print(tr(f"[red]Failed to compute context: {e}[/]", f"[red]无法计算上下文用量：{e}[/]"))
     return False
 
 
 _NO_SNAPSHOT = {
-    "no_git": "Snapshots need Git, and none was found on this computer.",
-    "disk_full": "Snapshots need free disk space of twice the project's size.",
-    "no_folder": "The project folder could not be read for a snapshot.",
-    "off": "Snapshots are switched off (openprogram config set execution.file_snapshots snapshots).",
-    "home": "This conversation has no project, so its folder gets no snapshots.",
-    "first_copy": "The first snapshot of this project was not complete yet.",
+    "no_git": ("Snapshots need Git, and none was found on this computer.", "快照需要 Git，但这台电脑上没有找到。"),
+    "disk_full": ("Snapshots need free disk space of twice the project's size.", "快照需要项目两倍大小的磁盘剩余空间，现在不够。"),
+    "no_folder": ("The project folder could not be read for a snapshot.", "无法读取项目文件夹，没有建立快照。"),
+    "off": ("Snapshots are switched off (openprogram config set execution.file_snapshots snapshots).",
+            "快照已关闭（用 openprogram config set execution.file_snapshots snapshots 打开）。"),
+    "home": ("This conversation has no project, so its folder gets no snapshots.", "这个对话没有项目，所以它的文件夹没有快照。"),
+    "first_copy": ("The first snapshot of this project was not complete yet.", "当时这个项目的第一份快照还没有完成。"),
 }
+_SNAPSHOT_FAILED = ("A snapshot of the project failed.", "有一次项目快照没有成功。")
 
 
 def _rewind_facts(plan: dict) -> list[str]:
     """What is in the way of a file, why there were no snapshots and who else worked in the folder: a line for each."""
-    kinds = {"link": "a link", "file": "a file"}
-    lines = [
-        f"{row['path']}: {kinds.get(row.get('blocker_kind'), 'a folder')} is now at {row.get('blocker')}. "
-        "Move or rename it, then rewind again."
-        for row in [*(plan.get("skipped") or []), *(plan.get("observed") or [])] if row.get("reason") == "in_the_way"
-    ]
+    kinds = {"link": ("a link", "一个链接"), "file": ("a file", "一个文件")}
+    lines = []
+    for row in [*(plan.get("skipped") or []), *(plan.get("observed") or [])]:
+        if row.get("reason") == "in_the_way":
+            kind, kind_zh = kinds.get(row.get("blocker_kind"), ("a folder", "一个文件夹"))
+            lines.append(tr(f"{row['path']}: {kind} is now at {row.get('blocker')}. Move or rename it, then rewind again.",
+                            f"{row['path']}：{row.get('blocker')} 现在是{kind_zh}。移走它或给它改名，然后重新回退。"))
     if reasons := plan.get("no_snapshots"):
         limits = plan["snapshot_limits"]
         large = (f"The project has more than {limits['files']:,} files or {limits['bytes'] >> 30} GB, "
-                 "too many for snapshots.")
-        lines += [large if reason == "too_large" else _NO_SNAPSHOT.get(reason, "A snapshot of the project failed.")
-                  for reason in reasons]
-        lines.append(f"Of what commands and other tools changed, only files up to {limits['scanned_bytes'] >> 10} KB "
-                     "have a copy, 64 for each command.")
+                 "too many for snapshots.",
+                 f"项目超过 {limits['files']:,} 个文件或 {limits['bytes'] >> 30} GB，超出快照的上限。")
+        lines += [tr(*(large if reason == "too_large" else _NO_SNAPSHOT.get(reason, _SNAPSHOT_FAILED))) for reason in reasons]
+        lines.append(tr(f"Of what commands and other tools changed, only files up to {limits['scanned_bytes'] >> 10} KB "
+                        "have a copy, 64 for each command.",
+                        f"命令和其他工具改动的文件里，只有不超过 {limits['scanned_bytes'] >> 10} KB 的有副本，每条命令最多 64 个。"))
     if left_out := plan.get("snapshot_left_out"):
-        lines.append(f"Changes in {', '.join(left_out)} are not listed: large folders that Git ignores are left out "
-                     "of the project's snapshots.")
+        lines.append(tr(f"Changes in {', '.join(left_out)} are not listed: large folders that Git ignores are left out "
+                        "of the project's snapshots.",
+                        f"{'、'.join(left_out)} 中的改动没有列出：项目快照不包含 Git 忽略的大文件夹。"))
     if beside := plan.get("beside"):
-        names = ", ".join(f'"{one["title"] or "Untitled"}"' if one["session_id"] else "one that is private or deleted"
-                          for one in beside)
-        lines.append(f"Other conversations worked in this folder at the same time: {names}. "
-                     "Some of these changes can be theirs.")
+        untitled, unnamed = tr("Untitled", "无标题"), tr("one that is private or deleted", "一个私密或已删除的对话")
+        titles = [one["title"] or untitled if one["session_id"] else "" for one in beside]
+        names = tr(", ", "、").join(tr(f'"{title}"', f"“{title}”") if title else unnamed for title in titles)
+        lines.append(tr(f"Other conversations worked in this folder at the same time: {names}. "
+                        "Some of these changes can be theirs.",
+                        f"同一时间有其他对话在这个文件夹里工作：{names}。其中一些改动可能是它们做的。"))
     return lines
 
 
 def _handle_rewind(args: list[str], console, session_id: str) -> bool:
     """Roll back code + conversation to a chosen point (Claude Code /rewind style)."""
     if not session_id:
-        console.print("[yellow]No active session.[/]")
-        return False
+        return _no_session(console)
     try:
         from openprogram.runtime.conversation.rewinds.rewind import (
             list_rewind_points,
@@ -620,76 +672,79 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
         )
         points = list_rewind_points(session_id)
         if not points:
-            console.print("[dim]No rewind points available.[/]")
+            console.print(tr("[dim]No rewind points available.[/]", "[dim]没有可以回退到的位置。[/]"))
             return False
 
         if args:
             try:
                 pick = int(args[0])
             except ValueError:
-                console.print(f"[yellow]Invalid number: {args[0]}[/]")
+                console.print(tr(f"[yellow]Invalid number: {args[0]}[/]", f"[yellow]编号无效：{args[0]}[/]"))
                 return False
         else:
-            console.print("[bold]Rewind[/]  Select a restore point:\n")
+            console.print(tr("[bold]Rewind[/]  Select a restore point:\n", "[bold]回退[/]  选择要回到的位置：\n"))
             for i, p in enumerate(points, 1):
                 files_str = ""
                 if p["files_affected"]:
-                    files_str = f"  [dim]({len(p['files_affected'])} file(s))[/]"
+                    count = len(p["files_affected"])
+                    files_str = tr(f"  [dim]({count} file(s))[/]", f"  [dim]（{count} 个文件）[/]")
                 console.print(
                     f"  [cyan]{i:>2}.[/] {p['summary']}{files_str}"
                 )
             console.print(
-                f"\n[dim]Enter a number (1-{len(points)}) or press Enter to cancel:[/]"
+                tr(f"\n[dim]Enter a number (1-{len(points)}) or press Enter to cancel:[/]",
+                   f"\n[dim]用 /rewind <编号> 选择（1-{len(points)}）。[/]")
             )
             return False
 
         if pick < 1 or pick > len(points):
-            console.print(f"[yellow]Out of range (1-{len(points)})[/]")
+            console.print(tr(f"[yellow]Out of range (1-{len(points)})[/]", f"[yellow]没有这个编号（1-{len(points)}）[/]"))
             return False
 
         target = points[pick - 1]
         plan = plan_rewind(session_id, target["msg_id"])
         if plan.get("status") != "ready":
-            console.print(f"[red]Rewind blocked: {plan.get('error')}[/]")
+            console.print(tr(f"[red]Rewind blocked: {plan.get('error')}[/]", f"[red]不能回退：{said(plan['error'])}[/]"))
             return False
-        console.print(f"[bold]Rewind plan:[/] {target['summary']}")
-        console.print(
-            f"[dim]{plan['turns_reverted']} turn(s), "
-            f"{len(plan['files'])} file(s)[/]"
-        )
+        console.print(tr("[bold]Rewind plan:[/] ", "[bold]回退计划：[/]") + target["summary"])
+        turns, files = plan["turns_reverted"], len(plan["files"])
+        console.print(tr(f"[dim]{turns} turn(s), {files} file(s)[/]", f"[dim]{turns} 轮，{files} 个文件[/]"))
         left = [row for row in plan.get("observed") or [] if not row.get("selected")]
         if left:
             console.print(
-                "[dim]Changed while a command ran, so left as they are "
-                "(the app's Rewind dialog can put them back):[/]"
+                tr("[dim]Changed while a command ran, so left as they are "
+                   "(the app's Rewind dialog can put them back):[/]",
+                   "[dim]以下文件在命令运行期间改动，保持不变（可以在 App 的回退对话框中恢复）：[/]")
             )
             for row in left:
                 console.print(f"  [dim]{row['path']}[/]")
         gaps = plan.get("shell_gaps") or []
         if "third_party_agent" in gaps:
-            console.print("[dim]A third-party agent worked on another machine. Files it changed there are not restored.[/]")
+            console.print(tr("[dim]A third-party agent worked on another machine. Files it changed there are not restored.[/]",
+                             "[dim]第三方 Agent 在另一台机器上运行过。它在那里改过的文件不会恢复。[/]"))
         if "other_machine" in gaps:
-            console.print("[dim]Commands ran on another machine. Files they changed there are not restored.[/]")
+            console.print(tr("[dim]Commands ran on another machine. Files they changed there are not restored.[/]",
+                             "[dim]有命令在另一台机器上运行过。它们在那里改过的文件不会恢复。[/]"))
         if set(gaps) & {"background", "scan_limit"}:
-            console.print("[dim]Commands may have changed other files that were not recorded.[/]")
+            console.print(tr("[dim]Commands may have changed other files that were not recorded.[/]",
+                             "[dim]命令可能还改过其他没有记录的文件。[/]"))
         for line in _rewind_facts(plan):
             console.print(line, style="dim", markup=False)
         confirmed = len(args) > 1 and args[1].lower() == "confirm"
         if not confirmed:
-            console.print(
-                f"[dim]Run /rewind {pick} confirm {plan['plan_hash']} "
-                f"{plan['idempotency_key']} to apply this exact plan.[/]"
-            )
+            command = f"/rewind {pick} confirm {plan['plan_hash']} {plan['idempotency_key']}"
+            console.print(tr(f"[dim]Run {command} to apply this exact plan.[/]", f"[dim]执行此计划：{command}[/]"))
             return False
         if len(args) < 4:
             console.print(
-                "[red]Confirm requires the plan_hash and idempotency_key "
-                "printed by the preview.[/]"
+                tr("[red]Confirm requires the plan_hash and idempotency_key "
+                   "printed by the preview.[/]",
+                   "[red]确认时需要预览中显示的 plan_hash 和 idempotency_key。[/]")
             )
             return False
         confirmed_hash, confirmed_key = args[2], args[3]
         if confirmed_hash != plan["plan_hash"]:
-            console.print("[red]Rewind blocked: stale_plan[/]")
+            console.print(tr("[red]Rewind blocked: stale_plan[/]", "[red]不能回退：计划已过期（stale_plan）[/]"))
             return False
 
         result = rewind_to(
@@ -700,18 +755,16 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
         )
         if result.get("status") != "committed":
             for err in result["errors"]:
-                console.print(f"[red]Rewind blocked: {err}[/]")
+                console.print(tr(f"[red]Rewind blocked: {err}[/]", f"[red]不能回退：{said(err)}[/]"))
             return False
         restored = result.get("total_restored_paths") or []
         n = result.get("turns_reverted", 0)
-        console.print(
-            f"[bold green]Rewound {n} turn(s).[/] "
-            f"Restored {len(restored)} file(s)."
-        )
+        console.print(tr(f"[bold green]Rewound {n} turn(s).[/] Restored {len(restored)} file(s).",
+                         f"[bold green]已回退 {n} 轮。[/]恢复了 {len(restored)} 个文件。"))
         for p in restored:
             console.print(f"  [dim]{p}[/]")
     except Exception as e:
-        console.print(f"[red]Rewind error: {type(e).__name__}: {e}[/]")
+        console.print(tr(f"[red]Rewind error: {type(e).__name__}: {e}[/]", f"[red]回退出错：{type(e).__name__}: {said(e)}[/]"))
     return False
 
 
@@ -722,17 +775,19 @@ def _handle_sandbox(console) -> bool:
     current = is_enabled()
     reason = command_sandbox_reason()
     if not current and reason:
-        console.print(f"[yellow]System sandbox not available.[/]  ({reason})")
+        console.print(tr(f"[yellow]System sandbox not available.[/]  ({reason})", f"[yellow]系统沙箱不可用。[/]（{said(reason)}）"))
         return False
     # Persisted, not held on this thread's context: the flag has to reach
     # background threads and spawned subprocesses too.
     set_mode(not current)
-    console.print(f"[bold]Sandbox:[/] {'ON' if not current else 'OFF'}")
+    console.print(tr("[bold]Sandbox:[/] ", "[bold]沙箱：[/]") + (tr("OFF", "关") if current else tr("ON", "开")))
     if not current:
-        console.print("[dim]Commands write only in the working directory and a temporary folder; "
-                      "reading and the network are not limited.[/]" if limits_writing_only() else
-                      "[dim]Bash writes confined to the working directory; "
-                      "credential paths unreadable; no network.[/]")
+        console.print(tr("[dim]Commands write only in the working directory and a temporary folder; "
+                         "reading and the network are not limited.[/]",
+                         "[dim]命令只能写入工作目录和一个临时文件夹；读取和网络不受限制。[/]") if limits_writing_only() else
+                      tr("[dim]Bash writes confined to the working directory; "
+                         "credential paths unreadable; no network.[/]",
+                         "[dim]bash 只能写入工作目录，不能读取凭据路径，不能访问网络。[/]"))
     return False
 
 
@@ -745,15 +800,12 @@ def _handle_login(args: list[str], console, agent) -> bool:
     """
     positional, flags = _parse_kv_args(args)
     if not positional:
-        console.print(
-            "[yellow]Usage: /login <channel> [--id X][/]  "
-            f"channels: {', '.join(_VALID_CHANNELS)}"
-        )
+        console.print(tr("[yellow]Usage: /login <channel> [--id X][/]  channels: ", "[yellow]用法：/login <渠道> [--id X][/]  渠道：")
+                      + ", ".join(_VALID_CHANNELS))
         return False
     channel = positional[0]
     if channel not in _VALID_CHANNELS:
-        console.print(f"[yellow]Unknown channel {channel!r}.[/]")
-        return False
+        return _unknown_channel(console, channel)
     account_id = flags.get("id", "default")
 
     try:
@@ -761,45 +813,46 @@ def _handle_login(args: list[str], console, agent) -> bool:
         from openprogram.interfaces.channels import bindings as _bindings
         from openprogram.operations.worker import current_worker_pid, spawn_detached
     except Exception as e:  # noqa: BLE001
-        console.print(f"[red]channel modules missing: {e}[/]")
+        console.print(tr(f"[red]channel modules missing: {e}[/]", f"[red]缺少渠道模块：{e}[/]"))
         return False
 
     if _accts.get(channel, account_id) is None:
         _accts.create(channel, account_id)
-        console.print(f"[dim]Created {channel}:{account_id}[/]")
+        console.print(tr(f"[dim]Created {channel}:{account_id}[/]", f"[dim]已创建 {channel}:{account_id}[/]"))
 
     if channel == "wechat":
         from openprogram.interfaces.channels.implementations.wechat import login_account
         console.print(
-            f"[cyan]Opening WeChat QR for account `{account_id}`. "
-            "Scan with your phone's WeChat and confirm on the device.[/]"
+            tr(f"[cyan]Opening WeChat QR for account `{account_id}`. "
+               "Scan with your phone's WeChat and confirm on the device.[/]",
+               f"[cyan]正在打开账号 `{account_id}` 的微信二维码。请用手机微信扫描，并在手机上确认。[/]")
         )
         creds = login_account(account_id)
         if not creds:
-            console.print("[red]WeChat login cancelled / failed.[/]")
+            console.print(tr("[red]WeChat login cancelled / failed.[/]", "[red]微信登录已取消或失败。[/]"))
             return False
     else:
         from openprogram.interfaces.cli.terminal import read_secret
         if channel == "slack":
-            bot = read_secret("Slack bot token (xoxb-...): ")
-            app = read_secret("Slack app-level token (xapp-...): ")
+            bot = read_secret(tr("Slack bot token (xoxb-...): ", "Slack Bot Token（xoxb-...）："))
+            app = read_secret(tr("Slack app-level token (xapp-...): ", "Slack App-Level Token（xapp-...）："))
             patch: dict = {}
             if bot:
                 patch["bot_token"] = bot
             if app:
                 patch["app_token"] = app
             if not patch:
-                console.print("[yellow]No token entered.[/]")
+                console.print(tr("[yellow]No token entered.[/]", "[yellow]没有输入 token。[/]"))
                 return False
             _accts.update_credentials(channel, account_id, patch)
         else:
             label = {"telegram": "Telegram", "discord": "Discord"}[channel]
-            tok = read_secret(f"{label} bot token: ")
+            tok = read_secret(tr(f"{label} bot token: ", f"{label} Bot Token："))
             if not tok:
-                console.print("[yellow]No token entered.[/]")
+                console.print(tr("[yellow]No token entered.[/]", "[yellow]没有输入 token。[/]"))
                 return False
             _accts.update_credentials(channel, account_id, {"bot_token": tok})
-        console.print(f"[green]{channel}:{account_id} credentials saved.[/]")
+        console.print(tr(f"[green]{channel}:{account_id} credentials saved.[/]", f"[green]{channel}:{account_id} 的凭据已保存。[/]"))
 
     if agent is not None:
         already = any(
@@ -813,21 +866,29 @@ def _handle_login(args: list[str], console, agent) -> bool:
                 "channel": channel, "account_id": account_id,
             })
             console.print(
-                f"[dim]Bound {channel}:{account_id} → agent "
-                f"{agent.id}.[/]"
+                tr(f"[dim]Bound {channel}:{account_id} → agent {agent.id}.[/]",
+                   f"[dim]已绑定 {channel}:{account_id} → Agent {agent.id}。[/]")
             )
 
     if current_worker_pid() is None:
-        console.print("[dim]Starting channels worker...[/]")
+        console.print(tr("[dim]Starting channels worker...[/]", "[dim]正在启动渠道 worker...[/]"))
         spawn_detached()
     else:
-        console.print("[dim]Channels worker already running.[/]")
-    console.print(
+        console.print(tr("[dim]Channels worker already running.[/]", "[dim]渠道 worker 已在运行。[/]"))
+    receiver = agent.id if agent else "?"
+    console.print(tr(
         f"[green]Done.[/] Messages from {channel}:{account_id} "
-        f"will flow into agent {agent.id if agent else '?'}. "
+        f"will flow into agent {receiver}. "
         f"Use /attach {channel} <peer_id> to pin a specific peer "
-        f"to THIS session."
-    )
+        f"to THIS session.",
+        f"[green]完成。[/]来自 {channel}:{account_id} 的消息会交给 Agent {receiver}。"
+        f"用 /attach {channel} <peer_id> 可以把某个对端固定到当前对话。",
+    ))
+    return False
+
+
+def _unknown_channel(console, channel: str) -> bool:
+    console.print(tr(f"[yellow]Unknown channel {channel!r}.[/]", f"[yellow]没有渠道 {channel!r}。[/]"))
     return False
 
 
@@ -841,8 +902,9 @@ def _handle_model(args: list[str], console, agent) -> bool:
     if not args:
         if not enabled:
             console.print(
-                "[yellow]No enabled models. Run "
-                "`openprogram providers setup` and pick at least one.[/]"
+                tr("[yellow]No enabled models. Run "
+                   "`openprogram providers setup` and pick at least one.[/]",
+                   "[yellow]没有启用的模型。请运行 `openprogram providers setup`，至少选择一个。[/]")
             )
             return False
         cur = ""
@@ -850,18 +912,17 @@ def _handle_model(args: list[str], console, agent) -> bool:
             provider, model_id = _R._model_for(agent)
             if provider and model_id:
                 cur = f"{provider}/{model_id}"
+        console.print(tr("[bold]Current model[/]: ", "[bold]当前模型[/]：") + f"[cyan]{cur or tr('(none)', '（无）')}[/]")
         console.print(
-            f"[bold]Current model[/]: [cyan]{cur or '(none)'}[/]"
+            tr("[bold]Available[/] (use [cyan]/model <id>[/] to switch):", "[bold]可用的模型[/]（用 [cyan]/model <id>[/] 切换）：")
         )
-        console.print(
-            "[bold]Available[/] (use [cyan]/model <id>[/] to switch):"
-        )
+        current = tr(" ← current", " ← 当前")
         if enabled:
-            console.print(f"  [cyan]{'auto':42}[/]  [dim]one of them is picked for each message[/]"
-                          f"{' ← current' if cur == AUTO_REF else ''}")
+            console.print(f"  [cyan]{'auto':42}[/]  [dim]{tr('one of them is picked for each message', '为每条消息选用其中一个')}[/]"
+                          f"{current if cur == AUTO_REF else ''}")
         for m in enabled:
             full = f"{m['provider']}/{m['id']}"
-            tag = " ← current" if full == cur else ""
+            tag = current if full == cur else ""
             name = m.get("name") or m["id"]
             console.print(f"  [cyan]{full:42}[/]  [dim]{name}[/]{tag}")
         return False
@@ -875,18 +936,16 @@ def _handle_model(args: list[str], console, agent) -> bool:
     if not matches:
         matches = [m for m in enabled if m["id"] == target]
     if not matches:
-        console.print(f"[yellow]No enabled model matches {target!r}.[/]")
+        console.print(tr(f"[yellow]No enabled model matches {target!r}.[/]", f"[yellow]没有与 {target!r} 匹配的已启用模型。[/]"))
         return False
     if len(matches) > 1:
-        console.print(
-            f"[yellow]{target!r} is ambiguous: "
-            f"{', '.join(m['provider'] + '/' + m['id'] for m in matches)}. "
-            f"Use the full provider/id form.[/]"
-        )
+        names = ", ".join(m["provider"] + "/" + m["id"] for m in matches)
+        console.print(tr(f"[yellow]{target!r} is ambiguous: {names}. Use the full provider/id form.[/]",
+                         f"[yellow]{target!r} 对应多个模型：{names}。请写完整的 provider/id。[/]"))
         return False
     m = matches[0]
     if agent is None:
-        console.print("[yellow]No active agent.[/]")
+        console.print(tr("[yellow]No active agent.[/]", "[yellow]当前没有 Agent。[/]"))
         return False
     from openprogram.models.providers.catalog.last_used import record_last_used_model
     record_last_used_model(m["provider"], m["id"])
@@ -895,7 +954,7 @@ def _handle_model(args: list[str], console, agent) -> bool:
         _A.update(agent.id, {"model": {"provider": m["provider"], "id": m["id"]}})
     _R.invalidate(agent.id)
     console.print(
-        f"[green]Agent[/] [cyan]{agent.id}[/]: model = "
+        f"[green]Agent[/] [cyan]{agent.id}[/]" + tr(": model = ", "：模型 = ") +
         f"[bold]{m['provider']}/{m['id']}[/]"
     )
     return False
@@ -908,46 +967,49 @@ def _handle_agent_switch(args: list[str], console, agent) -> bool:
         rows = _A.list_all()
         if not rows:
             console.print(
-                "[yellow]No agents. "
-                "`openprogram agents add main`.[/]"
+                tr("[yellow]No agents. `openprogram agents add main`.[/]",
+                   "[yellow]还没有 Agent。用 `openprogram agents add main` 添加。[/]")
             )
             return False
         cur = agent.id if agent else ""
-        console.print("[bold]Agents[/]:")
+        console.print(tr("[bold]Agents[/]:", "[bold]Agent[/]："))
         for a in rows:
-            tag = " ← current" if a.id == cur else (
-                "  [dim](default)[/]" if a.default else ""
+            tag = tr(" ← current", " ← 当前") if a.id == cur else (
+                tr("  [dim](default)[/]", "  [dim]（默认）[/]") if a.default else ""
             )
             pm = (f"{a.model.provider}/{a.model.id}"
-                  if a.model.provider else "no model")
+                  if a.model.provider else tr("no model", "没有模型"))
             console.print(
                 f"  [cyan]{a.id:14}[/]  [dim]{pm}[/]{tag}"
             )
         console.print(
-            "[dim]To switch: type[/] [cyan]/agent <id>[/]  "
-            "[dim](TUI: Ctrl+A also cycles)[/]"
+            tr("[dim]To switch: type[/] [cyan]/agent <id>[/]  [dim](TUI: Ctrl+A also cycles)[/]",
+               "[dim]切换：输入[/] [cyan]/agent <id>[/]  [dim]（终端界面中也可按 Ctrl+A 依次切换）[/]")
         )
         return False
     target = args[0].strip()
     if _A.get(target) is None:
-        console.print(f"[yellow]No agent {target!r}.[/]")
+        console.print(tr(f"[yellow]No agent {target!r}.[/]", f"[yellow]没有 Agent {target!r}。[/]"))
         return False
     _A.set_default(target)
-    console.print(
+    console.print(tr(
         f"[green]Default agent set to[/] [cyan]{target}[/]. "
         "[dim](Open a new REPL or use /new for the change to take "
         "effect — current REPL keeps its session bound to the old "
-        "agent.)[/]"
-    )
+        "agent.)[/]",
+        f"[green]默认 Agent 已设为[/] [cyan]{target}[/]。"
+        "[dim]（当前对话仍使用原来的 Agent，重新打开聊天或用 /new 后生效。）[/]",
+    ))
     return False
 
 
 def _handle_new_session(console) -> bool:
     """REPL-only stub. The TUI overrides this via Ctrl+N."""
     console.print(
-        "[yellow]/new applies in the TUI. "
-        "In the Rich REPL, exit and relaunch (or use Ctrl+N inside "
-        "the TUI) to start a fresh session.[/]"
+        tr("[yellow]/new applies in the TUI. "
+           "In the Rich REPL, exit and relaunch (or use Ctrl+N inside "
+           "the TUI) to start a fresh session.[/]",
+           "[yellow]/new 用于终端界面（也可在那里按 Ctrl+N）。在纯文本聊天中，请退出后重新启动来开始新对话。[/]")
     )
     return False
 
@@ -956,11 +1018,10 @@ def _handle_copy(console, agent, session_id: str) -> bool:
     """Copy the last assistant message to the system clipboard."""
     from openprogram.interfaces.server import persistence as _persist
     if not (agent and session_id):
-        console.print("[yellow]No active session.[/]")
-        return False
+        return _no_session(console)
     data = _persist.load_session(agent.id, session_id)
     if not data:
-        console.print("[yellow]Session has no messages yet.[/]")
+        console.print(tr("[yellow]Session has no messages yet.[/]", "[yellow]对话还没有消息。[/]"))
         return False
     last_assistant = next(
         (m for m in reversed(data.get("messages") or [])
@@ -968,35 +1029,39 @@ def _handle_copy(console, agent, session_id: str) -> bool:
         None,
     )
     if last_assistant is None:
-        console.print("[yellow]No assistant reply to copy yet.[/]")
+        console.print(tr("[yellow]No assistant reply to copy yet.[/]", "[yellow]还没有可以复制的回复。[/]"))
         return False
     text = last_assistant.get("content") or ""
     from openprogram.host._platform import clipboard
     if clipboard.copy(text):
-        console.print(f"[green]Copied {len(text)} chars to clipboard.[/]")
+        console.print(tr(f"[green]Copied {len(text)} chars to clipboard.[/]", f"[green]已将 {len(text)} 个字符复制到剪贴板。[/]"))
     else:
-        reason = clipboard.support()["reason"] or "The clipboard tool refused the text."
-        console.print(f"[dim]{reason} Printing instead:[/]")
-        console.print(text)
+        reason = clipboard.support()["reason"] or tr("The clipboard tool refused the text.", "剪贴板程序没有接受这段文字。")
+        console.print(tr(f"[dim]{reason} Printing instead:[/]", f"[dim]{reason} 改为在这里显示：[/]"))
+        console.print(text, markup=False)
     return False
 
 
 def _handle_attach(args: list[str], console, agent, session_id: str) -> bool:
     positional, flags = _parse_kv_args(args)
     if not session_id or agent is None:
-        console.print("[yellow]No active session — can't attach.[/]")
+        console.print(tr("[yellow]No active session — can't attach.[/]", "[yellow]当前没有对话，无法绑定。[/]"))
         return False
+    channels = ", ".join(_VALID_CHANNELS)
     if len(positional) < 2:
-        console.print(
+        console.print(tr(
             "[yellow]Usage: /attach <channel> <peer_id> "
             "[--account X] [--kind direct|group|channel][/]\n"
-            f"  channels: {', '.join(_VALID_CHANNELS)}"
-        )
+            f"  channels: {channels}",
+            "[yellow]用法：/attach <渠道> <peer_id> "
+            "[--account X] [--kind direct|group|channel][/]\n"
+            f"  渠道：{channels}",
+        ))
         return False
     channel, peer = positional[0], positional[1]
     if channel not in _VALID_CHANNELS:
-        console.print(f"[yellow]Unknown channel {channel!r}. "
-                      f"One of: {', '.join(_VALID_CHANNELS)}.[/]")
+        console.print(tr(f"[yellow]Unknown channel {channel!r}. One of: {channels}.[/]",
+                         f"[yellow]没有渠道 {channel!r}。可选：{channels}。[/]"))
         return False
     account_id = flags.get("account", "default")
     peer_kind = flags.get("kind", "direct")
@@ -1009,25 +1074,18 @@ def _handle_attach(args: list[str], console, agent, session_id: str) -> bool:
             peer_kind=peer_kind, peer_id=peer,
             agent_id=agent.id, session_id=session_id,
         )
-        console.print(
-            f"[green]Attached[/] {channel}:{account_id}:"
-            f"{peer_kind}:{peer} → session {session_id}"
-        )
+        address = f"{channel}:{account_id}:{peer_kind}:{peer}"
+        console.print(tr(f"[green]Attached[/] {address} → session {session_id}", f"[green]已绑定[/] {address} → 对话 {session_id}"))
         if replaced is not None:
-            console.print(
-                f"[yellow]Replaced[/] previous binding "
-                f"{channel}:{account_id}:{peer_kind}:{peer} "
-                f"→ session {replaced.get('session_id')}"
-            )
+            console.print(tr(f"[yellow]Replaced[/] previous binding {address} → session {replaced.get('session_id')}",
+                             f"[yellow]已替换[/]原来的绑定 {address} → 对话 {replaced.get('session_id')}"))
         if current_worker_pid() is None:
-            console.print(
-                "[dim]Starting channels worker in the background so "
-                "inbound messages can arrive...[/]"
-            )
+            console.print(tr("[dim]Starting channels worker in the background so inbound messages can arrive...[/]",
+                             "[dim]正在后台启动渠道 worker，以便接收消息...[/]"))
             spawn_detached()
         return False
     except Exception as e:  # noqa: BLE001
-        console.print(f"[red]Attach failed:[/] {type(e).__name__}: {e}")
+        console.print(tr("[red]Attach failed:[/] ", "[red]绑定失败：[/]") + f"{type(e).__name__}: {e}")
         return False
 
 
@@ -1035,14 +1093,15 @@ def _handle_detach(args: list[str], console) -> bool:
     positional, flags = _parse_kv_args(args)
     if len(positional) < 2:
         console.print(
-            "[yellow]Usage: /detach <channel> <peer_id> "
-            "[--account X] [--kind direct|group|channel][/]"
+            tr("[yellow]Usage: /detach <channel> <peer_id> "
+               "[--account X] [--kind direct|group|channel][/]",
+               "[yellow]用法：/detach <渠道> <peer_id> "
+               "[--account X] [--kind direct|group|channel][/]")
         )
         return False
     channel, peer = positional[0], positional[1]
     if channel not in _VALID_CHANNELS:
-        console.print(f"[yellow]Unknown channel {channel!r}.[/]")
-        return False
+        return _unknown_channel(console, channel)
     account_id = flags.get("account", "default")
     peer_kind = flags.get("kind", "direct")
     from openprogram.runtime.agent_registry import session_aliases as _sa
@@ -1051,10 +1110,9 @@ def _handle_detach(args: list[str], console) -> bool:
         peer_kind=peer_kind, peer_id=peer,
     )
     if removed:
-        console.print(f"[green]Detached[/] "
-                      f"{channel}:{account_id}:{peer_kind}:{peer}")
+        console.print(tr("[green]Detached[/] ", "[green]已解除绑定[/] ") + f"{channel}:{account_id}:{peer_kind}:{peer}")
     else:
-        console.print("[yellow]No matching alias.[/]")
+        console.print(tr("[yellow]No matching alias.[/]", "[yellow]没有匹配的绑定。[/]"))
     return False
 
 
@@ -1105,32 +1163,36 @@ def _handle_mcp(args: list[str], console) -> bool:
         _cmd_mcp_cancel(rest[0])
         return False
     console.print(
-        "[yellow]Usage: /mcp [list | show <name> | restart <name> | "
-        "enable <name> | disable <name> | rm <name> | services | "
-        "connect <service> | signin <name> | finish <name> | cancel <name>][/]\n"
-        "[dim]For add/set/test use `openprogram mcp ...` in a "
-        "separate shell.[/]"
+        tr("[yellow]Usage: /mcp [list | show <name> | restart <name> | "
+           "enable <name> | disable <name> | rm <name> | services | "
+           "connect <service> | signin <name> | finish <name> | cancel <name>][/]\n"
+           "[dim]For add/set/test use `openprogram mcp ...` in a "
+           "separate shell.[/]",
+           "[yellow]用法：/mcp [list | show <名称> | restart <名称> | "
+           "enable <名称> | disable <名称> | rm <名称> | services | "
+           "connect <服务> | signin <名称> | finish <名称> | cancel <名称>][/]\n"
+           "[dim]add、set 和 test 请在另一个终端中用 `openprogram mcp ...`。[/]")
     )
     return False
 
 
 def _handle_connections(console, session_id: str) -> bool:
     if not session_id:
-        console.print("[yellow]No active session.[/]")
-        return False
+        return _no_session(console)
     from openprogram.runtime.agent_registry import session_aliases as _sa
     rows = _sa.list_for_session(session_id)
     if not rows:
         console.print(
-            "[dim]No channel peers attached to this session yet. "
-            "Try: /attach wechat <openid>[/]"
+            tr("[dim]No channel peers attached to this session yet. "
+               "Try: /attach wechat <openid>[/]",
+               "[dim]还没有渠道对端绑定到这个对话。可以试试：/attach wechat <openid>[/]")
         )
         return False
     from rich.table import Table
     tbl = Table(show_header=True, box=None, padding=(0, 2))
-    tbl.add_column("channel", style="cyan")
-    tbl.add_column("account", style="dim")
-    tbl.add_column("peer", style="bold")
+    tbl.add_column(tr("channel", "渠道"), style="cyan")
+    tbl.add_column(tr("account", "账号"), style="dim")
+    tbl.add_column(tr("peer", "对端"), style="bold")
     for r in rows:
         tbl.add_row(r["channel"], r["account_id"],
                     f"{r['peer']['kind']}:{r['peer']['id']}")

@@ -78,7 +78,7 @@ def _status_outcome(status: Any) -> tuple[bool, str]:
     if status in ("failed", "error"):
         return True, "failed"
     if status == "declined":
-        return True, "failed"
+        return True, "not_started"
     if status in ("cancelled", "interrupted"):
         return True, "cancelled"
     return False, "completed"
@@ -158,7 +158,7 @@ def result_of(item: dict) -> tuple[str, bool, str]:
     if kind == "commandExecution":
         output = str(item.get("aggregatedOutput") or "")
         exit_code = item.get("exitCode")
-        if exit_code not in (None, 0):
+        if exit_code not in (None, 0) and outcome != "not_started":
             is_error, outcome = True, "failed"
             output = (output + ("\n" if output and not output.endswith("\n") else "")
                       + f"Exit code {exit_code}")
@@ -166,7 +166,7 @@ def result_of(item: dict) -> tuple[str, bool, str]:
     if kind == "fileChange":
         paths = [str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict)]
         if item.get("status") == "declined":
-            return "Declined: " + ", ".join(paths), True, "failed"
+            return "Declined: " + ", ".join(paths), is_error, outcome
         return ("Updated " + ", ".join(paths)) if paths else "", is_error, outcome
     if kind == "webSearch":
         action = item.get("action")

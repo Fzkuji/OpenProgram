@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">session_stats.compute_breakdown</code></th><td><code translate="no">rendered_history</code></td><td>The sole metric. Counts messages after folding, thinking and tool blocks included</td></tr>
 <tr><th scope="row"><code translate="no">engine.compact</code></th><td><code translate="no">estimate_total_used</code></td><td>Once before and once after; written to <code translate="no">compaction_finished</code></td></tr>
-<tr><th scope="row"><code translate="no">refresh_context_stats</code></th><td>Breakdown and total</td><td>Bumps <code translate="no">_context_rev</code>, sets basis <code translate="no">estimated</code>. Runs after compaction, manual or automatic</td></tr>
+<tr><th scope="row"><code translate="no">refresh_context_stats</code></th><td>Breakdown and total</td><td>Bumps <code translate="no">_context_rev</code>, sets basis <code translate="no">estimated</code>. Called after a change that moves no message: a compaction, another model, a sub-agent's card</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/sessions/{id}/context</code></th><td>Current snapshot</td><td>Reused only while the graph is unchanged</td></tr>
 <tr><th scope="row"><code translate="no">session_context_stats</code></th><td>Last request</td><td>Reused only while HEAD and <code translate="no">_context_rev</code> are both unchanged</td></tr>
 <tr><th scope="row"><code translate="no">get_branch</code></th><td>Unfolded branch</td><td>Chat history. Occupancy never uses it</td></tr>
@@ -18,14 +18,29 @@
 </table>
 <p class="note">Symptom of a cache keyed on HEAD alone: <code translate="no">/compact</code> reports 40.7k while the panel still shows Messages 125k. The summary was stored; the snapshot is old.</p>
 
+<h2 id="when">When it is counted</h2>
+<p>A count follows two announcements, whoever caused them: the store says that the shown line moved (<code translate="no">LINE_MOVED_TOPIC</code>: HEAD, or messages deleted, withdrawn or brought back), and <code translate="no">TURN_ENDED_TOPIC</code> says that a turn ended or gave its branch back.</p>
+<p>No entry (send, edit, retry, checkout, rewind, merge, scheduled run) asks for a count itself. <code translate="no">context_count.py</code> makes one count for announcements that come together, beside the conversation.</p>
+<table class="stack">
+<thead><tr><th scope="col">The shown branch</th><th scope="col">Count</th></tr></thead>
+<tbody>
+<tr><th scope="row">A turn runs on it and continues the counted line</th><td>None: every request the turn makes is measured and shown</td></tr>
+<tr><th scope="row">A turn runs on it and the line is another one (retry, edit, switch)</th><td>An estimate at once, so the ring does not keep the branch that was left</td></tr>
+<tr><th scope="row">No turn has it, and the line moved since the last count</th><td>An estimate</td></tr>
+<tr><th scope="row">No turn has it, and a turn measured its last request on this line</th><td>That measurement, with the finished reply on the branch</td></tr>
+</tbody>
+</table>
+<p class="note">Turns of every kind run in one driver (<code translate="no">production_driver/execution.py</code>). It hands their <code translate="no">context_usage</code> reports to the interface with the branch the turn writes on (<code translate="no">branch_holder.branch_of</code>); a turn beside the conversation has none. The server keeps a report only while that branch is the shown one.</p>
+
 <h2 id="stored-count">The stored count</h2>
 <p>Counting renders the branch and tokenizes it, so its cost grows with the conversation. The count is made where the graph changes and stored; opening a conversation reads it (<code translate="no">token_accounting/context_record.py</code>).</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Written by</th><td>The turn's end (<code translate="no">_broadcast_context_stats</code>) and every graph change (<code translate="no">refresh_context_stats</code>), compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> in the conversation's folder with the breakdown and the HEAD it was counted at. The panel's own reads store nothing</td></tr>
+<tr><th scope="row">Written by</th><td>Every count of the shown branch, measured or estimated, compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> in the conversation's folder with the breakdown and the HEAD it was counted at; while the reply at HEAD is still being written, that is the message it answers, because the reply grows under the same id. The panel's own reads store nothing</td></tr>
 <tr><th scope="row">Fields</th><td><code translate="no">context_head_id</code>, <code translate="no">context_tokens</code>, <code translate="no">context_window</code>, <code translate="no">breakdown</code></td></tr>
 <tr><th scope="row">Opening at that HEAD</th><td><code translate="no">load_session</code> reads the record and counts nothing, and so does the panel when it asks before the conversation is open</td></tr>
+<tr><th scope="row">Opened before the new count is made</th><td>The last count names the message it ends at (<code translate="no">head_id</code>) and its <code translate="no">_context_rev</code>. When the line moved since, also in another process, it is not shown: the record stored for HEAD is, or no number until the count that is on its way is sent</td></tr>
 <tr><th scope="row">HEAD moved on along the chain</th><td>Only the messages after the stored HEAD are counted, at most 64, found by walking back from HEAD (<code translate="no">SessionStore.get_branch_since</code>); the result is marked <code translate="no">counted_since</code></td></tr>
 <tr><th scope="row">No usable record</th><td>Another branch, a longer gap, a compaction since (it leaves HEAD where it is and drops the record) or a conversation never counted: the count runs once after the load and is stored. The utility host's backfill (<code translate="no">context_record.backfill</code>) is to do this ahead of the first open</td></tr>
 </tbody>
@@ -116,8 +131,9 @@
 <tr><th scope="row"><code translate="no">compaction/summarize.py</code></th><td><code translate="no">find_cut_index</code>; may short-circuit before the model call</td></tr>
 <tr><th scope="row"><code translate="no">persistence.py</code></th><td><code translate="no">rendered_history</code>; insert retains old turns</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/context_stats.py</code></th><td><code translate="no">_context_rev</code>, refresh, measured reuse, <code translate="no">_conv_model_ref</code>, <code translate="no">_branch_at_head</code></td></tr>
+<tr><th scope="row"><code translate="no">server_runtime/context_count.py</code></th><td>Counts when the shown line moved or a turn ended</td></tr>
 <tr><th scope="row"><code translate="no">websocket_actions/chat/commands.py</code></th><td>Refresh after manual compaction</td></tr>
-<tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>Refresh after each measured request, automatic compaction included</td></tr>
+<tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>Takes the reports of turns: one per measured request, automatic compaction included, and the usage at the end</td></tr>
 <tr><th scope="row"><code translate="no">routes/files/tree.py</code></th><td><code translate="no">GET /api/sessions/{id}/context</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/badges/</code></th><td><code translate="no">context-badge.tsx</code>, <code translate="no">context-breakdown-panel.tsx</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/frames/context.ts</code></th><td>Compaction events</td></tr>

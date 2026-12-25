@@ -40,6 +40,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Members, Wiring, Write
 
 MODELS = "customModels"
@@ -194,7 +196,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)droid( |$)"):
-        return "Droid reads its settings at start-up — restart open droid sessions to use this."
+        return tr("Droid reads its settings at start-up — restart open droid sessions to use this.",
+                  "Droid 在启动时读取设置；请重启已打开的 droid 对话。")
     return ""
 
 

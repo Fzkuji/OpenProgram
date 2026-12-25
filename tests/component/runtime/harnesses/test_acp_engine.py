@@ -12,6 +12,7 @@ import pytest
 
 from openprogram.runtime.harnesses import HARNESS_IDS, engine_for, is_harness_provider, models, provider_of
 from openprogram.runtime.harnesses.acp import agents, client
+from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_acp_agent.py")
@@ -79,9 +80,10 @@ def acp(tmp_path, monkeypatch):
 
 
 def _request(text="hello", *, msg="m1", mode="bypass", model="opencode-harness/default", effort=None):
-    return SimpleNamespace(session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
+    return SimpleNamespace(**local_owner_authority(), session_id="s1", user_msg_id=msg,
+                           user_text=text, model_override=model,
                            permission_mode=mode, thinking_effort=effort, attachments=None, branch_id=None,
-                           agent_id="main", source="web")
+                           agent_id="main", source="cli")
 
 
 def _run(req, *, history=None, cancel=None, on_event=None):
@@ -236,11 +238,11 @@ def person(monkeypatch):
 def test_the_agents_request_waits_for_the_person(acp, person, outcome, option):
     person.outcome = outcome
     request = {"toolCall": {"toolCallId": "c1", "title": "bash", "kind": "execute",
-                            "rawInput": {"command": "ls"}}, "options": APPROVE}
-    acp.script([{"permission": request}, _call(status="in_progress", rawInput={"command": "ls"}),
+                            "rawInput": {"command": "make"}}, "options": APPROVE}
+    acp.script([{"permission": request}, _call(status="in_progress", rawInput={"command": "make"}),
                 _change(status="completed", content=_text("a.py"))])
     _, events, _ = _run(_request(mode="ask"))
-    assert person.asked[0]["arguments"] == {"command": "ls"}
+    assert person.asked[0]["arguments"] == {"command": "make"}
     assert acp.answers() == [{"outcome": "selected", "optionId": option}]
     assert [e["type"] for e in events] == ["tool_use", "tool_result"]
 
@@ -304,7 +306,7 @@ def test_a_refused_sign_in_says_which_command_signs_in(acp):
     acp.script(signed_in=False)
     with pytest.raises(LLMError) as raised:
         _run(_request())
-    assert "OpenCode: not signed in. Run `opencode auth login`" in str(raised.value)
+    assert "Run `opencode auth login` in a terminal" in str(raised.value)
     assert raised.value.reason == ErrorReason.AUTHENTICATION
     assert not acp.log("authenticate")
 
@@ -608,7 +610,7 @@ def worker(monkeypatch):
 
 def _turn(req):
     from openprogram.runtime.harnesses import host_tools
-    with host_tools.turn(req, "opencode", on_event=lambda _e: None, cancel_event=None, execution_context=None) as access:
+    with host_tools.turn(req, "opencode", cancel_event=None, execution_context=None) as access:
         return _run(req), access
 
 

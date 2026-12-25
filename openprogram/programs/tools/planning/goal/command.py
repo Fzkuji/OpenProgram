@@ -50,7 +50,7 @@ def _apply_goal_action(session_id: str, action: str, /, **values) -> dict:
     """Apply one UI/TUI Goal action and return the committed projection."""
     goal = _goal.load_goal(session_id)
     if not goal:
-        raise ValueError(tr("No Goal exists for this session", "这个会话没有 Goal"))
+        raise ValueError(tr("No Goal exists for this session", "这个对话没有 Goal"))
     _goal.check_goal_preconditions(goal, values.get("expected"))
     action = action.strip().lower()
     if action == "verify":
@@ -149,7 +149,7 @@ def handle_goal_command(session_id: str, raw_args: str) -> dict:
 def _handle_goal_command(session_id: str, raw_args: str) -> dict:
     """Execute ``/goal <args>`` against a session; any other text sets a new Goal."""
     if not session_id:
-        return {"text": tr("No active session.", "没有打开的会话。"), "send_text": None}
+        return {"text": tr("No active session.", "没有打开的对话。"), "send_text": None}
     args = (raw_args or "").strip()
 
     if not args or args.lower() == "status":
@@ -209,7 +209,7 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
         from . import chat
         chat.create(session_id, objective, deadline_s=seconds)
         return {"text": tr("Persistent Goal saved; working in this conversation until its deadline.",
-                           "已保存持续运行的 Goal，会在这个会话中工作到截止时间。"),
+                           "已保存持续运行的 Goal，会在这个对话中工作到截止时间。"),
                 "send_text": objective, "starts_goal": True}
     if head in _goal._CLEAR_VERBS:
         try:
@@ -244,7 +244,7 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
             return {"text": tr("No resumable Goal.", "没有可以继续的 Goal。"), "send_text": None}
         from . import chat
         chat.resume(session_id)
-        return {"text": tr("Resuming Goal in this conversation.", "正在这个会话中继续 Goal。"),
+        return {"text": tr("Resuming Goal in this conversation.", "正在这个对话中继续 Goal。"),
                 "send_text": "Continue the active Goal and its open task."}
     if head == "edit":
         prompt = args[len(args.split()[0]):].strip()
@@ -265,7 +265,7 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
     chat.create(session_id, args)
     # ``starts_goal`` marks the message that carries the objective; a surface
     # that draws that message labels it Goal and shows no ``text`` line.
-    return {"text": tr("Goal saved; working in this conversation.", "已保存 Goal，开始在这个会话中工作。"), "send_text": args,
+    return {"text": tr("Goal saved; working in this conversation.", "已保存 Goal，开始在这个对话中工作。"), "send_text": args,
             "starts_goal": True}
 
 
@@ -360,7 +360,7 @@ def _reason(goal: dict) -> str:
         return f"连续 {raw.split(' ')[0]} 个自动轮次没有调用任何工具"
     return {
         "user": "你暂停了 Goal。", "edited": "目标已修改，继续后按新版本执行。", "plan_mode": "Plan 模式下 Goal 不会自动继续",
-        "conversation_archived": "会话已归档。取消归档后 Goal 会继续。", "always_on_off": "常驻已关闭。重新开启后 Goal 会继续。",
+        "conversation_archived": "对话已归档。取消归档后 Goal 会继续。", "always_on_off": "常驻已关闭。重新开启后 Goal 会继续。",
         "completion_reported": "Agent 报告目标已完成。请检查结果，然后清除 Goal；如果还有工作，请继续它。",
         "restart_policy": "自动重启已关闭，或已超过它的期限",
         "restart_provenance_unknown": "这个 Goal 缺少上次运行位置的记录，请手动继续",

@@ -12,7 +12,7 @@ from openprogram.runtime.execution.driver import (
     RuntimeSnapshot,
     TerminationReceipt,
 )
-from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord, AttemptStatus
+from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord, AttemptStatus, Failure
 from openprogram.runtime.execution.turn_record import AGENT_STATE_SCHEMA_VERSION, begin_branch
 from openprogram.runtime.execution.admission_input.runtime_contract import (
     RuntimeContractError,
@@ -474,17 +474,6 @@ class ActivationOperations:
                 "failed to terminate Agent subprocess for %s",
                 handle.execution_id,
             )
-        try:
-            from openprogram.runtime.conversation.run_control import kill_active_runtime
-
-            kill_active_runtime(
-                handle.session_id, execution_id=handle.execution_id,
-            )
-        except Exception:
-            shared._log.exception(
-                "failed to terminate Agent runtime for %s",
-                handle.execution_id,
-            )
         return TerminationReceipt(
             attempt_id=handle.attempt_id,
             terminated=killed or handle.done.done(),
@@ -494,13 +483,12 @@ class ActivationOperations:
 
     def fail_admission(
         self, admission: shared.CanonicalAgentAdmission, *, reason_code: str,
-        target: ExecutionStatus = ExecutionStatus.FAILED,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> bool:
         """Finish an admitted turn that could not create a live owner.
 
         True when this call recorded the failure; False when the record
-        could not be taken (another owner has it, or its lock was held).
+        could not be taken (another owner has it).
 
         Thread/process startup failures happen before ``activate`` can bind a
         handle. This driver-owned path still leases the exact attempt and
@@ -513,18 +501,14 @@ class ActivationOperations:
                 admission.execution_id,
                 expected_version=admission.status_version,
                 owner_id=f"agent-failure-{shared.uuid.uuid4().hex}",
-            )
-            active, running = service.attempts.activate(
-                attempt.attempt_id,
-                generation=attempt.generation,
-                expected_execution_version=leased.status_version,
+                starts=False,
             )
             service.finish_attempt(
-                attempt_id=active.attempt_id,
-                generation=active.generation,
-                expected_execution_version=running.status_version,
-                target=target,
-                outcome="cancelled" if target is ExecutionStatus.CANCELLED else "failed",
+                attempt_id=attempt.attempt_id,
+                generation=attempt.generation,
+                expected_execution_version=leased.status_version,
+                target=ExecutionStatus.FAILED,
+                outcome="failed",
                 reason_code=reason_code,
                 failure_text=failure_text,
             )

@@ -1,7 +1,8 @@
 <title>模型调用的重试决策</title>
 <meta name="description" content="一次模型调用的每一层何时重试、放弃或报告永久错误。">
 <h1>模型调用的重试决策</h1>
-<p>错误在两处成形，都变成 <code translate="no">stop_reason="error"</code>、<code translate="no">error_message</code> 可能为空的消息：<code translate="no">runtime/agent/loop/driver.py</code> 捕获的异常，或提供商流发出的 <code translate="no">error</code> 事件。</p>
+<p>错误在两处成形，都变成 <code translate="no">stop_reason="error"</code>、<code translate="no">error_message</code> 可能为空的消息：<code translate="no">runtime/agent/loop/driver.py</code> 捕获的异常，或服务商流发出的 <code translate="no">error</code> 事件。</p>
+<p>下面各层都没有自己的列表。新的失败是否重试，写在失败所在的位置：异常上的 <code translate="no">retryable</code>，或规则指定的条目。见<a href="error-taxonomy-propagation.zh.html#new-failure">新的失败写在哪里</a>。</p>
 
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col"><code translate="no">AgentSession</code></th><th scope="col"><code translate="no">Runtime.exec</code></th></tr></thead>
@@ -22,28 +23,28 @@
 <tr><th scope="row"><code translate="no">stop_reason</code> 不是 <code translate="no">error</code></th><td>否</td></tr>
 <tr><th scope="row">上下文溢出</th><td>否，交给压缩</td></tr>
 <tr><th scope="row"><code translate="no">error_transport_exhausted</code></th><td>否</td></tr>
-<tr><th scope="row">提供商设置了 <code translate="no">error_retryable</code></th><td>以它为准</td></tr>
+<tr><th scope="row">服务商设置了 <code translate="no">error_retryable</code></th><td>以它为准</td></tr>
 <tr><th scope="row"><code translate="no">error_message</code> 为空</th><td>是</td></tr>
-<tr><th scope="row">其余情况</th><td>匹配 <code translate="no">_RETRY_PATTERN</code> 则是</td></tr>
+<tr><th scope="row">其余情况</th><td>由 <code translate="no">read_failure</code> 读取消息决定</td></tr>
 </tbody>
 </table>
-<p class="note">空消息算可重试，因为流断开时往往还没收到错误体。<code translate="no">_RETRY_PATTERN</code>：overloaded、rate limit、too many requests、429、500、502、503、504、service unavailable、server error、internal error、connection error、connection refused、other side closed、fetch failed、upstream connect、reset before headers、terminated、retry delay。</p>
+<p class="note">空消息算可重试，因为流断开时往往还没收到错误体。<code translate="no">read_failure</code> 是<a href="error-and-timeout-mechanism.zh.html#classification">唯一读取服务商文字的函数</a>；流重试、凭据选择和 exec 用的是同一个函数。</p>
 
 <h2 id="exec-decision">Runtime.exec</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">异常</th><th scope="col">动作</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">ExecInterrupt</code>、<code translate="no">TypeError</code>、<code translate="no">NotImplementedError</code>、<code translate="no">ImportError</code>、<code translate="no">StructuredOutputError</code></th><td>直接抛出</td></tr>
-<tr><th scope="row"><code translate="no">retryable=False</code>，或命中 <code translate="no">_PERMANENT_ERROR_MARKERS</code></th><td>放弃，“failed permanently”</td></tr>
+<tr><th scope="row"><code translate="no">retryable=False</code>，或 <code translate="no">read_failure</code> 的条目不会自行恢复</th><td>放弃，“failed permanently”</td></tr>
 <tr><th scope="row"><code translate="no">transport_exhausted</code>、已过期限、次数用尽、Retry-After 超上限</th><td>放弃</td></tr>
 <tr><th scope="row">等待会越过期限</th><td>按 <code translate="no">TIMEOUT</code> 放弃</td></tr>
 <tr><th scope="row">其他</th><td>等待后重试</td></tr>
 </tbody>
 </table>
-<p class="note">标记：not a valid image、invalid image、image data is not、login expired、login failed、re-auth、unauthorized、invalid api key、invalid_api_key。</p>
+<p class="note"><code translate="no">read_failure</code> 不认识的失败会重试：exec 无法确定它是永久的。</p>
 
 <h2 id="layers-together">各层合起来</h2>
-<p>传输重试只算一次：<code translate="no">AgentSession</code> 和提供商流共用一个 <code translate="no">RecoveryState</code>。用尽时消息被标记 <code translate="no">error_transport_exhausted</code>，exec 不会用新的工具上下文重启本次调用。</p>
+<p>传输重试只算一次：<code translate="no">AgentSession</code> 和服务商流共用一个 <code translate="no">RecoveryState</code>。用尽时消息被标记 <code translate="no">error_transport_exhausted</code>，exec 不会用新的工具上下文重启本次调用。</p>
 
 <h2 id="retry-cannot-solve">重试解决不了的</h2>
 <table class="stack fixed">

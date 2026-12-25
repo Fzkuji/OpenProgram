@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.host._platform.filesystem import replace_file, write_json_atomic
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.locking import KeyedLocks, advisory_lock
 from openprogram.state.store.record.documents import REPORTS
 
@@ -131,11 +132,11 @@ def update_state(session_id: str, **changes: Any) -> dict[str, Any]:
     with lock(session_id):
         folder = directory(session_id)
         if folder is None:
-            raise ValueError(f"conversation {session_id!r} not found")
+            raise ValueError(Both(f"conversation {session_id!r} not found", f"没有对话 {session_id!r}"))
         with _advisory_lock(folder / "always_on.lock"):
             path = _state_path(session_id)
             if path is None:
-                raise ValueError(f"conversation {session_id!r} not found")
+                raise ValueError(Both(f"conversation {session_id!r} not found", f"没有对话 {session_id!r}"))
             state = load_state(session_id)
             before = dict(state)
             state.update(changes)
@@ -216,7 +217,7 @@ def add_preference(agent_id: str, text: str) -> dict[str, Any]:
     """Keep one short rule; the same text again returns the saved row."""
     text = " ".join(str(text or "").split())[:PREFERENCE_MAX]
     if not text:
-        raise ValueError("A preference needs text")
+        raise ValueError(Both("A preference needs text", "偏好需要文本"))
     pref_path = _preferences_path(agent_id)
     with lock("preferences:" + agent_id):
         with _advisory_lock(pref_path.with_suffix(".lock")):
@@ -347,7 +348,7 @@ def add_report(session_id: str, *, title: str, body: str, links: Any = None,
     with lock(session_id):
         path = _reports_path(session_id)
         if path is None:
-            raise ValueError(f"conversation {session_id!r} not found")
+            raise ValueError(Both(f"conversation {session_id!r} not found", f"没有对话 {session_id!r}"))
         with _advisory_lock(path.with_suffix(".lock")):
             _write_reports(session_id, [*reversed(load_reports(session_id, MAX_REPORTS - 1)), report])
     return report
@@ -373,7 +374,7 @@ def _write_reports(session_id: str, rows: list[dict[str, Any]]) -> None:
     """Oldest first, one JSON object per line."""
     path = _reports_path(session_id)
     if path is None:
-        raise ValueError(f"conversation {session_id!r} not found")
+        raise ValueError(Both(f"conversation {session_id!r} not found", f"没有对话 {session_id!r}"))
     _replace_file(path, lambda handle: handle.writelines(
         json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
     from openprogram.host._platform import changes

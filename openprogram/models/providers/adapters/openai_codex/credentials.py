@@ -54,6 +54,7 @@ def require_sign_in(manager: CredentialProvider | None = None) -> None:
             "or `codex login` (not the API-key option). With only an OpenAI key, use the "
             "`openai` provider.",
             provider_id=auth_adapter.PROVIDER_ID,
+            zh="openai-codex 没有 ChatGPT 登录。请运行 openprogram providers keys openai-codex add，或 codex login（不要选择 API 密钥选项）。只有 OpenAI 密钥时，请使用 openai 服务商。",
         )
 
 
@@ -65,6 +66,7 @@ def _import_when_empty(manager: CredentialProvider) -> None:
                 f"{auth_adapter.codex_auth_path()} not found or unusable. "
                 "Run: codex login --device-auth",
                 provider_id=auth_adapter.PROVIDER_ID,
+                zh=f"找不到 {auth_adapter.codex_auth_path()}，或无法使用它。请运行：codex login --device-auth",
             )
         manager.store.add_credential(imported)
 
@@ -108,6 +110,7 @@ def oauth_view(cred: Credential, manager: CredentialProvider | None = None) -> C
                 f"{path or auth_adapter.codex_auth_path()} holds no ChatGPT "
                 "OAuth login. Run: codex login --device-auth",
                 provider_id=auth_adapter.PROVIDER_ID,
+                zh=f"{path or auth_adapter.codex_auth_path()} 中没有 ChatGPT OAuth 登录。请运行：codex login --device-auth",
             )
         # The stored row (its id, name, state) with the file's tokens.
         import dataclasses
@@ -187,6 +190,7 @@ def check_delegated(cred: Credential, manager: CredentialProvider | None = None)
             f"The ChatGPT sign-in in {path or auth_adapter.codex_auth_path()} can no longer "
             "be refreshed: login expired. Sign in again, or run: codex login",
             provider_id=auth_adapter.PROVIDER_ID,
+            zh=f"{path or auth_adapter.codex_auth_path()} 中的 ChatGPT 登录不能再续期：登录已过期。请重新登录，或运行：codex login",
         )
     _set_sign_in(manager, cred, spent="")
     _log.info("openai-codex: the Codex CLI's file holds a new sign-in; using it again")

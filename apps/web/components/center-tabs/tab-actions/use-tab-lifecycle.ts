@@ -26,7 +26,7 @@ import { hideHeldFilePane, holdFilePane, releaseFilePane } from "@/lib/tabs/pane
 import { useSessionStore } from "@/lib/session-store";
 import { conversationChanges, tableVersion, type ConversationTable } from "@/lib/session-store/conversation-table";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
-import { discardFileDraftsBeforeClose, flushFileDocumentsBeforeClose, hasDirtyDraftsForPath } from "@/lib/files/drafts/file-drafts";
+import { discardFileDraftsBeforeClose, flushFileDocumentsBeforeClose, hasDocumentDraftsForPath } from "@/lib/files/drafts/file-drafts";
 import { chooseAction } from "@/components/ui/confirm-dialog";
 import { deleteAttachments } from "@/components/chat/composer/attach/attach-idb";
 import {
@@ -355,7 +355,7 @@ export function useTabLifecycle({
         const controller = documentControllers.get(fileKey(tab)!);
         // An open document holds its stored draft; only a file whose pane
         // never opened is looked up in the draft store.
-        const dirty = controller ? controller.hasUnsavedChanges() : await hasDirtyDraftsForPath(tab.projectId!, tab.path!);
+        const dirty = controller ? controller.hasUnsavedChanges() : await hasDocumentDraftsForPath(tab.projectId!, tab.path!);
         if (dirty) unsaved.push(tab);
       }
       if (unsaved.length) {

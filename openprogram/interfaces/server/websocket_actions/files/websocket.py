@@ -6,8 +6,7 @@ import json
 from collections.abc import Callable
 
 from .shared import _durable_file_action
-from .shared import _normalise_file_result
-from .shared import _normalise_mutation_result
+from .shared import _normalise_result
 from .shared import _request_id
 from .mutations import _copy_entry
 from .mutations import _create_entry
@@ -15,11 +14,10 @@ from .mutations import _delete_entry
 from .mutations import _read_file
 from .mutations import _rename_entry
 from .mutations import _reveal_entry
-from .mutations import _write_file
 from .query import _query_error
 from .query import _search_query
 from .query import _tree_query
-from .reasons import reply
+from .reasons import Refusal, reply
 
 async def handle_project_file_tree(ws, cmd: dict) -> None:
     raw_project_id = cmd.get("project_id")
@@ -111,12 +109,12 @@ async def handle_project_file_read(ws, cmd: dict) -> None:
     project_id = (cmd.get("project_id") or "").strip()
     path = cmd.get("path") or ""  # no .strip() — see handle_project_file_tree
     loop = asyncio.get_event_loop()
-    result = ({"error_code": "INVALID_REQUEST", "error": "project_id and path are required"}
+    result = ({"error": Refusal("project_id and path are required", "INVALID_REQUEST")}
               if not project_id or not isinstance(cmd.get("path"), str)
               else await loop.run_in_executor(None, lambda: _read_file(project_id, path)))
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_read", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_file_result(result)))
+    payload.update(reply(_normalise_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_read_result",
         "data": payload,
@@ -134,7 +132,7 @@ async def handle_project_file_operation_status(ws, cmd: dict) -> None:
         result = {"status": "error", "error_code": "INVALID_REQUEST",
                   "error": "project_id, operation_action, and idempotency_key are required"}
     elif operation_action not in {
-        "project_file_write", "project_file_create", "project_file_rename",
+        "project_file_create", "project_file_rename",
         "project_file_copy", "project_file_delete",
     }:
         result = {"status": "error", "error_code": "INVALID_REQUEST",
@@ -170,43 +168,6 @@ async def handle_project_file_operation_status(ws, cmd: dict) -> None:
     }, default=str))
 
 
-async def handle_project_file_write(ws, cmd: dict) -> None:
-    project_id = (cmd.get("project_id") or "").strip()
-    path = cmd.get("path") or ""  # no .strip() — see handle_project_file_tree
-    content = cmd.get("content")
-    expected_mtime = cmd.get("expected_mtime")
-    if not isinstance(expected_mtime, (int, float)):
-        expected_mtime = None
-    expected_revision = cmd.get("baseline_revision")
-    if not isinstance(expected_revision, str) or not expected_revision:
-        expected_revision = None
-    if not isinstance(content, str):
-        result: dict = {"error": "content must be a string"}
-    else:
-        loop = asyncio.get_event_loop()
-        mutation_payload = {"path": path, "content": content,
-                            "expected_mtime": expected_mtime}
-        if expected_revision is not None:
-            mutation_payload["baseline_revision"] = expected_revision
-        result = await loop.run_in_executor(
-            None, lambda: _durable_file_action(
-                project_id, "project_file_write", cmd.get("idempotency_key"),
-                mutation_payload,
-                lambda: _write_file(
-                    project_id, path, content, expected_mtime, expected_revision,
-                    cmd.get("idempotency_key"), cmd.get("editor_id", "manual"),
-                ),
-            ),
-        )
-    payload = {"project_id": project_id, "path": path,
-               "action": "project_file_write", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_mutation_result(result)))
-    await ws.send_text(json.dumps({
-        "type": "project_file_write_result",
-        "data": payload,
-    }, default=str))
-
-
 async def handle_project_file_create(ws, cmd: dict) -> None:
     project_id = (cmd.get("project_id") or "").strip()
     path = cmd.get("path") or ""  # no .strip() — see handle_project_file_tree
@@ -221,7 +182,7 @@ async def handle_project_file_create(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path, "kind": kind,
                "action": "project_file_create", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_mutation_result(result)))
+    payload.update(reply(_normalise_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_create_result",
         "data": payload,
@@ -242,7 +203,7 @@ async def handle_project_file_rename(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path, "new_path": new_path,
                "action": "project_file_rename", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_mutation_result(result)))
+    payload.update(reply(_normalise_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_rename_result",
         "data": payload,
@@ -263,7 +224,7 @@ async def handle_project_file_copy(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path, "new_path": new_path,
                "action": "project_file_copy", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_mutation_result(result)))
+    payload.update(reply(_normalise_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_copy_result",
         "data": payload,
@@ -282,7 +243,7 @@ async def handle_project_file_delete(ws, cmd: dict) -> None:
     )
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_delete", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_mutation_result(result)))
+    payload.update(reply(_normalise_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_delete_result",
         "data": payload,
@@ -293,12 +254,12 @@ async def handle_project_file_reveal(ws, cmd: dict) -> None:
     project_id = (cmd.get("project_id") or "").strip()
     path = cmd.get("path") or ""  # no .strip() — see handle_project_file_tree
     loop = asyncio.get_event_loop()
-    result = ({"error_code": "INVALID_REQUEST", "error": "project_id and path are required"}
+    result = ({"error": Refusal("project_id and path are required", "INVALID_REQUEST")}
               if not project_id or not isinstance(cmd.get("path"), str)
               else await loop.run_in_executor(None, lambda: _reveal_entry(project_id, path)))
     payload = {"project_id": project_id, "path": path,
                "action": "project_file_reveal", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_file_result(result)))
+    payload.update(reply(_normalise_result(result)))
     await ws.send_text(json.dumps({
         "type": "project_file_reveal_result",
         "data": payload,
@@ -331,7 +292,6 @@ ACTIONS = {
     "project_text_search": handle_project_text_search,
     "project_file_read": handle_project_file_read,
     "project_file_operation_status": handle_project_file_operation_status,
-    "project_file_write": handle_project_file_write,
     "project_file_create": handle_project_file_create,
     "project_file_rename": handle_project_file_rename,
     "project_file_copy": handle_project_file_copy,

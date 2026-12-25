@@ -70,7 +70,7 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
     <div className={`${styles.cardHeader} flex flex-wrap items-baseline justify-between gap-[8px] mb-[8px]`}><h4>{text("Question and approval waits", "待答复与待授权")}</h4><span>{text(`${waits.length} open`, `${waits.length} 项待处理`)}</span></div>
     {waits.map((wait) => (
       <div className={styles.waitRow} key={wait.wait_id}>
-        <div><strong>{wait.kind === "approval" ? text("Approval needed", "需要授权") : text("Answer needed", "需要回答")}</strong><p>{wait.request?.prompt || text("This execution is waiting for your response.", "此执行正在等待你的回复。")}</p></div>
+        <div><strong>{wait.kind === "approval" ? text("Approval needed", "需要授权") : text("Answer needed", "需要回答")}</strong><p>{wait.request?.prompt ? text(wait.request.prompt, wait.request.prompt_zh || wait.request.prompt) : text("This execution is waiting for your response.", "此执行正在等待你的回复。")}</p></div>
         <div className={styles.waitControls}>
           {wait.kind === "secure_input" ? (
             <p>{text("Fill in the protected form in the conversation.", "请在对话中填写受保护的表单。")}</p>
@@ -81,6 +81,7 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
           ) : wait.kind === "human_takeover" ? (
             <Textarea aria-label={text("Takeover response", "接管答复")} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={'{"action": "handback"}'} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           ) : wait.kind === "ask_many" || wait.request?.multi ? (
+            // one language: the form of the answer
             <Textarea aria-label={text("Multi-item answer", "多项答复")} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={'["answer 1", ["answer 2"]]'} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           ) : wait.request?.options?.length ? (
             <SimpleSelect aria-label={text("Answer choice", "选择答复")} placeholder={text("Choose an answer", "选择一个答复")} value={waitValues[waitKey(wait)] || ""} onValueChange={(value) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: value }))} disabled={!onRespond || pendingWaits.has(waitKey(wait))} options={wait.request.options.map((option) => ({ value: option, label: option }))} />

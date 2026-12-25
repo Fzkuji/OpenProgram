@@ -48,9 +48,9 @@ export function UsesSection({ collection, onChanged }: { collection: Collection;
   return (
     <SettingsSection title={text("Used by", "使用者")} description={text(
       "New messages of these conversations can search the collection. Each conversation can choose others in its options menu.",
-      "这些会话的新消息可以搜索此知识库。每个会话都可以在选项菜单中另行选择。",
+      "这些对话的新消息可以搜索此知识库。每个对话都可以在选项菜单中另行选择。",
     )}>
-      <SettingsRow label={text("Every conversation", "所有会话")} htmlFor="knowledge-everywhere">
+      <SettingsRow label={text("Every conversation", "所有对话")} htmlFor="knowledge-everywhere">
         <Switch id="knowledge-everywhere" checked={collection.everywhere} disabled={busy === "everywhere"}
           onCheckedChange={(on) => void apply("everywhere", () => changeCollection(collection.id, { everywhere: on }))} />
       </SettingsRow>

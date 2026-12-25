@@ -41,7 +41,7 @@ USAGE_ZH = """\
 /knowledge stop 名称                    停止更新
 /knowledge remove 名称 [来源]           移除知识库，或其中一个来源；--yes 删除笔记
 /knowledge restore 名称                 恢复已移除的知识库，30 天内有效"""
-EMPTY_ZH = "还没有知识库。/knowledge add 名称 文件|文件夹|网址 可以新建：OpenProgram 读取一次文档，之后每个会话都能搜索。"
+EMPTY_ZH = "还没有知识库。/knowledge add 名称 文件|文件夹|网址 可以新建：OpenProgram 读取一次文档，之后每个对话都能搜索。"
 _REFUSED = "Only the owner of this computer can use its knowledge collections."
 _REFUSED_ZH = "只有这台电脑的所有者可以使用它的知识库。"
 
@@ -81,7 +81,7 @@ def progress_text(now: dict[str, Any]) -> str:
 
 def _scope_text(view: dict[str, Any]) -> str:
     if view["everywhere"]:
-        return tr("every conversation", "所有会话")
+        return tr("every conversation", "所有对话")
     parts = []
     if view["projects"]:
         from openprogram.state.store.project import project_store
@@ -91,7 +91,7 @@ def _scope_text(view: dict[str, Any]) -> str:
         from openprogram.runtime.agent_registry import manager
         names = [agent.name for one in view["agents"] if (agent := manager.get(one)) is not None]
         parts.append(tr(f"Agents: {', '.join(names)}", f"Agent：{'、'.join(names)}") if names else "")
-    return tr("; ", "；").join(part for part in parts if part) or tr("only where it is chosen", "仅在选用它的会话中")
+    return tr("; ", "；").join(part for part in parts if part) or tr("only where it is chosen", "仅在选用它的对话中")
 
 
 def line_of(view: dict[str, Any]) -> str:
@@ -168,7 +168,7 @@ def _last_reply(session_id: str) -> str:
             if message.get("role") == "assistant" and str(message.get("content") or "").strip():
                 return str(message["content"])
     raise KnowledgeError("note_empty", "This conversation has no reply yet. Write the text of the note after the name.",
-                         zh="这个会话还没有回复。请在名称后面写出笔记的内容。")
+                         zh="这个对话还没有回复。请在名称后面写出笔记的内容。")
 
 
 def _listing(session_id: str) -> str:
@@ -181,7 +181,7 @@ def _listing(session_id: str) -> str:
     if items and session_id:
         using = knowledge.used(session_id)
         chosen = knowledge.choice(session_id) is not None
-        lines += ["", tr("This conversation searches: ", "这个会话搜索：")
+        lines += ["", tr("This conversation searches: ", "这个对话搜索：")
                   + (tr(", ", "、").join(item.name for item in using) or tr("none", "无"))
                   + (tr(" (chosen here)", "（在这里选择）") if chosen else "")]
     if lost:
@@ -212,7 +212,7 @@ def _use(session_id: str, words: list[str]) -> str:
     changes.signal(store.TOPIC, session_id)
     names = [item.name for item in knowledge.used(session_id)]
     return tr(f"This conversation searches {', '.join(names) or 'no collection'}.",
-              f"这个会话搜索 {'、'.join(names)}。" if names else "这个会话不搜索知识库。")
+              f"这个对话搜索 {'、'.join(names)}。" if names else "这个对话不搜索知识库。")
 
 
 def run(raw_args: str, *, session_id: str = "", base: str | None = None) -> str:
@@ -235,7 +235,7 @@ def run(raw_args: str, *, session_id: str = "", base: str | None = None) -> str:
             using = knowledge.used(session_id) if session_id else store.list_collections()
             return answer(using, " ".join(rest), linked=False) if using else (
                 tr(EMPTY, EMPTY_ZH) if not store.list_collections() else
-                tr("This conversation searches no collection. /knowledge use NAME", "这个会话不搜索知识库。/knowledge use 名称"))
+                tr("This conversation searches no collection. /knowledge use NAME", "这个对话不搜索知识库。/knowledge use 名称"))
         if verb == "use" and rest:
             return _use(session_id, rest)
         if verb == "show" and len(rest) == 1:

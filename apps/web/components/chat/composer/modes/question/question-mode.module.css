@@ -29,6 +29,9 @@
   min-width: 0;
 }
 
+/* What is asked about scrolls; a command is never pressed flat to make room. */
+.body > * { flex-shrink: 0; }
+
 .questionList {
   display: flex;
   flex-direction: column;
@@ -144,11 +147,14 @@
 /* Actions follow the complete question list. */
 .footer {
   flex: 0 0 auto;
-  padding: 0 16px 16px;
+  padding: 8px 16px 16px;
   margin-top: auto;
 }
 
 .panel { display: flex; flex-direction: column; max-height: min(64dvh, 640px); min-width: 0; }
+/* The drawer passes the panel's height on: the body scrolls and the answers stay in sight. */
+.panel > .drawer { display: flex; flex-direction: column; min-height: 0; }
+.drawer > .drawerInner { display: flex; flex-direction: column; min-height: 0; }
 .badge { min-width: 0; overflow-wrap: anywhere; flex: 1; line-height: 1.5; }
 .headerActions { display: flex; gap: 4px; flex-shrink: 0; }
 .optionContent { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -159,7 +165,7 @@
 @media (max-width: 480px) {
   .header { padding: 10px 12px; gap: 6px; }
   .body { padding: 0 12px 12px; }
-  .footer { padding: 0 12px 12px; }
+  .footer { padding: 8px 12px 12px; }
 }
 
 .badge { max-height: 4.5em; overflow-y: auto; }

@@ -37,6 +37,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from openprogram.host._platform.filesystem import write_json_atomic
+from openprogram.host._platform.language import Both
 
 _log = logging.getLogger(__name__)
 
@@ -836,13 +837,10 @@ def create(
     and no half-configured record can be left behind.
     """
     if not _VALID_ID.match(agent_id):
-        raise ValueError(
-            f"Invalid agent id {agent_id!r} — must start with a letter "
-            f"and contain only [a-z0-9_-], ≤40 chars."
-        )
+        raise _invalid_id(agent_id)
     with configuration_lock():
         if _read_agent(agent_id) is not None:
-            raise ValueError(f"Agent {agent_id!r} already exists.")
+            raise ValueError(Both(f"Agent {agent_id!r} already exists.", f"Agent {agent_id!r} 已存在。"))
         idx = _read_index()
         now = time.time()
         spec = new_record(
@@ -907,13 +905,17 @@ def create_from_name(name: str, *, provider: str = "",
             suffix += 1
 
 
+def _invalid_id(agent_id: str) -> ValueError:
+    return ValueError(Both(
+        f"Invalid agent id {agent_id!r} — must start with a letter "
+        f"and contain only [a-z0-9_-], ≤40 chars.",
+        f"Agent ID {agent_id!r} 无效：必须以字母开头，只能包含 [a-z0-9_-]，最多 40 个字符。"))
+
+
 def duplicate(agent_id: str, *, target_id: str = "", name: str = "") -> AgentSpec:
     """Copy one Agent's configuration without copying sessions."""
     if target_id and not _VALID_ID.match(target_id):
-        raise ValueError(
-            f"Invalid agent id {target_id!r} — must start with a letter "
-            f"and contain only [a-z0-9_-], ≤40 chars."
-        )
+        raise _invalid_id(target_id)
     with configuration_lock():
         # An Agent from a Markdown file is copied into a saved one to edit it.
         source = _read_agent(agent_id) if not agent_id.startswith("md:") else get(agent_id)
@@ -922,7 +924,7 @@ def duplicate(agent_id: str, *, target_id: str = "", name: str = "") -> AgentSpe
         if target_id:
             candidate = target_id
             if _read_agent(candidate) is not None or agent_dir(candidate).exists():
-                raise ValueError(f"Agent {candidate!r} already exists.")
+                raise ValueError(Both(f"Agent {candidate!r} already exists.", f"Agent {candidate!r} 已存在。"))
         else:
             ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
             base = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")

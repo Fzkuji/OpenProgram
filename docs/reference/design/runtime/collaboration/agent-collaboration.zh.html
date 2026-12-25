@@ -197,15 +197,15 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">completed</code>、<code translate="no">failed</code>、<code translate="no">stopped</code> 或 <code translate="no">stalled</code>；限制导致的会加 <code translate="no">reason</code>（<code translate="no">user</code>、<code translate="no">spend cap</code>、<code translate="no">timeout</code>、<code translate="no">idle limit</code>）</td></tr>
 <tr><th scope="row">回复</th><td>最终回复，超过 20,000 字符截断并附 <code translate="no">read_conversation</code> 指引；后台派生的回复随通知送达（没有标记的旧卡片自带报告）；被停止的助手无论是等待中还是后台运行，都没有最终回复，结果写 <code translate="no">(no reply) Its work so far: read_conversation("&lt;id&gt;")</code>，分支末端是它正在写的那条回复，和 Claude Code 只告诉调用方任务已停止一样</td></tr>
 <tr><th scope="row">文件</th><td>助手有自己的 worktree 时：改动的文件和行数</td></tr>
-<tr><th scope="row">用量</th><td>时长和工具调用来自助手所在的分支。<code translate="no">agent_result.subtree_jobs</code> 汇总助手及其后代，每个助手只计一次。提供商请求缺少价格时，总成本未知。只要有助手向外部引擎派发了宿主无法完整计量的工作，整组助手的 token 总数和总成本都标为未知。</td></tr>
+<tr><th scope="row">用量</th><td>时长和工具调用来自助手所在的分支。<code translate="no">agent_result.subtree_jobs</code> 汇总助手及其后代，每个助手只计一次。服务商请求缺少价格时，总成本未知。只要有助手向外部引擎派发了宿主无法完整计量的工作，整组助手的 token 总数和总成本都标为未知。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead><tr><th scope="col">阶段</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">排队</th><td>每条结束路径都运行 <code translate="no">JobRunner._update_attach_card</code>：在卡片上写状态、用量与 worktree 改动（<code translate="no">attach.files</code>），执行 <code translate="no">archive_when_done</code>，并在调用方的 <code translate="no">notices.json</code> 里排入带 <code translate="no">status</code> 与 <code translate="no">reason</code> 的 <code translate="no">agent_notice</code> 条目（<code translate="no">report</code>、<code translate="no">reply</code>、<code translate="no">idle</code>、<code translate="no">stalled</code>）。</td></tr>
+<tr><th scope="row">排队</th><td>每条结束路径都运行 <code translate="no">JobRunner._update_attach_card</code>：在卡片上写状态、用量与 worktree 改动（<code translate="no">attach.files</code>），执行 <code translate="no">archive_when_done</code>，并在调用方的 <code translate="no">notices.json</code> 里排入带 <code translate="no">status</code> 与 <code translate="no">reason</code> 的 <code translate="no">agent_notice</code> 条目（<code translate="no">report</code>、<code translate="no">reply</code>、<code translate="no">idle</code>、<code translate="no">stalled</code>、<code translate="no">returned</code>）。</td></tr>
 <tr><th scope="row">送达与转交</th><td><code translate="no">run_job_notices</code> 在派发 <code translate="no">source="job_followup"</code> 回合前先在 <code translate="no">deliver_session_of(job)</code> 中检查 <code translate="no">parent_job_id</code>，<code translate="no">_dispatch_followup</code> 重新绑定 <code translate="no">chain_ancestors</code>（接收自身回复时排除 <code translate="no">deliver_session</code> 本身）。内联读取（<code translate="no">wait_for_reply=True</code>、<code translate="no">read_conversation</code>）立即标记 <code translate="no">notices.answered</code>；<code translate="no">agent(run_in_background=True)</code> 调用 <code translate="no">hold_for_relay</code>。</td></tr>
-<tr><th scope="row">失败</th><td>同样报告；通知提示缩小范围用 <code translate="no">send_message</code> 重试，或告诉用户。不会自动重新提交。</td></tr>
+<tr><th scope="row">失败</th><td>同样报告；通知提示缩小范围用 <code translate="no">send_message</code> 重试，或告诉用户。不会自动重新提交。被<a href="#given-back">退回</a>的消息的类型是 <code translate="no">returned</code>，带有完整原文和中英文原因（<code translate="no">message</code>、<code translate="no">message_zh</code>）。</td></tr>
 </tbody>
 </table>
 <p class="note">存储的行点名的对话存在时，聊天界面读它的头部，画成和其他 Agent 往来一样的一行。</p>
@@ -219,20 +219,40 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 </details>
 
 <h2 id="busy-targets">目标正忙</h2>
-<p>除非精确引导至可引导的目标执行，跨会话消息一律按严格 FIFO 顺序排队，不会分叉出多余的兄弟分支，也不会丢失。</p>
+<p>除非精确引导至可引导的目标执行，跨会话消息一律按严格 FIFO 顺序排队，不会分叉出多余的兄弟分支，也不会丢失：消息要么运行，要么把没有运行的原因告诉发送方。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">跨会话</th><td><code translate="no">run_control.is_turn_running(target)</code> 为真或会话投递激活栅栏生效时算忙；空头部会话（<code translate="no">target_head_id=""</code>）同样支持排队与恢复（<code translate="no">resume_deferred</code>）</td></tr>
+<tr><th scope="row">跨会话</th><td>有轮次占用所寻址的分支（<code translate="no">branch_holder.taken</code>）时算忙；空头部会话（<code translate="no">target_head_id=""</code>）同样支持排队与恢复（<code translate="no">resume_deferred</code>）</td></tr>
 <tr><th scope="row">同一会话</th><td>未结束 Job 的 head 或 parent 是末端即忙（<code translate="no">inbox.branch_busy</code>）</td></tr>
-<tr><th scope="row">排在</th><td><code translate="no">&lt;session-repo&gt;/inbox.json</code> 与 <code translate="no">Job.deferred_inbox</code>，崩溃后最多重建一次</td></tr>
-<tr><th scope="row">串行 FIFO 取出</th><td><code translate="no">inbox.drain(session_id)</code> 持有内存激活栅栏（<code translate="no">_in_flight_session_delivery</code>），每轮最多派发一条 <code translate="no">scope="session"</code> 条目，使排队轮次严格串行延伸（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）而不分叉兄弟分支。steer 回退条目（<code translate="no">job_id=None</code>）在 <code translate="no">_session_lock</code> 下原子认领，且取出时重新校验 <code translate="no">should_advance_head</code>（<a href="../execution/async-job-lifecycle.zh.html#handoffs">崩溃时的交接</a>）。</td></tr>
-<tr><th scope="row">满、重复</th><td>达到 <code translate="no">MAX_PENDING</code>（50）淘汰最旧条目时，对其预接纳 Job 调用 <code translate="no">cancel_execution</code>（防止 <code translate="no">_recover_deferred_inboxes</code> 重新插入）并通知发送方；同一发送方 60 秒内的相同文本被拒绝并取消</td></tr>
+<tr><th scope="row">排在</th><td>每条消息都在这里，目标空闲时也一样：<code translate="no">&lt;session-repo&gt;/inbox.json</code> 与 <code translate="no">Job.deferred_inbox</code>，崩溃后最多重建一次</td></tr>
+<tr><th scope="row">依次运行</th><td><code translate="no">inbox.drain(session_id)</code> 在消息入队后立即运行，也在轮次结束时和 Worker 的定期检查中运行，把目标分支空闲的消息交出去。已交出的 Job 是其分支上的下一个（<code translate="no">branch_holder.holder</code>），所以发往同一分支的下一条消息会等待，并接在前一条的回复之后（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）。需要等待的消息会让同一分支上更晚的消息一起等待，不影响其他分支。</td></tr>
+<tr><th scope="row">交出时</th><td>重新判断 <code translate="no">should_advance_head</code>，因为用户可能已选中另一个分支；Job 交出后才删除条目（<a href="../execution/async-job-lifecycle.zh.html#handoffs">崩溃时的交接</a>）。</td></tr>
+<tr><th scope="row">最后一条消息被删除或回退</th><td>条目保存分支记录的 id（<code translate="no">target_branch_id</code>），从该记录现在的末端继续</td></tr>
+<tr><th scope="row">满、重复</th><td>达到 <code translate="no">MAX_PENDING</code>（50）时退回最早的条目；同一发送方 60 秒内的相同文本被拒绝并取消</td></tr>
 <tr><th scope="row">自动与 <code translate="no">steer=True</code> 中途引导</th><td>发送回合自己启动的运行中助手自动接收引导；其他情况传 <code translate="no">steer=True</code> 时调用 <code translate="no">active_steerable_execution(run_session, tip)</code>，只匹配 <code translate="no">tip</code> 上运行中的 Job，或 <code translate="no">run_session</code> 活动分支上 <code translate="no">head_id == tip</code> 的非 Job 前台执行（<code translate="no">run_session != caller_session</code>），绝不回退到无关分支。未匹配时进入 <code translate="no">inbox.json</code> 排队；匹配时写引导回执并支持内联 <code translate="no">wait_for_reply=True</code>。</td></tr>
 <tr><th scope="row">外部 Harness 目标</th><td><code translate="no">external_harness_header</code> 写入完整 <code translate="no">sender_session_id</code>（<code translate="no">[From OpenProgram session "Name" (sid) — ...]</code>）；<code translate="no">target_uses_harness</code> 尊重切回原生的 <code translate="no">provider_override</code>；非空 <code translate="no">tip</code> 一律运行 <code translate="no">resolve_branch_harness_model</code>；<code translate="no">app_sync</code> 跟踪 <code translate="no">own_turns</code> 使外部同步接在跨会话轮次之后</td></tr>
 <tr><th scope="row">对助手“添加指令”</th><td>助手自己的回合接受 steer，所以人的指令也能送到子 Agent</td></tr>
 </tbody>
 </table>
+
+<h3 id="given-back">什么时候退回消息</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">交出时</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">分支被占用，或 Worker 正在停止</th><td>消息继续等待，不计入尝试次数</td></tr>
+<tr><th scope="row">分支已不存在</th><td>立即退回（<code translate="no">delivery.branch_deleted</code>）</td></tr>
+<tr><th scope="row">资源限制拒绝它，等待也不会改变</th><td>立即退回（<code translate="no">delivery.refused</code>）</td></tr>
+<tr><th scope="row">其他失败，例如数据库被锁定</th><td>在 2、4、8、16、32、60、60 秒后重试，与结果通知相同（<code translate="no">notices.next_try</code>）。第八次失败时退回（<code translate="no">delivery.not_started</code>）。尝试次数保存在条目上，重启后不会从头开始</td></tr>
+<tr><th scope="row">整个对话被停止或删除</th><td>在取消它的执行之前退回（<code translate="no">delivery.stopped</code>、<code translate="no">delivery.deleted</code>；<code translate="no">inbox.clear</code>）。对话发给自己的消息随它结束，不通知任何一方</td></tr>
+</tbody>
+</table>
+<ul>
+<li>退回是指这条消息的 Job 以该原因失败结束（<code translate="no">JobRunner.give_back</code>）。发送方得知它的方式与得知其他结束相同：对话收到通知，<code translate="no">openprogram sessions send</code> 和 MCP 桥从所等待的 Job 得知。引导消息的后备条目没有 Job，其发送方收到同样的通知（<code translate="no">notices.queue_returned</code>）。<code translate="no">agent_result.NOT_DELIVERED</code> 是唯一写明这些原因的地方。</li>
+<li>先结束 Job，再删除条目；崩溃留下的条目由下一次排空删除。同一分支上更晚的消息在同一次排空中继续。</li>
+<li>要重新发送，由发送方再次发送原文。不需要撤回，因为已没有消息在等待。</li>
+<li>缺少模型、登录被拒绝或缺少文件是在交出之后由运行发现的。它只结束那个 Job，不会阻塞队列。</li>
+</ul>
 
 <h2 id="limits">限制</h2>
 <table class="stack">
@@ -285,7 +305,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">话题</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">实时更新与前台占用</th><td>两端对话实时更新（<a href="../../proactive/event-layer.zh.html">事件层</a>）。在活动分支跨会话 <code translate="no">job_context</code> 轮次（<code translate="no">advance_head=True</code>）、<code translate="no">job_followup</code> 和 <code translate="no">merge_turn</code> 期间，<code translate="no">foreground_task_snapshot</code> 将目标对话标为 <code translate="no">run_active=True</code>（侧边栏运行指示与输入框停止按钮）。</td></tr>
+<tr><th scope="row">实时更新与前台占用</th><td>两端对话实时更新（<a href="../../proactive/event-layer.zh.html">事件层</a>）。只要有轮次<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#who-has-a-branch">占用目标对话选中的分支</a>，该对话就是 <code translate="no">run_active=True</code>（侧边栏运行指示与输入框停止按钮），投递的消息、结果通知和合并也算。</td></tr>
 <tr><th scope="row">Agent 往来与中途引导</th><td><code translate="no">readReceipt</code> 同时解析 <code translate="no">[message|task from SID:HEAD (sender)]</code> 与外部 <code translate="no">[From OpenProgram session ...]</code> 信封。<code translate="no">AgentNoticeRows</code> 区分渲染 <code translate="no">report</code>、<code translate="no">reply</code>、<code translate="no">idle</code>、<code translate="no">stalled</code> 与 <code translate="no">status="stopped"</code>（<code translate="no">user</code>、<code translate="no">timeout</code>、<code translate="no">spend cap</code>、<code translate="no">idle limit</code>），并提供跨会话快捷跳转按钮。中途 Agent 引导（<code translate="no">origin="agent_delivery"</code>）在 <code translate="no">AssistantBubble</code> 中渲染为可展开的 <code translate="no">MotionDrawer</code> Agent 事件行，绝不渲染为人类 <code translate="no">UserBubble</code>。</td></tr>
 <tr><th scope="row">引用卡片与分屏导航</th><td><code translate="no">openSessionAtBranch(targetSid, targetHead, { split })</code> 跨对话检出 <code translate="no">targetHead</code>，并在可安装桌面版 App 中支持并排分屏打开，统一用于 <code translate="no">AttachCard</code>（带独立分屏按钮与按需 <code translate="no">fetchBranches</code>）、<code translate="no">SpawnedFromCard</code>（<code translate="no">spawned_from_session</code>，忽略合成的 <code translate="no">"ROOT"</code>）、<code translate="no">AgentBranchBanner</code>（<code translate="no">caller_session_id</code>）、<code translate="no">SubAgentStep</code> 和 Activity <code translate="no">RunningPanel</code>（<a href="../../ui/chat/sub-agent-row.zh.html#the-reference-card">引用卡片</a>）。</td></tr>
 <tr><th scope="row">无人值守</th><td>拒绝副作用的策略会在 <code translate="no">send_message</code> 和子 Agent 行动前拦下它们</td></tr>
@@ -306,7 +326,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">保存的 Agent 设置、Markdown Agent</th><td><code translate="no">openprogram/runtime/agent_registry/delegation.py</code>、<code translate="no">markdown_imports.py</code></td></tr>
 <tr><th scope="row">合并等待与分支合并</th><td><code translate="no">openprogram/state/worktree/manager.py</code>、<code translate="no">runtime/jobs/execution_hooks.py</code>、<code translate="no">runtime/conversation/peer_agents/merge.py</code>（<a href="../dag/branch-collaboration.zh.html#merge">分支协作</a>）</td></tr>
 <tr><th scope="row">权限交集、询问路线</th><td><code translate="no">openprogram/runtime/permissions/delegation.py</code>、<code translate="no">approvals/approval.py</code>、<code translate="no">approvals/lifecycle.py</code>、<code translate="no">interfaces/server/routes/execution/questions.py</code></td></tr>
-<tr><th scope="row">结果形状、转交、名单、前台占用</th><td><code translate="no">openprogram/runtime/jobs/agent_result.py</code>、<code translate="no">notices.py</code>、<code translate="no">agent_status.py</code>、<code translate="no">runtime/execution/projections/foreground.py</code></td></tr>
+<tr><th scope="row">结果形状、转交、名单、前台占用</th><td><code translate="no">openprogram/runtime/jobs/agent_result.py</code>、<code translate="no">notices.py</code>、<code translate="no">agent_status.py</code>、<code translate="no">runtime/execution/branch_holder.py</code></td></tr>
 <tr><th scope="row">花费、卡住、强制停止</th><td><code translate="no">openprogram/runtime/jobs/delegation_watch.py</code>、<code translate="no">runner/progress.py</code></td></tr>
 <tr><th scope="row">桌面版 App 界面与无头 CLI</th><td><code translate="no">apps/web/lib/chat/transcript/agent-notices.ts</code>、<code translate="no">apps/web/components/chat/messages/cards/agent-event-row.tsx</code>、<code translate="no">attach-card.tsx</code>、<code translate="no">apps/web/lib/runtime-bridge/session/conversations.ts</code>、<code translate="no">openprogram/interfaces/cli/commands/conversations/sessions.py</code></td></tr>
 </tbody>

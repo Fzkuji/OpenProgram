@@ -27,6 +27,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Wiring, Write
 from .pi_like import PICK, PROVIDER_ID, level_options, max_tokens, read_doc, theirs_kept
 
@@ -83,7 +85,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)(mothx|vibecoding)( |$)"):
-        return "MothX reads its settings at start-up — restart open mothx sessions to use this."
+        return tr("MothX reads its settings at start-up — restart open mothx sessions to use this.",
+                  "MothX 在启动时读取设置；请重启已打开的 mothx 对话。")
     return ""
 
 

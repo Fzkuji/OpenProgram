@@ -103,7 +103,7 @@ export function buildRegisterPicker(
             } as never);
             pushSystem(
               tr(`✅ Registered ${registerForm.channel}:${registerForm.accountId} `, `✅ 已注册 ${registerForm.channel}:${registerForm.accountId}，`) +
-              tr(`and bound this conversation to receive inbound messages.`, '并已将此会话绑定为接收消息的会话。'),
+              tr(`and bound this conversation to receive inbound messages.`, '并已将此对话绑定为接收消息的对话。'),
             );
           }
           setPickerKind(null);

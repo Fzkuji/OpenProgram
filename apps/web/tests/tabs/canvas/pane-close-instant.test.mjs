@@ -39,9 +39,6 @@ const {findCenterTabGroup}=await import(new URL('lib/tabs/center-tab-groups.ts',
 const {leaves}=await import(new URL('lib/tabs/canvas/canvas-layout.ts',root));
 const {useSessionStore}=await import(new URL('lib/session-store/index.ts',root));
 const {getOrCreateDocumentController}=await import(new URL('lib/files/document/document-controller.ts',root));
-const {setDraftStoreAdapterForTests}=await import(new URL('lib/files/drafts/file-drafts.ts',root));
-const {MemoryDraftStore}=await import(new URL('lib/files/drafts/file-draft-store.ts',root));
-setDraftStoreAdapterForTests(new MemoryDraftStore());
 
 const noop=()=>{};
 const draftStore={get:async()=>null,delete:async()=>{},put:async()=>1};

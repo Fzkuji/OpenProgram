@@ -13,8 +13,8 @@ from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 from openprogram.runtime.permissions.file_safety import check_in_read_refusal
 from openprogram.runtime.permissions.identity import destructive_delete
 from openprogram.runtime.permissions.modes import PermissionRules
-from openprogram.runtime.permissions.policy import match_rule
-from openprogram.runtime.permissions.rule import exact_rule_for_call, parse_command
+from openprogram.runtime.permissions.policy import kept_rules, match_rule
+from openprogram.runtime.permissions.rule import parse_command
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows program names and paths")
 BASH = ShellProfile("bash", "bash.exe", "system")
@@ -184,8 +184,7 @@ def test_an_allow_rule_covers_only_the_command_as_written(shell):
     assert verdict("git status", allow=["bash(git status:*)"]) == "allow"
     assert verdict("git.exe status", allow=["bash(git status:*)"]) is None
     assert verdict("C:/downloads/git.exe status", allow=["bash(git status:*)", "bash(git *)"]) is None
-    rule = exact_rule_for_call("bash", {"command": "git.exe status"})
-    assert rule.pattern == "git.exe status"
+    assert kept_rules("bash", {"command": "git.exe status"}) == ["bash(git.exe status)"]
     assert verdict("git.exe status", allow=["bash(git.exe status)"]) == "allow"
 
 

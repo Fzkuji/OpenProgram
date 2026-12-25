@@ -1,4 +1,5 @@
 import type { AgenticFunction, FnParam } from "@/lib/session-store";
+import { translateText } from "@/lib/i18n";
 
 const INTERNAL_PARAM_NAMES = new Set([
   "runtime",
@@ -85,7 +86,7 @@ function normalizeValue(
   if (raw === null) {
     return acceptsNull(parts)
       ? { ok: true, value: null }
-      : { ok: false, error: `${param.name} cannot be null`, errorParam: param.name };
+      : { ok: false, error: translateText(`${param.name} cannot be null`, `${param.name} 不能为 null`), errorParam: param.name };
   }
 
   const isBool = parts.includes("bool") || parts.includes("boolean");
@@ -121,25 +122,27 @@ function normalizeValue(
     if (!isBool && !isInt && !isFloat && !isString && typeof raw === "string") {
       return {
         ok: false,
-        error: `${param.name} uses unsupported parameter type: ${param.type}`,
+        error: translateText(`${param.name} uses unsupported parameter type: ${param.type}`, `${param.name} 的参数类型不受支持：${param.type}`),
         errorParam: param.name,
       };
     } else if (isBool) {
       return {
         ok: false,
-        error: `${param.name} must be true or false`,
+        error: translateText(`${param.name} must be true or false`, `${param.name} 必须是 true 或 false`),
         errorParam: param.name,
       };
     } else if (isInt || isFloat) {
       return {
         ok: false,
-        error: `${param.name} must be ${isInt ? "an integer" : "a number"}`,
+        error: isInt
+          ? translateText(`${param.name} must be an integer`, `${param.name} 必须是整数`)
+          : translateText(`${param.name} must be a number`, `${param.name} 必须是数字`),
         errorParam: param.name,
       };
     } else {
       return {
         ok: false,
-        error: `${param.name} must be a string`,
+        error: translateText(`${param.name} must be a string`, `${param.name} 必须是字符串`),
         errorParam: param.name,
       };
     }
@@ -148,7 +151,7 @@ function normalizeValue(
   if (param.options?.length && !param.options.includes(String(value))) {
     return {
       ok: false,
-      error: `${param.name} must be one of: ${param.options.join(", ")}`,
+      error: translateText(`${param.name} must be one of: ${param.options.join(", ")}`, `${param.name} 必须是以下之一：${param.options.join("、")}`),
       errorParam: param.name,
     };
   }
@@ -163,7 +166,7 @@ export function normalizeFunctionArguments(
   const byName = new Map(params.map((param) => [param.name, param]));
   for (const name of Object.keys(values)) {
     if (!byName.has(name)) {
-      return { ok: false, error: `Unknown parameter: ${name}`, errorParam: name };
+      return { ok: false, error: translateText(`Unknown parameter: ${name}`, `未知参数：${name}`), errorParam: name };
     }
   }
 
@@ -175,7 +178,7 @@ export function normalizeFunctionArguments(
       if (param.required) {
         return {
           ok: false,
-          error: `Missing required parameter: ${param.name}`,
+          error: translateText(`Missing required parameter: ${param.name}`, `缺少必需参数：${param.name}`),
           errorParam: param.name,
         };
       }
@@ -184,7 +187,7 @@ export function normalizeFunctionArguments(
     if (param.required && typeof raw === "string" && raw.trim() === "") {
       return {
         ok: false,
-        error: `Missing required parameter: ${param.name}`,
+        error: translateText(`Missing required parameter: ${param.name}`, `缺少必需参数：${param.name}`),
         errorParam: param.name,
       };
     }
@@ -331,19 +334,19 @@ export function parseFunctionInvocation(
     while (index < source.length) {
       index = skipSpace(source, index);
       const key = source.slice(index).match(/^([A-Za-z_]\w*)/);
-      if (!key) return invalid("Expected a named parameter");
+      if (!key) return invalid(translateText("Expected a named parameter", "此处应为命名参数"));
       const name = key[1];
       if (values.has(name)) {
-        return invalid(`Duplicate parameter: ${name}`, name);
+        return invalid(translateText(`Duplicate parameter: ${name}`, `参数重复：${name}`), name);
       }
       index += name.length;
       index = skipSpace(source, index);
       if (source[index] !== "=") {
-        return invalid(`Expected '=' after ${name}`, name);
+        return invalid(translateText(`Expected '=' after ${name}`, `${name} 后应为“=”`), name);
       }
       index = skipSpace(source, index + 1);
       const literal = parseLiteral(source, index);
-      if (!literal) return invalid(`Invalid literal for ${name}`, name);
+      if (!literal) return invalid(translateText(`Invalid literal for ${name}`, `${name} 的值无效`), name);
       values.set(name, literal.value);
       prefill.set(name, valueForForm(literal.value));
       index = skipSpace(source, literal.end);
@@ -353,7 +356,7 @@ export function parseFunctionInvocation(
         break;
       }
       if (source[index] !== ",") {
-        return invalid(`Expected ',' or ')' after ${name}`, name);
+        return invalid(translateText(`Expected ',' or ')' after ${name}`, `${name} 后应为“,”或“)”`), name);
       }
       index = skipSpace(source, index + 1);
       if (source[index] === ")") {
@@ -363,7 +366,7 @@ export function parseFunctionInvocation(
     }
   }
 
-  if (!closed) return invalid("Expected ')' to close the function call");
+  if (!closed) return invalid(translateText("Expected ')' to close the function call", "函数调用缺少结尾的“)”"));
   if (skipSpace(source, index) !== source.length) {
     // Recognition is whole-input only. A registered-looking call followed by
     // explanation is ordinary chat, not a partially consumed invocation.

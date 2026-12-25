@@ -124,13 +124,9 @@ test("a running message says what it is doing now and for how long, and asks for
   assert.deepEqual([node.kids[0].line, node.kids[0].hasActions, node.kids[0].live], ["Working · 2m 5s", false, true]);
   assert.equal(node.line, "Running · 1 message");
   // Never the last step it took, as if it were taking it now.
-  assert.equal(line({ livePhase: () => ({ kind: "thinking" }) }), "Thinking · 2m 5s");
-  assert.equal(line({ livePhase: () => ({ kind: "writing" }) }), "Writing the reply · 2m 5s");
-  assert.equal(line({ livePhase: () => ({ kind: "retrying", attempt: 2, max: 3 }) }), "Retrying (2/3) · 2m 5s");
-  // A tool the reply runs, read from the reply itself: a command by its name, any other step in its own words.
-  assert.equal(line({ livePhase: () => ({ kind: "tool", command: "cd /tmp && sleep 12; echo done" }) }), "Running sleep 12 · 2m 5s");
-  assert.equal(line({ livePhase: () => ({ kind: "tool", step: "Read notes.md" }) }), "Read notes.md · 2m 5s");
-  assert.equal(line({ livePhase: () => ({ kind: "thinking" }), liveCalls: () => [{ id: "c", at: NOW - 12, label: "xelatex -interaction=nonstopmode pres.tex && xelatex pres.tex" }] }), "Running xelatex pres.tex · 2m 5s");
+  assert.equal(line({ doing: () => "Writing the reply" }), "Writing the reply · 2m 5s");
+  // Without a copy of the reply, the newest call or program running.
+  assert.equal(line({ liveCalls: () => [{ id: "c", at: NOW - 12, label: "xelatex -interaction=nonstopmode pres.tex && xelatex pres.tex" }] }), "Running xelatex pres.tex · 2m 5s");
   [node] = topics(chart([{ ...live, execution_status: "queued" }]));
   assert.equal(node.kids[0].line, "Queued");
   [node] = topics(chart([{ ...live, execution_status: "cancelling" }]));

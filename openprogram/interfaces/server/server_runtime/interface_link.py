@@ -6,7 +6,6 @@ link follows the live module (and tests that replace one of its helpers).
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
 
 import json
 
@@ -51,6 +50,12 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
     _server().refresh_context_stats(session_id, msg_id)
 
 
+def context_used(session_id: str, branch_id: str, usage: dict, **report) -> None:
+    from openprogram.interfaces.server.websocket_actions.chat.context_usage import record_turn_usage
+
+    record_turn_usage(session_id, branch_id, usage, **report)
+
+
 def branches_changed(session_id: str) -> None:
     from openprogram.state.store.session.graph.branches import build_branches_payload
 
@@ -60,23 +65,6 @@ def branches_changed(session_id: str) -> None:
 def live_session(session_id: str) -> dict | None:
     conv = getattr(_server(), "_sessions", {}).get(session_id)
     return conv if isinstance(conv, dict) else None
-
-
-def session_busy(session_id: str) -> bool:
-    """A WebSocket chat turn holds the session: the run registry or the in-memory status."""
-    server = _server()
-    lock = getattr(server, "_running_tasks_lock", None)
-    tasks = getattr(server, "_running_tasks", None)
-    if lock is not None and isinstance(tasks, Mapping):
-        with lock:
-            if session_id in tasks:
-                return True
-    sessions = getattr(server, "_sessions", None)
-    if isinstance(sessions, dict):
-        row = sessions.get(session_id) or {}
-        if row.get("status") in {"running", "busy", "executing"}:
-            return True
-    return False
 
 
 def session_on_screen(session_id: str) -> bool:
@@ -96,10 +84,6 @@ def session_on_screen(session_id: str) -> bool:
     )
 
 
-def set_active_head(session_id: str, head_id: str) -> bool:
-    return _server()._set_active_head(session_id, head_id)
-
-
 def document_file(page: str) -> str:
     """The built Markdown copy in the served export, else the HTML source."""
     from openprogram.interfaces.server.frontend import out_dir, web_dir
@@ -115,12 +99,6 @@ def auto_unarchive_session(session_id: str) -> bool:
     from openprogram.interfaces.server.websocket_actions.session.batch import auto_unarchive_session
 
     return auto_unarchive_session(session_id)
-
-
-def broadcast_session_upsert(session_id: str) -> None:
-    from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-
-    broadcast_session_upsert(session_id)
 
 
 def run_state_changed(session_id: str) -> None:

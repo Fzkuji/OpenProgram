@@ -15,6 +15,7 @@ a profile is never missed because its tool had not been imported.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -26,12 +27,15 @@ Arguments = Mapping[str, Any]
 
 @dataclass(frozen=True)
 class NamedCall:
-    """The call of another tool that a call runs: ``program`` runs the Program it names."""
+    """The call of another tool that a call runs: ``program`` runs the Program it names, and an
+    outside agent's own tool is one of OpenProgram's under another name (``harnesses.permissions``)."""
 
     tool: Any
     arguments: dict[str, Any]
     #: The argument of the outer call that holds ``arguments``.
-    held_in: str
+    held_in: str = ""
+    #: The shell an outside agent runs the command in, when it may be another than OpenProgram's own.
+    shell: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,10 +95,16 @@ class ToolProfile:
     #: none. What holds for a call of either tool holds for this one.
     named_call: Callable[[Arguments], NamedCall | None] | None = None
     #: The call of another tool, as (its name, its arguments), that a call
-    #: sets up to be made later with nobody asked. Deny and ask rules for that
-    #: tool hold for this call; allow rules and the mode judge this tool alone.
+    #: amounts to without a decision of its own: one it sets up to be made
+    #: later, a command it types. Deny and ask rules for that tool and its
+    #: danger hold for this call; allow rules and the mode judge this tool alone.
     later_call: Callable[[Arguments], tuple[str, dict[str, Any]] | None] | None = None
+    #: Why Auto asks about a call, or ``None``.
+    danger: Callable[[Arguments | None], str | None] | None = None
 
+
+#: The keys of a terminal that are no text. Each ends the line as far as its commands go.
+_KEYS = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 
 _profiles: dict[str, ToolProfile] = {}
 _loading_attempted = False
@@ -122,11 +132,17 @@ def named_call(name: str, args: Any) -> NamedCall | None:
 
 
 def later_call(name: str, args: Any) -> tuple[str, dict[str, Any]] | None:
-    """The call of another tool that a call of ``name`` sets up for later, or ``None``."""
+    """The call of another tool that a call of ``name`` amounts to (``ToolProfile.later_call``), or ``None``."""
     found = profile(name)
     if found is None or found.later_call is None or not isinstance(args, Mapping):
         return None
     return found.later_call(args)
+
+
+def typed_command(text: Any) -> tuple[str, dict[str, Any]] | None:
+    """The ``bash`` call that text typed into a terminal amounts to; ``None`` when it is keys only (Enter, Ctrl-C)."""
+    typed = _KEYS.sub("\n", str(text or "")).strip()
+    return ("bash", {"command": typed}) if typed else None
 
 
 def file_changes(name: str, args: Any) -> list[FileChange] | None:
@@ -160,4 +176,4 @@ def _load_programs_once() -> bool:
     return True
 
 
-__all__ = ["Arguments", "FileChange", "NamedCall", "ToolProfile", "call_names", "file_changes", "later_call", "named_call", "profile", "register"]
+__all__ = ["Arguments", "FileChange", "NamedCall", "ToolProfile", "call_names", "file_changes", "later_call", "named_call", "profile", "register", "typed_command"]

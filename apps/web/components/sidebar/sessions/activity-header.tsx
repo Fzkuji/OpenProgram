@@ -34,7 +34,7 @@ export function ActivityMenu({ unread, onMarkAllRead }: { unread: number; onMark
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={text("Unread chats", "未读会话")}
+          aria-label={text("Unread chats", "未读对话")}
           onClick={(event) => event.stopPropagation()}
           className={HEADER_ACTION_BUTTON + (open ? " bg-bg-hover text-text-secondary" : " text-text-muted")}
         >

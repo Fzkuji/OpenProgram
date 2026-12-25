@@ -54,7 +54,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, tr
 from openprogram.interfaces.channels.inbound._room import (
     GROUP_USER_KEYS,
     clear_room_users,
@@ -386,7 +386,7 @@ def approve_user(
     """
     user_id = str(user_id or "").strip()
     if not user_id:
-        raise ValueError("empty user id")
+        raise ValueError(Both("empty user id", "用户 ID 为空"))
     with _lock, _state_file_lock(channel, account_id):
         data = _load(channel, account_id)
         pending = data["pending"].pop(user_id, None)
@@ -426,10 +426,10 @@ def _group_user_id(channel: str, user_id: str) -> str:
     user_id = str(user_id or "").strip()
     pattern = _GROUP_USER_ID.get(channel)
     if not user_id or (pattern is not None and not pattern.fullmatch(user_id)):
-        raise ValueError(
+        raise ValueError(Both(
             f"{user_id!r} is not a {channel} user id. Use the numeric or "
-            "platform id, not a username or display name."
-        )
+            "platform id, not a username or display name.",
+            f"{user_id!r} 不是 {channel} 的用户 ID。请使用数字 ID 或平台的 ID，不要用用户名或显示名称。"))
     return user_id
 
 
@@ -450,19 +450,20 @@ def add_group_user(
     ``chat`` is refused rather than recorded with no effect. Local callers only.
     """
     if access not in GROUP_USER_KEYS:
-        raise ValueError(f"access must be one of {tuple(GROUP_USER_KEYS)}")
+        raise ValueError(Both(f"access must be one of {tuple(GROUP_USER_KEYS)}", f"access 可用的值：{tuple(GROUP_USER_KEYS)}"))
     chat_id = str(chat_id or "").strip()
     user_id = _group_user_id(channel, user_id)
     with _lock, _state_file_lock(channel, account_id):
         data = _load(channel, account_id)
         if access == "chat" and user_id in data["allowlist"]:
-            raise ValueError(
+            revoke = f"openprogram channels access revoke {channel} {user_id}{_id_flag(account_id)}"
+            raise ValueError(Both(
                 f"{user_id} is a bound contact on {channel}:{account_id}, and a "
                 "bound contact always has full access in groups. To limit them "
-                f"to chat, first run `openprogram channels access revoke {channel} "
-                f"{user_id}{_id_flag(account_id)}`, which also ends their direct "
-                "messages."
-            )
+                f"to chat, first run `{revoke}`, which also ends their direct "
+                "messages.",
+                f"{user_id} 是 {channel}:{account_id} 上已绑定的联系人，已绑定的联系人在群组中始终有全部权限。"
+                f"要限制为只能聊天，请先运行 `{revoke}`；这也会停止与该联系人的私聊。"))
         if chat_id:
             set_room_user(channel, account_id, chat_id, user_id, access)
             return user_id

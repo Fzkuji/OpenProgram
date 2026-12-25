@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import time
 
+from openprogram.host._platform.language import tr
 from openprogram.operations.diagnostics.performance_report import _ms, lag_key, percentile, read_records
 
 STRETCH_SECONDS = 600
@@ -23,17 +24,18 @@ STRETCH_SECONDS = 600
 MIN_HOURS = 0.5
 #: A row is listed as changed from this many seconds for each hour in use.
 CHANGED_SECONDS = 0.5
-KINDS = {"ws_load": "opening a conversation", "ws": "socket action", "http": "HTTP reply", "lag": "Worker loop late",
-         "frame": "long frame", "gc": "memory collection"}
+KINDS = {"ws_load": ("opening a conversation", "打开对话"), "ws": ("socket action", "WebSocket 操作"),
+         "http": ("HTTP reply", "HTTP 响应"), "lag": ("Worker loop late", "Worker 事件循环延迟"),
+         "frame": ("long frame", "长帧"), "gc": ("memory collection", "内存回收")}
 
 
 def _key(entry: dict) -> str:
     kind = entry["kind"]
     if kind == "ws_load":
-        return "first read" if entry.get("cold") else "read again"
+        return tr("first read", "首次读取") if entry.get("cold") else tr("read again", "再次读取")
     if kind == "http":
         return f"{entry.get('method') or '?'} {entry.get('route') or '?'}"
-    return str({"ws": entry.get("action"), "frame": entry.get("route")}.get(kind) or (lag_key(entry) if kind == "lag" else "all"))
+    return str({"ws": entry.get("action"), "frame": entry.get("route")}.get(kind) or (lag_key(entry) if kind == "lag" else tr("all", "全部")))
 
 
 @dataclass
@@ -68,33 +70,40 @@ def windows(records: Iterable[dict], boundary: float) -> tuple[Window, Window]:
 
 
 def _change(before: float, after: float) -> str:
-    return f"{(after - before) / before * 100:+.0f}%" if before else "new" if after else ""
+    """The column of the change, seven cells wide; a Chinese character takes two."""
+    if before:
+        return f"{f'{(after - before) / before * 100:+.0f}%':>7}"
+    return tr(f"{'new':>7}", f"{'新增':>5}") if after else " " * 7
 
 
 def render(before: Window, after: Window, *, boundary: float, days: float, top: int) -> str:
     at = time.strftime("%Y-%m-%d %H:%M", time.localtime(boundary))
-    title = f"Since the deploy of {at} ({after.hours:.1f} h in use), beside the {days:g} days before ({before.hours:.1f} h in use)"
+    title = tr(f"Since the deploy of {at} ({after.hours:.1f} h in use), beside the {days:g} days before ({before.hours:.1f} h in use)",
+               f"{at} 部署以来（使用 {after.hours:.1f} 小时），与之前 {days:g} 天（使用 {before.hours:.1f} 小时）相比")
     if min(before.hours, after.hours) < MIN_HOURS:
-        return f"{title}: too little use on one side to compare yet.\n"
-    lines = [f"{title}.", "Seconds of slow work for each hour in use; the length of a slow one in ms.", "",
-             f"  {'before':>8} {'after':>8} {'change':>7}   {'p50 ms':>13} {'p95 ms':>13}"]
+        return tr(f"{title}: too little use on one side to compare yet.\n", f"{title}：其中一段的使用时间太短，还不能比较。\n")
+    lines = [tr(f"{title}.", f"{title}。"),
+             tr("Seconds of slow work for each hour in use; the length of a slow one in ms.",
+                "每使用一小时中缓慢工作的秒数；一次缓慢工作的时长以 ms 计。"), "",
+             tr(f"  {'before':>8} {'after':>8} {'change':>7}   {'p50 ms':>13} {'p95 ms':>13}",
+                f"  {'之前':>6} {'之后':>6} {'变化':>5}   {'p50 ms':>13} {'p95 ms':>13}")]
     for kind, name in KINDS.items():
         old, new = before.of_kind(kind), after.of_kind(kind)
         if not old and not new:
             continue
         rate, now = before.per_hour(old), after.per_hour(new)
         half, most = (f"{percentile(old, share):.0f} -> {percentile(new, share):.0f}" for share in (0.5, 0.95))
-        lines.append(f"  {rate:>8.1f} {now:>8.1f} {_change(rate, now):>7}   {half:>13} {most:>13}  {name}")
+        lines.append(f"  {rate:>8.1f} {now:>8.1f} {_change(rate, now)}   {half:>13} {most:>13}  {tr(*name)}")
     changes = []
     for key in {*before.times, *after.times}:
         rate, now = before.per_hour(before.times.get(key, ())), after.per_hour(after.times.get(key, ()))
         if abs(now - rate) >= CHANGED_SECONDS:
             changes.append((now - rate, rate, now, key))
-    for heading, rows in (("Slower", sorted((row for row in changes if row[0] > 0), reverse=True)),
-                          ("Faster", sorted(row for row in changes if row[0] < 0))):
+    for heading, rows in ((tr("Slower most:", "变慢最多："), sorted((row for row in changes if row[0] > 0), reverse=True)),
+                          (tr("Faster most:", "变快最多："), sorted(row for row in changes if row[0] < 0))):
         if rows:
-            lines += ["", f"{heading} most:"]
-            lines += [f"  {rate:>8.1f} {now:>8.1f} {_change(rate, now):>7}   {KINDS[kind]}: {where}"
+            lines += ["", heading]
+            lines += [f"  {rate:>8.1f} {now:>8.1f} {_change(rate, now)}   {tr(*KINDS[kind])}{tr(': ', '：')}{where}"
                       for _by, rate, now, (kind, where) in rows[:top]]
     return "\n".join(lines) + "\n"
 

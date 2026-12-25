@@ -34,7 +34,7 @@ export function BackgroundExitStep({ reply, viewKey, sessionId }: {
     tool_call_id: `${prompt.id}:exit`,
     input: JSON.stringify({ command: exit.command }),
     result: status + took + (exit.output.trim() ? `\n\n${exit.output}` : ""),
-    is_error: exit.failed,
+    state: exit.failed ? "failed" : "done",
   };
   return (
     <ExecutionStrip

@@ -157,7 +157,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <tr><th scope="row">之后下载</th><td><strong>设置 &gt; 功能</strong>下载、也能再卸载只有部分人用的部分：后台浏览器的 Chromium、代码语义搜索、Office 编辑、记忆语义检索、本地语音识别和说话人区分。更新后，新版本需要不同文件的，旧版本下载过的会自动重新下载（<code translate="no">openprogram features update</code> 立即更新）。没有窗口的服务器上：<code translate="no">openprogram features install background_browser</code>。</td></tr>
 <tr><th scope="row">不含</th><td>product runtime 明确不含 PyTorch、OpenCV 和 EasyOCR，不捆绑任何 Program。</td></tr>
 <tr><th scope="row">不需要</th><td>系统 Python、Node.js、npm</td></tr>
-<tr><th scope="row">Git</th><td>自带，用于会话和 Memory 历史。</td></tr>
+<tr><th scope="row">Git</th><td>自带，用于对话和 Memory 历史。</td></tr>
 </tbody>
 </table>
 <p class="note">Program 用 <code translate="no">openprogram programs install</code> 添加（<a href="../capabilities/installing-programs.zh.html">安装程序</a>），存放在只读 runtime 之外。</p>
@@ -205,6 +205,6 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./OpenProgram-X.Y.Z-linux-x86_64.AppImage</code></pre
 <tr><th scope="row">用户数据</th><td><code translate="no">openprogram uninstall --remove-data</code>；如果 App 没有自己的命令，请在移除 App 之前运行。也可以<a href="../server/backup.zh.html">备份</a>后自行删除 <code translate="no">~/.openprogram</code></td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">~/.openprogram</code> 存放配置、会话、日志、Program 和缓存。替换应用不会删除它，移除应用时只有在你确认后才会删除。其他 <a href="profiles.zh.html">profile</a> 的文件夹始终保留。<a href="../server/storage.zh.html">存储</a>页显示其中的内容。</p>
+<p class="note"><code translate="no">~/.openprogram</code> 存放配置、对话、日志、Program 和缓存。替换应用不会删除它，移除应用时只有在你确认后才会删除。其他 <a href="profiles.zh.html">profile</a> 的文件夹始终保留。<a href="../server/storage.zh.html">存储</a>页显示其中的内容。</p>
 
 <p class="next"><a href="upgrade.zh.html">升级</a> · <a href="profiles.zh.html">多实例与 Profile</a>：隔离的状态目录</p>

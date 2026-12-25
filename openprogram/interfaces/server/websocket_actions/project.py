@@ -51,6 +51,7 @@ import threading
 import time
 from urllib.parse import quote
 
+from openprogram.host._platform import changes
 from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -58,25 +59,14 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 _log = logging.getLogger(__name__)
 
 
-def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None = None,
-                  sids: list[str] | None = None, same_as: dict[str, str] | None = None) -> dict:
-    """``sids`` and ``same_as``: the project's conversations and the values of all projects,
-    when the caller has read those of every project."""
-    if sids is None:
-        from openprogram.state.store.project.project_store import conversation_ids
-        sids = conversation_ids(p.id)
-    if alive is not None:
-        sids = [s for s in sids if s in alive]
-    visible = [sid for sid in sids if unarchived is None or sid in unarchived]
+def _project_dict(p, sids: list[str], same_as: dict[str, str], active: dict[str, int]) -> dict:
+    """``sids``: the project's conversations. ``same_as`` and ``active`` hold the values of every project."""
     # The location the registry records, never a look at the folder: a
     # listing answers from memory. ``_reconcile_projects`` checks the folders
     # behind the reply and has every page list again when a state changed.
     location_state = "available" if p.is_default else (
         getattr(p, "location_state", "") or "available")
     path_missing = location_state in {"missing", "replaced"}
-    if same_as is None:  # one project's row; a listing asks once for all
-        from openprogram.state.store.project import project_store as _projects
-        same_as = _projects.same_as_by_project()
     from openprogram.host.machines import canonical_id
     logo_file = getattr(p, "logo_file", "") or ""
     logo_version = getattr(p, "logo_version", "") or ""
@@ -100,7 +90,7 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
         "location_state": location_state,
         "location_revision": int(getattr(p, "location_revision", 0) or 0),
         "session_count": len(sids),
-        "unarchived_session_count": len(visible),
+        "unarchived_session_count": active.get(p.id, 0),
         "session_ids": sids,
         "status": p.status,
         "hidden": getattr(p, "hidden", False),
@@ -119,34 +109,20 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
 async def project_row(p) -> dict:
     """One project's row for a reply, made off the loop: its ``same_as``
     depends on the others, so the records of all projects are read."""
-    return await asyncio.to_thread(_project_dict, p)
+    from openprogram.interfaces.server.websocket_actions.session.listing import list_counts
+    from openprogram.state.store.project import project_store as _projects
+
+    return await asyncio.to_thread(lambda: _project_dict(
+        p, _projects.conversation_ids(p.id), _projects.same_as_by_project(), list_counts()["projects"]))
 
 
-def _session_id_sets() -> tuple[set[str], set[str]]:
-    """Return ``(alive_ids, unarchived_ids)`` from a single SessionDB index read."""
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        alive: set[str] = set()
-        unarchived: set[str] = set()
-        for r in default_db().list_sessions(limit=100_000, include_archived=True):
-            sid = r.get("id")
-            if not sid:
-                continue
-            alive.add(sid)
-            # One with neither title nor message is in no list, so it is not counted.
-            if not r.get("archived") and (r.get("title") or r.get("preview")):
-                unarchived.add(sid)
-        return alive, unarchived
-    except Exception:
-        return set(), set()
+def linked_projects(local_ids: set[str]) -> list[dict]:
+    """The projects of the connected computers, under ids of their own."""
+    from openprogram.interfaces.server.remote_machines import links, mesh_bridge
 
-
-def _alive_session_ids() -> set[str]:
-    """当前真实存在的会话 id 集（SessionDB 有内容的）。"""
-    return _session_id_sets()[0]
-
-
-_DEFAULT_ALIVE_SESSION_IDS = _alive_session_ids
+    paired = links.remote_projects(local_ids)
+    nodes = {str(p.get("machine_id")) for p in paired if p.get("machine_id")}
+    return [*paired, *mesh_bridge.mesh_remote_projects(local_ids, exclude_node_ids=nodes)]
 
 
 def _session_meta(session_id: str) -> dict:
@@ -171,34 +147,25 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
     listing that made hundreds of small calls took seconds beside one busy
     thread while it took milliseconds alone."""
     try:
+        from openprogram.interfaces.server.websocket_actions.session.listing import list_counts
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.same_project import same_as_of
         _projects.get_default_project()  # ensure the default label exists
-        if _alive_session_ids is _DEFAULT_ALIVE_SESSION_IDS:
-            alive, unarchived = _session_id_sets()
-        else:
-            alive = _alive_session_ids()
-            try:
-                from openprogram.runtime.context.session_database import default_db
-                unarchived = {r.get("id") for r in default_db().list_sessions(limit=100_000) if r.get("id")}
-            except Exception:
-                unarchived = alive
         registered = _projects.list_projects()
+        here = default_db().catalog.shown()
+        active = list_counts(registered, local_only=local_only)["projects"]
         owned = _projects.conversations_by_project(registered)
         same_as = same_as_of(registered)
-        projects = [_project_dict(p, alive, unarchived, owned.get(p.id, []), same_as) for p in registered]
+        projects = [_project_dict(p, [sid for sid in owned.get(p.id, []) if sid in here], same_as, active) for p in registered]
         current_project_id = None
         if session_id:
             cur = _projects.project_for_session(session_id)
             current_project_id = cur.id if cur else None
         if not local_only:
-            # Each connected remote OpenProgram machine's projects, under ids of their own.
-            from openprogram.interfaces.server.remote_machines import links, mesh_bridge
-            legacy_projs = links.remote_projects(alive)
-            legacy_nodes = {str(p.get("machine_id")) for p in legacy_projs if p.get("machine_id")}
-            mesh_projs = mesh_bridge.mesh_remote_projects(alive, exclude_node_ids=legacy_nodes)
-            projects += [*legacy_projs, *mesh_projs]
-            if session_id and session_id not in alive:
+            projects += [{**p, "unarchived_session_count": active.get(p["id"], 0)} for p in linked_projects(here)]
+            if session_id and session_id not in here:
+                from openprogram.interfaces.server.remote_machines import links, mesh_bridge
                 current_project_id = (
                     links.remote_project_for(session_id)
                     or mesh_bridge.mesh_project_for(session_id)
@@ -207,7 +174,7 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
         return {"projects": projects, "current_project_id": current_project_id,
                 "status": "ready", "error_code": None, "error": None}
     except Exception:
-        # An unavailable registry is not an authoritative empty snapshot.
+        # An unavailable registry or catalog is not an authoritative empty snapshot.
         # Keep the request context so clients can retry without clearing
         # project-scoped state for projects that still exist.
         return {"projects": None, "current_project_id": None, "status": "error",
@@ -401,8 +368,10 @@ def _projects_changed(project_id: str | None = None) -> None:
     its reply (the CLI, a script, an agent) must not take the other
     pages' notice with it."""
     from openprogram.interfaces.server import server
+    from openprogram.interfaces.server.websocket_actions.session.listing import PROJECTS_TOPIC
     data = {"project_id": project_id} if project_id else {}
     server._broadcast(json.dumps({"type": "projects_changed", "data": data}))
+    changes.signal(PROJECTS_TOPIC)      # the counts name each project
 
 
 #: Rejection reason when a session that already has turns tries to rebind.
@@ -484,8 +453,6 @@ async def handle_set_session_project(ws, cmd: dict):
         # Other open pages regroup the conversation; sent before the reply so
         # a caller that hangs up does not take their notice with it.
         _projects_changed(project_id)
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        await asyncio.to_thread(broadcast_session_upsert, session_id)
     await ws.send_text(json.dumps({
         "type": "session_project_set",
         "data": {"ok": ok, "session_id": session_id, "project_id": project_id, "error": error},
@@ -545,8 +512,6 @@ async def handle_move_session_to_project(ws, cmd: dict):
             session_id, _move_session_to_project, session_id, project_id)
     if ok:
         _projects_changed(project_id)
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-        await asyncio.to_thread(broadcast_session_upsert, session_id)
     await ws.send_text(json.dumps({
         "type": "session_moved",
         "data": {**request_reference(cmd, "move_session_to_project"), "ok": ok, "session_id": session_id, "from_project_id": from_project_id,
@@ -919,6 +884,7 @@ async def handle_project_operation(ws, cmd: dict):
             raise ValueError(tr("unknown project", "没有这个项目"))
         if action in ("remove_project", "restore_project"):
             project = await asyncio.to_thread(projects.set_project_hidden, project_id, action == "remove_project")
+            _projects_changed(project_id)
             result.update(ok=True, project=await project_row(project))
         elif action == "create_project_worktree":
             import threading
@@ -937,6 +903,7 @@ async def handle_project_operation(ws, cmd: dict):
                     progress=progress, cancel=cancel)
                 from openprogram.interfaces.server.routes.project_folder import prepare_worktree
                 await asyncio.to_thread(prepare_worktree, "", project.path, files_of=project_id)
+                _projects_changed(project_id)
             except projects.WorktreeStopped:
                 result["stopped"] = True
                 raise
@@ -963,8 +930,7 @@ async def handle_project_operation(ws, cmd: dict):
                     r for r in await asyncio.to_thread(db.list_sessions, limit=100_000, include_archived=False)
                     if r.get("id") in scope
                 ]
-                with server._running_tasks_lock:
-                    running_ids = {sid for sid in server._running_tasks if sid}
+                running_ids = await asyncio.to_thread(server.running_session_ids)
                 session_ids, _ = select_stale_candidates(
                     scoped_rows,
                     cutoff_ts=cutoff_ts,
@@ -978,8 +944,6 @@ async def handle_project_operation(ws, cmd: dict):
                 session_ids,
                 archived=True,
                 sync_external=True,
-                project_id=project_id,
-                emit_projects_changed=False,
                 raise_on_error=True,
                 completed_ids=archived,
             )
@@ -988,8 +952,6 @@ async def handle_project_operation(ws, cmd: dict):
             raise ValueError(tr("unknown project operation", "不支持的项目操作"))
     except Exception as exc:
         result["error"] = str(exc)
-    if result["ok"]:
-        _projects_changed(project_id)
     await ws.send_text(json.dumps({"type": f"{action}_result", "data": result}))
 
 

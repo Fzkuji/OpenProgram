@@ -36,9 +36,9 @@ import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { cn } from "@/lib/utils";
 import { MachineIcon } from "@/components/machines/machine-icon";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { systemAccessQuery } from "@/lib/settings/system-page-queries";
@@ -175,7 +175,6 @@ export function MachinesSettings() {
   const [removing, setRemoving] = useState<{ device: MyDevice; line?: PairedLine } | null>(null);
   const my = useMyDevices();
   const paired = useMemo(() => pairedLines(phones?.devices ?? [], items, my.devices), [phones, items, my.devices]);
-  const lang = locale === "zh" ? "zh" : "en";
 
   const readPhones = useCallback(() => readPairedDevices().then(setPhones).catch(() => {}), []);
 
@@ -240,21 +239,21 @@ export function MachinesSettings() {
       description: perConversation(machine)
         ? text(
           "Conversations and agents can no longer use it. Each conversation's container on it is removed, with its files.",
-          "会话和 Agent 将不能再使用它。每个会话在它上面的容器会被删除，连同其中的文件。",
+          "对话和 Agent 将不能再使用它。每个对话在它上面的容器会被删除，连同其中的文件。",
         )
         : isRemoteOpenProgram(machine)
           ? opens
             ? text(
               "Conversations and agents can no longer use it or its models, and it can no longer open this computer. Nothing on that device is deleted.",
-              "会话和 Agent 将不能再使用它和它的模型，它也不能再打开这台电脑。那台设备上的内容不会被删除。",
+              "对话和 Agent 将不能再使用它和它的模型，它也不能再打开这台电脑。那台设备上的内容不会被删除。",
             )
             : text(
               "Conversations and agents can no longer use it or its models. Nothing on that device is deleted.",
-              "会话和 Agent 将不能再使用它和它的模型。那台设备上的内容不会被删除。",
+              "对话和 Agent 将不能再使用它和它的模型。那台设备上的内容不会被删除。",
             )
           : text(
             "Conversations and agents can no longer use it. Nothing on that device is deleted.",
-            "会话和 Agent 将不能再使用它。那台设备上的内容不会被删除。",
+            "对话和 Agent 将不能再使用它。那台设备上的内容不会被删除。",
           ),
       confirmLabel: text("Remove", "删除"),
       destructive: true,
@@ -401,7 +400,7 @@ export function MachinesSettings() {
     const join = browser || device.profile ? "" : joinText(known, line, name);
     const several = browser && line.length > 1;
     const Icon = browser ? Globe : device.kind === "computer" ? Monitor : Smartphone;
-    const used = formatRelativeTime(device.last_used_at, lang);
+    const used = agoText(text, device.last_used_at);
     return (
       <div key={device.id} className="flex min-w-0 items-center gap-3 py-4" data-paired-device={device.id}>
         <Icon className="size-5 shrink-0 text-text-muted" aria-hidden="true" />

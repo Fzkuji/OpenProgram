@@ -64,6 +64,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host._platform.filesystem import drive_path, filesystem_path, renamed_by_windows
+from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
 
 from .limited_callers import folders_within, refuse_outside_projects
@@ -139,7 +140,7 @@ def register(app) -> None:
                 allow_missing=True,
             )
             if target is None:
-                raise HTTPException(status_code=403, detail="path not allowed")
+                raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
             rel = str(target)
         else:
             cwd = _resolve_root(root)
@@ -150,12 +151,12 @@ def register(app) -> None:
                 # quirks where ``target`` is on a different drive on Win32.
                 if not target.is_relative_to(cwd):
                     raise HTTPException(status_code=400,
-                                        detail="path escapes root")
+                                        detail=tr("path escapes root", "路径超出了根目录"))
             except ValueError:
-                raise HTTPException(status_code=400, detail="path escapes root")
+                raise HTTPException(status_code=400, detail=tr("path escapes root", "路径超出了根目录"))
             rel = target.relative_to(cwd).as_posix()
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         try:
             size = target.stat().st_size
         except OSError as e:
@@ -169,14 +170,12 @@ def register(app) -> None:
         if len(raw) > _READ_MAX_BYTES:
             raw = raw[:_READ_MAX_BYTES]
             truncated = True
-        # Best-effort decode; fall back to a binary-safe replace. The
-        # viewer needs to tell "text with odd bytes" from "not text at
+        # The viewer needs to tell "text with odd bytes" from "not text at
         # all", so report it rather than showing a wall of U+FFFD.
-        binary = b"\x00" in raw[:8192]
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = raw.decode("utf-8", errors="replace")
+        from openprogram.state.files.text_encoding import holds_text, shown_text
+
+        binary = not holds_text(raw)
+        text = raw.decode("utf-8", errors="replace") if binary else shown_text(raw)[0]
         return JSONResponse(content={
             "path": rel,
             "size": size,
@@ -186,13 +185,16 @@ def register(app) -> None:
         })
 
     @app.get("/api/file-raw", dependencies=[Depends(refuse_outside_projects)])
-    def file_raw(path: str, session_id: str = ""):
+    def file_raw(path: str, session_id: str = "", text: bool = False):
         """Raw bytes of an absolute path inside the attachment roots.
 
         Response headers mirror ``/files/raw``: untrusted bytes, so
         nosniff + a CSP sandbox everywhere, with the same PDF carve-out
         (a sandboxed response blocks the browser's built-in PDF viewer,
         and that viewer renders in its own process, not the page DOM).
+
+        With ``text`` a file that holds text comes in UTF-8, and
+        ``X-Document-Encoding`` names the encoding it has.
         """
         target = _attach.resolve_session_attachment(
             path, session_id or None,
@@ -200,13 +202,18 @@ def register(app) -> None:
             allow_missing=True,
         )
         if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         from .documents import disk_version
         headers = {"X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox",
                    "Cache-Control": "no-store", "X-Document-Version": disk_version(target)}
+        from openprogram.state.store.document_history import MAX_BYTES
+        if text and target.stat().st_size <= MAX_BYTES:
+            from .documents import shown
+            body, encoding = shown(target.read_bytes(), text)
+            return Response(body, media_type="application/octet-stream", headers={**headers, **encoding})
         guessed = mimetypes.guess_type(str(target))[0]
         # Images, video and audio are shown inline in chat replies; their
         # real type lets <video>/<audio> play them, and Range requests let
@@ -243,13 +250,13 @@ def register(app) -> None:
             try:
                 return Response(content(remote, path)[0], media_type="text/html", headers=headers)
             except (OSError, ConnectionError) as e:
-                raise HTTPException(status_code=404, detail=str(e) or "not a file")
+                raise HTTPException(status_code=404, detail=str(e) or tr("not a file", "不是文件"))
         if project_id:
             from openprogram.interfaces.server.websocket_actions.files import _resolve
             resolved, error = _resolve(project_id, path)
             if resolved is None:
                 raise HTTPException(
-                    status_code=403 if error == "path escapes project root" else 404,
+                    status_code=403 if error.code == "INVALID_REQUEST" else 404,
                     detail=error or "not found",
                 )
             target = Path(filesystem_path(resolved))
@@ -260,11 +267,11 @@ def register(app) -> None:
                 allow_missing=True,
             )
             if target is None:
-                raise HTTPException(status_code=403, detail="path not allowed")
+                raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         if target.suffix.lower() not in {".html", ".htm"}:
-            raise HTTPException(status_code=415, detail="not an HTML file")
+            raise HTTPException(status_code=415, detail=tr("not an HTML file", "不是 HTML 文件"))
         return FileResponse(target, media_type="text/html", headers=headers)
 
     @app.post("/api/file-reveal", dependencies=[Depends(refuse_outside_projects)])
@@ -279,13 +286,14 @@ def register(app) -> None:
             allow_missing=True,
         )
         if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.exists():
             raise HTTPException(status_code=404, detail="not found")
         from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
+        from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language
         result = reveal_in_file_manager(str(target))
         if result.get("error"):
-            raise HTTPException(status_code=500, detail=result["error"])
+            raise HTTPException(status_code=500, detail=in_reader_language(result["error"]))
         return JSONResponse(content={"ok": True})
 
     @app.get("/api/file-paths")
@@ -326,7 +334,7 @@ def register(app) -> None:
         path = body.get("path")
         kept = opened_files.remember(path) if isinstance(path, str) else None
         if kept is None:
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         return JSONResponse(content={"path": str(kept)})
 
     @app.get("/api/file-resolve")
@@ -363,11 +371,11 @@ def register(app) -> None:
             try:
                 if not target.is_relative_to(cwd) and target not in opened_files.readable():
                     raise HTTPException(status_code=400,
-                                        detail="path escapes root")
+                                        detail=tr("path escapes root", "路径超出了根目录"))
             except ValueError:
-                raise HTTPException(status_code=400, detail="path escapes root")
+                raise HTTPException(status_code=400, detail=tr("path escapes root", "路径超出了根目录"))
             if not target.is_file():
-                raise HTTPException(status_code=404, detail="not a file")
+                raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
             try:
                 size = target.stat().st_size
             except OSError as e:
@@ -428,10 +436,10 @@ def _reference_file(path: str) -> dict | None:
     from openprogram.state.directory_references import resolve_mention
     resolved = resolve_mention(path)
     if resolved is None:
-        raise HTTPException(status_code=400, detail="path escapes the reference")
+        raise HTTPException(status_code=400, detail=tr("path escapes the reference", "路径超出了所引用的目录"))
     target = resolved[1]
     if not target.is_file():
-        raise HTTPException(status_code=404, detail="not a file")
+        raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
     try:
         size = target.stat().st_size
     except OSError as e:
@@ -457,7 +465,7 @@ def _is_within(target: Path, within: list[Path] | None) -> bool:
 def _refuse_beyond(target: Path, within: list[Path] | None) -> None:
     """Refuse a path outside the folders of a limited caller (``folders_within``)."""
     if not _is_within(target, within):
-        raise HTTPException(status_code=403, detail="path not allowed")
+        raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
 
 
 def _existing_files(paths: list[str], session_id: str, within: list[Path] | None = None) -> dict[str, str | None]:
@@ -526,14 +534,14 @@ def _remote_file(remote, path: str) -> dict:
     from openprogram.interfaces.server.websocket_actions.files.remote import relative
     rel, error = relative(path)
     if error or not rel:
-        raise HTTPException(status_code=400, detail="path escapes root")
+        raise HTTPException(status_code=400, detail=tr("path escapes root", "路径超出了根目录"))
     target = remote.full(rel)
     try:
         info = remote.fs.stat(target)
     except ConnectionError as e:
         raise HTTPException(status_code=502, detail=str(e))
     if not info.exists or info.is_dir:
-        raise HTTPException(status_code=404, detail="not a file")
+        raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
     return {"path": target, "size": info.size}
 
 
@@ -557,10 +565,10 @@ def _resolve_root(root: str | None, session_id: str = "",
         allowed = _allowed_roots()
         if not any(p == a or p.is_relative_to(a) for a in allowed):
             raise HTTPException(status_code=400,
-                                detail=f"root not allowed: {root}")
+                                detail=tr(f"root not allowed: {root}", f"不允许访问根目录：{root}"))
         if not p.is_dir():
             raise HTTPException(status_code=400,
-                                detail=f"root not a directory: {root}")
+                                detail=tr(f"root not a directory: {root}", f"根目录不是目录：{root}"))
         return p
     folder = _chat_root(session_id, project_id) or _default_root()
     _refuse_beyond(folder, within)

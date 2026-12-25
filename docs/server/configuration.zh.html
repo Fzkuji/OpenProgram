@@ -122,7 +122,7 @@ openprogram config set web.allowed_origins '[\"https://agent.example.com\"]'    
 </table>
 
 <h2 id="multiple-instances">多实例</h2>
-<p><code translate="no">--profile &lt;name&gt;</code> 或 <code translate="no">OPENPROGRAM_PROFILE</code> 把配置、会话和日志移到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。再配不同的 <code translate="no">OPENPROGRAM_WEB_PORT</code> 可同时运行多个。</p>
+<p><code translate="no">--profile &lt;name&gt;</code> 或 <code translate="no">OPENPROGRAM_PROFILE</code> 把配置、对话和日志移到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。再配不同的 <code translate="no">OPENPROGRAM_WEB_PORT</code> 可同时运行多个。</p>
 <pre translate="no"><code>openprogram --profile dev
 OPENPROGRAM_PROFILE=dev openprogram status              # macOS、Linux
 $env:OPENPROGRAM_PROFILE = "dev"; openprogram status    # PowerShell</code></pre>

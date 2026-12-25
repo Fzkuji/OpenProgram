@@ -29,7 +29,6 @@ type PreviewData = {
   height: number;
   pixels: Uint8ClampedArray;
   layers: string[];
-  label: string;
   pageCount: number;
   tiff?: TiffSession;
 };
@@ -93,7 +92,7 @@ async function decode(buffer: ArrayBuffer, path: string): Promise<PreviewData> {
       }
     };
     visit(parsed.children);
-    return { width: header.width, height: header.height, pixels, layers, label: "PSD composite", pageCount: 1 };
+    return { width: header.width, height: header.height, pixels, layers, pageCount: 1 };
   }
   if (ext === "tif" || ext === "tiff") {
     const mod = await import("utif");
@@ -101,7 +100,7 @@ async function decode(buffer: ArrayBuffer, path: string): Promise<PreviewData> {
     const ifds = UTIF.decode(buffer) as Array<Record<string, unknown>>;
     const session: TiffSession = { kind: "tiff", buffer, utif: UTIF, ifds: ifds ?? [] };
     const page = decodeTiffPage(session, 0);
-    return { ...page, layers: [], label: "TIFF first page", pageCount: session.ifds.length, tiff: session };
+    return { ...page, layers: [], pageCount: session.ifds.length, tiff: session };
   }
   throw new Error(errorCode("UNSUPPORTED_IMAGE"));
 }
@@ -185,7 +184,7 @@ export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: {
   }
   if (!data) return null;
 
-  const title = data.label === "PSD composite"
+  const title = !data.tiff
     ? text("PSD composite", "PSD 合成图")
     : pageIndex === 0
       ? text("TIFF first page", "TIFF 首页")

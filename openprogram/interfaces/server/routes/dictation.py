@@ -26,6 +26,8 @@ from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from openprogram.host._platform.language import Both, said, tr
+
 logger = logging.getLogger(__name__)
 
 MAX_REWRITE_CHARS = 20_000
@@ -92,14 +94,18 @@ def reply_about(text: str, system_prompt: str, message: str, kind: str, stopped:
     ask = build_background_llm(kind, 4000 + 2 * len(text), whole=True,
                                **({"stopped": stopped} if stopped else {}))
     if ask is None:
-        raise RewriteError("no_model", "No model has been used yet. Send a message in OpenProgram once, then try again.")
+        raise RewriteError("no_model", Both(
+            "No model has been used yet. Send a message in OpenProgram once, then try again.",
+            "还没有使用过模型。请先在 OpenProgram 中发送一条消息，然后重试。"))
     try:
         reply = ask(system_prompt, message).strip()
     except ReplyCutOff as exc:
-        raise RewriteError("cut_off", "The model stopped at its output limit before the text was complete, so nothing "
-                           "was replaced. Select a shorter text.") from exc
+        raise RewriteError("cut_off", Both(
+            "The model stopped at its output limit before the text was complete, so nothing "
+            "was replaced. Select a shorter text.",
+            "模型在文本完成之前达到了输出上限，因此没有替换任何内容。请选择较短的文本。")) from exc
     if not reply:
-        raise RewriteError("no_text", "The model gave no text.")
+        raise RewriteError("no_text", Both("The model gave no text.", "模型没有给出文本。"))
     return reply
 
 
@@ -151,14 +157,14 @@ def register(app):
         if (refused := _local_owner(request)) is not None:
             return refused
         if not body.text.strip() or not body.request.strip():
-            return JSONResponse({"error": "There is no text or no request.", "code": "empty"}, status_code=400)
+            return JSONResponse({"error": tr("There is no text or no request.", "没有文本，或没有要求。"), "code": "empty"}, status_code=400)
         try:
             return JSONResponse({"text": await asyncio.to_thread(rewrite, body.text, body.request)})
         except RewriteError as exc:
-            return JSONResponse({"error": str(exc), "code": exc.code}, status_code=422)
+            return JSONResponse({"error": said(exc), "code": exc.code}, status_code=422)
         except Exception as exc:  # noqa: BLE001 - whatever the provider reports is shown in the box
             logger.warning("dictation rewrite failed: %s", exc)
-            return JSONResponse({"error": str(exc) or type(exc).__name__, "code": "failed"}, status_code=502)
+            return JSONResponse({"error": said(exc) or type(exc).__name__, "code": "failed"}, status_code=502)
 
 
 __all__ = ["RewriteError", "register", "reply_about", "rewrite"]

@@ -174,7 +174,7 @@ def test_derived_id_strips_illegal_chars(mem_cfg, _no_known_providers):
 
 
 def test_derived_id_cjk_only_name_rejected(mem_cfg, _no_known_providers):
-    res = st.create_custom_provider("", "自定义供应商", "https://x.test/v1")
+    res = st.create_custom_provider("", "自定义服务商", "https://x.test/v1")
     assert res["ok"] is False and "letters or digits" in res["error"].lower()
     assert res == res | {"ok": False}  # nothing created
 

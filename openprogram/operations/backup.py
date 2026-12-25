@@ -798,7 +798,14 @@ class RestoreBusyError(RuntimeError):
 
 
 class RestoreRollbackCompletedError(OSError):
-    pass
+    zh = "未能写入恢复的文件，已还原之前的内容"
+
+
+def _refused(text: str, zh: str) -> tarfile.TarError:
+    """Why an archive is not restored, with the Chinese beside the English."""
+    error = tarfile.TarError(text)
+    error.zh = zh
+    return error
 
 
 @contextmanager
@@ -1658,24 +1665,24 @@ def restore_archive(
             members = tar.getmembers()
             member_names = [member.name for member in members]
             if len(member_names) != len(set(member_names)):
-                raise tarfile.TarError("duplicate member name in archive")
+                raise _refused("duplicate member name in archive", "备份文件中有重复的成员名称")
             names = set(member_names)
             if _MANIFEST_NAME not in names:
-                raise tarfile.TarError("archive has no manifest; refusing to restore")
+                raise _refused("archive has no manifest; refusing to restore", "备份文件没有清单，不能恢复")
             manifest_source = tar.extractfile(_MANIFEST_NAME)
             if manifest_source is None:
-                raise tarfile.TarError("archive manifest cannot be read")
+                raise _refused("archive manifest cannot be read", "无法读取备份文件的清单")
             try:
                 manifest = json.loads(manifest_source.read())
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise tarfile.TarError("archive manifest is not valid JSON") from exc
+                raise _refused("archive manifest is not valid JSON", "备份文件的清单不是有效的 JSON") from exc
             if (
                 not isinstance(manifest, dict)
                 or type(manifest.get("format_version")) is not int
                 or manifest.get("format_version") != 1
                 or not isinstance(manifest.get("credential_opt_in"), bool)
             ):
-                raise tarfile.TarError("archive manifest has an unsupported schema")
+                raise _refused("archive manifest has an unsupported schema", "不支持备份文件的清单格式")
             credential_opt_in = manifest["credential_opt_in"]
 
             staged_files: list[tuple[str, Path, tuple]] = []
@@ -1683,22 +1690,20 @@ def restore_archive(
                 if member.name == _MANIFEST_NAME:
                     continue
                 if member.issym() or member.islnk():
-                    raise tarfile.TarError(f"link member in archive: {member.name}")
+                    raise _refused(f"link member in archive: {member.name}", f"备份文件中有链接成员：{member.name}")
                 target = (state / member.name).resolve()
                 if not str(target).startswith(str(state) + os.sep):
-                    raise tarfile.TarError(f"unsafe path in archive: {member.name}")
+                    raise _refused(f"unsafe path in archive: {member.name}", f"备份文件中有不安全的路径：{member.name}")
                 if member.isdir():
                     continue
                 if not member.isfile():
-                    raise tarfile.TarError(
-                        f"unsupported member type in archive: {member.name}"
-                    )
+                    raise _refused(f"unsupported member type in archive: {member.name}",
+                                   f"不支持备份文件中成员的类型：{member.name}")
 
                 inventory = inventory_for_path(member.name)
                 if _credential_tree_member(member.name) and not inventory:
-                    raise tarfile.TarError(
-                        f"credential inventory does not recognize: {member.name}"
-                    )
+                    raise _refused(f"credential inventory does not recognize: {member.name}",
+                                   f"凭据清单中没有这个成员：{member.name}")
                 if any(
                     entry.whole_file and entry.backup_policy == "never_backup"
                     for entry in inventory
@@ -1706,7 +1711,7 @@ def restore_archive(
                     continue
                 source = tar.extractfile(member)
                 if source is None:
-                    raise tarfile.TarError(f"cannot read archive member: {member.name}")
+                    raise _refused(f"cannot read archive member: {member.name}", f"无法读取备份文件中的成员：{member.name}")
                 staged_file = staging / f"{len(staged_files):08d}.payload"
                 if not inventory:
                     _stage(staged_file, iter(partial(source.read, 1 << 20), b""))
@@ -1715,9 +1720,10 @@ def restore_archive(
                     if not credential_opt_in:
                         safe_payload = backup_bytes(member.name, payload, include_credentials=False)
                         if safe_payload is None:
-                            raise tarfile.TarError(
+                            raise _refused(
                                 "credential_opt_in does not authorize secret member: "
-                                f"{member.name}"
+                                f"{member.name}",
+                                f"备份的 credential_opt_in 不允许包含凭据成员：{member.name}",
                             )
                         try:
                             original_value = json.loads(payload)
@@ -1728,9 +1734,10 @@ def restore_archive(
                         if original_value != safe_value and _has_secret_material(
                             original_value, safe_value
                         ):
-                            raise tarfile.TarError(
+                            raise _refused(
                                 "credential_opt_in does not authorize secret fields: "
-                                f"{member.name}"
+                                f"{member.name}",
+                                f"备份的 credential_opt_in 不允许包含凭据字段：{member.name}",
                             )
                     # A registered JSON secret file must parse before
                     # publication: publishing unparseable bytes over a live
@@ -1741,9 +1748,10 @@ def restore_archive(
                         try:
                             json.loads(payload)
                         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                            raise tarfile.TarError(
+                            raise _refused(
                                 f"registered secret member is not valid JSON: "
-                                f"{member.name}"
+                                f"{member.name}",
+                                f"凭据成员不是有效的 JSON：{member.name}",
                             ) from exc
                     _stage(staged_file, (payload,))
                 staged_files.append((member.name, staged_file, inventory))

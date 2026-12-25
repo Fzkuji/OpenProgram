@@ -42,6 +42,7 @@ import re
 import threading
 from typing import Optional
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.conversation import side_work
 from openprogram.runtime.conversation.turn_runtime.types import EventCallback, _noop
 from openprogram.runtime.agent.turns.request import TurnRequest
@@ -459,8 +460,6 @@ def _maybe_auto_title(db, session_id: str, session: dict,
             logger.debug("background title write failed", exc_info=True)
             return
 
-        _broadcast_title_update(session_id, llm_title)
-
     t = threading.Thread(target=_bg, daemon=True)
     t.start()
 
@@ -478,7 +477,7 @@ def fn_form_llm_title(db, session_id: str, stage1_title: str) -> None:
     Mirrors the background guard in ``_maybe_auto_title._bg``: only
     writes when the title is still the stage-1 placeholder and the
     user has not manually renamed the session (``_user_titled``).
-    Stamps ``_auto_titled`` and broadcasts ``session_updated``.
+    Stamps ``_auto_titled``.
     """
     try:
         msgs = db.get_branch(session_id) or []
@@ -505,24 +504,6 @@ def fn_form_llm_title(db, session_id: str, stage1_title: str) -> None:
         db.update_session(session_id, title=llm_title, made_from=said_in(msgs, result_text), _auto_titled=True)
     except Exception:
         logger.debug("fn-form background title write failed", exc_info=True)
-        return
-
-    _broadcast_title_update(session_id, llm_title)
-
-
-def _broadcast_title_update(session_id: str, title: str) -> None:
-    """Push a session_updated event to all connected WebSocket clients."""
-    try:
-        from openprogram.runtime import interface_link
-        interface_link.broadcast({
-            "type": "session_updated",
-            "data": {"id": session_id, "title": title},
-        })
-    except Exception:
-        # The title is already stored; only the live push is lost, and a
-        # reconnecting client reads the stored one.
-        _log.debug("title broadcast failed for session %s", session_id,
-                   exc_info=True)
 
 
 # --- Branch auto-naming (see docs/design/runtime/branch-naming.md) ---------
@@ -741,7 +722,7 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
     db = default_db()
     sess = db.get_session(session_id)
     if sess is None:
-        raise ValueError(f"Unknown conversation {session_id!r}")
+        raise ValueError(Both(f"Unknown conversation {session_id!r}", f"没有对话 {session_id!r}"))
     head_id = sess.get("head_id")
     from openprogram.runtime.context.compaction.persistence import rendered_history
     history = rendered_history(db, session_id, head_id)

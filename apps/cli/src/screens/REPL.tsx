@@ -43,7 +43,6 @@ import type {
   ChannelActivity,
   HarnessRow,
   PickerKind,
-  PendingDecision,
   PendingAttach,
   ProjectRow,
   SessionAliasRow,
@@ -53,7 +52,7 @@ import type {
   ThinkingEffort,
   PermissionMode,
 } from './repl/types.js';
-import { PERMISSION_MODES } from './repl/types.js';
+import { DEFAULT_PERMISSION_MODE, PERMISSION_MODES } from './repl/types.js';
 import { ChannelActivityFeed } from '../components/ChannelActivityFeed.js';
 import type { SettingRow } from '../components/SettingsPanel.js';
 import type { JobRow } from '../ws/client.js';
@@ -72,6 +71,7 @@ import { useRunningCount } from './repl/panels/RunningPanel.js';
 import { useFolderNotice } from './repl/panels/TrustPanel.js';
 import { useLimitContinuation } from './repl/useLimitContinuation.js';
 import { useLowDisk } from './repl/useLowDisk.js';
+import { useOpenQuestions } from './repl/useOpenQuestions.js';
 import { useSystemAccessWaits } from './repl/useSystemAccessWaits.js';
 import { useModelChoice } from './repl/useModelChoice.js';
 import { PRIVATE_ELSEWHERE, PRIVATE_LEFT_OVER, PRIVATE_STARTED, usePrivateChat } from './repl/usePrivateChat.js';
@@ -175,11 +175,6 @@ export const REPL: React.FC<REPLProps> = ({
   const [branchesList, setBranchesList] = useState<BranchRow[]>([]);
   const [conversations, setConversations] = useState<ConversationList>(EMPTY_LIST);
   const [pickerKind, setPickerKind] = useState<PickerKind>(null);
-  // FIFO queue of system "needs a decision" requests (runtime.ask /
-  // confirm / approval). The head occupies the input slot as the
-  // `question` picker; answering pops it and the next surfaces. Mirrors
-  // the web composer's pendingDecisions. Driven by useWsEvents.
-  const [pendingDecisions, setPendingDecisions] = useState<PendingDecision[]>([]);
   const [pendingAttach, setPendingAttach] = useState<PendingAttach | null>(null);
   const [registerForm, setRegisterForm] = useState<{
     channel?: string;
@@ -212,9 +207,9 @@ export const REPL: React.FC<REPLProps> = ({
   const [harnessesList, setHarnessesList] = useState<HarnessRow[]>([]);
   const [projectsList, setProjectsList] = useState<ProjectRow[]>([]);
   // Permission tier for tool calls — the modes shared with the web Mode
-  // menu. Starts at the default, Bypass; a resumed session restores
-  // its saved tier via session_loaded.
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>('bypass');
+  // menu. usePermissionSetting keeps it at the Worker's answer; a resumed
+  // session restores its saved tier via session_loaded.
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE);
   // Thinking effort cycle: off → minimal → low → medium → high → xhigh → off.
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('xhigh');
   const [connState, setConnState] = useState<ConnectionState>(client.getState());
@@ -253,6 +248,7 @@ export const REPL: React.FC<REPLProps> = ({
   /** A recorded task chosen under /storage: it goes with the next message. */
   const nextRecording = useRef<{ id: string; steps: number } | null>(null);
   const accessWait = useSystemAccessWaits(client, conversationId);
+  const questions = useOpenQuestions(client, conversationId, setPickerKind);
   const modelChoice = useModelChoice(client, conversationId);
   const runningCount = useRunningCount(client, conversationId, !!activity);
   const lowDisk = useLowDisk(client, !!activity, panel?.kind === 'storage');
@@ -360,7 +356,7 @@ export const REPL: React.FC<REPLProps> = ({
     if (ended) {
       // Nothing of it is handed to another conversation, and it ends here.
       if (left) turn.finish();
-      void privateChat.end(ended).then(outcome => pushSystem(outcome === 'deleted' ? tr('The private chat was deleted.', '私密会话已删除。') : outcome ? PRIVATE_ELSEWHERE() : PRIVATE_LEFT_OVER()));
+      void privateChat.end(ended).then(outcome => pushSystem(outcome === 'deleted' ? tr('The private chat was deleted.', '私密对话已删除。') : outcome ? PRIVATE_ELSEWHERE() : PRIVATE_LEFT_OVER()));
     } else if (left && selectedId.current === unstoredRef.current) {
       // No list names this conversation unless the Worker has stored it, so
       // its queue may never be seen again.
@@ -458,7 +454,7 @@ export const REPL: React.FC<REPLProps> = ({
     setSettingsRows, setJobsList, setSelectedJob,
     setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
-    setPickerKind, setPendingDecisions, setChosenChannel, setChosenAccount,
+    setPickerKind, setChosenChannel, setChosenAccount,
     setConversationTitle,
     setConnState: next => {
       if (next === 'disconnected') leaveView();
@@ -466,7 +462,7 @@ export const REPL: React.FC<REPLProps> = ({
     },
     setThinkingEffort, restorePermission,
     learnPrivate: id => {
-      if (privateChat.learn(id)) pushSystem(tr('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.', '私密会话。它是在其他位置开始的，在这里离开不会删除它；/delete 可删除。'));
+      if (privateChat.learn(id)) pushSystem(tr('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.', '私密对话。它是在其他位置开始的，在这里离开不会删除它；/delete 可删除。'));
     },
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
@@ -521,7 +517,7 @@ export const REPL: React.FC<REPLProps> = ({
     if (privateChat.isPrivate) {
       typedTextRef.current = '';
       if (!privateChat.owns(conversationId)) { app.exit(); return; }
-      pushSystem(tr('Deleting the private chat…', '正在删除私密会话…'));
+      pushSystem(tr('Deleting the private chat…', '正在删除私密对话…'));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const limitReached = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 5000); });
       void Promise.race([privateChat.endAll(), limitReached]).then(isDeleted => {
@@ -589,7 +585,7 @@ export const REPL: React.FC<REPLProps> = ({
     if (bindingMatches(keybindings, 'app.permissionCycle', input, key) && !pickerKind) {
       setPermissionMode((m) => {
         const i = PERMISSION_MODES.indexOf(m);
-        return i < 0 ? 'bypass' : PERMISSION_MODES[(i + 1) % PERMISSION_MODES.length]!;
+        return i < 0 ? DEFAULT_PERMISSION_MODE : PERMISSION_MODES[(i + 1) % PERMISSION_MODES.length]!;
       });
       return;
     }
@@ -645,7 +641,7 @@ export const REPL: React.FC<REPLProps> = ({
       const expectedBranch = queue.expectedBranch();
       if (expectedBranch === undefined) {
         park(chatText, placed);
-        pushSystem(tr('Message queued until the conversation’s branch loads.', '消息已排队，等待会话分支加载。'));
+        pushSystem(tr('Message queued until the conversation’s branch loads.', '消息已排队，等待对话分支加载。'));
         return;
       }
       // `@path` to an image or PDF attaches it, like a pasted path.
@@ -759,7 +755,7 @@ export const REPL: React.FC<REPLProps> = ({
           });
       };
       if (privateChat.isPrivate && /^\/(rename|export|e)(\s|$)/i.test(text)) {
-        pushSystem(/^\/rename/i.test(text) ? tr('A private chat has no title to change.', '私密会话没有可更改的标题。') : tr('A private chat is not exported. /copy copies the last reply.', '私密会话不能导出。/copy 可复制最近一条回复。'));
+        pushSystem(/^\/rename/i.test(text) ? tr('A private chat has no title to change.', '私密对话没有可更改的标题。') : tr('A private chat is not exported. /copy copies the last reply.', '私密对话不能导出。/copy 可复制最近一条回复。'));
         return;
       }
       const isWork = handleWorkSlash(text, {
@@ -789,7 +785,7 @@ export const REPL: React.FC<REPLProps> = ({
           }
           if (!conversationId || selectedId.current !== conversationId || !queue.stillSelected()
             || queue.expectedBranch() === undefined || turn.waitingForView || client.getState() !== 'connected') {
-            pushSystem(tr('Goal command not sent. Wait for this conversation to load and try again.', '目标命令未发送。请等待此会话加载后重试。'));
+            pushSystem(tr('Goal command not sent. Wait for this conversation to load and try again.', '目标命令未发送。请等待此对话加载后重试。'));
             return;
           }
           turn.submitControl(conversationId, id => client.sendNow({
@@ -832,7 +828,7 @@ export const REPL: React.FC<REPLProps> = ({
           }
           const lines = [
             `OpenProgram · ${stats.agent?.name ?? '—'} · ${stats.agent?.model ?? '—'}`,
-            tr(`${stats.programs_count ?? 0} programs · ${stats.skills_count ?? 0} skills · ${stats.agents_count ?? 0} agents · ${stats.conversations_count ?? 0} sessions`, `${stats.programs_count ?? 0} 个程序 · ${stats.skills_count ?? 0} 个技能 · ${stats.agents_count ?? 0} 个 Agent · ${stats.conversations_count ?? 0} 个会话`),
+            tr(`${stats.programs_count ?? 0} programs · ${stats.skills_count ?? 0} skills · ${stats.agents_count ?? 0} agents · ${stats.conversations_count ?? 0} sessions`, `${stats.programs_count ?? 0} 个程序 · ${stats.skills_count ?? 0} 个技能 · ${stats.agents_count ?? 0} 个 Agent · ${stats.conversations_count ?? 0} 个对话`),
           ];
           if (stats.top_programs?.length) {
             lines.push(`${tr('programs:', '程序：')} ${stats.top_programs.map((p) => p.name).filter(Boolean).join(' · ')}`);
@@ -876,7 +872,7 @@ export const REPL: React.FC<REPLProps> = ({
             if (!await reads.older() || selectedId.current !== conversationId) throw new Error(tr('the older messages could not be read', '未能读取更早的消息'));
           }
           const lines: string[] = [
-            tr(`# OpenProgram session ${conversationId ?? '(unsaved)'}`, `# OpenProgram 会话 ${conversationId ?? '(unsaved)'}`),
+            tr(`# OpenProgram session ${conversationId ?? '(unsaved)'}`, `# OpenProgram 对话 ${conversationId ?? '(unsaved)'}`),
             `agent: ${agent ?? '—'}`,
             `model: ${model ?? '—'}`,
             '',
@@ -985,7 +981,7 @@ export const REPL: React.FC<REPLProps> = ({
   const pickerNode = buildPickerNode({
     controls: pickerScope.current ?? controls,
     client, colors, pushSystem,
-    pickerKind, pendingAttach, pendingDecisions,
+    pickerKind, pendingAttach, questions,
     chosenChannel, chosenAccount, conversationId,
     modelChoice, pickModel, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
     settingsRows, jobsList, selectedJob,
@@ -993,7 +989,7 @@ export const REPL: React.FC<REPLProps> = ({
     contextSearchQuery, searchResults, searchBaseDraft,
     thinkingEffort, permissionMode,
     accountsProviderId, accountsState, accountSelected, accountPendingAdd, accountLogin,
-    setPickerKind, setPendingAttach, setPendingDecisions,
+    setPickerKind, setPendingAttach,
     setChosenChannel, setChosenAccount, setConversationId, setAgent,
     setQrAscii, setQrStatus, clearTranscript: () => transcript.reset(), setRegisterForm,
     setContextSearchQuery, setSearchResults, setPromptDraft,

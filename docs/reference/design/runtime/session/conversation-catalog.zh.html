@@ -30,7 +30,8 @@
 <tbody>
 <tr><th scope="row">普通写入</th><td><code translate="no">update(record)</code> 先让记录落盘，包括其他进程写入的内容，然后才写行。较旧的变更戳永远不会覆盖较新的。</td></tr>
 <tr><th scope="row">比对</th><td>断电之后或恢复备份之后，记录比行更旧，上面的规则会一直保留错误的行。<code translate="no">compare()</code> 持有每个记录的锁，只要行不同就替换，不看变更戳。每周运行一次；<code translate="no">compared</code> 为空时和恢复备份后也要运行。</td></tr>
-<tr><th scope="row">跟随变化</th><td><code translate="no">changes(stamp)</code> 返回此后任何进程修改过的行，以及已经消失的 id。消失的 id 保留 30 天。</td></tr>
+<tr><th scope="row">跟随变化</th><td><code translate="no">changes(stamp)</code> 返回此后任何进程修改过的行，以及已经消失的 id。消失的 id 保留 30 天。服务端<a href="../../ui/sidebar/session-list-scale.zh.html#change">依据这份日志</a>告知客户端。</td></tr>
+<tr><th scope="row">计数</th><td><code translate="no">shown()</code> 返回列表中有标题或消息的行的 id，<code translate="no">shown_by_project()</code> 返回其中写明每个项目的各有多少，已归档的分开计。</td></tr>
 </tbody>
 </table>
 

@@ -20,8 +20,8 @@ export function useEditorPlace({ controller, state, documentKey, readOnly, readS
   /** Null while no editor is open. */
   readSelection: RefObject<ReadSelection | null>;
   requests: DocumentRequests | undefined;
-  /** Shows a failure in the window; "" takes it away. */
-  report: (problem: string) => void;
+  /** Says what failed. */
+  report: (failure: unknown) => void;
   /** Opens the content to pick from; `note` says why the selection was not enough. */
   showContent: (note: string, near?: FoundPlaces["near"]) => void;
 }) {
@@ -56,13 +56,12 @@ export function useEditorPlace({ controller, state, documentKey, readOnly, readS
       if (!readOnly) await controller.flush();
       if (!current()) return;
       const { snapshot } = controller.getState();
-      if (!selection?.touched || !snapshot) { report(""); return showContent(note); }
+      if (!selection?.touched || !snapshot) return showContent(note);
       const found = await findPlaces(controller.identity, selection).catch((failure: unknown) => {
         console.warn("the selected place was not looked up", failure);
         return null;
       });
       if (!current()) return;
-      report("");
       if (!found) return showContent(text("The selected place could not be looked up. Pick it here.", "无法查找选中的位置。请在这里选择。"));
       if (found.revision !== await snapshotRevision(snapshot)) {
         if (!current()) return;
@@ -73,7 +72,7 @@ export function useEditorPlace({ controller, state, documentKey, readOnly, readS
       if (!found.places.length) return showContent(found.changeable ? text("What is selected could not be found in the file for certain. Pick the place here.", "无法在文件中确定选中的内容。请在这里选择位置。") : "", found.near);
       setPointed({ document: documentKey, bytes: snapshot.bytes, places: found.places, at: found.certain ? found.places[0]! : null, near: found.near });
     } catch (failure) {
-      if (current()) report(failure instanceof Error ? failure.message : String(failure));
+      if (current()) report(failure);
     } finally { if (current()) setLooking(null); }
   }
 

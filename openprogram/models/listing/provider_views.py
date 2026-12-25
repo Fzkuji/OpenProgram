@@ -28,6 +28,8 @@ from __future__ import annotations
 import time
 from typing import Any, Literal, Optional, TypedDict
 
+from openprogram.host._platform.language import Both
+
 from .provider_status import (
     DAYS,
     FixWire,
@@ -279,9 +281,9 @@ def provider_usage(provider_id: str, *, days: int = DAYS, group: str = "day", le
                    now: Optional[float] = None) -> ProviderUsage:
     """One provider's usage over the last ``days`` UTC days, grouped by day and/or model."""
     if group not in USAGE_GROUPS:
-        raise ValueError(f"group must be one of {', '.join(USAGE_GROUPS)}")
+        raise ValueError(Both(f"group must be one of {', '.join(USAGE_GROUPS)}", f"group 必须是以下之一：{'、'.join(USAGE_GROUPS)}"))
     if not 1 <= days <= 90:
-        raise ValueError("days must be in [1, 90]")
+        raise ValueError(Both("days must be in [1, 90]", "days 必须在 1 到 90 之间"))
     now = time.time() if now is None else now
     if ledger is None:
         from openprogram.models.usage.ledger import default_ledger as ledger

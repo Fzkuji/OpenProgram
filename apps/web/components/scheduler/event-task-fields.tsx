@@ -171,6 +171,7 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
           </Button>
         </span>
       </label>
+      {/* one language: an example to type */}
       <label>{text("File names (optional)", "文件名（可选）")}<Input value={event.pattern ?? ""} placeholder="*.pdf, *.docx" onChange={(e) => change({ pattern: e.target.value })} /></label>
       <Check checked={!!event.subfolders} onChange={(subfolders) => change({ subfolders })} label={text("Include subfolders", "包含子文件夹")} />
       <Check checked={!!event.task_files} onChange={(task_files) => change({ task_files })} label={text("Also files that recurring, one-time and webhook tasks save", "也包括周期任务、单次任务和 webhook 任务保存的文件")} />
@@ -226,7 +227,7 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
         ) : (
           <label>{text("Mail folder", "邮件文件夹")}<Input value={event.mail_folder ?? ""} placeholder="INBOX" onChange={(e) => change({ mail_folder: e.target.value })} /></label>
         ))}
-        {event.kind === "chat" && <label>{text("Only this chat (its ID)", "仅此会话（会话 ID）")}<Input value={event.chat ?? ""} onChange={(e) => change({ chat: e.target.value })} /></label>}
+        {event.kind === "chat" && <label>{text("Only this chat (its ID)", "仅此对话（对话 ID）")}<Input value={event.chat ?? ""} onChange={(e) => change({ chat: e.target.value })} /></label>}
         {event.kind === "repository" && <>
           <label>{text("Branch, for commits and runs", "分支（用于提交和运行）")}<Input value={event.branch ?? ""} onChange={(e) => change({ branch: e.target.value })} /></label>
           <label>{text("Access token", "访问令牌")}<SimpleSelect label={text("Access token", "访问令牌")} className="w-full max-w-none" value={event.account ?? ""}

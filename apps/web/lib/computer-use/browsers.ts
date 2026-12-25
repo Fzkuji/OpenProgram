@@ -1,3 +1,4 @@
+// one language in this file: names of browsers
 /** The user's own browsers a ``computer_use`` browser call can name as ``app``, as the worker names them
  *  (openprogram/programs/applications/browser/catalog.py): the full name an approval asks about, and the
  *  short one a row or a summary shows. */

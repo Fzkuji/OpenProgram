@@ -26,6 +26,8 @@ import json
 import logging
 from typing import Any, Optional
 
+from openprogram.host._platform.language import speaking
+
 from . import serve as mcp_serve
 from .memory import flex_count
 
@@ -144,7 +146,8 @@ def settable(field: Any) -> bool:
 def _status(agent_id: str) -> dict[str, Any]:
     from ..agents import engine
     try:
-        return engine.status(agent_id)
+        with speaking("en"):  # for a model
+            return engine.status(agent_id)
     except Exception:  # noqa: BLE001 - an agent that can't be read shows unset
         _log.debug("status of %s not read", agent_id, exc_info=True)
         return {}
@@ -321,7 +324,8 @@ def set_agent_model(agent_id: str, key: str, value: str) -> str:
     values[field.key] = value
     try:
         # an agent's call, not the user's own pick: an app they took off the gateway stays off
-        after = engine.connect(agent.id, values, options={"automatic": True})
+        with speaking("en"):  # for a model
+            after = engine.connect(agent.id, values, options={"automatic": True})
     except Exception as exc:  # noqa: BLE001 - said as the picker says it
         raise mcp_serve.ToolFailed(f"{exc}: nothing was changed") from None
     out: dict[str, Any] = {"agent": agent.id, "field": field.key, "was": before,

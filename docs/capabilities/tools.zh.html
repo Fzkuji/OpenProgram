@@ -7,7 +7,7 @@
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">read</code></th><td>读取文件内容。不是 UTF-8 的文本按文件声明的编码读取，在 Windows 上没有声明的按系统代码页（如 GBK）读取；结果写明编码</td></tr>
-<tr><th scope="row"><code translate="no">write</code></th><td>新建文件或整体覆盖</td></tr>
+<tr><th scope="row"><code translate="no">write</code></th><td>新建文件或整体覆盖；覆盖时保留文件的换行符，编码已知时也保留编码</td></tr>
 <tr><th scope="row"><code translate="no">edit</code></th><td>文件内字符串替换，保持文件的编码和换行符</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Codex 或 OpenClaw 格式的多文件结构化补丁</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>列出目录内容</td></tr>
@@ -20,7 +20,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">格式</th><th scope="col">文件窗口里</th></tr></thead>
 <tbody>
-<tr><th scope="row">支持的文本</th><td>预览，然后编辑。按文件原有的编码自动保存；编码无法确定的文件只显示，不保存。<code translate="no">Ctrl/Cmd+S</code> 立即写入。切换保留撤销历史。</td></tr>
+<tr><th scope="row">支持的文本</th><td>预览，然后编辑。按文件原有的编码自动保存；该编码无法存储的文本和编码无法确定的文件可以保存为 UTF-8。<code translate="no">Ctrl/Cmd+S</code> 立即写入。切换保留撤销历史。</td></tr>
 <tr><th scope="row">PDF</th><td>翻页、缩放、文本搜索。项目文件可以加高亮、文字批注、手绘和图片批注，保存在 PDF 里。</td></tr>
 <tr><th scope="row">PSD</th><td>8 位 RGB 的合成图和图层名。只读。</td></tr>
 <tr><th scope="row">TIFF</th><td>第一页。只读。</td></tr>
@@ -63,8 +63,8 @@
 <li>项目文件的编辑独立于对话保留前后字节。每次成功写入立即发布。同一编辑器的修改最多合并五分钟；关闭合并或中间有外部修改就开始新版本。</li>
 <li>History 列出保留的版本，可恢复所选版本，检查当前修订后创建新条目。</li>
 <li>保存失败或外部修改时，草稿保留用于重试、导出或明确放弃。关闭有未保存修改的文件会先询问：保存、不保存或取消。保存从不拖住关闭：标签立即关掉，保存失败会提示，修改保留为草稿。</li>
-<li>History 合并项目相对路径文件的手动编辑和已确认的模型修改。模型条目从原会话检查点读取保留的字节，不另存归档。恢复只改动这个文件。</li>
-<li>归档会话保留文件历史；永久删除后其模型版本不可用；手动历史独立。</li>
+<li>History 合并项目相对路径文件的手动编辑和已确认的模型修改。模型条目从原对话检查点读取保留的字节，不另存归档。恢复只改动这个文件。</li>
+<li>归档对话保留文件历史；永久删除后其模型版本不可用；手动历史独立。</li>
 <li>较早的历史分批索引：<strong>继续加载历史</strong>。不完整或无法验证的会明确标注。旧路径只有能确定项目归属时才列入。</li>
 <li>项目移动后历史跟随，磁盘断开时仍可读；写入和恢复需要可用位置。</li>
 <li>文档 API 接受最多 64 MiB 的二进制内容，这本身不提供各种格式的编辑器。</li>
@@ -94,14 +94,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">bash</code></th><td>运行 shell 命令，返回输出和退出码。等待结束后仍在运行就作为会话继续。</td></tr>
-<tr><th scope="row"><code translate="no">write_stdin</code></th><td>等待该会话的更多输出、中断它或向它输入</td></tr>
+<tr><th scope="row"><code translate="no">bash</code></th><td>运行 shell 命令，返回输出和退出码。等待结束后仍在运行就作为对话继续。</td></tr>
+<tr><th scope="row"><code translate="no">write_stdin</code></th><td>等待该对话的更多输出、中断它或向它输入</td></tr>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>在全新的隔离子进程运行 Python。返回 stdout、stderr、退出码。退出码 0 才算成功；非零或超时是错误，部分输出保留。</td></tr>
 <tr><th scope="row"><code translate="no">ptc_execute</code></th><td>运行会调用其他工具的 Python 片段，一步完成许多读取或搜索，只返回它的输出。其中需要你审批的调用会被拒绝，Agent 要直接发起那一次。最多 100 次调用、300 秒（默认 30 秒）。在 macOS 和 Linux 上，这段代码在沙箱里运行；在 Windows 上它以你自己的权限运行，审批时会写明；这段代码和它启动的每个程序各自最多使用 512 MB 内存。</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">持续运行的命令</h3>
 <p><code translate="no">bash</code> 最多等 <code translate="no">yield_time_ms</code>（最小 250，默认和最大 30000），然后返回 <code translate="no">Process exited with code N</code> 或 <code translate="no">Process running with session ID &lt;id&gt;</code> 和已有输出。不需要单独的启动步骤。</p>
-<p>已配对协同电脑和远程沙箱不保留会话：命令在这次调用内运行到结束，已配对协同电脑上最多 120 秒，远程沙箱里最多 10 分钟。</p>
+<p>已配对协同电脑和远程沙箱不保留对话：命令在这次调用内运行到结束，已配对协同电脑上最多 120 秒，远程沙箱里最多 10 分钟。</p>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">write_stdin</code> 的 <code translate="no">chars</code></th><th scope="col">效果</th><th scope="col"><code translate="no">yield_time_ms</code></th></tr></thead>
 <tbody>
@@ -195,16 +195,16 @@
 </tbody></table>
 <p class="note">服务商不可用、请求失败或图片无法保存时，图片工具返回错误。</p>
 <p class="note">有密码保护的文件会直接说明。早于 Office 97 的格式和 .xlsb 工作簿在装有 LibreOffice 或 Microsoft Office（Windows）时可以读取，否则回答会说明要安装什么。要生成 Office 文件，Agent 使用内置的 <a href="skills.zh.html#built-in-skills"><code translate="no">office-files</code> 技能</a>。要修改文件中的某一处，<a href="documents.zh.html#change">在查看器中选中它</a>。</p>
-<h2 id="session-and-collaboration">会话和协作</h2>
+<h2 id="session-and-collaboration">对话和协作</h2>
 <table class="stack">
 <thead><tr><th scope="col">领域</th><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row">未完成工作</th><td><code translate="no">open_work</code></td><td>Agent 在这个对话里还欠你什么，每轮都在指令里：<a href="agents.zh.html#未完成事项">Open work</a></td></tr>
 <tr><th scope="row">规划</th><td><code translate="no">task_start</code>、<code translate="no">task_step</code>、<code translate="no">task_list</code></td><td>任务给一段工作起名并列出步骤；每个 agent 同时开着一个。<code translate="no">task_step</code> 完成当前步骤并开始下一步、增加或放弃步骤，或带着结果结束任务。写入不启动任何事。Web 在回复里显示为<a href="../interfaces/web.zh.html#task-list">任务块</a>，每一步的工作在它下面。</td></tr>
-<tr><th scope="row">执行</th><td><code translate="no">list_jobs</code>、<code translate="no">job_output</code></td><td>列出本会话的后台任务；等待或查看结果。访问时检查派发会话和祖先。</td></tr>
+<tr><th scope="row">执行</th><td><code translate="no">list_jobs</code>、<code translate="no">job_output</code></td><td>列出本对话的后台任务；等待或查看结果。访问时检查派发对话和祖先。</td></tr>
 <tr><th scope="row">实体</th><td><code translate="no">agent</code></td><td>创建 agent 并收回回复，或用 <code translate="no">to=</code> 把跟踪任务交给已有 agent。<code translate="no">run_in_background=true</code> 返回任务 id。<code translate="no">start_from</code>：<code translate="no">clean</code>、<code translate="no">inherit</code> 或 <code translate="no">SID:MSG_ID</code>。<code translate="no">archive_when_done=true</code> 在结果返回后归档。</td></tr>
 <tr><th scope="row">实体</th><td><code translate="no">list_agents</code></td><td>名字、地址、大小、忙闲；<code translate="no">scope="archived"</code> 看归档的</td></tr>
-<tr><th scope="row">实体</th><td><code translate="no">archive_agent</code></td><td>从 <code translate="no">list_agents</code> 消失，拒绝 <code translate="no">send_message</code> 和 <code translate="no">agent(to=)</code>；<code translate="no">read_conversation</code> 和 <code translate="no">agent(start_from="SID:MSG_ID")</code> 仍可用。任何会话可归档任何 agent。单向。</td></tr>
+<tr><th scope="row">实体</th><td><code translate="no">archive_agent</code></td><td>从 <code translate="no">list_agents</code> 消失，拒绝 <code translate="no">send_message</code> 和 <code translate="no">agent(to=)</code>；<code translate="no">read_conversation</code> 和 <code translate="no">agent(start_from="SID:MSG_ID")</code> 仍可用。任何对话可归档任何 agent。单向。</td></tr>
 <tr><th scope="row">通信</th><td><code translate="no">send_message</code></td><td>发给已有 agent，用 <code translate="no">"SID:HEAD"</code> 或名字。没有任务和 id，所以谁都能写给谁。空 <code translate="no">message</code> 加 <code translate="no">notify_when_idle=true</code> 在它空闲时收到一次最新回复。</td></tr>
 <tr><th scope="row">通信</th><td><code translate="no">read_conversation</code></td><td>任意 agent 历史的纯文本，含工具调用，支持轮次范围和字符预算</td></tr>
 </tbody></table>
@@ -232,7 +232,7 @@
 <tr><th scope="row"><code translate="no">exit_plan_mode</code></th><td>离开计划模式，恢复之前的模式。计划模式从选择器进入，模型不能进入。</td></tr>
 <tr><th scope="row"><code translate="no">canvas</code></th><td>写入 markdown 文件的命名块。<code translate="no">set</code> 配 <code translate="no">content=""</code> 清空；省略 content 是错误。明确的校验和进程失败是错误；以 <code translate="no">Error:</code> 开头的内容仍算成功。</td></tr>
 <tr><th scope="row"><code translate="no">memory_search</code>、<code translate="no">memory_get</code>、<code translate="no">memory_update</code></th><td>按语义或精确字符串搜索；取现有内容、单个文件、段落、块或脚注引用的聊天消息；添加或更正记录。对话记录在后台进行。每个实例一个工作区，所有 agent 和对话共享，包括聊天渠道：<a href="../integrations/channels.zh.html#谁能和你的机器人说话">谁能和你的机器人说话</a>。</td></tr>
-<tr><th scope="row"><code translate="no">search_knowledge</code></th><td>搜索会话所用的<a href="knowledge.zh.html">知识库</a>，或列出其中的文档；每个段落标明页、工作表或行。存在知识库时才列出。</td></tr>
+<tr><th scope="row"><code translate="no">search_knowledge</code></th><td>搜索对话所用的<a href="knowledge.zh.html">知识库</a>，或列出其中的文档；每个段落标明页、工作表或行。存在知识库时才列出。</td></tr>
 <tr><th scope="row"><code translate="no">worktree_create</code>、<code translate="no">worktree_merge</code>、<code translate="no">worktree_discard</code>、<code translate="no">worktree_list</code>、<code translate="no">worktree_keep</code></th><td>Git worktree。<code translate="no">worktree_create</code> 也能打开 PR：<code translate="no">pr="123"</code>、<code translate="no">"#123"</code> 或 URL，通过 <code translate="no">gh</code>。需要 git。</td></tr>
 <tr><th scope="row"><code translate="no">remind</code></th><td>定时通知或唤醒 agent：<a href="reminders.zh.html">提醒</a></td></tr>
 <tr><th scope="row"><code translate="no">scheduler</code>（别名 <code translate="no">cron</code>）</th><td>注册、列出、删除重复的 agent 任务</td></tr>

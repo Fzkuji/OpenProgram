@@ -30,6 +30,8 @@ import threading
 from dataclasses import dataclass
 from typing import NoReturn, Optional
 
+from openprogram.host import file_changes
+from openprogram.host._platform.language import Both
 from openprogram.host.machines import Machine, MachineError, current_environment, get_environment
 
 
@@ -64,6 +66,10 @@ def connection_mark(machine: Machine) -> str:
     return hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
+def _out_of_reach(label: str, why: str) -> Both:
+    return Both(f"machine {label} cannot be reached: {why or 'connection error'}", f"无法连接机器 {label}：{why or '连接出错'}")
+
+
 class ChangedThere(OSError):
     """The file on the machine does not have the content it was expected to have."""
 
@@ -78,6 +84,13 @@ class SumUnavailable(OSError):
 
 #: ``expected`` of a file that is not there.
 ABSENT = "absent"
+
+
+def version(content: bytes | None) -> str:
+    """What names a state of a file: the SHA-256 of its content, or :data:`ABSENT` without a file."""
+    return ABSENT if content is None else hashlib.sha256(content).hexdigest()
+
+
 #: What the commands here exit with.
 _CHANGED, _NO_SUM, _EXISTS, _NO_FOLDER, _CUT_OFF = 31, 32, 33, 34, 35
 #: ``op_sum FILE`` prints the SHA-256 of a file, or nothing where no program computes one.
@@ -98,9 +111,11 @@ def _still(expected: str) -> str:
 
 def _raise_unexpected(code: int, path: str) -> None:
     if code == _CHANGED:
-        raise ChangedThere(f"{path} changed on its machine meanwhile; nothing was written")
+        raise ChangedThere(Both(f"{path} changed on its machine meanwhile; nothing was written",
+                                f"{path} 在它的机器上同时被更改了，没有写入任何内容"))
     if code == _NO_SUM:
-        raise SumUnavailable(f"no program there computes the SHA-256 of {path}")
+        raise SumUnavailable(Both(f"no program there computes the SHA-256 of {path}",
+                                  f"那台机器上没有能计算 {path} 的 SHA-256 的程序"))
 
 
 @dataclass
@@ -128,8 +143,7 @@ class RemoteFS:
         from openprogram.host.machines.status import note
         code, out, err = self.backend.run_bytes(command, data=data, timeout=timeout)
         if code == 255:
-            message = (f"machine {self.machine.id} cannot be reached: "
-                       f"{err.decode('utf-8', 'replace').strip() or 'connection error'}")
+            message = _out_of_reach(self.machine.id, err.decode("utf-8", "replace").strip())
             note(self.machine, False, message)
             raise ConnectionError(message)
         if code in (-1, 127):
@@ -210,10 +224,10 @@ class RemoteFS:
             raise ValueError(f"{mode!r} is no file mode")
         if "/" in path:
             parent = path.rsplit("/", 1)[0] or "/"
-            mkdir_cmd = f"mkdir -p -- {_q(parent)} && "
+            mkdir_cmd = f"[ -d {_q(parent)} ] || echo new; mkdir -p -- {_q(parent)} && "
         else:
             mkdir_cmd = ""
-        code, _, err = self._run(
+        code, new_folders, err = self._run(
             """trap 'rm -f -- "$t"' EXIT; trap 'exit 1' HUP INT TERM; """
             f"t={_q(tmp)}; {mkdir_cmd}p={_q(path)}; "
             "if [ -L \"$p\" ]; then r=$(readlink -f -- \"$p\" 2>/dev/null) && [ -n \"$r\" ] && p=$r; fi; "
@@ -233,6 +247,7 @@ class RemoteFS:
             if code == _CUT_OFF:
                 raise ConnectionError(f"the connection to {self.label} ended before all of {path} was there")
             raise OSError(err.decode("utf-8", "replace").strip() or f"write exited {code}")
+        file_changes.written(path, machine=self.label, new_folders=bool(new_folders))
 
     def mode(self, path: str) -> str:
         """The octal mode of a file, "" when it is not known."""
@@ -250,6 +265,7 @@ class RemoteFS:
         if code != 0:
             _raise_unexpected(code, path)
             raise OSError(err.decode("utf-8", "replace").strip())
+        file_changes.written(path, machine=self.label)
 
     def put(self, path: str, size: int, *, replace: str | None = None) -> "Incoming":
         """Start sending a file of ``size`` bytes to ``path``, whose missing folders are made.
@@ -338,7 +354,7 @@ class Outgoing:
         said = self._client.stderr.read().decode("utf-8", "replace").replace("\0", "").strip()
         code = self._client.wait()
         if code in (255, -1, 127, 0xFFFFFFFF):
-            message = f"machine {self.fs.label} cannot be reached: {said or 'connection error'}"
+            message = _out_of_reach(self.fs.label, said)
             self.fs._note(False, message)
             raise ConnectionError(message)
         self._refused(code, said, path)
@@ -425,13 +441,14 @@ class Incoming:
             _out, err = self._client.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             self.cancel()
-            raise ConnectionError(f"machine {self.fs.label} did not answer in {timeout:.0f}s") from exc
+            raise ConnectionError(Both(f"machine {self.fs.label} did not answer in {timeout:.0f}s",
+                                       f"机器 {self.fs.label} 在 {timeout:.0f} 秒内没有响应")) from exc
         except (OSError, ValueError):
             err = b""
             self._client.wait()
         code, said = self._client.returncode, err.decode("utf-8", "replace").replace("\0", "").strip()
         if code in (255, -1, 127, 0xFFFFFFFF):
-            message = f"machine {self.fs.label} cannot be reached: {said or 'connection error'}"
+            message = _out_of_reach(self.fs.label, said)
             self.fs._note(False, message)
             raise ConnectionError(message)
         self.fs._note(True)
@@ -440,7 +457,8 @@ class Incoming:
         if code == _NO_FOLDER:
             raise NotADirectoryError(said or self.path)
         if code == _CUT_OFF:
-            raise ConnectionError(f"the connection to {self.fs.label} ended before the whole file was there")
+            raise ConnectionError(Both(f"the connection to {self.fs.label} ended before the whole file was there",
+                                       f"与 {self.fs.label} 的连接在文件传输完成之前中断了"))
         if code:
             raise OSError(said or f"the write exited {code}")
 
@@ -483,7 +501,7 @@ def remote_fs() -> Optional[RemoteFS]:
     try:
         machine = current_environment()
     except MachineError as exc:
-        return RefusedFS(str(exc))
+        return RefusedFS(Both.of(exc))
     return RemoteFS(machine) if machine.remote_files else None
 
 
@@ -526,7 +544,8 @@ def _named(uri: str) -> tuple[RemoteFS, str]:
     machine_id, _, path = uri.removeprefix("machine://").partition("/")
     machine = get_environment(machine_id)
     if machine is None or not machine.remote_files:
-        raise ConnectionError(f"machine {machine_id!r} is not there or runs no commands")
+        raise ConnectionError(Both(f"machine {machine_id!r} is not there or runs no commands",
+                                   f"机器 {machine_id!r} 不存在，或不能运行命令"))
     return RemoteFS(machine), f"/{path}"
 
 

@@ -6,7 +6,7 @@ filesystem.ts（DANGEROUS_FILES / DANGEROUS_DIRECTORIES + Windows 绕过检测�
 一个路径"安全"的必要条件：
   1. 落在允许的工作目录集内（cwd + additional_working_dirs）；
   2. 不是危险配置文件（.bashrc / .gitconfig / …）；
-  3. 不在危险目录内（.git / .openprogram / …）；
+  3. 不在危险目录内（.git / .openprogram / …，从包含它的工作目录往下判断）；
   4. 无 Windows 文件名绕过手法（NTFS 流、8.3 短名、UNC、尾部点空格、
      DOS 设备名、三连点遍历）。
 任一不满足 → 不安全 → acceptEdits 下不自动放行、safetyCheck 下强制审批。
@@ -29,6 +29,9 @@ DANGEROUS_FILES = frozenset({
     ".npmrc", ".pypirc", ".netrc", ".ripgreprc",
     ".mcp.json", ".claude.json", ".env",
     "id_rsa", "id_ed25519", "id_ecdsa",
+    # The PowerShell profiles: all hosts, the console, ISE and VS Code.
+    "profile.ps1", "microsoft.powershell_profile.ps1",
+    "microsoft.powershellise_profile.ps1", "microsoft.vscode_profile.ps1",
 })
 
 _SAFE_ENV_TEMPLATES = frozenset({
@@ -141,6 +144,13 @@ def turn_dirs(request) -> list[str]:
 _PATH_WRITE_TOOLS = frozenset({"write", "write_file", "edit", "edit_file"})
 
 
+def names_written_files(tool_name: str) -> bool:
+    """Whether a call of this tool names the files it writes (see :func:`written_targets`)."""
+    from openprogram.runtime.permissions import tool_profiles
+    found = tool_profiles.profile(tool_name)
+    return tool_name in _PATH_WRITE_TOOLS or (found is not None and found.written_paths is not None)
+
+
 def written_targets(tool_name: str, args) -> list[str]:
     """The files a call writes, as its arguments name them; ``[]`` for a call that writes none."""
     if not isinstance(args, dict):
@@ -179,14 +189,14 @@ def check_path_safety(path: str, working_dirs=None) -> dict:
     if not path:
         return {"safe": True, "message": ""}
 
-    reason = dangerous_path(path)
+    dirs = _norm_dirs(working_dirs)
+    reason = dangerous_path(path, dirs)
     if reason:
         return {"safe": False, "message": reason}
 
     ap = os.path.realpath(path)
 
     # 必须落在工作目录集内。
-    dirs = _norm_dirs(working_dirs)
     # The root of a file system or of a Windows drive holds nothing here: it
     # ends in the separator, so no path begins with it and one more. As a
     # working directory it would let every write on the disk go unasked.

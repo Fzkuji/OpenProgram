@@ -148,31 +148,17 @@ def test_a_goal_started_from_the_controls_runs_in_the_conversations_mode(monkeyp
     assert seen["request"].permission_mode == "plan"
 
 
-def test_a_goal_turn_started_from_the_controls_holds_the_run_slot(monkeypatch):
-    """The Goal's turn waits for its branch's run slot, runs while it holds
-    it and gives it back when it ends: clients show the conversation
-    running for the whole turn and no other turn starts beside it."""
-    import threading
+@pytest.mark.parametrize("claimed", [False, True])
+def test_a_goal_turn_started_from_the_controls_is_launched_with_its_claim(monkeypatch, claimed):
+    """The branch taken for the request goes to the Goal's turn; without one
+    the turn waits for its branch where every turn does (``start_turn``)."""
     from openprogram.programs.tools.planning.goal import chat
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.session_settings import session_config
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.execution.branch_holder import Claim
     import openprogram.programs.tools.planning.goal as goals
 
-    events = []
-    ended = threading.Event()
-
-    class Port:
-        tries = 0
-
-        def adopt(self, session_id, owner, *, execution_id, status_version, branch_id, runner):
-            self.tries += 1
-            events.append(("adopt", owner, execution_id, status_version))
-            return self.tries > 1
-
-        def finish(self, session_id, owner, *, execution_id):
-            events.append(("finish", owner, execution_id))
-            ended.set()
+    started = []
 
     class Adapter:
         def __init__(self, **_kwargs):
@@ -181,15 +167,8 @@ def test_a_goal_turn_started_from_the_controls_holds_the_run_slot(monkeypatch):
         def admit(self, request, **_kwargs):
             return SimpleNamespace(execution_id="e1", status_version=3)
 
-        async def activate(self, admission):
-            events.append(("run", admission.execution_id))
-
-        def fail_admission(self, admission, *, reason_code):
-            events.append(("failed", reason_code))
-
-    monkeypatch.setattr(run_slot, "_port", Port())
-    # Nothing here says the slot was given back; the wait's resync asks again.
-    monkeypatch.setattr(run_slot, "HOLD_RESYNC_SECONDS", 0.05)
+    monkeypatch.setattr("openprogram.runtime.conversation.turn_admission.start_turn.start_turn",
+                        lambda adapter, admission, claim=None, **_kw: started.append((admission.execution_id, claim)))
     monkeypatch.setattr(goals, "load_goal", lambda _sid: {"status": "active", "text": "go", "id": "g"})
     monkeypatch.setattr(goals, "_db", lambda: SimpleNamespace(get_session=lambda _sid: {"agent_id": "main"}))
     monkeypatch.setattr(chat, "identity", lambda _goal: {"id": "g"})
@@ -197,12 +176,9 @@ def test_a_goal_turn_started_from_the_controls_holds_the_run_slot(monkeypatch):
     monkeypatch.setattr(session_config, "conversation_permission",
                         lambda _sid: {"permission_mode": "ask", "permission_rules": None})
 
-    started = chat.start_from_controls("s")
-
-    assert ended.wait(10)
-    owner = started["msg_id"]
-    assert events == [("adopt", owner, "e1", 3), ("adopt", owner, "e1", 3),
-                      ("run", "e1"), ("finish", owner, "e1")]
+    claim = Claim("s", owner="m1") if claimed else None
+    assert chat.start_from_controls("s", msg_id="m1", claim=claim)["execution_id"] == "e1"
+    assert started == [("e1", claim)]
 
 
 @pytest.fixture

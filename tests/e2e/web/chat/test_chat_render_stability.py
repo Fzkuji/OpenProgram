@@ -19,7 +19,7 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {AssistantBubble} from './components/chat/messages/bubbles/assistant-bubble';
 import {useSessionStore,selectRow} from './lib/session-store';
-import {withToolBodies} from './lib/chat/transcript/model/turn-rows';
+import {withCallStates} from './lib/chat/transcript/model/turn-rows';
 import { wsHandleChatResponse } from './lib/net/ws/frames/chat';
 import { setSocket } from './lib/net/ws/socket';
 import {publishedTurn} from './tests/_support/published-turn.mjs';
@@ -45,7 +45,7 @@ window.finish=type=>{turn.frame({type,content:type==='error'?'Fixture error':'Do
 window.legacy=()=>{const s=useSessionStore.getState();s.applyRead(sid,(s.messageOrder[sid]??[]).map(id=>id===rid?{...s.rowsByView[sid][id],runtimeChildren:[{id:'legacy-runtime',role:'assistant',display:'runtime',function:'custom_agent',status:'done',content:'Legacy result'}]}:s.rowsByView[sid][id]));};
 window.snapshot=()=>structuredClone(selectRow(sid,rid)(useSessionStore.getState()));
 // A read: the rows the server sends for the reply as it was stored.
-window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withToolBodies));
+window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withCallStates));
 function App(){const msg=useSessionStore(s=>selectRow(sid,rid)(s));return msg?<AssistantBubble msg={msg}/>:<div>Missing reply</div>;}
 createRoot(document.getElementById('mount')).render(<App/>);
 '''

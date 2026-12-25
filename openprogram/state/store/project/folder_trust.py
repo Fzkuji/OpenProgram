@@ -810,11 +810,11 @@ def record_there(machine_id: str, folder: str, computer: str) -> tuple[str, Opti
 
 def _is_text(there: Text, sha256: str) -> bool:
     """Whether the file holds the text of this ``text_sha256``. A skill's keeps its byte order mark."""
-    from openprogram.state.files.text_encoding import decoded, text_sha256
+    from openprogram.state.files.text_encoding import text_of, text_sha256
 
     if there.size > len(there.data):
         return False
-    texts = [decoded(there.data)]
+    texts = [text_of(there.data)]
     if there.data.startswith(b"\xef\xbb\xbf"):
         texts.append(f"\ufeff{texts[0]}")
     return sha256 in map(text_sha256, texts)
@@ -930,20 +930,24 @@ def edited_by_person(path: str | os.PathLike) -> Iterator[None]:
         agree_to(at)
 
 
-def refusal(found: Review, label: str, folder: str = "", machine_id: str = "") -> str:
-    """Why the outside agent ``label`` does not start in the folder of ``found``, ``""`` when it does. ``folder``
-    names one that no open conversation shows, on the machine ``machine_id``."""
+def refusal(found: Review, label: str, folder: str = "", machine_id: str = "") -> dict[str, str]:
+    """Why the outside agent ``label`` does not start in the folder of ``found``, as ``message`` and ``zh``; empty
+    when it does. ``folder`` names one that no open conversation shows, on the machine ``machine_id``."""
     files = found.stops_engine()
     if not files:
-        return ""
+        return {}
     shown = ", ".join(item.path for item in files[:4]) + (", ..." if len(files) > 4 else "")
     if not folder:
-        where, how = "this folder", "Review them with /trust in the App, a browser, the terminal chat or the iPhone app, then send the message again."
+        where, where_zh = "this folder", "这个文件夹"
+        how = "Review them with /trust in the App, a browser, the terminal chat or the iPhone app, then send the message again."
+        how_zh = "请在 App、浏览器、终端聊天或 iPhone App 中用 /trust 查看这些文件，然后重新发送消息。"
     else:
-        where = folder
-        how = f'Review them with: openprogram projects trust "{folder}" --agent {found.engine.removesuffix("-harness")}' + (
+        where, where_zh = folder, f" {folder} "
+        command = f'openprogram projects trust "{folder}" --agent {found.engine.removesuffix("-harness")}' + (
             f" --machine {machine_id}" if machine_id else "")
-    return f"{label} would use files of {where} that you have not agreed to: {shown}. {how}"
+        how, how_zh = f"Review them with: {command}", f"请运行以下命令查看这些文件：{command}"
+    return {"message": f"{label} would use files of {where} that you have not agreed to: {shown}. {how}",
+            "zh": f"{label} 会使用{where_zh}中你尚未同意的文件：{shown}。{how_zh}"}
 
 
 def asked_about(folder: str | os.PathLike) -> bool:
@@ -951,10 +955,10 @@ def asked_about(folder: str | os.PathLike) -> bool:
     return _record(root_of(folder))[1] is not None
 
 
-def refused_elsewhere(folder: str | os.PathLike, engine: str, label: str) -> str:
+def refused_elsewhere(folder: str | os.PathLike, engine: str, label: str) -> dict[str, str]:
     """:func:`refusal` for an agent that is started where the person ran it before, outside OpenProgram. Only a folder
     that OpenProgram asks about counts: in another one nobody could have answered."""
-    return "" if not asked_about(folder) else refusal(review(folder, engine), label, str(folder))
+    return {} if not asked_about(folder) else refusal(review(folder, engine), label, str(folder))
 
 
 def claude_code_settings(found: Review) -> dict[str, Any]:

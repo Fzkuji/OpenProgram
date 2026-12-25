@@ -261,7 +261,7 @@ def test_a_running_turn_leaves_the_turn_before_it_to_fork():
 
 
 def test_an_old_request_is_dropped_on_use_and_by_the_idle_reaper(monkeypatch):
-    from openprogram.operations.worker.idle_reaper import IdleResourceReaper
+    from openprogram.operations.worker import idle_reaper
 
     clock = [1_000.0]
     monkeypatch.setattr(fork.time, "time", lambda: clock[0])
@@ -272,12 +272,7 @@ def test_an_old_request_is_dropped_on_use_and_by_the_idle_reaper(monkeypatch):
 
     fork.remember_request("c", "u2", MODEL, _request(), branch_id="main")
     clock[0] += fork._MAX_AGE_S + 1
-    none = lambda *_a, **_k: []  # noqa: E731
-    report = IdleResourceReaper(
-        lsp_reaper=none, mcp_reaper=none, docker_reaper=none, worktree_reaper=none,
-        approval_escalator=lambda: 0, mcp_token_refresher=lambda: 0, sandbox_reaper=lambda: 0,
-    ).run_once()
-    assert report.errors == () and report.compaction_requests_dropped == 1
+    assert idle_reaper.PASSES["compaction requests"]() == 1
     assert _kept() == []
 
 
@@ -297,7 +292,7 @@ def test_the_bytes_kept_are_bounded_and_the_latest_request_stays(monkeypatch):
 
 
 def test_a_compacted_chain_and_a_deleted_conversation_drop_theirs(monkeypatch, tmp_path):
-    from openprogram.interfaces.server.websocket_actions.session import batch, lifecycle
+    from openprogram.interfaces.server.websocket_actions.session import deletion
     from openprogram.interfaces.server import server as srv
     from openprogram.runtime.context.engine import DefaultContextEngine
     from openprogram.state.store.session.session_store import SessionStore
@@ -305,9 +300,6 @@ def test_a_compacted_chain_and_a_deleted_conversation_drop_theirs(monkeypatch, t
     store = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr(srv, "_broadcast", lambda *_a: None)
-    for module in (batch, lifecycle):
-        monkeypatch.setattr(module, "_close_browser_tabs", lambda _sid: None)
-        monkeypatch.setattr(module, "_remove_conversation_instances", lambda *_sids: None)
     for sid in ("c", "d"):
         store.create_session(sid, "main")
     previous = None
@@ -332,21 +324,9 @@ def test_a_compacted_chain_and_a_deleted_conversation_drop_theirs(monkeypatch, t
         assert result.summary_id
         assert _kept() == ["s5"], "the other branch's request still serves it"
 
-        asyncio.run(lifecycle.delete_session_now("c"))
-        assert _kept() == []
         fork.remember_request("d", "u1", MODEL, _request(), branch_id="main")
-        asyncio.run(batch.delete_sessions_batch(["d"]))
-        assert _kept("d") == []
-
-        store.create_session("e", "main")
-        fork.remember_request("e", "u1", MODEL, _request(), branch_id="main")
-
-        class Socket:
-            async def send_text(self, _text):
-                return None
-
-        asyncio.run(lifecycle.handle_clear_sessions(Socket(), {}))
-        assert _kept("e") == []
+        assert asyncio.run(deletion.delete_sessions(["c", "d"])) == {"c": None, "d": None}
+        assert _kept() == [] and _kept("d") == []
     finally:
         store.close()
 

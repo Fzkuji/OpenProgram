@@ -31,7 +31,7 @@ test('rejection restores matching card once and cancels timeout',t=>{
  t.mock.timers.tick(20000); assert.deepEqual(calls,['pending','restore','tool missing']);
 });
 test('disconnected send restores immediately',()=>{
- assert.deepEqual(begin('offline',()=>false),['pending','restore','Connection unavailable — retry was not sent.']);
+ assert.deepEqual(begin('offline',()=>false),['pending','restore','Connection unavailable. The retry was not sent.']);
 });
 test('unconfirmed retry times out once and never resubmits',t=>{
  t.mock.timers.enable({apis:['setTimeout','setInterval']});

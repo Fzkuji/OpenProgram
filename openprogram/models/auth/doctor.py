@@ -9,6 +9,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from openprogram.host._platform.language import read, tr
+
 from .store import get_store
 from .summary import format_duration
 
@@ -36,7 +38,7 @@ def run_doctor() -> dict[str, Any]:
 
     if not pools:
         add("WARN", "no_pools",
-            "No credentials configured. Run `openprogram providers setup`.")
+            tr("No credentials configured. Run `openprogram providers setup`.", "没有配置凭据。请运行 openprogram providers setup。"))
 
     now_ms = int(time.time() * 1000)
 
@@ -51,8 +53,9 @@ def run_doctor() -> dict[str, Any]:
         for cid, n in seen.items():
             if n > 1:
                 add("ERROR", "duplicate_credential_id",
-                    f"{pool.provider_id} has "
-                    f"{n} credentials with id {cid!r}.",
+                    tr(f"{pool.provider_id} has "
+                       f"{n} credentials with id {cid!r}.",
+                       f"{pool.provider_id} 有 {n} 个凭据使用同一个 ID {cid!r}。"),
                     provider=pool.provider_id)
 
         usable = 0
@@ -66,9 +69,10 @@ def run_doctor() -> dict[str, Any]:
                 from pathlib import Path as _P
                 if not _P(src_path).exists():
                     add("WARN", "missing_source_file",
-                        f"{pool.provider_id} was imported "
-                        f"from {src_path} which no longer exists. "
-                        "Consider re-running login if the external CLI logged out.",
+                        tr(f"{pool.provider_id} was imported "
+                           f"from {src_path} which no longer exists. "
+                           "Consider re-running login if the external CLI logged out.",
+                           f"{pool.provider_id} 的凭据从 {src_path} 导入，而该文件已不存在。如果外部 CLI 已退出登录，请重新登录。"),
                         provider=pool.provider_id,
                         credential_id=c.id,
                         source_path=src_path)
@@ -76,18 +80,23 @@ def run_doctor() -> dict[str, Any]:
             if not c.enabled:
                 continue
             if c.status in ("invalid_key", "needs_login"):
+                state = {"invalid_key": "密钥已被拒绝", "needs_login": "需要重新登录"}[c.status]
+                why = read(c.last_error or {}, "message")
                 add("ERROR", c.status,
-                    f"{pool.provider_id} credential {c.display_label()} is {c.status}"
-                    + (f": {(c.last_error or {}).get('message')}" if c.last_error else "."),
+                    tr(f"{pool.provider_id} credential {c.display_label()} is {c.status}"
+                       + (f": {(c.last_error or {}).get('message')}" if c.last_error else "."),
+                       f"{pool.provider_id} 的凭据 {c.display_label()} {state}{f'：{why}' if why else '。'}"),
                     provider=pool.provider_id, credential_id=c.id)
                 continue
             # Cooldown check.
             cooldown_until = getattr(c, "cooldown_until_ms", 0) or 0
             if cooldown_until and cooldown_until > now_ms:
                 add("WARN", "cooling_down" if c.status != "quota" else "quota",
-                    f"{pool.provider_id} credential "
-                    f"{c.id} cooling down for "
-                    f"{format_duration(cooldown_until - now_ms)}.",
+                    tr(f"{pool.provider_id} credential "
+                       f"{c.id} cooling down for "
+                       f"{format_duration(cooldown_until - now_ms)}.",
+                       f"{pool.provider_id} 的凭据 {c.id} {'额度已用尽' if c.status == 'quota' else '处于速率限制的冷却中'}，"
+                       f"{format_duration(cooldown_until - now_ms)}后恢复。"),
                     provider=pool.provider_id,
                     credential_id=c.id)
                 continue
@@ -101,17 +110,21 @@ def run_doctor() -> dict[str, Any]:
                         # as WARN because next call will either refresh
                         # or raise AuthReadOnlyError clearly.
                         add("WARN", "expired_token",
-                            f"{pool.provider_id} access "
-                            "token expired; will refresh on next use."
-                            + (" (read-only — external CLI)" if c.read_only else ""),
+                            tr(f"{pool.provider_id} access "
+                               "token expired; will refresh on next use."
+                               + (" (read-only — external CLI)" if c.read_only else ""),
+                               f"{pool.provider_id} 的访问令牌已过期，下次使用时会续期。"
+                               + ("（只读，由外部 CLI 续期）" if c.read_only else "")),
                             provider=pool.provider_id,
                                     credential_id=c.id)
                         usable += 1  # refresh path makes it usable
                     else:
                         add("ERROR", "expired_no_refresh",
-                            f"{pool.provider_id} access "
-                            "token expired and no refresh configured. "
-                            f"Run `openprogram providers keys {pool.provider_id} add`.",
+                            tr(f"{pool.provider_id} access "
+                               "token expired and no refresh configured. "
+                               f"Run `openprogram providers keys {pool.provider_id} add`.",
+                               f"{pool.provider_id} 的访问令牌已过期，并且没有配置续期。"
+                               f"请运行 openprogram providers keys {pool.provider_id} add。"),
                             provider=pool.provider_id,
                                     credential_id=c.id)
                         continue
@@ -129,16 +142,18 @@ def run_doctor() -> dict[str, Any]:
                 and not c.read_only
             ):
                 add("WARN", "no_refresh_registered",
-                    f"{pool.provider_id} has an OAuth credential but no "
-                    "refresh callback registered — will need manual re-login "
-                    "after expiry.",
+                    tr(f"{pool.provider_id} has an OAuth credential but no "
+                       "refresh callback registered — will need manual re-login "
+                       "after expiry.",
+                       f"{pool.provider_id} 有 OAuth 凭据，但没有注册续期函数；过期后需要重新登录。"),
                     provider=pool.provider_id,
                     )
 
         if usable == 0 and pool.credentials:
             add("ERROR", "pool_exhausted",
-                f"{pool.provider_id} has "
-                f"{len(pool.credentials)} credential(s) but none are usable.",
+                tr(f"{pool.provider_id} has "
+                   f"{len(pool.credentials)} credential(s) but none are usable.",
+                   f"{pool.provider_id} 有 {len(pool.credentials)} 个凭据，但都不可用。"),
                 provider=pool.provider_id)
 
     return {"pools_checked": len(pools), "findings": findings}

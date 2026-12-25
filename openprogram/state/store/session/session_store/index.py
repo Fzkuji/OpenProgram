@@ -20,8 +20,8 @@ from openprogram.state.store.record.record import open_record
 from . import shared
 from ..conversation import Conversation
 
-#: Signalled with the ids of the conversations whose row another process
-#: changed, once this store has seen it.
+#: Signalled after each write and deletion of this store: the change log of the catalog names what changed. With ids
+#: for conversations to tell whatever the log says, and for those whose row this store saw another process change.
 ROWS_TOPIC = "session_rows"
 #: Set once a client of this process has its conversation list: work over all
 #: conversations waits for it.
@@ -82,6 +82,7 @@ class IndexOperations:
             # The write is done. The row follows when the record is closed, or with the next comparison.
             shared._log.warning("the row of %s is not up to date", session_id, exc_info=True)
         self._mark_search_dirty(session_id)
+        changes.signal(ROWS_TOPIC)
 
 
     def _look_from_here(self, catalog: catalogs.Catalog) -> None:

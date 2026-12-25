@@ -1,6 +1,6 @@
 """send_message — existing-branch delivery (the only send_message use).
 
-Covers, with a fake run_agent_turn_async (no real LLM, no job runner):
+Covers, with a fake run_agent_turn_async (no real LLM, no Job runs):
   * target parsing (existing / removed spawn syntax)
   * async delivery → submitted to the runner with the right target
     branch, sender receipt header, and caller routing
@@ -87,7 +87,13 @@ def parent_turn(tmp_path, monkeypatch):
     sid_tok = run_control_binding._current_session_id.set("p1")
     turn_tok = store_mod._current_turn_id.set("a1")
 
-    # Fake run_agent_turn_async — capture the submission, no runner.
+    # Every message is admitted as a Job; build the runner on the empty store
+    # and stop it with the test.
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    from openprogram.runtime.jobs import runner as runner_mod
+    runner = runner_mod.get_runner()
+
+    # Fake run_agent_turn_async — capture the submission, nothing runs.
     calls: list[dict] = []
 
     def fake_async(**kw):
@@ -99,6 +105,9 @@ def parent_turn(tmp_path, monkeypatch):
     s.async_calls = calls
 
     yield s
+    runner_mod.shutdown_runner()
+    for thread in (runner._dispatcher_thread, runner._reconciler_thread, runner._budget_thread):
+        thread.join()
     run_control_binding._current_session_id.reset(sid_tok)
     store_mod._current_turn_id.reset(turn_tok)
 
@@ -149,9 +158,9 @@ def test_existing_branch_delivers_async_onto_head(parent_turn):
     the reply comes back as a notice."""
     out = _send_message_impl("more", to="p1:a0")
     assert out.startswith("[delivered]")
-    assert "execution_id=task_fake" in out
     assert "comes back to you automatically" in out
     kw = parent_turn.async_calls[-1]
+    assert f"execution_id={kw['job_id']} " in out
     assert kw["session_id"] == "p1"
     assert kw["branch_from"] == "a0"
     assert "more" in kw["prompt"]

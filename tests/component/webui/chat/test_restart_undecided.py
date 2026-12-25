@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService
+from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService, branch_holder
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.recovery import restart
 from openprogram.state.store.session import session_store
@@ -27,6 +27,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
 )
 from tests.component.providers.scripted_provider import ScriptedText
 from tests.component.webui.chat.test_repeated_and_deleted_sends import _handle, _ProcessStopped
+from tests.support.claims import give_back
 
 FIELD = "restart_undecided"
 
@@ -66,9 +67,7 @@ def _stop_after_the_admission(h, monkeypatch, send) -> str:
         with contextlib.suppress(_ProcessStopped):
             send()
     assert stopped
-    with h.server._running_tasks_lock:
-        for key in [key for key in h.server._run_slots if key[0] == h.session_id]:
-            h.server._run_slots.pop(key)
+    give_back(h.session_id)
     monkeypatch.setattr(process_owner, "_instance", None)
     h.sessions.close()
     h.sessions = SessionStore(h.sessions.root_path)
@@ -221,13 +220,13 @@ def test_the_field_stays_while_another_run_holds_the_turn_back(h, monkeypatch):
     execution_id = _interrupted(h, monkeypatch)
     now = [1000.0]
     monkeypatch.setattr(restart, "monotonic", lambda: now[0])
-    monkeypatch.setattr(restart, "_conversation_is_busy", lambda *_a: True)
+    monkeypatch.setattr(branch_holder, "in_the_way", lambda _store, execution: execution)
     runner = _runner(h)
     for _ in range(3):
         restart.reconcile(runner)
         assert _run_state(h)[FIELD] and _announced(h) == []
         now[0] += restart._DECISION_SECS - 1
-    monkeypatch.setattr(restart, "_conversation_is_busy", lambda *_a: False)
+    monkeypatch.setattr(branch_holder, "in_the_way", lambda *_a: None)
     h.provider.add_response(ScriptedText("continued"))
     restart.reconcile(runner)
     assert len(_announced(h)) == 1

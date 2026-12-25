@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
 from .base import App, app_bundles
 
 #: How long a listing of running processes is reused (magpie ``runningFor``).
@@ -445,12 +447,12 @@ def restart_app(agent: Any, changed_at: Optional[float]) -> str:
 
     ``""`` when it was restarted, else why not, in words for the row."""
     if agent.id not in RESTART_APPS:
-        return f"OpenProgram doesn't restart {agent.name} on this computer."
+        return tr(f"OpenProgram doesn't restart {agent.name} on this computer.", f"OpenProgram 不能在这台电脑上重启 {agent.name}。")
     lock = _restarting.setdefault(agent.id, threading.Lock())
     with lock:
         run = app_behind(agent, changed_at)
         if run is None:
-            return f"{agent.name} isn't running on the old settings any more."
+            return tr(f"{agent.name} isn't running on the old settings any more.", f"{agent.name} 已不再使用旧设置运行。")
         if run.bundle is None:
             return _restart_win(agent, run)
         if agent.app.reopen is not None:
@@ -461,20 +463,22 @@ def restart_app(agent: Any, changed_at: Optional[float]) -> str:
             subprocess.run(["osascript", "-e", f'tell application id "{agent.app.bundle_id}" to quit'],
                            capture_output=True, timeout=30, check=True)
         except (OSError, subprocess.SubprocessError):
-            return f"OpenProgram couldn't ask {agent.name} to quit. Quit it yourself, then open it again."
+            return tr(f"OpenProgram couldn't ask {agent.name} to quit. Quit it yourself, then open it again.",
+                      f"OpenProgram 无法让 {agent.name} 退出。请自行退出，然后重新打开。")
         pattern = re.escape(str(run.bundle) + "/Contents/")
         deadline = time.monotonic() + QUIT_WAIT
         # a script run on its executable may outlive it by design
         while app_procs(list_running(pattern), str(run.exe)):
             if time.monotonic() > deadline:
-                return (f"{agent.name} is still open; it may be asking something in its window. "
-                        "Answer it there, or quit it, then open it again.")
+                return tr(f"{agent.name} is still open; it may be asking something in its window. "
+                          "Answer it there, or quit it, then open it again.",
+                          f"{agent.name} 仍在运行，可能在窗口中等待你回答。请在那里回答，或退出它，然后重新打开。")
             time.sleep(POLL)
         _quit_done(agent)
         try:
             subprocess.run(["open", str(run.bundle)], capture_output=True, timeout=30, check=True)
         except (OSError, subprocess.SubprocessError):
-            return f"{agent.name} quit, but didn't open again. Open it yourself."
+            return tr(f"{agent.name} quit, but didn't open again. Open it yourself.", f"{agent.name} 已退出，但没有重新打开。请自行打开。")
         return ""
 
 
@@ -492,18 +496,18 @@ def _restart_win(agent: Any, run: AppRun) -> str:
         except OSError:
             ended = False
         if not ended:
-            return f"{agent.name} is still running. Quit it, then open it again."
+            return tr(f"{agent.name} is still running. Quit it, then open it again.", f"{agent.name} 仍在运行。请退出它，然后重新打开。")
     _quit_done(agent)
     try:
         win_launch(run.main)
     except OSError:
-        return f"{agent.name} quit, but didn't open again. Open it yourself."
+        return tr(f"{agent.name} quit, but didn't open again. Open it yourself.", f"{agent.name} 已退出，但没有重新打开。请自行打开。")
     deadline = time.monotonic() + BACK_WAIT
     while True:
         if _find(agent, fresh=True) is not None:
             return ""
         if time.monotonic() >= deadline:
-            return f"{agent.name} quit, but didn't open again. Open it yourself."
+            return tr(f"{agent.name} quit, but didn't open again. Open it yourself.", f"{agent.name} 已退出，但没有重新打开。请自行打开。")
         time.sleep(WIN_POLL)
 
 

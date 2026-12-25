@@ -15,8 +15,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from openprogram.host._platform.language import chinese_of
 
-class ConfigUnreadable(Exception):
+
+class Explained(Exception):
+    """An error said to a person: its text in English, and the same in Chinese as ``zh``
+    (``host/_platform/language.py`` ``said``). One that repeats the words of the error it is raised
+    from has that one's Chinese."""
+
+    def __init__(self, message: str = "", *, zh: str = "") -> None:
+        super().__init__(message)
+        self._zh = zh
+
+    @property
+    def zh(self) -> str:
+        cause = self.__cause__
+        return self._zh or (chinese_of(cause) if cause is not None and str(cause) == str(self) else "")
+
+
+class ConfigUnreadable(Explained):
     """The config file cannot be read or edited safely; it is left alone."""
 
 
@@ -38,12 +55,12 @@ class ConfigText:
         except FileNotFoundError:
             return cls(target, "", False, "\n")
         except OSError as exc:
-            raise ConfigUnreadable(f"{path} cannot be read: {exc}") from exc
+            raise ConfigUnreadable(f"{path} cannot be read: {exc}", zh=f"无法读取 {path}：{exc}") from exc
         bom = raw.startswith(b"\xef\xbb\xbf")
         try:
             text = raw.decode("utf-8-sig" if bom else "utf-8")
         except UnicodeDecodeError as exc:
-            raise ConfigUnreadable(f"{path} is not UTF-8 text") from exc
+            raise ConfigUnreadable(f"{path} is not UTF-8 text", zh=f"{path} 不是 UTF-8 文本") from exc
         return cls(target, text, True, "\r\n" if "\r\n" in text else "\n", bom)
 
     def write(self, text: str) -> None:
@@ -83,7 +100,7 @@ class SqliteRowText(ConfigText):
         name, _, row = path.name.partition(ROW_MARK)
         table, _, key = row.partition(":")
         if not table.isidentifier():
-            raise ConfigUnreadable(f"{path}: not a table name")
+            raise ConfigUnreadable(f"{path}: not a table name", zh=f"{path}：不是数据表名称")
         db = Path(os.path.realpath(path.with_name(name)))
         found = cls(path, "", False, "\n")
         found.db, found.table, found.key = db, table, key
@@ -92,7 +109,7 @@ class SqliteRowText(ConfigText):
         try:
             hit = _read_untouched(db, f'SELECT value FROM "{table}" WHERE key = ?', (key,))
         except (sqlite3.Error, OSError) as exc:
-            raise ConfigUnreadable(f"{db} cannot be read: {exc}") from exc
+            raise ConfigUnreadable(f"{db} cannot be read: {exc}", zh=f"无法读取 {db}：{exc}") from exc
         if hit is not None:
             found.text, found.exists = str(hit[0]), True
         return found

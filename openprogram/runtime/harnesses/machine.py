@@ -33,6 +33,9 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional
 
+from openprogram.host._platform.language import Both, chinese_of
+from openprogram.runtime.harnesses import failure
+
 if TYPE_CHECKING:
     from openprogram.host.backend.program import Program
     from openprogram.host.machines import Machine
@@ -55,14 +58,15 @@ class MachineAgentError(RuntimeError):
     """An agent cannot run on the machine; the text is for the person. ``code`` and ``machine`` say the
     reason to a client that words it itself: those of ``MachineError``, or ``no_agents``."""
 
-    def __init__(self, message: str, *, code: str = "", machine: str = "") -> None:
+    def __init__(self, message: str, *, code: str = "", machine: str = "", zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.code = code
         self.machine = machine
 
 
 def _refused(exc: Exception) -> MachineAgentError:
-    return MachineAgentError(str(exc), code=getattr(exc, "code", ""), machine=getattr(exc, "machine", ""))
+    return MachineAgentError(str(exc), code=getattr(exc, "code", ""), machine=getattr(exc, "machine", ""), zh=chinese_of(exc))
 
 
 def of_session(session_id: Optional[str]) -> Optional["Machine"]:
@@ -86,7 +90,8 @@ def on(machine: Optional["Machine"]) -> Optional["Machine"]:
     if machine.method not in METHODS:
         raise MachineAgentError(
             f"Third-party agents run on this computer, on SSH hosts and in WSL distributions, not on {machine.name}. "
-            "Choose OpenProgram in the Harness menu.", code="no_agents", machine=machine.name)
+            "Choose OpenProgram in the Harness menu.", code="no_agents", machine=machine.name,
+            zh=f"第三方 Agent 在这台电脑、SSH 主机和 WSL 发行版上运行，不能在 {machine.name} 上运行。请在 Harness 菜单里选择 OpenProgram。")
     return machine
 
 
@@ -97,9 +102,10 @@ def asked_about(*, session_id: str = "", project_id: str = "", machine_id: str =
     if machine_id:
         machine = get_machine(machine_id)
         if machine is None:
-            raise MachineAgentError(f"There is no machine {machine_id!r}.")
+            raise MachineAgentError(f"There is no machine {machine_id!r}.", zh=f"没有机器 {machine_id!r}。")
         if not machine.enabled:
-            raise MachineAgentError(f"{machine.name} is switched off.", code="switched_off", machine=machine.name)
+            raise MachineAgentError(f"{machine.name} is switched off.", code="switched_off", machine=machine.name,
+                                    zh=f"{machine.name} 已关闭。")
         return on(machine)
     if project_id:
         from openprogram.state.store.project.project_store import get_project
@@ -119,7 +125,7 @@ def of_turn(req: Any, provider: str, model: Optional[str] = None) -> Optional["M
         return of_session(session_id)
     except MachineAgentError as exc:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-        raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=provider, model=model) from exc
+        raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=provider, model=model, zh=exc.zh) from exc
 
 
 def id_of(machine: Optional["Machine"]) -> str:
@@ -223,7 +229,7 @@ def parse(text: str) -> Tools:
             if path.startswith("/"):
                 programs[name] = (path, _version(version))
     if not said["home"].startswith("/"):
-        raise ConnectionError("the machine did not say its home folder")
+        raise ConnectionError(Both("the machine did not say its home folder", "机器没有返回它的主文件夹"))
     return Tools(said["home"].rstrip("/") or "/", said["system"], said["path"], programs)
 
 
@@ -254,7 +260,8 @@ def tools(machine: "Machine", *, older: float = FRESH_SECONDS) -> Tools:
         words = shlex.join(["1" if machine.method == "wsl" else "0", *_names()])
         code, out, err = RemoteFS(machine).run(f"set -- {words}\n{_SEARCH}", None, SEARCH_SECONDS)
         if code and not out:
-            raise ConnectionError(err.decode("utf-8", "replace").strip() or f"the search ended with exit code {code}")
+            raise ConnectionError(err.decode("utf-8", "replace").strip()
+                                  or Both(f"the search ended with exit code {code}", f"搜索以退出码 {code} 结束"))
         found = parse(out.decode("utf-8", "replace"))
         with _state_lock:
             _tools[machine.id] = (time.monotonic(), mark, found)
@@ -309,16 +316,13 @@ def find(machine: "Machine", harness_id: str, *, older: float = FRESH_SECONDS) -
 def binary(machine: "Machine", harness_id: str, label: str) -> str:
     """The agent's program on ``machine``. :class:`MachineAgentError` says why there is none."""
     if not runs_there(harness_id):
-        raise MachineAgentError(f"{label} runs on this computer only, and this conversation's folder is on {machine.name}.")
+        raise MachineAgentError(**failure.runs_here_only(label, machine))
     try:
         found = find(machine, harness_id)
     except ConnectionError as exc:
         raise MachineAgentError(str(exc)) from exc
     if found is None:
-        install = setup(machine, harness_id).get("install") or ""
-        raise MachineAgentError(
-            f"{label} is not installed on {machine.name}. "
-            + (f"Run `{install}` there" if install else "Install it there") + ", then send the message again.")
+        raise MachineAgentError(**failure.not_installed(label, harness_id, machine))
     return found[0]
 
 
@@ -416,12 +420,13 @@ def gateway_address(machine: "Machine", url: str) -> str:
     if not reaches_gateway(machine):
         raise MachineAgentError(
             f"{machine.name} does not reach OpenProgram on this computer, so an agent there runs on its own models "
-            "only. Choose one of them in the model menu.")
+            "only. Choose one of them in the model menu.",
+            zh=f"{machine.name} 连接不到这台电脑上的 OpenProgram，那里的 Agent 只能使用它自己的模型。请在模型菜单里选择其中一个。")
     from openprogram.models.gateway.agents import wsl, wsl_net
     name = str(machine.connection.get("distro"))
     distro = wsl.look(name)
     if distro is None:
-        raise MachineAgentError(f"The distribution {name} did not answer.")
+        raise MachineAgentError(f"The distribution {name} did not answer.", zh=f"发行版 {name} 没有响应。")
     there = distro.base(url)
     if time.monotonic() - _reached.get((name, there), float("-inf")) < wsl_net.REACH_AGE:
         return there
@@ -432,7 +437,12 @@ def gateway_address(machine: "Machine", url: str) -> str:
         there = distro.base(url)
         ok, told = wsl.reach(name, there)
     if told and not ok:
-        raise MachineAgentError(wsl_net.unreachable_detail("The agent", name, there))
+        raise MachineAgentError(
+            wsl_net.unreachable_detail("The agent", name, there),
+            zh=f"Agent 通过 {there} 连接 OpenProgram，但从 WSL {name} 访问这个地址没有响应：Windows 防火墙阻止了 WSL。"
+               "请在 Windows 询问时允许 OpenProgram，或在管理员 PowerShell 中运行："
+               f"{wsl_net.firewall_command()}。在 Windows 11 上，也可以在 %UserProfile%\\.wslconfig 的 [wsl2] 下设置 "
+               "networkingMode=mirrored，让 WSL 通过 127.0.0.1 连接 OpenProgram。")
     _reached[(name, there)] = time.monotonic()
     return there
 

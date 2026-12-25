@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from . import context_cap
@@ -161,7 +162,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)snow( |$)"):
-        return "Snow CLI reads its profile at start-up — restart open snow sessions to use this."
+        return tr("Snow CLI reads its profile at start-up — restart open snow sessions to use this.",
+                  "Snow CLI 在启动时读取 profile；请重启已打开的 snow 对话。")
     return ""
 
 

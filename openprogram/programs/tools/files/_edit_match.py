@@ -4,7 +4,7 @@ An exact match is always tried first. When it fails, a short chain of
 normalizations is tried in order; each one removes a difference that cannot
 change which text the model meant:
 
-1. line endings — the file's CRLF/LF style, applied to old and new text;
+1. line endings — compared as LF; each line of the file keeps its own;
 2. line-number prefixes — the ``"{n:>6}\\t"`` prefixes our ``read`` prints,
    copied into ``old_string`` (and into ``new_string`` when every line of it
    carries one);
@@ -25,6 +25,8 @@ import difflib
 import io
 import re
 from dataclasses import dataclass, field
+
+from openprogram.state.files.text_encoding import with_lf, with_line_ends
 
 LINE_ENDINGS = "line endings"
 LINE_NUMBERS = "line-number prefixes"
@@ -85,38 +87,23 @@ def format_line_list(line_numbers: list[int], total_count: int) -> str:
 
 def plan_edit(text: str, old: str, new: str, replace_all: bool = False) -> EditMatch:
     """Return the edited text, or why ``old`` has no single target."""
-    count = text.count(old) if old else 0
-    if count:
-        if count > 1 and not replace_all:
-            offsets = _find_all(text, old)
-            return EditMatch(
-                "ambiguous",
-                count=count,
-                line_numbers=_line_numbers_for_offsets(text, offsets),
-            )
-        if "\n" not in old and line_ending(text) == "\r\n":
-            # Lines added to a CRLF file end as its other lines do. An ``old``
-            # with line ends of its own says what they are, so ``new`` may
-            # change them.
-            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
-        out = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-        return EditMatch("matched", out, count if replace_all else 1)
     if not old:
         return EditMatch("not_found")
+    count = text.count(old)
+    if count > 1 and not replace_all:
+        offsets = _find_all(text, old)
+        return EditMatch(
+            "ambiguous",
+            count=count,
+            line_numbers=_line_numbers_for_offsets(text, offsets),
+        )
+    # Line ends that ``old`` or ``new`` names are meant, so an edit may change them.
+    if count and ("\n" in old or "\r" in new or "\n" not in new):
+        out = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        return EditMatch("matched", out, count if replace_all else 1)
 
-    eol = line_ending(text)
-    work, old_w, new_w, base = text, old, new, []
-    if eol is not None:
-        if eol == "\r\n":
-            work = text.replace("\r\n", "\n")
-        old_w = old.replace("\r\n", "\n")
-        new_w = new.replace("\r\n", "\n")
-        if old_w != old or (eol == "\r\n" and "\n" in old_w):
-            base = [LINE_ENDINGS]
-
-    def finish(out: str) -> str:
-        return out.replace("\n", "\r\n") if eol == "\r\n" else out
-
+    work, old_w, new_w = with_lf(text), with_lf(old), with_lf(new)
+    base = [LINE_ENDINGS] if old_w != old or work != text and "\n" in old_w else []
     strategies = [
         (None, _exact_spans),
         (LINE_NUMBERS, _prefix_spans),
@@ -124,8 +111,6 @@ def plan_edit(text: str, old: str, new: str, replace_all: bool = False) -> EditM
         (QUOTES, _quote_spans),
     ]
     for name, find in strategies:
-        if name is None and not base:
-            continue  # identical to the raw exact match already tried
         spans, replacement = find(work, old_w, new_w)
         if not spans:
             continue
@@ -143,7 +128,7 @@ def plan_edit(text: str, old: str, new: str, replace_all: bool = False) -> EditM
         out = work
         for start, end in reversed(spans):
             out = out[:start] + replacement(out[start:end]) + out[end:]
-        return EditMatch("matched", finish(out), len(spans), notes)
+        return EditMatch("matched", with_line_ends(out, text), len(spans), notes)
     return EditMatch("not_found")
 
 

@@ -9,7 +9,7 @@ const { personalMatcher } = await import("../../lib/interface-view/personal-text
 const en = (text) => text;
 const zh = (_en, text) => text;
 const tool = (name, input = {}, more = {}) =>
-  ({ type: "tool", tool: name, input: JSON.stringify(input), tool_call_id: `${name}-${JSON.stringify(input)}`, result: "ok", ...more });
+  ({ type: "tool", tool: name, input: JSON.stringify(input), tool_call_id: `${name}-${JSON.stringify(input)}`, state: "done", result: "ok", ...more });
 
 test("a group of steps reads as one sentence in ordinary words", () => {
   const group = [
@@ -33,8 +33,8 @@ test("the Agent's own description names a command, and a step at work is told in
   const command = tool("bash", { command: "python run.py", description: "Evaluate 100 samples" });
   assert.equal(summarizeToolGroup([command], { text: en, plain: true }).label, "Ran a command: Evaluate 100 samples");
   assert.equal(summarizeToolGroup([command], { text: en }).label, "Ran a command", "the full view shows the command itself");
-  const running = { text: en, plain: true, active: true, runningIds: new Set([command.tool_call_id]) };
-  assert.equal(livePhrase([command], running), "running a command: Evaluate 100 samples");
+  const running = { text: en, plain: true };
+  assert.equal(livePhrase([{ ...command, state: "running" }], running), "running a command: Evaluate 100 samples");
   assert.equal(summarizeToolGroup([], { text: en, plain: true }).label, "Steps");
 });
 

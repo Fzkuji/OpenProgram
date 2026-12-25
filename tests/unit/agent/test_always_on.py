@@ -1005,15 +1005,21 @@ def test_send_message_names_the_listing():
     assert "list_agents" in get_agent_tool("send_message").description
 
 
-def test_a_handoff_stops_polling_once_its_conversation_is_archived(monkeypatch):
+def test_a_handoff_stops_waiting_once_its_conversation_is_archived(monkeypatch):
+    from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.turn_admission import owner_turn
-    from openprogram.runtime.conversation import run_control
+    from tests.support.claims import give_back, have
+
+    assert have("b", "typed")
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder._RESYNC_SECONDS", 0.01)
+    monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", lambda **_k: pytest.fail("woke it"))
     answers = iter([False, False, True])
-    monkeypatch.setattr(run_control, "is_turn_running", lambda _sid: True)
-    monkeypatch.setattr(owner_turn, "start_owner_turn", lambda *_a, **_k: pytest.fail("woke it"))
-    assert owner_turn.start_owner_turn_when_free(
-        "b", "main", "x", poll_s=0, give_up_when=lambda: next(answers)) is None
-    assert next(answers, "polled to the end") == "polled to the end"
+    try:
+        assert owner_turn.start_owner_turn_when_free(
+            "b", "main", "x", give_up_when=lambda: next(answers)) is None
+        assert next(answers, "waited to the end") == "waited to the end"
+    finally:
+        give_back("b", "typed")
 
 
 def test_a_stopped_turn_says_so_on_its_result(tmp_path, monkeypatch):
@@ -1045,11 +1051,12 @@ def test_a_stopped_turn_says_so_on_its_result(tmp_path, monkeypatch):
 
 
 def test_a_wake_told_to_give_up_starts_nothing(monkeypatch):
+    from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.turn_admission import owner_turn
-    from openprogram.runtime.conversation import run_control
-    monkeypatch.setattr(run_control, "is_turn_running", lambda _sid: False)
-    monkeypatch.setattr(owner_turn, "start_owner_turn", lambda *_a, **_k: pytest.fail("admitted"))
+    from tests.support.claims import owners
+    monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", lambda **_k: pytest.fail("admitted"))
     assert owner_turn.start_owner_turn_when_free("b", "main", "x", give_up_when=lambda: True) is None
+    assert owners("b") == []
 
 
 def _start_recovery_turn(monkeypatch, saved, adapter, *, new=None):
@@ -1059,8 +1066,8 @@ def _start_recovery_turn(monkeypatch, saved, adapter, *, new=None):
     from openprogram.programs.tools.planning.goal import chat
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.turn_admission import restart_turn
+    from openprogram.runtime.execution import branch_holder
     from openprogram.runtime.execution.recovery import chat_recovery, restart
-    from openprogram.runtime.execution.projections import foreground
     from openprogram.runtime.execution.model import ExecutionStatus
 
     execution = SimpleNamespace(execution_id="e1", session_id="b", status=ExecutionStatus.INTERRUPTED,
@@ -1074,7 +1081,7 @@ def _start_recovery_turn(monkeypatch, saved, adapter, *, new=None):
     monkeypatch.setattr(goals, "load_goal", lambda _sid: None)
     monkeypatch.setattr(restart, "window_seconds", lambda: -1)
     monkeypatch.setattr(chat_recovery, "recovery_state", lambda *_a: {"can_start_new_turn": True})
-    monkeypatch.setattr(foreground, "active_foreground_task", lambda *_a, **_k: None)
+    monkeypatch.setattr(branch_holder, "holder", lambda *_a: None)
     event = SimpleNamespace(sequence=1, payload={"expected_version": 1, "interrupted_at": 0, "resume_before": None})
     return restart_turn.start_recovery_turn(executions, execution, event)
 

@@ -1,5 +1,7 @@
 import { forgetSystemAccessWait, rememberSystemAccessWait } from "@/lib/access/system-access-wait-state";
 import { pendingExecutionReplayRequests } from "@/lib/net/execution/execution-message-recovery";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
+import { translateText } from "@/lib/i18n";
 import { useSessionStore, type PendingDecision } from "@/lib/session-store";
 import { sameFor, type FrameConnection, type FrameHandlers } from "./frame";
 
@@ -14,7 +16,9 @@ function decision(asked: Record<string, unknown>, sessionId: string): PendingDec
     expectedVersion: Number(asked.expected_version || 0),
     kind: (asked.kind as PendingDecision["kind"]) || "ask",
     prompt: String(asked.prompt || ""),
+    promptZh: text(asked.prompt_zh),
     options: Array.isArray(asked.options) ? (asked.options as string[]) : [],
+    optionsZh: Array.isArray(asked.options_zh) ? (asked.options_zh as string[]) : undefined,
     multi: Boolean(asked.multi),
     allow_custom: asked.allow_custom !== false,
     detail: asked.detail ? String(asked.detail) : undefined,
@@ -25,12 +29,19 @@ function decision(asked: Record<string, unknown>, sessionId: string): PendingDec
     risk_level: (asked.risk_level as PendingDecision["risk_level"]) || undefined,
     askedBy: text(asked.asked_by),
     reason: text(asked.reason),
-    writeRoot: text(asked.write_root),
+    reasonZh: text(asked.reason_zh),
     schema: asked.schema && typeof asked.schema === "object" ? (asked.schema as PendingDecision["schema"]) : undefined,
     questions: Array.isArray(asked.questions) ? (asked.questions as PendingDecision["questions"]) : undefined,
     ...(asked.secure_form && typeof asked.secure_form === "object"
       ? { secureForm: asked.secure_form as PendingDecision["secureForm"], expiresAt: Number(asked.expires_at) || undefined } : {}),
   };
+}
+
+/** The waits told to be over. A list read before that, or a frame that comes late, shows none of them again. */
+const ended = new Set<string>();
+
+function show(asked: PendingDecision): void {
+  if (!ended.has(asked.id)) useSessionStore.getState().enqueueDecision(asked);
 }
 
 function replayExecutions(rows: Record<string, unknown>[], connection: FrameConnection): void {
@@ -39,8 +50,8 @@ function replayExecutions(rows: Record<string, unknown>[], connection: FrameConn
   }
 }
 
-/** A question asked before this connection opened has no frame of its own:
- *  reading a conversation asks for the ones still open in it. */
+/** A question asked or ended before this connection opened has no frame of its own:
+ *  reading a conversation, and connecting again, ask for the ones still open in it. */
 export function readOpenQuestions(sessionId: string, connection: FrameConnection): void {
   const before = useSessionStore.getState().pendingDecisions.filter((held) => held.sessionId === sessionId);
   void fetch(`/api/questions?session_id=${encodeURIComponent(sessionId)}`, { signal: connection.signal })
@@ -54,9 +65,16 @@ export function readOpenQuestions(sessionId: string, connection: FrameConnection
       for (const held of before) {
         if (!openIds.has(held.id) && store.pendingDecisions.includes(held)) store.dequeueDecision(held.id);
       }
-      for (const row of open) if (row.id) store.enqueueDecision(decision(row, sessionId));
+      for (const row of open) if (row.id) show(decision(row, sessionId));
     })
     .catch(() => { /* the live question frames still arrive */ });
+}
+
+/** The cards this page still holds from before the connection was lost. */
+export function readHeldQuestions(connection: FrameConnection): void {
+  for (const sessionId of new Set(useSessionStore.getState().pendingDecisions.map((held) => held.sessionId))) {
+    readOpenQuestions(sessionId, connection);
+  }
 }
 
 export const questionFrames: FrameHandlers = {
@@ -84,12 +102,15 @@ export const questionFrames: FrameHandlers = {
     if (!d?.id) return;
     const asked = decision(d, "");
     void import("@/lib/desktop/attention").then(({ reportAttention }) => reportAttention({
-      kind: "needs_input", sessionId: asked.sessionId, key: `question:${asked.id}`, detail: asked.prompt,
+      kind: "needs_input", sessionId: asked.sessionId, key: `question:${asked.id}`, detail: inReadersLanguage(asked, translateText).prompt,
     }));
     replayExecutions([d], connection);
-    useSessionStore.getState().enqueueDecision(asked);
+    show(asked);
   },
+  // Sent once for every wait that ends, however it ends (runtime/execution/waits.py `_end`).
   ...sameFor(["question.replied", "question.rejected"], ({ data: d }) => {
-    if (d?.id) useSessionStore.getState().dequeueDecision(String(d.id));
+    if (!d?.id) return;
+    ended.add(String(d.id));
+    useSessionStore.getState().dequeueDecision(String(d.id));
   }),
 };

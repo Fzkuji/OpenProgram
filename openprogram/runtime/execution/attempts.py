@@ -26,6 +26,16 @@ FAILURE_TEXT_CHARS = 4000
 _SCRUBBED_FAILURE_CHARS = 4 * FAILURE_TEXT_CHARS
 
 
+#: Why something failed: the text of an error, or a sentence in English and Chinese.
+Failure = str | tuple[str, str]
+
+
+def stored_failure(failure: Failure | None) -> dict[str, str | None]:
+    """The columns of an attempt that say why it failed."""
+    en, zh = failure if isinstance(failure, tuple) else (failure, None)
+    return {"failure_text": stored_failure_text(en), "failure_text_zh": stored_failure_text(zh)}
+
+
 def stored_failure_text(text: str | None) -> str | None:
     """The readable failure as an attempt keeps it: scrubbed, then bounded."""
     if not text or not text.strip():
@@ -58,6 +68,8 @@ class AttemptRecord:
     fenced: bool = False
     # Read only by the Activity events endpoint; to_dict feeds event payloads.
     failure_text: str | None = None
+    #: The same sentence in Chinese; None for the text of an error, which has no translation.
+    failure_text_zh: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -79,6 +91,17 @@ class AttemptConflict(RuntimeError):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(message)
+
+
+class BranchBusy(AttemptConflict):
+    """Somebody else (a ``branch_holder.Holder``) holds the branch this turn writes on.
+    Nothing was written: it can start later."""
+
+    def __init__(self, execution: ExecutionRecord, holder: Any):
+        self.holder = holder
+        super().__init__(
+            "branch_busy", f"execution {execution.execution_id} cannot start: "
+            f"{holder} holds its branch in session {execution.session_id}")
 
 
 class AttemptStore:
@@ -119,14 +142,18 @@ class AttemptStore:
         expected_version: int,
         owner_id: str,
         attempt_id: str | None = None,
+        starts: bool = True,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
+        """Create the attempt of a start. ``starts=False``: it only records that the turn failed,
+        which a held conversation lock does not prevent, as with every ending."""
         if not owner_id:
             raise AttemptConflict("invalid_lease", "owner_id is required")
         attempt_id = attempt_id or f"attempt_{uuid.uuid4().hex}"
         execution = self.executions.get_execution(execution_id)
         if execution is None:
             raise AttemptConflict("execution_not_found", "execution does not exist")
-        with self._admission_transaction(execution.session_id) as connection:
+        with (self._admission_transaction(execution.session_id) if starts
+              else self.executions._ending_transaction(execution_id)) as connection:
             execution = self.executions._require_execution(connection, execution_id)
             if execution.status_version != expected_version:
                 raise AttemptConflict(
@@ -143,7 +170,7 @@ class AttemptStore:
                 raise AttemptConflict(
                     "owner_exists", "execution already has a current attempt"
                 )
-            generation = self._next_generation(connection, execution_id)
+            generation = self._next_generation(connection, execution, starts=starts)
             now = self._clock()
             lease = dict(execution.owner_lease)
             if "process_owner" in lease:
@@ -282,7 +309,7 @@ class AttemptStore:
         target: ExecutionStatus,
         outcome: str,
         reason_code: str | None = None,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
         with self.executions._ending_transaction(self._execution_id_of(attempt_id)) as connection:
             attempt = self._require(connection, attempt_id)
@@ -317,7 +344,7 @@ class AttemptStore:
             connection.update(
                 "attempts",
                 {"status": AttemptStatus.ENDED.value, "outcome": outcome, "ended_at": now, "updated_at": now,
-                 "failure_text": stored_failure_text(failure_text)},
+                 **stored_failure(failure_text)},
                 attempt_id=attempt_id,
             )
             ended = self._require(connection, attempt_id)
@@ -341,7 +368,7 @@ class AttemptStore:
         target: ExecutionStatus,
         outcome: str,
         reason_code: str | None = None,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
         """Finish an active attempt under a caller-owned transaction."""
         attempt = self._require(connection, attempt_id)
@@ -363,7 +390,7 @@ class AttemptStore:
         connection.update(
             "attempts",
             {"status": AttemptStatus.ENDED.value, "outcome": outcome, "ended_at": now, "updated_at": now,
-             "failure_text": stored_failure_text(failure_text)},
+             **stored_failure(failure_text)},
             attempt_id=attempt_id,
         )
         ended = self._require(connection, attempt_id)
@@ -451,9 +478,13 @@ class AttemptStore:
         ):
             raise AttemptConflict("stale_owner", "attempt no longer owns execution")
 
-    @staticmethod
-    def _next_generation(connection: TableHandle, execution_id: str) -> int:
-        attempts = connection.rows("attempts", execution_id=execution_id)
+    def _next_generation(self, connection: TableHandle, execution: ExecutionRecord, *, starts: bool = True) -> int:
+        """The number of a new attempt. No attempt starts on a branch that somebody else holds."""
+        from .branch_holder import in_the_way
+
+        if starts and (other := in_the_way(self.executions, execution)) is not None:
+            raise BranchBusy(execution, other)
+        attempts = connection.rows("attempts", execution_id=execution.execution_id)
         return max((int(attempt["generation"]) for attempt in attempts), default=0) + 1
 
     @staticmethod
@@ -506,4 +537,5 @@ class AttemptStore:
             outcome=row["outcome"],
             fenced=bool(row["fenced"]),
             failure_text=row.get("failure_text"),
+            failure_text_zh=row.get("failure_text_zh"),
         )

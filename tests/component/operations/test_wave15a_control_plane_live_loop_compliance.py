@@ -251,7 +251,7 @@ def test_execute_swarm_task_with_context_worktree_budget_and_cancel(
 
         fake_events: list[tuple[str, Any]] = []
         fake_usage = {"cost_usd": 0.12, "total_tokens": 250}
-        kill_calls: list[str] = []
+        cancelled_runs: list[str] = []
 
         class _FakeTurnRun:
             def __init__(self, session_id: str) -> None:
@@ -277,8 +277,8 @@ def test_execute_swarm_task_with_context_worktree_budget_and_cancel(
         monkeypatch.setattr(oai_routes, "_start", _fake_start)
         monkeypatch.setattr(oai_routes, "usage", lambda _res: dict(fake_usage))
         monkeypatch.setattr(
-            "openprogram.runtime.conversation.run_control.active_runtimes.kill_active_runtime",
-            lambda sid: kill_calls.append(sid),
+            "openprogram.runtime.execution.run_control.cancel_execution",
+            cancelled_runs.append,
         )
 
         spec = SwarmTaskSpec(
@@ -323,7 +323,7 @@ def test_execute_swarm_task_with_context_worktree_budget_and_cancel(
         assert over_budget.status == "failed"
         assert "budget exceeded" in (over_budget.error or "").lower()
 
-        # 3) Mid-stream cancellation propagates to kill_active_runtime
+        # 3) Mid-stream cancellation cancels the execution
         fake_usage["cost_usd"] = 0.05
         cancel_flag = False
 
@@ -347,7 +347,7 @@ def test_execute_swarm_task_with_context_worktree_budget_and_cancel(
             },
         )
         assert cancelled.status == "cancelled"
-        assert kill_calls == ["sess-wt-1"]
+        assert cancelled_runs == ["exec-wt-1"]
 
     asyncio.run(_run())
 

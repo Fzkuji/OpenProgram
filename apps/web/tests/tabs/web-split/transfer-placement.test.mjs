@@ -367,18 +367,11 @@ export async function run(testContext) {
   testContext.assert.deepEqual(testContext.secondaryTabs.getState().tabs, testContext.beforeOversized);
 
 
-  ({
-    applyFileDraftSnapshot: testContext.applyFileDraftSnapshot,
-    fileDrafts: testContext.fileDrafts,
-    snapshotFileDrafts: testContext.snapshotFileDrafts,
-  } = await import("../../../lib/files/files-shared.ts"));
-
   (testContext.actualRecoveryHandlers = {
     applyCenterTabs: (payload, options) =>
       testContext.secondaryTabsModule.replaceCenterTabsPayload(payload, options),
     applySession: (snapshot, options) =>
       testContext.secondarySessionModule.applySessionTransfer(snapshot, options),
-    applyFileDrafts: testContext.applyFileDraftSnapshot,
     applyBridge: () => {},
     rebuildAccepted: () => {},
     resumeSourceRemoved: () => {},

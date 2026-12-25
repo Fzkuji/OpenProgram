@@ -123,7 +123,7 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
   if (isSwitching) return <PanelNote title={tr("Rewind", '回退')} lines={[tr('Reading the messages…', '正在读取消息…')]} onClose={close} />;
   if (!data) {
     return error && !loading
-      ? <PanelNote title={tr("Rewind", '回退')} tone="error" lines={[tr(`Couldn't read this conversation's messages: ${error}`, `无法读取此会话的消息：${error}`)]} onClose={close} onRetry={again} />
+      ? <PanelNote title={tr("Rewind", '回退')} tone="error" lines={[tr(`Couldn't read this conversation's messages: ${error}`, `无法读取此对话的消息：${error}`)]} onClose={close} onRetry={again} />
       : <PanelNote title={tr("Rewind", '回退')} lines={[tr('Reading the messages…', '正在读取消息…')]} onClose={close} />;
   }
   // The newest mark: what it says can be switched is what the user did last.
@@ -144,7 +144,7 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
   };
   const items: PickerItem<RewindPoint | RewindMark>[] = [
     ...data.points.map((point) => ({
-      label: pointLabel(point), description: point.code_available === false ? tr('conversation only', '仅会话') : '', value: point,
+      label: pointLabel(point), description: point.code_available === false ? tr('conversation only', '仅对话') : '', value: point,
     })),
     ...(mark ? [{
       label: mark.variant === 'forward' ? tr('Redo the rewind', '重做回退') : tr('Undo the last rewind', '撤销上次回退'),
@@ -233,8 +233,8 @@ function OnePoint({ sessionId, point, say, close, giveBack, reload, back }: Omit
   };
   const hasFiles = outcome.kind === 'dialog' && outcome.preview.kind === 'files' && plan.has_changes;
   const items: PickerItem<RewindMode | 'choose' | 'back'>[] = [
-    ...(hasFiles ? [{ label: tr('Files and conversation', '文件和会话'), value: 'code_and_conversation' as const }] : []),
-    { label: hasFiles ? tr('Conversation only', '仅会话') : tr('Rewind the conversation', '回退会话'), description: tr('files stay as they are', '文件保持不变'), value: 'conversation' },
+    ...(hasFiles ? [{ label: tr('Files and conversation', '文件和对话'), value: 'code_and_conversation' as const }] : []),
+    { label: hasFiles ? tr('Conversation only', '仅对话') : tr('Rewind the conversation', '回退对话'), description: tr('files stay as they are', '文件保持不变'), value: 'conversation' },
     ...(hasFiles ? [{ label: tr('Files only', '仅文件'), description: tr('the messages stay', '消息保留'), value: 'code' as const }] : []),
     ...(optional.length ? [{
       label: tr('Choose files that commands changed', '选择由命令更改的文件'), value: 'choose' as const,

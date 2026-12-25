@@ -257,10 +257,7 @@ enum ShareAlert {
         guard let reply = answer as? [String: Any] else {
             return zh ? "电脑没有回应。" : "The computer did not answer."
         }
-        if zh, let said = reply["message_zh"] as? String, !said.isEmpty {
-            return said
-        }
-        return reply["error"] as? String ?? reply["detail"] as? String ?? (zh ? "电脑没有说明原因。" : "The computer gave no reason.")
+        return AppLanguage.reason(reply) ?? (zh ? "电脑没有说明原因。" : "The computer gave no reason.")
     }
 
     private static func say(_ title: String, _ message: String) {

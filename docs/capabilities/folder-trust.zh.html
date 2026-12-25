@@ -36,7 +36,7 @@
 <li>脚本会与引用它的文件一起列出。脚本有改动时会再次询问；在你同意之前，脚本和引用它的文件都不会使用。脚本自身再启动的程序、包自带的命令（例如 <code translate="no">npm run lint</code>）以及数据文件不在检查范围内。</li>
 <li>外部 Agent 会读取它打开的每个文件夹中的指令文件。OpenProgram 先查找普通文件夹，再查找 <code translate="no">vendor</code>、<code translate="no">build</code> 等文件夹；对于已安装的包（<code translate="no">node_modules</code>、<code translate="no">.venv</code>）中的指令文件，Claude Code 不读取，其他 Agent 则会在查看中列出。</li>
 <li>查找在约三秒或 3,000 个文件夹后结束。未查找到的部分，Claude Code 同样不读取；对于其他 Agent，查看界面会说明文件夹过大，Agent 可能会遇到未列出的文件。</li>
-<li>无论外部 Agent 以何种方式启动，都会经过查看：你的消息、恢复的对话、定时任务、看板任务、聊天渠道或对 artifact 的评论。在另一个文件夹中创建的会话会在那里恢复，并针对那个文件夹询问。</li>
+<li>无论外部 Agent 以何种方式启动，都会经过查看：你的消息、恢复的对话、定时任务、看板任务、聊天渠道或对 artifact 的评论。在另一个文件夹中创建的对话会在那里恢复，并针对那个文件夹询问。</li>
 <li>外部 Agent 在 SSH 主机或 WSL 发行版上的项目中工作时，那里的文件以相同方式查看。你的决定按机器和文件夹保存在这台电脑上。机器没有响应时，Agent 不会启动。</li>
 <li>Git 可以启动 <code translate="no">.git/config</code> 中指定的程序。克隆的仓库没有这类设置，但解压得到的仓库可能有：OpenProgram 读取你没有整体信任的文件夹的状态时，不会启动其中指定的文件系统监视程序和过滤器。你或 Agent 运行的 Git 命令会启动它们。</li>
 <li>Agent 遇到其他文件夹中等待你查看的 <code translate="no">AGENTS.md</code> 时，会得知该文件没有被使用，并可以在对话中说明。</li>

@@ -28,6 +28,8 @@ import threading
 import time
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 
 # Short-TTL in-memory cache for the live-browse rows, keyed by provider id.
 # Opening the LLM-Providers settings page repeatedly (or several models
@@ -106,7 +108,7 @@ def _browse_models_with_error(
         try:
             res = fetch_and_normalize(provider_id)
         except Exception as exc:
-            res = {"error": f"fetch failed: {type(exc).__name__}: {exc}"}
+            res = {"error": tr(f"fetch failed: {type(exc).__name__}: {exc}", f"读取失败：{type(exc).__name__}: {exc}")}
         if isinstance(res, dict) and isinstance(res.get("models"), list):
             official = res["models"]
             if res.get("error"):
@@ -118,7 +120,7 @@ def _browse_models_with_error(
             # empty result as a success — after the user pastes a key the list
             # must refresh, not stay empty until TTL expiry.
             fetch_failed = True
-            error = (res.get("error") if isinstance(res, dict) else None) or "fetch failed"
+            error = (res.get("error") if isinstance(res, dict) else None) or tr("fetch failed", "读取失败")
 
     rows: list[dict[str, Any]]
     if official:
@@ -140,7 +142,7 @@ def _browse_models_with_error(
         from openprogram.models.providers.catalog.subscription_catalog import SUBSCRIPTION_PROVIDERS, load_catalog
 
         if provider_id in SUBSCRIPTION_PROVIDERS and not error:
-            error = "No current subscription catalogue is available"
+            error = tr("No current subscription catalogue is available", "没有当前的订阅模型目录")
         cached, _ = load_catalog(provider_id)
         rows = cached or [{**row, "id": mid} for mid, row in md.items()]
 

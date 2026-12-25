@@ -2,7 +2,8 @@
 <meta name="description" content="侧栏中项目的排序、可见性、菜单和元数据。">
 <h1>侧栏项目与会话</h1>
 
-<p>对话在自己的记录里写明所属项目。<code translate="no">projectGroups</code> 联接应用所选排序和置顶；会话归属绝不改变。</p>
+<p>对话在自己的记录里写明所属项目，它在列表里的行带有这个 <code translate="no">project_id</code>。对话显示在该项目里；没有写明项目，或写明的项目不在项目列表里时，显示在主目录项目里（<code translate="no">projectFinder</code>）。</p>
+<p>移动对话时，行里立即写入新项目，服务端拒绝时改回原来的项目。<code translate="no">projectGroups</code> 联接应用所选排序和置顶；会话归属绝不改变。</p>
 
 <h2>列表与排序</h2>
 <table class="stack fixed">
@@ -43,7 +44,7 @@
 <tr><th scope="row">分区</th><td>本地视图偏好。删除分区后其项目回到默认分区。</td></tr>
 <tr><th scope="row">在文件管理器中显示</th><td>平台文件管理器操作</td></tr>
 <tr><th scope="row">新建 worktree</th><td>从源 HEAD 建新的用户命名分支，位于源检出之外的绝对路径；由 Git 校验两者。重复请求会登记已有的同一 worktree。源检出和未提交文件不变。</td></tr>
-<tr><th scope="row">归档全部对话</th><td>可选按无活动天数（7、30 或 90 天）筛选并保护置顶、未读和运行中会话；先持久化每个对话，再发出一次合并批量更新</td></tr>
+<tr><th scope="row">归档全部对话</th><td>可选按无活动天数（7、30 或 90 天）筛选并保护置顶、未读和运行中会话；随后这些对话与<a href="session-list-scale.zh.html#change">其他任何变化</a>一样离开列表</td></tr>
 <tr><th scope="row">移除</th><td>只设置登记表的隐藏标记。归属、文件和内容保留，历史仍可通过日期或平铺分组访问。项目页或重新打开文件夹可恢复。默认主目录项目不能移除。</td></tr>
 <tr><th scope="row">另有</th><td>项目设置、新建项目会话</td></tr>
 </tbody>

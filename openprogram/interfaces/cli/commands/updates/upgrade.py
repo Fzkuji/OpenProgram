@@ -16,6 +16,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.host._platform.processes import console_text
 from openprogram.interfaces.cli import terminal
 from openprogram.state.user.update_channels import CHANNELS, CONFIG_KEY, DEFAULT_CHANNEL
@@ -48,7 +49,7 @@ def resolve_channel(name: Optional[str] = None) -> tuple[str, str, str]:
         known = ", ".join(sorted(CHANNELS))
         raise UpgradeError(
             "unknown-channel",
-            f"unknown channel {name!r} — known channels: {known}",
+            tr(f"unknown channel {name!r} — known channels: {known}", f"没有更新通道 {name!r}；可用的通道：{known}"),
         )
     remote, ref = CHANNELS[name]
     return name, remote, ref
@@ -66,7 +67,7 @@ def _configured_channel() -> str:
 def _version_parts(value: str) -> tuple[int, int, int]:
     match = _VERSION.fullmatch(value)
     if match is None:
-        raise UpgradeError("invalid-version", f"invalid release version: {value!r}")
+        raise UpgradeError("invalid-version", tr(f"invalid release version: {value!r}", f"发行版本号无效：{value!r}"))
     return tuple(int(part) for part in match.groups())
 
 
@@ -76,7 +77,7 @@ def _installed_version() -> str:
     except importlib.metadata.PackageNotFoundError as exc:
         raise UpgradeError(
             "unknown-version",
-            "cannot read the installed OpenProgram version",
+            tr("cannot read the installed OpenProgram version", "无法读取已安装的 OpenProgram 版本"),
         ) from exc
 
 
@@ -89,8 +90,8 @@ def _platform_runtime_names(version: str) -> tuple[str, str]:
 
         raise UpgradeError(
             "unsupported-platform",
-            "managed releases do not support "
-            f"{platform.system()} {platform.machine()}",
+            tr(f"managed releases do not support {platform.system()} {platform.machine()}",
+               f"正式发行版不支持 {platform.system()} {platform.machine()}"),
         )
     platform_name, arch, suffix, _installer_name = target
     archive = f"OpenProgram-{version}-runtime-{platform_name}-{arch}{suffix}"
@@ -106,8 +107,10 @@ def _managed_release_status() -> dict[str, Any]:
     if release is None:
         raise UpgradeError(
             "release-unavailable",
-            "cannot read the latest stable GitHub Release. Check your connection "
-            "(behind a proxy, set HTTPS_PROXY) and run `openprogram upgrade` again.",
+            tr("cannot read the latest stable GitHub Release. Check your connection "
+               "(behind a proxy, set HTTPS_PROXY) and run `openprogram upgrade` again.",
+               "无法读取 GitHub 上最新的正式 Release。请检查网络连接（使用代理时设置 HTTPS_PROXY），"
+               "然后重新运行 `openprogram upgrade`。"),
         )
     moved = github.moved_repository(release)
     target = release["tag_name"][1:]
@@ -122,15 +125,15 @@ def _managed_release_status() -> dict[str, Any]:
             or asset["size"] < 0
             or asset["name"] in assets
         ):
-            raise UpgradeError("incomplete-release", "latest Release asset metadata is invalid")
+            raise UpgradeError("incomplete-release", tr("latest Release asset metadata is invalid", "最新 Release 的文件信息无效"))
         assets[asset["name"]] = asset
     required = ("release-manifest.json", archive, checksum)
     missing = [name for name in required if name not in assets]
     if missing:
         raise UpgradeError(
             "incomplete-release",
-            "latest Release lacks the complete runtime asset(s): "
-            + ", ".join(missing),
+            tr(f"latest Release lacks the complete runtime asset(s): {', '.join(missing)}",
+               f"最新 Release 缺少运行时文件：{'、'.join(missing)}"),
         )
     manifest = github.release_manifest(target, *moved)
     if (
@@ -139,11 +142,11 @@ def _managed_release_status() -> dict[str, Any]:
         or manifest.get("version") != target
         or not isinstance(manifest.get("files"), list)
     ):
-        raise UpgradeError("incomplete-release", "latest Release manifest is invalid")
+        raise UpgradeError("incomplete-release", tr("latest Release manifest is invalid", "最新 Release 的清单无效"))
     files: dict[str, dict] = {}
     for item in manifest["files"]:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-            raise UpgradeError("incomplete-release", "latest Release manifest entry is invalid")
+            raise UpgradeError("incomplete-release", tr("latest Release manifest entry is invalid", "最新 Release 的清单条目无效"))
         name = PurePosixPath(item["path"].replace("\\", "/")).name
         if (
             not name
@@ -152,13 +155,13 @@ def _managed_release_status() -> dict[str, Any]:
             or item["bytes"] < 0
             or re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", ""))) is None
         ):
-            raise UpgradeError("incomplete-release", "latest Release manifest entry is invalid")
+            raise UpgradeError("incomplete-release", tr("latest Release manifest entry is invalid", "最新 Release 的清单条目无效"))
         files[name] = item
     for name in (archive, checksum):
         if name not in files or files[name]["bytes"] != assets[name]["size"]:
             raise UpgradeError(
                 "incomplete-release",
-                f"latest Release manifest does not match {name}",
+                tr(f"latest Release manifest does not match {name}", f"最新 Release 的清单与 {name} 不一致"),
             )
     return {
         "current_version": current,
@@ -167,6 +170,19 @@ def _managed_release_status() -> dict[str, Any]:
         "archive": archive,
         "repository": "/".join(moved) or PRODUCT_REPOSITORY,
     }
+
+
+def _print_versions(status: dict[str, Any]) -> None:
+    print(_line("current", "当前版本", status["current_version"]))
+    print(_line("latest", "最新版本", status["latest_version"]))
+
+
+def _line(en: str, zh: str, value: str) -> str:
+    return f"  {terminal.fit(tr(en, zh), 15)}{value}"
+
+
+def _whether_newer(available: bool) -> str:
+    return _line("update", "更新", tr("available", "有可用更新") if available else tr("up to date", "已是最新"))
 
 
 def run_managed_release_upgrade(
@@ -183,14 +199,10 @@ def run_managed_release_upgrade(
             if as_json:
                 print(json.dumps({"ok": True, **status, "dry_run": dry_run}, indent=2))
             elif not check_only and terminal.is_tty(sys.stdout):
-                terminal.say("done", f"{status['current_version']} is the latest version.")
+                terminal.say("done", tr(f"{status['current_version']} is the latest version.", f"{status['current_version']} 已是最新版本。"))
             else:
-                print(f"  current        {status['current_version']}")
-                print(f"  latest         {status['latest_version']}")
-                print(
-                    "  update         "
-                    + ("available" if status["update_available"] else "up to date")
-                )
+                _print_versions(status)
+                print(_whether_newer(status["update_available"]))
             return 0
 
         if dry_run:
@@ -207,9 +219,8 @@ def run_managed_release_upgrade(
             if as_json:
                 print(json.dumps(payload, indent=2))
             else:
-                print(f"  current        {status['current_version']}")
-                print(f"  latest         {status['latest_version']}")
-                print("  dry run        no files or processes changed")
+                _print_versions(status)
+                print(_line("dry run", "试运行", tr("no files or processes changed", "没有更改任何文件或进程")))
             return 0
 
         target = status["latest_version"]
@@ -230,7 +241,7 @@ def run_managed_release_upgrade(
         if installer is None:
             raise UpgradeError(
                 "installer-unavailable",
-                f"cannot read the versioned installer for v{target}",
+                tr(f"cannot read the versioned installer for v{target}", f"无法读取 v{target} 的安装程序"),
             )
         installer_path = ""
         try:
@@ -282,7 +293,7 @@ def run_managed_release_upgrade(
         except (OSError, subprocess.SubprocessError) as exc:
             raise UpgradeError(
                 "installer-execution-failed",
-                f"cannot execute the versioned installer: {type(exc).__name__}",
+                tr(f"cannot execute the versioned installer: {type(exc).__name__}", f"无法运行该版本的安装程序：{type(exc).__name__}"),
             ) from exc
         finally:
             if installer_path:
@@ -294,16 +305,15 @@ def run_managed_release_upgrade(
             detail = (console_text(completed.stderr) or console_text(completed.stdout)).strip()[-1000:]
             raise UpgradeError(
                 "installer-failed",
-                f"versioned installer exited {completed.returncode}; "
-                "current remains unchanged"
-                + (f": {detail}" if detail else ""),
+                tr(f"versioned installer exited {completed.returncode}; current remains unchanged{f': {detail}' if detail else ''}",
+                   f"该版本的安装程序以退出码 {completed.returncode} 结束；当前版本没有改变{f'：{detail}' if detail else ''}"),
             )
         if as_json:
             print(json.dumps({"ok": True, **status, "activated": target}, indent=2))
         else:
-            print(f"\nOpenProgram {target} is now the active CLI runtime.")
-            print("The existing worker is still running its previous version.")
-            print("Restart it when ready:")
+            print(tr(f"\nOpenProgram {target} is now the active CLI runtime.", f"\n命令行现在使用 OpenProgram {target}。"))
+            print(tr("The existing worker is still running its previous version.", "正在运行的 Worker 仍是之前的版本。"))
+            print(tr("Restart it when ready:", "需要时重启它："))
             print("  openprogram worker restart")
         return 0
     except UpgradeError as exc:
@@ -361,7 +371,8 @@ def repo_root() -> Path:
     if not (root / ".git").exists():
         raise UpgradeError(
             "not-a-checkout",
-            f"{root} is not a git checkout — `upgrade` needs a source install",
+            tr(f"{root} is not a git checkout — `upgrade` needs a source install",
+               f"{root} 不是 git 检出；`upgrade` 需要源码安装"),
         )
     return root
 
@@ -374,7 +385,8 @@ def _git(root: Path, *args: str, check: bool = True) -> str:
     if check and res.returncode != 0:
         raise UpgradeError(
             "git-failed",
-            f"git {' '.join(args)} failed: {(res.stderr or res.stdout).strip()}",
+            tr(f"git {' '.join(args)} failed: {(res.stderr or res.stdout).strip()}",
+               f"git {' '.join(args)} 失败：{(res.stderr or res.stdout).strip()}"),
         )
     return (res.stdout or "").strip()
 
@@ -400,9 +412,11 @@ def _changed_files(root: Path, old: str, new: str) -> list[str]:
 
 #: The steps as a person reads them, in order.
 _STEP_NAMES = {
-    "preflight": "Look for new code", "checkout": "Get the new code", "deps": "Install what changed",
-    "build": "Build", "probe": "Try it in a copy", "restart": "Restart", "verify": "Check the running one",
+    "preflight": ("Look for new code", "查找新代码"), "checkout": ("Get the new code", "获取新代码"),
+    "deps": ("Install what changed", "安装有变化的依赖"), "build": ("Build", "构建"), "probe": ("Try it in a copy", "在副本中试运行"),
+    "restart": ("Restart", "重启"), "verify": ("Check the running one", "检查运行中的实例"),
 }
+
 
 
 class _Steps:
@@ -418,9 +432,9 @@ class _Steps:
         self.planned = planned
         self.live: Any = None
         if planned and not quiet and terminal.can_animate(sys.stdout):
-            self.live = terminal.Steps([_STEP_NAMES[name] for name in planned])
+            self.live = terminal.Steps([tr(*_STEP_NAMES[name]) for name in planned])
             self.live.__enter__()
-            self.live.start(_STEP_NAMES[planned[0]])
+            self.live.start(tr(*_STEP_NAMES[planned[0]]))
 
     def close(self, ok: bool, detail: str = "") -> None:
         if self.live is not None:
@@ -440,13 +454,13 @@ class _Steps:
         }
         self.rows.append(row)
         if self.live is not None:
-            self.live.end(_STEP_NAMES[name], ok, detail, seconds=row["duration_s"])
+            self.live.end(tr(*_STEP_NAMES[name]), ok, said(detail), seconds=row["duration_s"])
             after = self.planned[self.planned.index(name) + 1:]
             if ok and after:
-                self.live.start(_STEP_NAMES[after[0]])
+                self.live.start(tr(*_STEP_NAMES[after[0]]))
         elif not self.quiet:
-            mark = "OK  " if ok else "FAIL"
-            print(f"  [{mark}] {name:<10} {detail}")
+            mark = tr("OK  ", "成功") if ok else tr("FAIL", "失败")
+            print(f"  [{mark}] {tr(f'{name:<10}', terminal.fit(_STEP_NAMES[name][1], 16))} {said(detail)}")
         if self.sentinel is not None:
             _write_sentinel({**self.sentinel, "steps": self.rows,
                              "current_step": name})
@@ -467,19 +481,19 @@ def _poll_backend_identity(
     from openprogram.host.worker.ports import backend_is_ours
 
     deadline = time.monotonic() + timeout
-    last = "no response"
+    last = Both("no response", "没有响应")
     while time.monotonic() < deadline:
         identified = backend_is_ours(
             port,
             expected_revision=expected_revision,
         )
         if identified is True and expected_revision is None:
-            return True, "healthy"
+            return True, Both("healthy", "正常")
         if identified is True:
-            return True, f"serving {expected_revision[:12]}"
-        last = "listener ownership or revision proof not ready"
+            return True, Both(f"serving {expected_revision[:12]}", f"正在运行 {expected_revision[:12]}")
+        last = Both("listener ownership or revision proof not ready", "监听进程的归属或版本尚未得到确认")
         time.sleep(0.5)
-    return False, f"timed out after {timeout:.0f}s — {last}"
+    return False, Both(f"timed out after {timeout:.0f}s — {last}", f"等待 {timeout:.0f} 秒后超时：{last.zh}")
 
 
 def _cold_start_probe(root: Path, target_sha: str) -> str:
@@ -503,7 +517,7 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
     try:
         ok, detail = _poll_backend_identity(port, timeout=60.0)
         if not ok:
-            raise UpgradeError("probe-failed", f"cold start on :{port} {detail}")
+            raise UpgradeError("probe-failed", tr(f"cold start on :{port} {detail}", f"在端口 {port} 上冷启动：{said(detail)}"))
     finally:
         child.terminate()
         try:
@@ -514,27 +528,31 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
 
     doctor = subprocess.run(
         [sys.executable, "-X", "utf8", "-c",
-         "import json;from openprogram.operations.diagnostics.checks import run_checks;"
+         "import json;from openprogram.host._platform.language import use_for_process;"
+         f"use_for_process({tr('en', 'zh')!r});"
+         "from openprogram.operations.diagnostics.checks import run_checks;"
          "print(json.dumps(run_checks()))"],
         cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
     if doctor.returncode != 0:
         raise UpgradeError(
             "probe-failed",
-            f"doctor checks could not run: {(doctor.stderr or '').strip()[:300]}",
+            tr(f"doctor checks could not run: {(doctor.stderr or '').strip()[:300]}",
+               f"无法运行 doctor 检查：{(doctor.stderr or '').strip()[:300]}"),
         )
     try:
         results = json.loads(doctor.stdout)
     except ValueError:
-        raise UpgradeError("probe-failed", "doctor produced no parseable output")
+        raise UpgradeError("probe-failed", tr("doctor produced no parseable output", "doctor 的输出无法解析"))
     # The worker-port check legitimately fails inside the probe profile
     # (the probe worker is already stopped), so it is not a gate.
     blocking = [r for r in results
-                if not r["ok"] and not r["label"].startswith("worker on")]
+                if not r["ok"] and r["id"] != "_check_backend_port"]
     if blocking:
-        names = ", ".join(r["label"] for r in blocking)
-        raise UpgradeError("probe-failed", f"doctor check(s) failed: {names}")
-    return f"cold start ok on :{port}, {len(results)} doctor check(s)"
+        names = tr(", ", "、").join(r["label"] for r in blocking)
+        raise UpgradeError("probe-failed", tr(f"doctor check(s) failed: {names}", f"doctor 检查未通过：{names}"))
+    return Both(f"cold start ok on :{port}, {len(results)} doctor check(s)",
+                 f"在端口 {port} 上冷启动成功，已运行 {len(results)} 项 doctor 检查")
 
 
 # ------------------------------------------------------------------- run
@@ -564,7 +582,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         elif in_place:
             _tell_result(result, detail, terminal.clock(time.monotonic() - began))
         elif reason and not ok:
-            print(f"\nupgrade failed: {reason}")
+            print(tr(f"\nupgrade failed: {reason}", f"\n升级失败：{reason}"))
         return 0 if ok else 1
 
     try:
@@ -576,7 +594,8 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         if _git(root, "status", "--porcelain"):
             raise UpgradeError(
                 "dirty-worktree",
-                f"{root} has uncommitted changes — commit or stash them first",
+                tr(f"{root} has uncommitted changes — commit or stash them first",
+                   f"{root} 有未提交的改动；请先提交，或用 git stash 暂存"),
             )
         current = _head_sha(root)
         result["from_sha"] = current
@@ -584,12 +603,13 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         target = _git(root, "rev-parse", "FETCH_HEAD")
         result["to_sha"] = target
         if target == current:
-            steps.record("preflight", True, f"already at {current[:12]}", started)
+            steps.record("preflight", True, Both(f"already at {current[:12]}", f"已经是 {current[:12]}"), started)
             return finish(True, "already-up-to-date")
         if _is_ancestor(root, target, current) and not yes:
             raise UpgradeError(
                 "downgrade-needs-confirmation",
-                f"{target[:12]} is older than HEAD {current[:12]} — pass --yes",
+                tr(f"{target[:12]} is older than HEAD {current[:12]} — pass --yes",
+                   f"{target[:12]} 比 HEAD {current[:12]} 旧；确认降级请加 --yes"),
             )
         steps.record("preflight", True,
                      f"{name} → {remote}/{ref}: {current[:12]} → {target[:12]}",
@@ -600,7 +620,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
             if not no_restart:
                 planned += ["restart", "verify"]
             for step in planned:
-                steps.record(step, True, "planned (dry run)", time.monotonic())
+                steps.record(step, True, Both("planned (dry run)", "计划执行（试运行）"), time.monotonic())
             return finish(True, "dry-run")
 
         # 2. checkout — fast-forward only; never force.
@@ -619,10 +639,11 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
             if checkout.returncode != 0:
                 raise UpgradeError(
                     "checkout-failed",
-                    f"cannot fast-forward and cannot check out {target[:12]}: "
-                    f"{(res.stderr or '').strip()}",
+                    tr(f"cannot fast-forward and cannot check out {target[:12]}: "
+                       f"{(res.stderr or '').strip()}",
+                       f"无法快进，也无法检出 {target[:12]}：{(res.stderr or '').strip()}"),
                 )
-        steps.record("checkout", True, f"at {target[:12]}", started)
+        steps.record("checkout", True, Both(f"at {target[:12]}", f"位于 {target[:12]}"), started)
 
         # 3. deps — only when the manifests actually moved.
         started = time.monotonic()
@@ -642,7 +663,8 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
                 node_tool=True,
             )
             done.append("npm ci (frontend workspaces)")
-        steps.record("deps", True, ", ".join(done) or "unchanged", started)
+        unchanged = Both("unchanged", "没有变化")
+        steps.record("deps", True, ", ".join(done) or unchanged, started)
 
         # 4. build — only the frontend workspaces that changed.
         started = time.monotonic()
@@ -667,7 +689,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
                 node_tool=True,
             )
             builds.append("apps/cli")
-        detail = f"npm run build ({', '.join(builds)})" if builds else "unchanged"
+        detail = f"npm run build ({', '.join(builds)})" if builds else unchanged
         steps.record("build", True, detail, started)
 
         # 5. probe — cold-start the new code in an isolated profile.
@@ -685,8 +707,9 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         with contextlib.redirect_stdout(said) if in_place else contextlib.nullcontext():
             rc = _worker.restart_worker()
         if rc != 0:
-            raise UpgradeError("restart-failed", f"restart exited {rc}\n{said.getvalue()}".strip())
-        steps.record("restart", True, "worker restarted", started)
+            raise UpgradeError("restart-failed", tr(f"restart exited {rc}\n{said.getvalue()}",
+                                                    f"重启以退出码 {rc} 结束\n{said.getvalue()}").strip())
+        steps.record("restart", True, Both("worker restarted", "Worker 已重启"), started)
 
         # 7. verify — the real instance must report the new sha.
         started = time.monotonic()
@@ -700,23 +723,26 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         steps.record("verify", ok, detail, started)
         if not ok:
             if not as_json and not in_place:
-                print("\nThe restarted instance is not serving the new code. "
-                      "Roll back manually with:")
+                print(tr("\nThe restarted instance is not serving the new code. "
+                         "Roll back manually with:",
+                         "\n重启后的实例没有运行新代码。请手动回滚："))
                 print(f'  git -C "{root}" checkout {current}\n  openprogram restart')
             result["reason"] = "verify-failed"
-            return finish(False, "verify-failed", "The restarted instance is not serving the new code. "
-                          f'Roll back with: git -C "{root}" checkout {current}, then openprogram restart')
+            return finish(False, "verify-failed", tr(
+                "The restarted instance is not serving the new code. "
+                f'Roll back with: git -C "{root}" checkout {current}, then openprogram restart',
+                f'重启后的实例没有运行新代码。回滚：先运行 git -C "{root}" checkout {current}，再运行 openprogram restart'))
 
         if not as_json and not in_place:
-            print(f"\nupgraded to {target[:12]} ({name}).")
+            print(tr(f"\nupgraded to {target[:12]} ({name}).", f"\n已升级到 {target[:12]}（{name}）。"))
         return finish(True, "")
 
     except UpgradeError as e:
         if not as_json and not in_place:
-            print(f"  [FAIL] {e.reason}: {e.detail}")
+            print(tr(f"  [FAIL] {e.reason}: {e.detail}", f"  [失败] {e.reason}：{e.detail}"))
         return finish(False, e.reason, e.detail)
     except BaseException:
-        steps.close(False, "stopped")
+        steps.close(False, tr("stopped", "已停止"))
         raise
 
 
@@ -725,17 +751,18 @@ def _tell_result(result: dict, detail: str, took: str) -> None:
     before, after = result["from_sha"][:12], result["to_sha"][:12]
     print()
     if result["reason"] == "already-up-to-date":
-        terminal.say("done", f"{before} is the latest code.")
+        terminal.say("done", tr(f"{before} is the latest code.", f"{before} 已是最新代码。"))
     elif result["ok"]:
-        terminal.say("done", f"{after} is in place, not restarted." if result["reason"] == "restart-skipped"
-                     else f"Now running {after}", detail=took,
+        terminal.say("done", tr(f"{after} is in place, not restarted.", f"{after} 已就位，尚未重启。") if result["reason"] == "restart-skipped"
+                     else tr(f"Now running {after}", f"现在运行 {after}"), detail=took,
                      hint="openprogram restart" if result["reason"] == "restart-skipped" else "")
     else:
         # The checkout is what moves the code; before it nothing changed.
         moved = any(row["name"] == "checkout" and row["ok"] for row in result["steps"])
         restarted = any(row["name"] == "restart" and row["ok"] for row in result["steps"])
-        text = ("The new code did not come up." if restarted
-                else f"The running OpenProgram did not change; the checkout is at {after}." if moved else "Nothing changed.")
+        text = (tr("The new code did not come up.", "新代码没有启动。") if restarted
+                else tr(f"The running OpenProgram did not change; the checkout is at {after}.",
+                        f"运行中的 OpenProgram 没有改变；检出位于 {after}。") if moved else tr("Nothing changed.", "没有任何改变。"))
         terminal.say("failed", text, detail=detail)
 
 
@@ -749,7 +776,7 @@ def _run_or_fail(
     res = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         tail = (res.stderr or res.stdout or "").strip()[-500:]
-        raise UpgradeError(reason, f"{' '.join(cmd)} failed: {tail}")
+        raise UpgradeError(reason, tr(f"{' '.join(cmd)} failed: {tail}", f"{' '.join(cmd)} 失败：{tail}"))
 
 
 def run_status(*, channel: Optional[str] = None, as_json: bool = False) -> int:
@@ -774,18 +801,19 @@ def run_status(*, channel: Optional[str] = None, as_json: bool = False) -> int:
             "update_available": available,
         }, indent=2))
         return 0
-    print(f"  channel        {name} ({remote}/{ref})")
-    print(f"  head           {current}")
-    print(f"  target         {target}")
-    print(f"  update         {'available' if available else 'up to date'}")
+    print(_line("channel", "更新通道", f"{name} ({remote}/{ref})"))
+    print(_line("head", "当前提交", current))
+    print(_line("target", "目标提交", target))
+    print(_whether_newer(available))
     return 0
 
 
 
 
 #: The phases of an official update as a person reads them.
-_PHASES = {"checking": "Look for an update", "downloading": "Download", "staging_app": "Put the new App together",
-           "building": "Build", "verifying": "Try it in a copy", "quiescing": "Restart", "switching": "Restart"}
+_PHASES = {"checking": ("Look for an update", "查找更新"), "downloading": ("Download", "下载"),
+           "staging_app": ("Put the new App together", "组装新 App"), "building": ("Build", "构建"),
+           "verifying": ("Try it in a copy", "在副本中试运行"), "quiescing": ("Restart", "重启"), "switching": ("Restart", "重启")}
 
 
 class _UpdateScreen:
@@ -793,7 +821,7 @@ class _UpdateScreen:
 
     def __init__(self) -> None:
         self._steps = terminal.Steps(
-            [_PHASES[phase] for phase in ("checking", "downloading", "building", "verifying", "switching")])
+            [tr(*_PHASES[phase]) for phase in ("checking", "downloading", "building", "verifying", "switching")])
 
     def __enter__(self) -> "_UpdateScreen":
         self._steps.__enter__()
@@ -807,7 +835,8 @@ class _UpdateScreen:
     def phase(self, name: str, downloaded: int = 0, total: int = 0) -> None:
         if name in _PHASES:
             size = 1024 ** 2
-            self._steps.start(_PHASES[name], f"{downloaded / size:.0f} of {total / size:.0f} MB" if total else "")
+            self._steps.start(tr(*_PHASES[name]), tr(f"{downloaded / size:.0f} of {total / size:.0f} MB",
+                                                     f"{downloaded / size:.0f} / {total / size:.0f} MB") if total else "")
 
     def finish(self, ok: bool) -> None:
         self._steps.finish(ok)
@@ -841,17 +870,17 @@ def _cmd_upgrade(args) -> int:
         )
     if getattr(args, "release_directory", None):
         print(json.dumps({"ok": False, "reason": "not-version-store", "detail": "--from needs a version-store install"})
-              if as_json else "--from needs a version-store install")
+              if as_json else tr("--from needs a version-store install", "--from 只能用于版本库安装"))
         return 1
     route = update_route()
     if route is UpdateRoute.DESKTOP_APP and not check_only:
-        detail = UPDATE_GUIDANCE[route]
+        detail = tr(*UPDATE_GUIDANCE[route])
         print(json.dumps({"ok": False, "reason": "use-desktop-update", "detail": detail}) if as_json else detail)
         return 1
     method = detect_install_method()
     if method is InstallMethod.MANAGED_RELEASE:
         if channel not in (None, "stable"):
-            detail = f"managed releases only support 'stable', not {channel!r}"
+            detail = tr(f"managed releases only support 'stable', not {channel!r}", f"正式发行版只支持 'stable'，不支持 {channel!r}")
             print(json.dumps({"ok": False, "reason": "unknown-channel", "detail": detail}) if as_json else f"unknown-channel: {detail}")
             return 1
         return run_managed_release_upgrade(
@@ -860,7 +889,7 @@ def _cmd_upgrade(args) -> int:
             dry_run=getattr(args, "dry_run", False),
         )
     if method is InstallMethod.UNKNOWN:
-        detail = UPDATE_GUIDANCE[UpdateRoute.REINSTALL]
+        detail = tr(*UPDATE_GUIDANCE[UpdateRoute.REINSTALL])
         print(json.dumps({"ok": False, "reason": "unknown-install", "detail": detail}) if as_json else f"unknown-install: {detail}")
         return 1
 

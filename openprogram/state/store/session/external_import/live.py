@@ -127,8 +127,7 @@ class Writer:
         # Kept as each batch is written: a later one that fails leaves these conversations changed.
         for result in self.results:
             placed = result.get("placed")
-            if result.get("status") == "created" or placed:
-                self._projects = True
+            self._projects = self._projects or bool(placed)
             if result.get("status") in ("created", "appended") or result.get("refreshed") or placed:
                 self._sessions.add(str(result["session_id"]))
         wanted = [_result_key(result) for result in self.results if result.get("status") == "wanted"]
@@ -141,7 +140,7 @@ class Writer:
 
     def take_changes(self) -> tuple[set[str], bool]:
         """The conversations here written to since this was last asked, by session id, and whether
-        one was made or moved into a project."""
+        one was moved into a project: an open one reads which it is in from the list of projects."""
         changed = self._sessions, self._projects
         self._sessions, self._projects = set(), False
         return changed
@@ -930,7 +929,7 @@ async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
     changed (at most once every ``NOTIFY_SECONDS``, and once more when they
     rest); ``on_activity`` with every conversation being answered in its app, by
     session id, whenever that moves on; ``on_projects_changed`` when external
-    sync creates or moves a conversation into a project."""
+    sync moves a conversation into a project."""
     global _asked
     if follower is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return  # a test's Worker never reads the person's own apps

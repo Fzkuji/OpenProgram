@@ -87,7 +87,8 @@ _seen: "OrderedDict[str, tuple[str, frozenset[str]]]" = OrderedDict()
 # conversation's texts are read again for every request.
 _FOUND_MOST = 8192
 _found: "OrderedDict[tuple[int, int], tuple[Secret, ...]]" = OrderedDict()
-# Messages already replaced, by the id of the original (_replaced).
+# Messages already replaced, by the id of the original (_replaced). An entry
+# goes with its original.
 _MESSAGES_MOST = 2048
 _messages: "OrderedDict[int, tuple[weakref.ref[Any], frozenset[tuple[str, str]], Any]]" = OrderedDict()
 # Placeholders a reply named that stand for no known value, and those that are
@@ -625,16 +626,19 @@ def _replaced(message: Any, held: frozenset[tuple[str, str]]) -> Any:
     stand in it. The same object for the same message and values, also after
     another secret joined the conversation, because what readers work out for a
     message is kept with the object (``shared/message_history.py``)."""
+    key = id(message)
     with _lock:
-        kept = _messages.get(id(message))
+        kept = _messages.get(key)
         if kept is not None and kept[0]() is message and kept[1] == held:
-            _messages.move_to_end(id(message))
+            _messages.move_to_end(key)
             return kept[2]
     placeholders = dict(held)
     pattern = _any_of(placeholders)
     out = map_strings(message, lambda text: pattern.sub(lambda match: placeholders[match.group(0)], text))
+    # The callback takes no lock: a message may be collected while this thread holds it.
+    original = weakref.ref(message, lambda _gone: _messages.pop(key, None))
     with _lock:
-        _messages[id(message)] = (weakref.ref(message), held, out)
+        _messages[key] = (original, held, out)
         while len(_messages) > _MESSAGES_MOST:
             _messages.popitem(last=False)
     return out

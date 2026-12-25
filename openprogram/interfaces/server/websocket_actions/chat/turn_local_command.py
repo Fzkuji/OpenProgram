@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.server.caller import authority_of
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -127,7 +127,7 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
     if "error" in _run:
         await _send_chat_error(
             ws, session_id, _run.get("code") or "function_call_failed",
-            str(_run.get("error") or tr("Function call failed.", "函数调用失败。")),
+            said(_run.get("error") or tr("Function call failed.", "函数调用失败。")),
             **request_receipt_fields(_run),
         )
         return
@@ -184,7 +184,8 @@ async def _run_local_command(ws, req: _ChatRequest) -> bool:
         return True
     if _local_res.command_name != "goal" and not _may_run_commands(ws):
         await _send_local_error(ws, session_id, "forbidden",
-                                f"Only the owner of this computer may run /{_local_res.command_name}.")
+                                tr(f"Only the owner of this computer may run /{_local_res.command_name}.",
+                                   f"只有这台电脑的所有者可以运行 /{_local_res.command_name}。"))
         return False
     _validated_surface = await _validate_local_surface(
         ws, req.surface_ref, session_id,

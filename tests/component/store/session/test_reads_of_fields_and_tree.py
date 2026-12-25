@@ -149,7 +149,7 @@ def test_an_unfinished_rewind_is_replayed_before_the_row_is_shown(root, tmp_path
     journal = CheckpointStore(writer._session_dir("s"))
     journal.backup_before_edit("a1", str(edited))
     edited.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit("a1", str(edited), operation="edit")
+    journal.commit_after_edit("a1", str(edited), operation="edit", after=edited.read_bytes())
     plan = journal.plan_rewind_operation(["a1"])
 
     store = SessionStore(root)

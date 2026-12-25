@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from openprogram.programs._host.runtime import function
+from openprogram.runtime.permissions import tool_profiles
 
 DESCRIPTION = (
     "Use the built-in Desktop Terminal, including a terminal the user already opened. "
@@ -64,3 +65,7 @@ def terminal_use(action: str, terminal_id: str = "", generation: str = "", bindi
 # These tickets and exact-window bindings are worker-owned, not child snapshots.
 # Ordinary tool admission and approval remain in effect.
 setattr(terminal_use, "_run_in_worker", True)
+
+tool_profiles.register("terminal_use", tool_profiles.ToolProfile(
+    later_call=lambda args: tool_profiles.typed_command(args.get("data")) if args.get("action") == "input" else None,
+))

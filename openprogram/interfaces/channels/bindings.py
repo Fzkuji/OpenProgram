@@ -46,6 +46,7 @@ from typing import Any, Iterator, Optional
 
 from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.language import Both
 
 _log = logging.getLogger(__name__)
 
@@ -195,10 +196,10 @@ def add(agent_id: str, match: dict[str, Any]) -> dict[str, Any]:
     """
     aid = str(agent_id or "").strip()
     if not aid:
-        raise ValueError("agent_id is required")
+        raise ValueError(Both("agent_id is required", "需要 agent_id"))
     normalized = _normalize_match(match)
     if not normalized.get("channel"):
-        raise ValueError("match must include `channel`")
+        raise ValueError(Both("match must include `channel`", "match 必须包含 `channel`"))
     with _locked_edit():
         rows = _read()
         for r in rows:

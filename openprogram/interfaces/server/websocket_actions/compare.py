@@ -14,6 +14,7 @@ import logging
 import uuid
 from typing import Any
 
+from openprogram.host._platform.language import Both, chinese_of, said
 from openprogram.interfaces.server.caller import authority_of
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -31,7 +32,8 @@ def parse_comparison(raw: Any, text: str, *, pictures: bool = False):
 
     comparison = read_comparison(raw, pictures=pictures)
     if comparison is not None and _names_a_command(text):
-        raise ComparisonError("compare_command", "A command runs once. Only a message can be sent to several models.")
+        raise ComparisonError("compare_command", Both("A command runs once. Only a message can be sent to several models.",
+                                                      "命令只运行一次。只有消息可以发送给多个模型。"))
     return comparison
 
 
@@ -76,10 +78,14 @@ def start_columns(_s, session_id: str, comparison_id: str, branch_id: str | None
             rules.change_column(db, session_id, comparison_id, index, {"stopped": True})
         except Exception as exc:  # noqa: BLE001 - its column says so and offers another try
             _log.warning("a compared model was not started in %s", session_id, exc_info=True)
-            rules.change_column(db, session_id, comparison_id, index, {"error": _reason(exc)})
+            why = _reason(exc)
+            rules.change_column(db, session_id, comparison_id, index, {"error": why, "error_zh": why.zh or None})
         finally:
             rules.starting.end(session_id, comparison_id, index)
     announce(_s, session_id, comparison_id)
+
+
+_GONE = Both("The compared message no longer exists.", "所比较的消息已不存在。")
 
 
 class _Stopped(Exception):
@@ -101,8 +107,8 @@ def columns_begun(session_id: str, comparison_id: str, comparison: Any) -> None:
     starting.end(session_id, comparison_id, *range(1, len(comparison.columns)))
 
 
-def _reason(exc: BaseException) -> str:
-    return str(exc)[:300] or type(exc).__name__
+def _reason(exc: BaseException) -> Both:
+    return Both(str(exc)[:300] or type(exc).__name__, chinese_of(exc)[:300])
 
 
 def _start_column(_s, session_id: str, comparison_id: str, index: int, column: Any, tools: str,
@@ -117,7 +123,7 @@ def _start_column(_s, session_id: str, comparison_id: str, index: int, column: A
     db = default_db()
     first = next(iter(db.transcript_rows(session_id, [comparison_id])), None)
     if first is None:
-        raise rules.ComparisonError("compare_gone", "The compared message no longer exists.")
+        raise rules.ComparisonError("compare_gone", _GONE)
     message_id = uuid.uuid4().hex
     request, write_message, branch_id = rules.column_request(
         db, session_id, first, column=column, tools=tools, message_id=message_id,
@@ -125,29 +131,30 @@ def _start_column(_s, session_id: str, comparison_id: str, index: int, column: A
     )
     if rules.starting.of(session_id, comparison_id).get(index):
         raise _Stopped
-    if not _s._try_reserve_branch_run(session_id, branch_id, message_id):
+    refusal, claim = _s.reserve_operation(session_id, "reply", message_id, branch_id=branch_id)
+    if refusal is not None:
         raise rules.ComparisonError("run_active", _s.RUN_ACTIVE_ERROR)
     try:
         adapter = CanonicalAgentAdapter(
-            event_sink=chat_turn._agent_event_sink(_s, session_id, message_id, {}, branch_id))
+            event_sink=chat_turn._agent_event_sink(_s, session_id, message_id, branch_id))
         admission = adapter.admit(
             request, trusted_actor=authority, user_message_id=message_id,
             assistant_message_id=f"{message_id}_reply", config_snapshot_ref=f"session:{session_id}",
             write_message=write_message,
         )
+        turn = _AdmittedTurn(
+            session_id=session_id, msg_id=message_id, conv={}, adapter=adapter, admission=admission,
+            surface_context=None, release_surface_bindings=lambda _context: None, claim=claim,
+            execution_id=admission.execution_id, side_branch_id=branch_id, branch_from=request.branch_from,
+            branch_id=branch_id,
+        )
+        chat_turn._refuse_deleted(_s, session_id, turn)
+        rules.change_column(db, session_id, comparison_id, index,
+                            {"effort": None, **rules.as_json(column), "msg_id": message_id, "branch_id": branch_id,
+                             "error": None, "error_zh": None, "stopped": None})
     except BaseException:
-        _s._release_run_reservation(session_id, message_id)
+        claim.release()
         raise
-    turn = _AdmittedTurn(
-        session_id=session_id, msg_id=message_id, conv={}, adapter=adapter, admission=admission,
-        surface_context=None, release_surface_bindings=lambda _context: None, response_format=None,
-        execution_id=admission.execution_id, side_branch_id=branch_id, branch_from=request.branch_from,
-        branch_id=branch_id,
-    )
-    chat_turn._refuse_deleted(_s, session_id, message_id, turn)
-    rules.change_column(db, session_id, comparison_id, index,
-                        {"effort": None, **rules.as_json(column), "msg_id": message_id, "branch_id": branch_id,
-                         "error": None, "stopped": None})
     # From here on the column is told from its turn, and so is a stop.
     stopped = rules.starting.end(session_id, comparison_id, index)
     chat_turn._launch(_s, turn)
@@ -187,10 +194,10 @@ async def _answer(ws, cmd: dict, kind: str, fn, *args: Any) -> dict[str, Any]:
         try:
             return {"ok": True, **fn(*args)}
         except ComparisonError as exc:
-            return {"ok": False, "code": exc.code, "error": str(exc)}
+            return {"ok": False, "code": exc.code, "error": said(exc)}
         except Exception as exc:  # noqa: BLE001 - the asker is told
             _log.warning("%s failed for %s", kind, session_id, exc_info=True)
-            return {"ok": False, "code": "failed", "error": _reason(exc)}
+            return {"ok": False, "code": "failed", "error": said(_reason(exc))}
 
     reply = await run_for_conversation(session_id, run)
     await ws.send_text(json.dumps({
@@ -208,7 +215,7 @@ def _known(session_id: Any, message_id: Any) -> tuple[Any, str, dict[str, Any]]:
     found = (comparison_of(db, session_id, message_id)
              if isinstance(session_id, str) and isinstance(message_id, str) and session_id and message_id else None)
     if found is None:
-        raise ComparisonError("compare_gone", "The compared message no longer exists.")
+        raise ComparisonError("compare_gone", _GONE)
     return db, *found
 
 
@@ -219,7 +226,7 @@ def _column_index(compare: dict[str, Any], cmd: dict) -> int:
     index = cmd.get("column")
     if type(index) is int and 0 <= index < len(compare["columns"]):
         return index
-    raise ComparisonError("compare_gone", "This comparison has no such column.")
+    raise ComparisonError("compare_gone", Both("This comparison has no such column.", "这次比较中没有这一列。"))
 
 
 def _options(cmd: dict) -> dict[str, Any]:
@@ -243,7 +250,8 @@ def _state(cmd: dict) -> dict[str, Any]:
     if message_id is None and isinstance(cmd.get("session_id"), str):
         message_id = last_comparison(default_db(), cmd["session_id"])
         if message_id is None:
-            raise ComparisonError("compare_none", "No message of this conversation was sent to several models.")
+            raise ComparisonError("compare_none", Both("No message of this conversation was sent to several models.",
+                                                       "这个对话中没有发送给多个模型的消息。"))
     db, comparison_id, _compare = _known(cmd.get("session_id"), message_id)
     return {"comparison": state(db, cmd["session_id"], comparison_id, texts=cmd.get("texts") is True)}
 
@@ -292,7 +300,8 @@ def _retry(cmd: dict, authority: dict[str, Any]) -> dict[str, Any]:
     try:
         return _ask_again(_s, db, cmd, comparison_id, rules.comparison_of(db, session_id, comparison_id)[1], index, authority)
     except _Stopped:
-        raise rules.ComparisonError("compare_stopped", "It was stopped before this model was asked.") from None
+        raise rules.ComparisonError("compare_stopped", Both("It was stopped before this model was asked.",
+                                                            "在询问这个模型之前已停止。")) from None
     finally:
         rules.starting.end(session_id, comparison_id, index)
 
@@ -311,7 +320,7 @@ def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, An
                                 least=1)[0]
     if any(at != index and (other.get("model"), other.get("effort")) == (column.model, column.effort)
            for at, other in enumerate(compare["columns"])):
-        raise rules.ComparisonError("compare_duplicate", "A model with the same thinking effort is named twice.")
+        raise rules.ComparisonError("compare_duplicate", rules.DUPLICATE)
     # The settings of the branch the message stands on; a copied conversation has other branches.
     parent = (columns[0].get("branch_id") or db.branch_holding(session_id, comparison_id)
               or (db.get_session(session_id) or {}).get("active_branch_id"))
@@ -328,8 +337,6 @@ def _ask_again(_s, db: Any, cmd: dict, comparison_id: str, compare: dict[str, An
             db.delete_branch_tail(session_id, entry["msg_id"])
         except Exception:  # noqa: BLE001 - it stays as a branch
             _log.warning("could not remove the failed turn a retry replaced in %s", session_id, exc_info=True)
-    if followed:
-        _s.refresh_context_stats(session_id)
     announce(_s, session_id, comparison_id)
     return {"id": comparison_id, "message_id": message_id, "model": column.model, "effort": column.effort, **followed}
 
@@ -377,11 +384,13 @@ def _take(cmd: dict) -> dict[str, Any]:
     index = _column_index(compare, cmd)
     column = (rules.state(db, session_id, comparison_id) or {})["columns"][index]
     if column["status"] == "failed" or not column.get("branch_id"):
-        raise rules.ComparisonError("compare_no_reply", "This model gave no reply to go on from.")
+        raise rules.ComparisonError("compare_no_reply", Both("This model gave no reply to go on from.",
+                                                             "这个模型没有给出可以继续的回复。"))
     branch_id = column["branch_id"]
     selected = _select(_s, db, session_id, branch_id, column["reply_id"])
     if selected is None:
-        raise rules.ComparisonError("head_changed", "The conversation went on meanwhile. Try again.")
+        raise rules.ComparisonError("head_changed", Both("The conversation went on meanwhile. Try again.",
+                                                         "对话在此期间有了新内容，请重试。"))
     if index == 0 and compare.get("taken") != 0:
         # The others' branches began with their model; the first column ran on
         # the conversation's own branch, which keeps its model until now.
@@ -390,8 +399,8 @@ def _take(cmd: dict) -> dict[str, Any]:
         commit_model(session_id, {"branch_id": branch_id}, provider, model_id, conv,
                      runtime=None, replace_runtime=conv.get("provider_name") != provider)
         write_branch_settings(session_id, {"branch_id": branch_id}, {"thinking_effort": column.get("effort")})
+        _s.refresh_context_stats(session_id)
     rules.mark_taken(db, session_id, comparison_id, index)
-    _s.refresh_context_stats(session_id)
     announce(_s, session_id, comparison_id)
     return {"id": comparison_id, "column": index, **selected, "model": column["model"], "effort": column.get("effort")}
 

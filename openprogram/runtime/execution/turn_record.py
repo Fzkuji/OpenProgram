@@ -295,10 +295,11 @@ class TurnRecord:
         return self.sessions.read_turn(self.session_id, lambda db, _files: db.execute(
             "SELECT id FROM node WHERE n=?", (number,)).fetchone()[0])
 
-    def record_tool_suspended(self, tool_call_id: str) -> None:
-        """The tool stopped at a durable boundary and resumes by running again."""
+    def record_tool_suspended(self, tool_call_id: str, waits_for: str | None = None) -> None:
+        """The tool resumes by running again: it stopped at a durable boundary, or, with the kind of the wait it
+        ``waits_for``, it has not begun."""
         step = self._step(tool_call_id)
-        self._write(lambda w, _reply: record_turns.suspend_call(w, step.number))
+        self._write(lambda w, _reply: record_turns.suspend_call(w, step.number, waits_for))
         step.started = None
 
     def record_steer(self, command_id: str, message_id: str, message: Mapping[str, Any], *, turn: Mapping[str, Any]) -> None:

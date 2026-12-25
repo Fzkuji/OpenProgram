@@ -82,7 +82,7 @@
 <ul>
 <li>Job 的 <code translate="no">id</code> 就是 canonical <code translate="no">execution_id</code>；<code translate="no">read_conversation(execution_id)</code> 和 <code translate="no">close_agent</code> 接收这个标识。</li>
 <li><code translate="no">send_message</code> 不建分支但建新执行：检查消息和跳数限制并申请目标会话 admission。</li>
-<li><code translate="no">send_message</code> 发给空闲目标时，通过 <code translate="no">run_agent_turn_async</code> 创建 <code translate="no">creates_agent=false</code> 的 Job，消耗目标会话 admission。</li>
+<li><code translate="no">send_message</code> 创建 <code translate="no">creates_agent=false</code> 的 Job，目标空闲或忙碌时都一样，消耗目标会话 admission。</li>
 <li>消息限制只约束新投递。对已归属执行的 <code translate="no">read_conversation</code>、<code translate="no">list_agents</code> 和 <code translate="no">close_agent</code> 仍可用。</li>
 <li>模型看到 <code translate="no">agent</code>、<code translate="no">send_message</code>、<code translate="no">list_agents</code>、<code translate="no">read_conversation</code> 和 <code translate="no">close_agent</code>；<code translate="no">list_jobs</code> 和 <code translate="no">job_output</code> 仍为程序注册但隐藏。<code translate="no">close_agent</code> 通过 <code translate="no">JobRunner._cancel_cascade</code> 取消；界面和 API 走执行控制。</li>
 </ul>
@@ -125,12 +125,12 @@
 <li>相同 <code translate="no">job_id</code> 和指纹的重试是幂等读取，不增加计数。内容不同返回 <code translate="no">quota.admission_conflict</code>。</li>
 <li>累计或父级预算耗尽不可重试，除非 owner 提高限制或新建会话。</li>
 </ul>
-<p class="note">普通 <code translate="no">send_message</code> 发给忙目标时，可在消息授权和 inbox 限制（50 条待处理）内先落一条回执。它不是 Job，也不代表已接纳。之后 admission 失败时，回执标记失败并把原因告知发送方。投递时它与接纳的 Job 关联。</p>
+<p class="note"><code translate="no">send_message</code> 的 Job 先被接纳，然后在目标的 inbox（最多 50 条待处理）中等待其分支空闲。inbox 条目无法写入，或相同的消息已在其中等待时，取消该 Job 并把原因告知发送方。</p>
 
 <h2 id="queue">队列与 live 容量</h2>
 <ul>
 <li>调度器选取会话有 live 容量且 <code translate="no">admitted_seq</code> 最小的任务。暂不符合的会话被跳过，其队首不会阻塞他人。</li>
-<li><code translate="no">queued</code> 到 <code translate="no">live</code> 在一个事务里释放队列名额并取得 live 名额。</li>
+<li><code translate="no">queued</code> 到 <code translate="no">live</code> 在一个事务里释放队列名额并取得 live 名额。<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">分支被占用</a>的 Job 会被跳过。</li>
 <li>只有持有 worker 锁的进程可以 claim。run table 就在该进程内，函数子进程和定时运行把 <code translate="no">JobRunner</code> 调用转发给它。多个执行 worker 需要单独的调度设计。</li>
 </ul>
 
@@ -158,7 +158,7 @@
 <p>执行驱动在启动时记录 Job 的租约代数。旧驱动无法通过发起新预留来消耗新尝试的预算。</p>
 <h3>外部引擎</h3>
 <p>外部派发检查租约、所属会话的最新额度、祖先预算和子代理约束。需要完整计量、保证按时终止，或要求宿主管理内部操作的 Job 不能使用外部引擎。</p>
-<p>派发前给 Job 的预算范围写入一次标记。该 Job 和各层所属预算的 token 总数及成本总额均为未知，重试也保留该标记。硬性上限要求完整计量。原生请求回执与引擎上报分开记录。未派发且没有调用提供商时，用量为已知的零。</p>
+<p>派发前给 Job 的预算范围写入一次标记。该 Job 和各层所属预算的 token 总数及成本总额均为未知，重试也保留该标记。硬性上限要求完整计量。原生请求回执与引擎上报分开记录。未派发且没有调用服务商时，用量为已知的零。</p>
 <h2 id="enforcement">预算</h2>
 <table class="stack">
 <thead><tr><th scope="col">预算</th><th scope="col">计量</th><th scope="col">调用前</th><th scope="col">调用中和调用后</th><th scope="col">无法强制时</th></tr></thead>

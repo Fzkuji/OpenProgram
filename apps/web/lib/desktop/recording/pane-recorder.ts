@@ -1,3 +1,4 @@
+// one language in this file: its errors are read by an agent
 // Video recording of one pane of this window, asked for by an Agent.
 //
 // The worker sends `record_panes`, `record_start` and `record_stop` over the

@@ -1,4 +1,4 @@
-/** Pure project-file identity, limits, and durable-draft error state. */
+/** Identity of project files, and the notice about their drafts. */
 
 export interface Project {
   id: string;
@@ -27,37 +27,9 @@ export function fileResponseMatchesOwner(
   });
 }
 
-export const draftPersistenceErrors = new Map<string, string>();
-const draftErrorListeners = new Set<() => void>();
-
-export function notifyDraftErrorListeners(): void {
-  for (const listener of draftErrorListeners) listener();
-}
-
-export function getDraftPersistenceError(scope: string): string | null {
-  return draftPersistenceErrors.get(scope) ?? null;
-}
-
-export function subscribeDraftPersistenceErrors(listener: () => void): () => void {
-  draftErrorListeners.add(listener);
-  return () => draftErrorListeners.delete(listener);
-}
-
-export function reportDraftPersistenceError(scope: string, message: string): void {
-  draftPersistenceErrors.set(scope, message);
-  notifyDraftErrorListeners();
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("project-draft-error", {
-      detail: { scope, message },
-    }));
-  }
-}
-
-export const DRAFT_MAX_ENTRIES = 32;
-export const DRAFT_MAX_BYTES = 8 * 1024 * 1024;
-
-export function fileScopeKey(projectId: string, path: string): string {
-  return `${projectId}:${path}`;
+/** Tell the person what became of unsaved changes, where the action itself shows nothing. */
+export function reportDraftPersistenceError(message: string): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("project-draft-error", { detail: { message } }));
 }
 
 export type FileReadResult = {
@@ -67,6 +39,8 @@ export type FileReadResult = {
   size: number;
   mtime: number;
   revision?: string;
+  /** The key the Worker tells when the file changes (host/file_changes.py). */
+  watch?: string;
   truncated?: boolean;
   binary?: boolean;
   too_large?: boolean;

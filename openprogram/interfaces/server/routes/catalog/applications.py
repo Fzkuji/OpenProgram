@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host import runtime_facts
 from openprogram.host._platform.filesystem import register_web_media_types
+from openprogram.host._platform.language import said
 
 
 class _HostModule:
@@ -327,9 +328,10 @@ def register(app):
             if path not in exported:
                 raise FileNotFoundError("not an export of this session")
             from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
+            from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language
             result = await asyncio.to_thread(reveal_in_file_manager, path)
             if result.get("error"):
-                raise ValueError(result["error"])
+                raise ValueError(in_reader_language(result["error"]))
             return {"ok": True}
         return await guarded(apply)
 
@@ -344,9 +346,9 @@ def register(app):
             try:
                 await asyncio.to_thread(file_manager.open_application, path)
             except file_manager.NoFileManager as exc:
-                raise ValueError(str(exc)) from None
+                raise ValueError(said(exc)) from None
             except OSError as exc:
-                raise ValueError(f"{type(exc).__name__}: {exc}") from None
+                raise ValueError(f"{type(exc).__name__}: {said(exc)}") from None
             return {"ok": True}
         return await guarded(apply)
 

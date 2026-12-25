@@ -34,10 +34,11 @@ import type {
   Tone,
 } from "@/lib/settings/provider-status.generated";
 import type { FailureCause } from "@/lib/chat/transcript/model/rows";
+import { countText, untilText, type Text } from "@/lib/i18n/format";
 
 export type { FailureCause };
 
-export type Text = (en: string, zh: string) => string;
+export type { Text };
 export type WordTone = Tone | "muted";
 
 /** States whose row leads to a fix instead of the provider's models. */
@@ -47,24 +48,6 @@ export const ACTION_STATES: ReadonlySet<HealthState> = new Set([
 
 export function needsAction(p: PickerProvider | undefined | null): boolean {
   return !!p && ACTION_STATES.has(p.state);
-}
-
-const pad = (n: number) => String(n).padStart(2, "0");
-const DAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-
-/** A reset or clear time as people read it: "14:30" today, "Mon 14:30"
- *  within the week, "11/20" later. `ts` and `now` are Unix seconds. */
-export function clockLabel(ts: number, text: Text, now: number = Date.now() / 1000): string {
-  const at = new Date(ts * 1000);
-  const today = new Date(now * 1000);
-  const hm = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  if (at.toDateString() === today.toDateString()) return hm;
-  if (ts - now < 7 * 86400 && ts > now) {
-    const day = at.getDay();
-    return `${text(DAYS_EN[day], DAYS_ZH[day])} ${hm}`;
-  }
-  return `${at.getMonth() + 1}/${at.getDate()}`;
 }
 
 /** The word a provider row shows instead of its model count, and its tone;
@@ -89,7 +72,7 @@ export function stateWord(
     case "rate_limited":
       return {
         label: p.until
-          ? `${text("Rate limited", "限流中")} · ${clockLabel(p.until, text, now)}`
+          ? `${text("Rate limited", "限流中")} · ${untilText(text, p.until, now)}`
           : text("Rate limited", "限流中"),
         tone: "warning",
       };
@@ -116,20 +99,18 @@ export function quotaTone(leftFraction: number | null | undefined, status?: stri
 
 /** "$18.42", "¥0.00", "1,200 credits", "38,991.82 credits" — grouped as the
  *  Providers page writes the same amount. */
-export function balanceLabel(b: Pick<PickerBalance, "amount" | "unit">): string {
+export function balanceLabel(b: Pick<PickerBalance, "amount" | "unit">, text: Text): string {
   const unit = (b.unit || "").toLowerCase();
-  const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (unit === "usd") return `$${money(b.amount)}`;
-  if (unit === "cny") return `¥${money(b.amount)}`;
-  const amount = b.amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
-  return `${amount} ${unit || ""}`.trim();
+  if (unit === "usd") return `$${countText(text, b.amount, "money")}`;
+  if (unit === "cny") return `¥${countText(text, b.amount, "money")}`;
+  return `${countText(text, b.amount)} ${unit}`.trim();
 }
 
 /** "5h · 8% left · resets 14:30" — the ring's tooltip and the trigger's detail. */
 export function quotaSummary(q: PickerQuota, text: Text, now?: number): string {
   const left = percentLeft(q.left_fraction);
   const parts = [`${q.label} · ${text(`${left}% left`, `剩 ${left}%`)}`];
-  if (q.resets_at) parts.push(text(`resets ${clockLabel(q.resets_at, text, now)}`, `${clockLabel(q.resets_at, text, now)} 重置`));
+  if (q.resets_at) parts.push(text(`resets ${untilText(text, q.resets_at, now)}`, `${untilText(text, q.resets_at, now)} 重置`));
   return parts.join(" · ");
 }
 
@@ -207,7 +188,7 @@ export function quotaCardText(
       : text(`${providerLabel} quota used up`, `${providerLabel} 额度已用完`);
   const parts: string[] = [];
   if (cause.resets_at) {
-    parts.push(text(`Resets ${clockLabel(cause.resets_at, text, now)}`, `${clockLabel(cause.resets_at, text, now)} 重置`));
+    parts.push(text(`Resets ${untilText(text, cause.resets_at, now)}`, `${untilText(text, cause.resets_at, now)} 重置`));
   }
   for (const other of (cause.other_limits ?? []).slice(0, 2)) {
     if (other.left_fraction == null) continue;
@@ -215,7 +196,7 @@ export function quotaCardText(
     parts.push(text(`${other.label} ${left}% left`, `${other.label} 剩 ${left}%`));
   }
   if (noCredit && picker?.balance) {
-    parts.push(text(`Balance ${balanceLabel(picker.balance)}`, `余额 ${balanceLabel(picker.balance)}`));
+    parts.push(text(`Balance ${balanceLabel(picker.balance, text)}`, `余额 ${balanceLabel(picker.balance, text)}`));
   }
   return { title, detail: parts.join(" · ") };
 }
@@ -245,7 +226,7 @@ function windowRow(
 ): QuotaRow {
   return {
     key, label, left: Math.max(0, Math.min(1, leftFraction)), pct: percentLeft(leftFraction),
-    reset: resetsAt ? clockLabel(resetsAt, text, now) : null, value: null, tone, stale,
+    reset: resetsAt ? untilText(text, resetsAt, now) : null, value: null, tone, stale,
   };
 }
 
@@ -272,7 +253,7 @@ function limitRows(limits: QuotaLimitWire[], text: Text, now?: number): QuotaRow
     } else if (limit.remaining != null) {
       rows.push({
         key: limit.limit_key, label: limit.label, left: null, pct: null, reset: null,
-        value: balanceLabel({ amount: limit.remaining, unit: limit.unit }),
+        value: balanceLabel({ amount: limit.remaining, unit: limit.unit }, text),
         tone: limit.status === "exhausted" ? "danger" : "normal", stale: limit.stale,
       });
     }
@@ -309,7 +290,7 @@ export function headerRows(
   if (balance && !rows.some((r) => r.left == null)) {
     rows.push({
       key: "picker:balance", label: balance.label || text("Balance", "余额"), left: null, pct: null, reset: null,
-      value: balanceLabel(balance), tone: "normal", stale,
+      value: balanceLabel(balance, text), tone: "normal", stale,
     });
   }
   return capped(rows);

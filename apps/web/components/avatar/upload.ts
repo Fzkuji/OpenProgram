@@ -39,7 +39,6 @@ export interface UploadResult {
 export interface UploadError {
   ok: false;
   code: "too_large" | "read_failed";
-  error: string;
   fileSize?: number;
   maxBytes?: number;
 }
@@ -58,13 +57,12 @@ export function fileToDataUrl(
       code: "too_large",
       fileSize: file.size,
       maxBytes,
-      error: `File is ${formatBytes(file.size)}, max ${formatBytes(maxBytes)}`,
     });
   }
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => resolve({ ok: true, dataUrl: String(reader.result || "") });
-    reader.onerror = () => resolve({ ok: false, code: "read_failed", error: "Failed to read file." });
+    reader.onerror = () => resolve({ ok: false, code: "read_failed" });
     reader.readAsDataURL(file);
   });
 }

@@ -10,19 +10,20 @@ import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
 import type { SearchProblem } from "@/lib/files/search-problem";
 import { FILE_SEARCH_WAIT_MS } from "@/lib/files/search-problem";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { translateText } from "@/lib/i18n";
 
 export type OfficeKind = "docx" | "xlsx" | "pptx";
 
-const UNTITLED: Record<OfficeKind, string> = {
-  docx: "Untitled document",
-  xlsx: "Untitled spreadsheet",
-  pptx: "Untitled presentation",
+const UNTITLED: Record<OfficeKind, [string, string]> = {
+  docx: ["Untitled document", "未命名文档"],
+  xlsx: ["Untitled spreadsheet", "未命名表格"],
+  pptx: ["Untitled presentation", "未命名演示文稿"],
 };
 
 /** The n-th name tried for a new document: "Untitled document.docx",
  *  then "Untitled document 2.docx", and so on. */
 export function untitledName(kind: OfficeKind, attempt: number): string {
-  return `${UNTITLED[kind]}${attempt > 1 ? ` ${attempt}` : ""}.${kind}`;
+  return `${translateText(...UNTITLED[kind])}${attempt > 1 ? ` ${attempt}` : ""}.${kind}`;
 }
 
 /** Writes a blank document at the project root; returns its relative path. */

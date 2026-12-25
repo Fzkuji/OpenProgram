@@ -74,7 +74,7 @@ def _show(args) -> int:
     print(tr("\nopenprogram storage clear NAME deletes one and says first what is lost.",
              "\nopenprogram storage clear 名称：清理其中一项，会先说明将失去什么。"))
     print(tr("openprogram storage conversations lists the conversations by size.",
-             "openprogram storage conversations：按大小列出会话。"))
+             "openprogram storage conversations：按大小列出对话。"))
     print(tr("openprogram storage recordings lists the tasks you recorded.",
              "openprogram storage recordings：列出你录制的任务。"))
     return 0
@@ -93,14 +93,14 @@ def _conversations(args) -> int:
         print(json.dumps(found, indent=2, ensure_ascii=False))
         return 0
     if not found["rows"]:
-        print(tr("There are no conversations.", "没有会话。"))
+        print(tr("There are no conversations.", "没有对话。"))
         return 0
     rows = [[row["id"], _size(row["bytes"]), _size(row["attachments"]) if row["attachments"] else "",
              tr("archived", "已归档") if row["archived"] else "", terminal.clip(row["title"] or tr("Untitled", "无标题"), 60)]
             for row in found["rows"]]
     print(terminal.table(["ID", tr("SIZE", "大小"), tr("FILES", "文件"), "", tr("TITLE", "标题")], rows))
     print(tr("\nopenprogram sessions delete ID deletes one. Archiving frees no space.",
-             "\nopenprogram sessions delete ID：删除一个会话。归档不会释放空间。"))
+             "\nopenprogram sessions delete ID：删除一个对话。归档不会释放空间。"))
     return 0
 
 
@@ -162,7 +162,7 @@ def _recordings(args) -> int:
         print(json.dumps(found, indent=2, ensure_ascii=False))
         return 0
     if not found["rows"]:
-        print(tr("Every recording is shown by a conversation.", "每个录制都有会话显示。") if args.unused and found["bytes"]
+        print(tr("Every recording is shown by a conversation.", "每个录制都有对话显示。") if args.unused and found["bytes"]
               else tr("There are no recordings.", "没有录制。"))
         return 0
     now = time.time()
@@ -178,10 +178,10 @@ def _shown_in(row: dict[str, Any]) -> str:
     from openprogram.interfaces.cli import terminal
 
     if not row["shown"]:
-        return tr("no conversation", "没有会话")
+        return tr("no conversation", "没有对话")
     named = [terminal.clip(each["title"] or tr("Untitled", "无标题"), 40) for each in row["conversations"]]
     if not named:
-        return tr("1 conversation" if row["shown"] == 1 else f"{row['shown']} conversations", f"{row['shown']} 个会话")
+        return tr("1 conversation" if row["shown"] == 1 else f"{row['shown']} conversations", f"{row['shown']} 个对话")
     more = row["shown"] - len(named)
     return ", ".join(named) + (tr(f" and {more} more", f"，还有 {more} 个") if more else "")
 

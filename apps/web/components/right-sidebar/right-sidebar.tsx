@@ -391,7 +391,7 @@ export const RightSidebar = memo(function RightSidebar() {
           role="button"
           tabIndex={0}
           onKeyDown={activateOnKey(() => onNavClick(VIEW_RUNNING))}
-          aria-label={text("Agents and programs in this conversation", "当前会话的 Agent 和程序")}
+          aria-label={text("Agents and programs in this conversation", "当前对话的 Agent 和程序")}
           data-rail-tip={text("Activity", "运行记录")}
         >
           {view === VIEW_RUNNING ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
@@ -415,7 +415,7 @@ export const RightSidebar = memo(function RightSidebar() {
           onKeyDown={activateOnKey(() => onNavClick(VIEW_RESOURCES))}
           onMouseEnter={() => resourcesIconRef.current?.startAnimation?.()}
           onMouseLeave={() => resourcesIconRef.current?.stopAnimation?.()}
-          aria-label={text("Session resources", "会话资源")}
+          aria-label={text("Session resources", "对话资源")}
           aria-expanded={open && view === VIEW_RESOURCES}
           aria-controls="sessionResourcesPanel"
           data-rail-tip={text("Resources", "资源")}>

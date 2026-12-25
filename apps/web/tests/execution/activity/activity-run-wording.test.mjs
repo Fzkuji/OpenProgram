@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attemptLabel, cleanRunTitle, clockTime, dayName, durationWords, eventLabel, runOutcome, runStatusLine, runTitle } from "../../../components/right-sidebar/running/pages/activity-run-wording.ts";
+import { attemptLabel, cleanRunTitle, clockTime, eventLabel, runOutcome, runStatusLine, runTitle } from "../../../components/right-sidebar/running/pages/activity-run-wording.ts";
 
 const text = english => english;
 const at = (hour, minute = 0, second = 0, day = 9) => new Date(2026, 10, day, hour, minute, second).getTime() / 1000;
@@ -26,7 +26,8 @@ test("waiting beats everything, then the task record, then tags, then the messag
   assert.equal(runOutcome(run({ task_outcome: "failed" }), false), "check-failed");
   assert.equal(runOutcome(run({ task_outcome: "quiet", reply: "text" }), false), "nothing-new");
   assert.equal(runOutcome(run({ task_outcome: "skipped" }), false), "skipped");
-  assert.equal(runOutcome(run({ reply: "[error] boom" }), false), "failed");
+  assert.equal(runOutcome(run({ message_status: "error" }), false), "failed");
+  assert.equal(runOutcome(run({ execution_status: "completed", message_status: "error" }), false), "failed");
   assert.equal(runOutcome(run({ message_status: "paused", ended_at: null }), false), "paused");
   assert.equal(runOutcome(run({ message_status: "running", ended_at: null }), false), "unknown");
 });
@@ -44,7 +45,6 @@ test("a message that paused with no end says so, whatever its tag says", () => {
   assert.equal(runOutcome(run(paused), false), "paused");
   assert.equal(status(paused).label, "Paused · no end saved");
   assert.equal(runOutcome(run({ ...paused, reply: "[could not check] gone" }), false), "check-failed");
-  assert.equal(runOutcome(run({ ...paused, reply: "[error] boom" }), false), "failed");
   assert.equal(runOutcome(run({ reply: "[nothing new]", message_status: "completed" }), false), "nothing-new");
 });
 
@@ -73,24 +73,14 @@ test("a task run with no tip has only its end time", () => {
   assert.equal(status({ started_at: null, ended_at: at(1), task_outcome: "missed" }).label, "Missed: OpenProgram was not running · 01:00");
 });
 
-test("durations and clock times", () => {
-  assert.equal(durationWords(36, text), "36s");
-  assert.equal(durationWords(104, text), "1m 44s");
-  assert.equal(durationWords(7500, text), "2h 5m");
+test("clock times", () => {
   assert.equal(clockTime(at(2, 1, 7)), "02:01");
   assert.equal(clockTime(at(2, 1, 7), true), "02:01:07");
-});
-
-test("day names count from today", () => {
-  assert.equal(dayName(at(1), text, at(23)), "Today");
-  assert.equal(dayName(at(23, 0, 0, 8), text, at(1)), "Yesterday");
-  assert.match(dayName(at(23, 0, 0, 7), text, at(1)), /7/);
 });
 
 test("stored tags leave the title; an empty reply is never called nothing new", () => {
   assert.equal(cleanRunTitle("[nothing new]", text), "Nothing new");
   assert.equal(cleanRunTitle("[could not check] page **gone**", text), "page gone");
-  assert.equal(cleanRunTitle("[error] boom", text), "boom");
   assert.equal(cleanRunTitle("", text), "No reply saved");
 });
 

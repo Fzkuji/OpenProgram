@@ -4,7 +4,7 @@
 <table class="stack">
 <thead><tr><th scope="col">OpenClaw</th><th scope="col">Agentic Programming</th></tr></thead>
 <tbody>
-<tr><th scope="row">编排 agent、管理会话、路由消息</th><td>通过 <code translate="no">Agent</code> 和 <code translate="no">Context</code> 让单个函数具备推理能力</td></tr>
+<tr><th scope="row">编排 agent、管理对话、路由消息</th><td>通过 <code translate="no">Agent</code> 和 <code translate="no">Context</code> 让单个函数具备推理能力</td></tr>
 </tbody></table>
 <p class="note">OpenClaw 的技能可以在内部直接使用 <code translate="no">Agent</code>、<code translate="no">Context</code> 和 <code translate="no">App</code>。</p>
 <table class="stack fixed">
@@ -12,7 +12,7 @@
 <tbody>
 <tr><th scope="row">所有推理在一次模型调用里</th><td>拆成专注的 <code translate="no">Agent</code> 函数调用</td></tr>
 <tr><th scope="row">上下文无限增长</th><td>显式 <code translate="no">Context</code> 块，每次调用拥有结构化 DAG</td></tr>
-<tr><th scope="row">难以知道 agent 想了什么</th><td>用 <code translate="no">run_scope(trace_dir=...)</code> 落盘轨迹，可在 Web UI 或会话文件中查看</td></tr>
+<tr><th scope="row">难以知道 agent 想了什么</th><td>用 <code translate="no">run_scope(trace_dir=...)</code> 落盘轨迹，可在 Web UI 或对话文件中查看</td></tr>
 <tr><th scope="row">重试整个 agent 轮次</th><td>只重试失败的 Python 步骤</td></tr>
 </tbody></table>
 <h2 id="setup">准备</h2>

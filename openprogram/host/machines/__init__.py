@@ -63,6 +63,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host.backend import docker as _docker
 from openprogram.host.machines import here, kinds
 from openprogram.host.machines.kinds import Kind, KindError
@@ -94,8 +95,9 @@ class MachineError(ValueError):
     ``code`` and ``machine`` (its name) are set where a client says the reason in its own language:
     a project's machine that is ``removed``, ``switched_off`` or runs ``no_commands``."""
 
-    def __init__(self, message: str = "", *, code: str = "", machine: str = "") -> None:
+    def __init__(self, message: str = "", *, code: str = "", machine: str = "", zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.code = code
         self.machine = machine
 
@@ -441,7 +443,8 @@ def _normalize_connection(raw: dict[str, Any], stored: Any,
         if unchanged:
             return dict(stored), dict(held)
     if kind is not None and kind.local_only:
-        raise MachineError(f"{kind.label} is how this computer is reached; another machine cannot use it")
+        raise MachineError(f"{kind.label} is how this computer is reached; another machine cannot use it",
+                           zh=f"“{kind.label_zh or kind.label}”是这台电脑自己的连接方式，其他机器不能使用")
     hidden = kind.secrets() if kind is not None else ()
     full = {key: value for key, value in raw.items() if key not in hidden}
     for key in hidden:
@@ -453,7 +456,7 @@ def _normalize_connection(raw: dict[str, Any], stored: Any,
     try:
         stored_now = kinds.validated(full)
     except KindError as exc:
-        raise MachineError(str(exc)) from None
+        raise MachineError(str(exc), zh=chinese_of(exc)) from None
     secrets: dict[str, str] = {}
     for key in hidden:
         value = stored_now.get(key)
@@ -468,17 +471,20 @@ def _normalize_payload(payload: dict[str, Any], held: dict[str, str],
     """The item to store and the secrets to keep beside it, from what a client sent."""
     machine_id = str(payload.get("id") or "").strip().lower()
     if machine_id == LOCAL_ID:
-        raise MachineError("'local' is this computer; it is built in and cannot be changed")
+        raise MachineError("'local' is this computer; it is built in and cannot be changed",
+                           zh="local 是这台电脑，它是内置的，不能修改")
     if not _ID_RE.match(machine_id):
-        raise MachineError("id must be 1-48 characters: lowercase letters, digits, '-' or '_'")
+        raise MachineError("id must be 1-48 characters: lowercase letters, digits, '-' or '_'",
+                           zh="id 必须有 1 到 48 个字符，只能包含小写字母、数字、- 和 _")
     item: dict[str, Any] = {"id": machine_id, "name": str(payload.get("name") or "").strip() or machine_id}
     if payload.get("enabled") is False:
         item["enabled"] = False
     raw = payload.get("connection")
     if raw in (None, "", {}):
-        raise MachineError("a machine needs a connection: how it is reached (ssh, docker, osworld, ...)")
+        raise MachineError("a machine needs a connection: how it is reached (ssh, docker, osworld, ...)",
+                           zh="机器需要一个 connection，说明如何连接它（ssh、docker、osworld 等）")
     if not isinstance(raw, dict):
-        raise MachineError("connection must be an object with a kind")
+        raise MachineError("connection must be an object with a kind", zh="connection 必须是带有 kind 的对象")
     item["connection"], secrets = _normalize_connection(raw, stored.get("connection"), held)
     return item, secrets
 
@@ -558,7 +564,8 @@ def _refuse_shared_screen(machine_id: str, item: dict[str, Any]) -> None:
     for other in list_machines():
         if other.id != machine_id and address == connection_address(other):
             raise MachineError(f"Refused: machine {other.id!r} already has the screen address {address}, and two "
-                               "machines may not share one screen address.")
+                               "machines may not share one screen address.",
+                               zh=f"已拒绝：机器 {other.id!r} 已经使用屏幕地址 {address}，两台机器不能使用同一个屏幕地址。")
 
 
 def _admit(item: dict[str, Any], secrets: dict[str, str]) -> None:
@@ -572,7 +579,7 @@ def _admit(item: dict[str, Any], secrets: dict[str, str]) -> None:
     try:
         kind.admit(settings)
     except KindError as exc:
-        raise MachineError(str(exc)) from None
+        raise MachineError(str(exc), zh=chinese_of(exc)) from None
 
 
 def save_machine(payload: dict[str, Any]) -> Machine:
@@ -585,21 +592,23 @@ def save_machine(payload: dict[str, Any]) -> Machine:
     """
     if not str(payload.get("id") or "").strip():
         if not str(payload.get("name") or "").strip():
-            raise MachineError("a machine needs a name")
+            raise MachineError("a machine needs a name", zh="机器需要一个名称")
         payload = {**payload, "id": new_machine_id(payload["name"])}
     machine_id = str(payload.get("id") or "").strip().lower()
     known = _ID_RE.match(machine_id) is not None
     held = _read_secrets(machine_id) if known else {}
     item, secrets = _normalize_payload(payload, held, _stored_item(machine_id) if known else {})
     if any(found.id == item["id"] for found in _discovered_safely()):
-        raise MachineError(f"{item['id']!r} is the name of a discovered device; choose another id")
+        raise MachineError(f"{item['id']!r} is the name of a discovered device; choose another id",
+                           zh=f"{item['id']!r} 是一台自动发现的设备的名称，请选择其他 id")
     _refuse_shared_screen(item["id"], item)
     _admit(item, secrets)
 
     def mutate(cfg: dict[str, Any]) -> None:
         owner = get_machine(item["id"], cfg)
         if owner is not None and owner.id != item["id"]:
-            raise MachineError(f"{item['id']!r} is an earlier id of machine {owner.id!r}; choose another id")
+            raise MachineError(f"{item['id']!r} is an earlier id of machine {owner.id!r}; choose another id",
+                               zh=f"{item['id']!r} 是机器 {owner.id!r} 以前的 id，请选择其他 id")
         section = _writable(cfg)
         _keep(item, next((raw for raw in section["items"]
                           if isinstance(raw, dict) and raw.get("id") == item["id"]), {}))
@@ -686,11 +695,12 @@ def merge_machines(keep: str, gone: str, *, credential_of: str = "", said: str =
     with pairing_lock:
         kept, other = get_machine(keep), get_machine(gone)
         if kept is None or other is None:
-            raise MachineError(f"unknown machine {(gone if kept else keep)!r}")
+            raise MachineError(f"unknown machine {(gone if kept else keep)!r}", zh=f"没有机器 {(gone if kept else keep)!r}")
         if kept.id == other.id:
             return kept  # Merged already.
         if not (peer.is_paired(kept) and peer.is_paired(other)):
-            raise MachineError("only two pairings with one OpenProgram become one device")
+            raise MachineError("only two pairings with one OpenProgram become one device",
+                               zh="只有与同一个 OpenProgram 的两次配对才能合并为一台设备")
         worked, replaced = (other, kept) if canonical_id(credential_of) == other.id else (kept, other)
         token, old = secret(worked, "token"), secret(replaced, "token")
         routes = peer.routes_of({"routes": [*peer.routes_of(worked.connection.settings),
@@ -712,7 +722,7 @@ def merge_machines(keep: str, gone: str, *, credential_of: str = "", said: str =
             section = _writable(cfg)
             raws = {raw["id"]: raw for raw in section["items"] if isinstance(raw, dict) and raw.get("id")}
             if kept.id not in raws or other.id not in raws:
-                raise MachineError("one of the two devices was removed")
+                raise MachineError("one of the two devices was removed", zh="两台设备中有一台已被移除")
             raw = raws[kept.id]
             connection = {**raws[worked.id]["connection"], "url": routes[0], "routes": routes[1:],
                           "device_id": peer.own_row(worked)}
@@ -755,7 +765,8 @@ def delete_machine(machine_id: str, *, wait: bool = False) -> None:
     """Remove a machine; its instances go too, in the background unless ``wait`` (a CLI process would
     exit before a background removal ends)."""
     if machine_id == LOCAL_ID:
-        raise MachineError("'local' is this computer; it is built in and cannot be removed")
+        raise MachineError("'local' is this computer; it is built in and cannot be removed",
+                           zh="local 是这台电脑，它是内置的，不能移除")
     machine_id = canonical_id(machine_id)
 
     def mutate(cfg: dict[str, Any]) -> None:
@@ -775,9 +786,9 @@ def set_enabled(machine_id: str, enabled: bool, *, wait: bool = False) -> Machin
     """Switch a machine on or off. Off, no feature uses it and no conversation starts on it; its
     instances go, in the background unless ``wait``."""
     if machine_id == LOCAL_ID:
-        raise MachineError("this computer cannot be switched off")
+        raise MachineError("this computer cannot be switched off", zh="不能关闭这台电脑")
     if get_machine(machine_id) is None:
-        raise MachineError(f"unknown machine {machine_id!r}")
+        raise MachineError(f"unknown machine {machine_id!r}", zh=f"没有机器 {machine_id!r}")
     machine_id = canonical_id(machine_id)
 
     def mutate(cfg: dict[str, Any]) -> None:
@@ -863,12 +874,14 @@ def _remove_instances_later(machine_id: str) -> None:
                      name=f"remove-instances-{machine_id}", daemon=True).start()
 
 
-def _not_an_environment(machine: Machine) -> str:
+def _not_an_environment(machine: Machine) -> Both:
     if not machine.enabled:
-        return f"machine {machine.id!r} is switched off"
+        return Both(f"machine {machine.id!r} is switched off", "它已关闭")
     if machine.kind is None:
-        return f"machine {machine.id!r} uses a connection method this installation does not have ({machine.method})"
-    return f"machine {machine.id!r} is reached through {machine.kind.label}, which runs no commands"
+        return Both(f"machine {machine.id!r} uses a connection method this installation does not have ({machine.method})",
+                    f"当前安装不支持它的连接方式 {machine.method}")
+    return Both(f"machine {machine.id!r} is reached through {machine.kind.label}, which runs no commands",
+                f"它通过“{machine.kind.label_zh or machine.kind.label}”连接，不能运行命令")
 
 
 # ---- projects --------------------------------------------------------------
@@ -918,12 +931,15 @@ def _pinned(machine_id: str, owner: str) -> Machine:
     if machine is None:
         raise MachineError(
             f"{owner} is on machine {machine_id!r}, which no longer exists. "
-            "Add it back in Settings > Devices.", code="removed", machine=machine_id)
+            "Add it back in Settings > Devices.", code="removed", machine=machine_id,
+            zh=f"这个对话的项目在机器 {machine_id} 上，但该机器已被移除。请在“设置 → 设备”中重新添加。")
     if not usable_as_environment(machine):
+        why = _not_an_environment(machine)
         raise MachineError(
-            f"{owner} is on machine {machine_id!r}, but {_not_an_environment(machine)}. "
+            f"{owner} is on machine {machine_id!r}, but {why}. "
             "Change it in Settings > Devices.",
-            code="no_commands" if machine.enabled else "switched_off", machine=machine.name)
+            code="no_commands" if machine.enabled else "switched_off", machine=machine.name,
+            zh=f"这个对话的项目在机器 {machine.name} 上，但{why.zh}。请在“设置 → 设备”中修改。")
     return machine
 
 

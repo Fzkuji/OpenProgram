@@ -1,15 +1,47 @@
-"""Why a file action was refused, in the reader's language.
+"""Why a file action was refused: its code, and its sentence in the reader's language.
 
-A refusal is written, classified by its words (``shared._normalise_*``) and kept
-for a repeated request in English. The reply to the client is the only place
-where it becomes a sentence of the reader's language. A sentence that is not
-listed, such as one of the operating system, stays as it is.
+Whoever refuses names the code (:class:`Refusal`); the class of an error of the
+system names it (:func:`system_code`). The sentence is kept for a repeated
+request in English. The reply to the client is the only place where it becomes
+a sentence of the reader's language. A sentence that is not listed, such as one
+of the operating system, stays as it is.
 """
 from __future__ import annotations
 
 import re
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, chinese_of, tr
+
+
+class Refusal(Both):
+    """The sentence of a refused file action, with the ``code`` a client decides by."""
+
+    code: str
+
+    def __new__(cls, sentence: str, code: str, zh: str = "") -> Refusal:
+        refusal = super().__new__(cls, sentence, zh)
+        refusal.code = code
+        return refusal
+
+
+OUTSIDE = Refusal("path escapes project root", "INVALID_REQUEST")
+
+
+def system_code(exc: Exception) -> str:
+    """The code of an error of the system, or of a machine that is not reached."""
+    if isinstance(exc, PermissionError):
+        return "PERMISSION"
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+        return "NOT_FOUND"
+    if isinstance(exc, FileExistsError):
+        return "CONFLICT"
+    return "UNREACHABLE" if isinstance(exc, ConnectionError) else "IO_ERROR"
+
+
+def failed(exc: Exception) -> Refusal:
+    """What an action answers that ended with ``exc``."""
+    return Refusal(f"{type(exc).__name__}: {exc}", system_code(exc), chinese_of(exc))
+
 
 _ZH = {
     "root is not accepted; use project_id and relative path": "不接受 root；请使用 project_id 和相对路径",
@@ -23,7 +55,6 @@ _ZH = {
     "project_id and path are required": "需要 project_id 和 path",
     "query is required": "需要搜索内容",
     "kind must be 'file' or 'dir'": "kind 必须是 file 或 dir",
-    "content exceeds 5 MB": "内容超过 5 MB",
     "document changed on disk": "磁盘上的文档已被更改",
     "document publication could not be confirmed": "无法确认文档是否已保存",
     "invalid destination: a folder cannot be copied into itself": "目标无效：不能把文件夹复制到它自身之中",
@@ -55,8 +86,8 @@ _WINDOWS_NAME = re.compile(r"invalid file name (.+): Windows (does not allow a c
 
 def in_reader_language(message: str) -> str:
     """``message`` for the person who asked."""
-    whole = _ZH.get(message)
-    if whole is not None:
+    whole = chinese_of(message) or _ZH.get(message)
+    if whole:
         return tr(message, whole)
     if name := _WINDOWS_NAME.fullmatch(message):
         why = "Windows 不允许名称中有冒号" if "colon" in name[2] else "Windows 会去掉名称末尾的点或空格"
@@ -74,4 +105,4 @@ def reply(result: dict) -> dict:
     return {**result, "error": in_reader_language(error)} if isinstance(error, str) and error else result
 
 
-__all__ = ["in_reader_language", "reply"]
+__all__ = ["OUTSIDE", "Refusal", "failed", "in_reader_language", "reply", "system_code"]

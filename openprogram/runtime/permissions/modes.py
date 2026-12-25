@@ -12,7 +12,7 @@ from typing import Any, Optional
 # 权限模式规范值（保留驼峰）。见 docs/reference/design/runtime/security/permission-decision.html。
 # normalize_permission 做大小写不敏感匹配，所以 "acceptedits" 也能规回 "acceptEdits"。
 # 对齐 Claude Code 网页端 Mode 菜单：Manual / Auto / Plan / Bypass permissions。
-# 内部值 ask=Manual、auto=LLM分类器档、bypass=Bypass permissions。
+# 内部值 ask=Manual、auto=固定规则（选择后才由模型审查）、bypass=Bypass permissions。
 VALID_PERMISSION = {"ask", "acceptEdits", "plan", "auto", "bypass"}
 # The shipped product default when neither the session, its project, nor
 # ``tools.default_permission_mode`` sets one: Auto mode.

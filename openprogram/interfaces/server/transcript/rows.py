@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from openprogram.state.messages.failure_text import headline_fields
+
 from .blocks import assign_block_ids, project_blocks
 from .children import assign_block_owners, is_reference_card
 from .legacy import (
@@ -175,8 +177,10 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
         content = reply_text(blocks)
     else:
         content = row.get("content") or ""
+    said = headline_fields({**row, "error_detail": error_detail}) if failed else {}
     return _present({
         "id": row_id, "role": "assistant", "content": content, "errorDetail": error_detail,
+        "errorHeadline": said.get("error_headline"), "errorHeadlineZh": said.get("error_headline_zh"),
         "errorReason": row.get("error_reason"), "errorRetryable": row.get("error_retryable"),
         "errorRetryAfterS": row.get("error_retry_after_s"),
         # Which limit or refusal it was (``errors.failure_cause``): the chat's

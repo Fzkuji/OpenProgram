@@ -370,12 +370,6 @@ def process_merge_turn(
         try:
             activated = asyncio.run(adapter.activate(admission))
         except Exception as e:  # noqa: BLE001
-            try:
-                adapter.fail_admission(
-                    admission, reason_code="agent_runner_error", failure_text=f"{type(e).__name__}: {e}",
-                )
-            except Exception:
-                _log.warning("merge admission not failed for session %s", target_session_id, exc_info=True)
             return MergeTurnResult(
                 target_session_id=target_session_id,
                 failed=True,
@@ -484,16 +478,6 @@ def process_merge_turn(
         base_peer=base_idx,
         branch_id=target_branch_id,
     )
-
-
-def still_selected(session_id: str, branch_id: str | None) -> bool:
-    """Whether the merge's branch is still the selected one, so the
-    conversation's head may follow its reply. A merge on a branch the person
-    left only moves that branch (the store already did)."""
-    if not branch_id:
-        return True
-    from openprogram.runtime.context.session_database import default_db
-    return (default_db().get_session(session_id) or {}).get("active_branch_id") == branch_id
 
 
 def _target_branch(session: dict, branch_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:

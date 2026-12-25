@@ -24,6 +24,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from .base import Agent, Wiring, Write
@@ -55,7 +57,8 @@ def _listed(path: Path) -> tuple[ConfigText, list[Any]]:
     if not present or value is None:
         return text, []
     if not isinstance(value, list):
-        raise ConfigUnreadable(f"{path}: {KEY} isn't a list, so OpenProgram leaves it alone")
+        raise ConfigUnreadable(f"{path}: {KEY} isn't a list, so OpenProgram leaves it alone",
+                               zh=f"{path}：{KEY} 不是列表，因此 OpenProgram 不作更改")
     return text, value
 
 
@@ -102,8 +105,9 @@ def _notice() -> str:
     import sys
     from .running import any_running
     if sys.platform == "win32" or any_running(r"(^|/)[Pp]aseo( |$|\.)", r"Paseo\.app/"):
-        return ("Paseo reads its model list when its daemon starts — restart Paseo's daemon to see "
-                "OpenProgram's models. Claude Code must be connected to OpenProgram too.")
+        return tr("Paseo reads its model list when its daemon starts — restart Paseo's daemon to see "
+                  "OpenProgram's models. Claude Code must be connected to OpenProgram too.",
+                  "Paseo 在它的守护进程启动时读取模型列表；请重启 Paseo 的守护进程以查看 OpenProgram 的模型。Claude Code 也必须连接到 OpenProgram。")
     return ""
 
 

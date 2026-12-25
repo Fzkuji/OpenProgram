@@ -77,7 +77,8 @@ class CancellationToken:
             return self._retired
 
 
-#: A turn of a conversation ended or its run slot was given back, keyed by
+#: A turn of a conversation ended (its token was retired, then its end was
+#: stored) or a branch was given back, keyed by
 #: the session (``host/_platform/changes.py``). Loops holding something for
 #: a busy conversation (agent notices, queued messages, command exit
 #: notices) wait on it instead of looking again every few seconds.

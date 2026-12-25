@@ -44,18 +44,18 @@
 
 <h2 id="branch-run-slots">两个分支同时运行</h2>
 
-<p>会话的每个分支有自己的运行槽。选中的分支沿用会话的槽；消息指名另一个已记录的分支（<code translate="no">branch_id</code>）时占用那个分支的槽，所以它能在选中分支运行时一起运行。</p>
+<p>会话的每个分支同一时间由一个轮次或操作占用（<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#who-has-a-branch">分支由谁占用</a>）。消息占用选中的分支；指名另一个已记录的分支（<code translate="no">branch_id</code>）时占用那一个，所以它能在选中分支运行时一起运行。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">方面</th><th scope="col">选中分支上的轮次</th><th scope="col">其他分支上的轮次</th></tr></thead>
 <tbody>
-<tr><th scope="row">槽</th><td>会话的槽，按会话区分</td><td>它所在分支的槽，按会话和分支区分；该分支有任何未结束的执行（包括定时运行）时拒绝</td></tr>
-<tr><th scope="row">写入</th><td>移动 head 和选中分支</td><td>写在该分支末端下，只移动该分支的记录；head、选中状态和内存镜像不动</td></tr>
+<tr><th scope="row">占用的分支</th><td>消息到达时选中的分支</td><td>消息指名的分支；另一轮次（包括定时运行）占用它时拒绝</td></tr>
+<tr><th scope="row">写入</th><td>移动 head 和选中分支</td><td>写在该分支末端下，只移动该分支的记录；head 和选中状态不动</td></tr>
 <tr><th scope="row">模型输入</th><td>选中分支</td><td>自己分支的历史和设置（Agent、模型、权限）</td></tr>
 <tr><th scope="row">会话状态</th><td>状态、未读点、模型、token 数、标题、频道回复</td><td>都不改；仍是选中分支的</td></tr>
 <tr><th scope="row">分支状态</th><td colspan="2">每一轮超出预算时压缩自己的链（摘要落在这条链上，head 不动），并把最后一次请求的占用记在自己的分支记录上（<code translate="no">last_prompt_tokens</code>）；会话上的数字是选中分支的。后台签到两样都不做：它只读有界的尾部。</td></tr>
 <tr><th scope="row">运行状态</th><td><code translate="no">running_task</code>、<code translate="no">run_active</code>、<code translate="no">run_task</code>：含义不变</td><td><code translate="no">branch_running_task</code> 及其清除帧，带 <code translate="no">branch_id</code>；该轮的每个帧都标明分支</td></tr>
-<tr><th scope="row">停止</th><td colspan="2">对一个执行的精确命令，只释放那一轮的槽</td></tr>
+<tr><th scope="row">停止</th><td colspan="2">对一个执行的精确命令，只结束那一轮</td></tr>
 <tr><th scope="row">回退点</th><td colspan="2">每条 prompt 一个，不分分支。文件在某一轮第一次改它之前的状态，记在这一轮自己的回退点里，不记在最新的那个里。</td></tr>
 </tbody>
 </table>
@@ -65,12 +65,12 @@
 
 <h3 id="branch-switch">切换分支</h3>
 
-<p>切换只是换个视图。它不占槽，也从不因为离开或进入的分支上有轮次、压缩或其他操作在运行而被拒绝。</p>
+<p>切换只是换个视图。它不占用分支，也从不因为离开或进入的分支上有轮次、压缩或其他操作在运行而被拒绝。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">部分</th><th scope="col">切换做什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">选中</th><td>把 head 移到进入分支的末端（比较后设置），再给槽换键：离开分支的操作移到那条分支自己的槽，用 <code translate="no">branch_running_task</code> 报告；进入分支的操作成为选中分支的操作，用 <code translate="no">running_task</code> 报告（<code translate="no">switch_branch</code>）</td></tr>
+<tr><th scope="row">选中</th><td>把 head 移到进入分支的末端（比较后设置），并通知每个客户端（<code translate="no">switch_branch</code>）：离开的分支上运行的用 <code translate="no">branch_running_task</code> 报告，进入的分支上运行的用 <code translate="no">running_task</code> 报告。哪个分支由谁占用不变</td></tr>
 <tr><th scope="row">运行中的轮次</th><td>留在自己的分支上。它的用户消息、历史和回复都在那条分支上，结束时只移动那条分支的记录：写 head 和选中分支字段时带 <code translate="no">expected_branch_id</code>，选中别的分支后就跳过</td></tr>
 <tr><th scope="row">网页和终端界面</th><td>只画选中分支，也只为它保留运行状态。一轮的每一帧都写明分支，其他分支的帧不画。切换的回复写明进入的分支，加载时交出那条分支正在运行的轮次，所以重新加载后停止键仍能停它</td></tr>
 <tr><th scope="row">分支记录</th><td>切回去时按末端找到这条分支的记录；记录的末端落后于它那条线时，取那条线上最近的记录（<code translate="no">record_on_line</code>）。旧数据不用迁移</td></tr>
@@ -98,29 +98,30 @@
 
 <h3 id="branch-operations">每个分支一个前台操作</h3>
 
-<p>一个分支的运行槽同一时间只放一个前台操作。每个操作都有 <code translate="no">op_id</code>、种类，以及停止时会加一的版本；加载、<code translate="no">running_task</code> 和 <code translate="no">branch_running_task</code> 都报告种类，所以运行条可以显示“正在压缩上下文”和停止按钮，刷新后也一样。</p>
+<p>一个分支同一时间只由一个前台操作占用。还没有执行能说明它时，由<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#the-claim">占用对象</a>代表它；只有 <code translate="no">branch_holder.take</code> 发放占用对象。</p>
+<p>每个操作都有 <code translate="no">op_id</code>、种类，以及停止时会加一的版本；加载、<code translate="no">running_task</code> 和 <code translate="no">branch_running_task</code> 都报告种类，所以运行条可以显示“正在压缩上下文”和停止按钮，刷新后也一样。</p>
 
 <table class="stack">
-<thead><tr><th scope="col">种类</th><th scope="col">占槽的是什么</th><th scope="col">停止</th></tr></thead>
+<thead><tr><th scope="col">种类</th><th scope="col">占用分支的是什么</th><th scope="col">停止</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">reply</code>、<code translate="no">retry</code>、<code translate="no">edit</code>、<code translate="no">function</code></th><td>一轮，从预留到结束；发出 <code translate="no">result</code> 后到达的请求<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#finishing">等槽位空出</a></td><td>停在它的执行上，按版本精确停止</td></tr>
+<tr><th scope="row"><code translate="no">reply</code>、<code translate="no">retry</code>、<code translate="no">edit</code>、<code translate="no">function</code></th><td>一轮，从准入之前到它的最后工作完成；发出 <code translate="no">result</code> 后到达的请求<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#finishing">等分支空出</a></td><td>停在它的执行上，按版本精确停止</td></tr>
 <tr><th scope="row"><code translate="no">compact</code></th><td><code translate="no">/compact</code>；停止时摘要请求结束，什么都不写</td><td>用它的 <code translate="no">op_id</code> 发 <code translate="no">operation.cancel</code></td></tr>
 <tr><th scope="row"><code translate="no">rewind</code></th><td>回退，以及回退的撤销和重做</td><td><code translate="no">operation.cancel</code></td></tr>
-<tr><th scope="row"><code translate="no">branch</code></th><td>删除分支，只占一瞬间；运行时不显示。切换不占槽</td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">branch</code></th><td>删除分支，只占一瞬间；运行时不显示。切换不占用分支</td><td>无</td></tr>
 </tbody>
 </table>
 
 <p>分支之间互不阻塞：一个操作只要求自己的分支空闲；同一分支上的第二个操作被拒绝（<code translate="no">run_active</code>），拒绝里写明正在运行的种类，客户端可以自己排队。删除包含正在运行分支末端的尾部，会被拒绝并写明是哪条分支。</p>
-<p>请求在槽位上看到自己的键，就是重复，不是第二个操作：</p>
+<p>请求看到占用分支的正是带着自己的键的工作，就是重复，不是第二个操作：</p>
 <table class="stack">
-<caption>第一个请求占着槽位时重复发来的同一请求</caption>
+<caption>第一个请求占用分支时重复发来的同一请求</caption>
 <thead><tr><th scope="col">请求</th><th scope="col">键</th><th scope="col">重复的那个</th></tr></thead>
 <tbody>
-<tr><th scope="row">执行回退</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">等第一个结束（最多一分钟，与存储的锁预算相同），再占槽位；存储返回第一个记下的结果（<a href="../session/storage-consistency.zh.html">存储一致性</a>），文件和 head 只变一次，两个调用方拿到同一个结果，包括 <code translate="no">head_changed</code></td></tr>
+<tr><th scope="row">执行回退</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">等第一个结束（最多一分钟，与存储的锁预算相同），再占用分支；存储返回第一个记下的结果（<a href="../session/storage-consistency.zh.html">存储一致性</a>），文件和 head 只变一次，两个调用方拿到同一个结果，包括 <code translate="no">head_changed</code></td></tr>
 <tr><th scope="row">撤销、重新应用</th><td><code translate="no">idempotency_key</code> 加该轮</td></tr>
-<tr><th scope="row">回退之后的 head</th><td><code translate="no">idempotency_key</code></td><td>执行回退的那个请求在释放槽位前把新 head 同步到服务端并重新测量上下文。重复的请求只有在存储的 head 仍是这次回退留下的那个时才再同步一次，所以之后又往前走的对话不会被拉回去</td></tr>
+<tr><th scope="row">回退之后的 head</th><td><code translate="no">idempotency_key</code></td><td>回退移动存储的 head，执行它的请求在释放分支前重新测量上下文。重复的请求返回同样的结果，不移动 head，所以之后又往前走的对话不会被拉回去</td></tr>
 <tr><th scope="row">聊天发送、函数运行</th><td><code translate="no">client_request_id</code></td><td><a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">重复发送</a>沿用原请求 ID。Worker 区分尚在受理、已有匹配回执（包括已结束的执行）、输入冲突和消息未保存。这些回复都不包含 <code translate="no">retry_query</code>。</td></tr>
-<tr><th scope="row">键不同或没有键</th><td>任意</td><td>拒绝，<code translate="no">run_active</code>。槽位比存储先检查，所以这一层也要认得重复</td></tr>
+<tr><th scope="row">键不同或没有键</th><td>任意</td><td>拒绝，<code translate="no">run_active</code>。先占用分支再查存储，所以在占用这一步也认得重复</td></tr>
 </tbody>
 </table>
 
@@ -135,8 +136,8 @@
 <tr><th scope="row">Goal 表单</th><td>函数请求先预留分支，再创建 Goal。首次聊天执行记录表单的请求标识和指纹。按该标识停止只针对首次执行。后续自动执行使用独立的准入键。</td></tr>
 <tr><th scope="row">内容冲突</th><td>同一标识的内容不同或原始内容无法核验时，<code translate="no">request_conflict</code> 指明首次执行。保持原消息不变，不启动第二个回合。</td></tr>
 <tr><th scope="row">连接中断</th><td>用户消息和执行记录提交后，由 Worker 负责启动。在 <code translate="no">chat_ack</code> 期间断开连接不能遗留占用。明确的停止命令仍按请求或执行标识取消目标。</td></tr>
-<tr><th scope="row">交接</th><td>收尾或取消中的执行仍可能写入。只在收尾期限内等待原执行结束，再尝试预留槽位。新执行已取得的槽位不受影响。</td></tr>
-<tr><th scope="row">验证</th><td>两个客户端用同一标识重复发送，包括原回合结束后再发。预期只有一个执行和一条用户消息。另测确认时断开连接，原回合结束后新的请求可取得自己的槽位。</td></tr>
+<tr><th scope="row">交接</th><td>收尾或取消中的执行仍可能写入。<code translate="no">branch_holder.take</code> 最多等它 5 秒，再给出分支。这期间已经开始的轮次保留分支。</td></tr>
+<tr><th scope="row">验证</th><td>两个客户端用同一标识重复发送，包括原回合结束后再发。预期只有一个执行和一条用户消息。另测确认时断开连接，原回合结束后新的请求必须取得分支。</td></tr>
 </tbody>
 </table>
 
@@ -171,7 +172,7 @@
 <tbody>
 <tr><th scope="row">删除消息、轮次文件历史操作</th><td>线上含有该节点的每个分支；公共祖先碰到它下面的每个分支</td></tr>
 <tr><th scope="row">切换 Agent</th><td>自己的分支</td></tr>
-<tr><th scope="row">定时运行</th><td>开始前读自己分支的持久记录，分支忙就跳过这次</td></tr>
+<tr><th scope="row">定时运行</th><td>自己的分支。有记录在案的操作占用它时跳过这次；另一个轮次占用它时等待</td></tr>
 <tr><th scope="row">命令、技能、Agent 调用</th><td>消息指定的分支。只有 <code translate="no">/clear</code>、<code translate="no">/rename</code> 和开始 Goal 改变整个会话，留在选中分支</td></tr>
 </tbody>
 </table>
@@ -226,7 +227,7 @@
 <tr><th scope="row">下一条消息上的说明</th><td>停止时在回复上写 <code translate="no">interruption</code>（原因、阶段、是否截断了调用）。下一条消息的轮次块里加一句说明上一条为什么停了；截断过调用时再加 "A tool call that was stopped may have partly run."。它只写一次，存在这条消息的节点上，之后每次请求字节相同。</td><td>文字跟 Codex，位置跟 Grok Build</td></tr>
 <tr><th scope="row">空的被停止回复</th><td>助手位置不写任何内容。Anthropic 和 Gemini 的请求把相邻的两条普通用户消息合成一条。</td><td>Codex</td></tr>
 <tr><th scope="row">终端界面的停止键</th><td>一轮在流式输出、或发出后还没收到确认时，Ctrl-C 或 Esc 第一下就停止；否则按 <code translate="no">op_id</code> 停止这个分支上的 <code translate="no">/compact</code>。之后再按，用同一个命令 id 重发同一个停止，不再加行。空闲时双击 Ctrl-C 仍是退出。</td><td>Claude Code；一键停当前任务跟 Codex</td></tr>
-<tr><th scope="row">有 id 之前的停止</th><td>聊天、函数运行和重试都带 <code translate="no">client_request_id</code>；确认之前的停止指明它。网页保留 <code translate="no">_optimisticStops</code>，免得确认消息把已停止的一轮重新显示成运行中。</td><td>Claude Code 的 <code translate="no">queryGuard</code>；返回 id 跟 Codex</td></tr>
+<tr><th scope="row">有 id 之前的停止</th><td>聊天、函数运行和重试都带 <code translate="no">client_request_id</code>；确认之前的停止指明它。网页保留 <code translate="no">sendStops</code>，免得确认消息把已停止的一轮重新显示成运行中。</td><td>Claude Code 的 <code translate="no">queryGuard</code>；返回 id 跟 Codex</td></tr>
 <tr><th scope="row">信号怎么到达</th><td>停止操作设置当前回合的 Event。<code translate="no">run_control/wakeups.py</code> 在所属事件循环中直接取消模型读取。来自其他线程或循环的通知只需调度一次。仅设置 Event 的调用由每 0.5 秒一次的检查处理。重复通知不会中断清理。如果一秒后读取任务仍在运行，所属回合会再次取消它。执行命令仍采用异步通知，跨进程的停止操作通过函数日志传递。</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
 <tr><th scope="row">后台代理</th><td>停止不连带它们。在它自己那一行停止时，给发起它的会话排一条 "Background agent … was stopped by the user."。</td><td>Claude Code</td></tr>
 <tr><th scope="row">排队的消息</th><td>服务端释放被停止的一轮后发出。</td><td>Claude Code</td></tr>
@@ -414,13 +415,15 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">Owner</th><td>激活的执行有一个当前尝试，由租约中写明（编号和启动时间）的进程拥有，没有心跳</td></tr>
+<tr><th scope="row">Owner</th><td>已启动的执行有一个当前尝试，由租约中写明（编号和启动时间）的进程拥有，没有心跳</td></tr>
+<tr><th scope="row">尝试在哪里创建</th><td>在两个函数里：第一次启动用 <code translate="no">AttemptStore.lease</code>，从暂停处接着运行（继续、单步、得到回答、重启）用 <code translate="no">BranchesOperations._resume_transaction</code>。各自在一个事务里检查并写入</td></tr>
 <tr><th scope="row">Worker 的租约</th><td>写明属于 Worker。下一个持有 <code translate="no">worker.lock</code> 的进程因此知道前一个 Worker 不再运行任何一轮，即使那个进程还没有完全退出</td></tr>
 <tr><th scope="row">进程退出，锁被释放</th><td>新 Worker 拿到锁后可关闭 record 中仍开放的尝试，除非记录的进程还在运行；这时等该进程退出后读取这一轮的结局</td></tr>
 <tr><th scope="row">有序停止、自更新检查点</th><td>都不碰别的进程拥有的一轮</td></tr>
+<tr><th scope="row">另一轮占用这条分支</th><td>两个函数都不创建尝试，而是抛出 <code translate="no">BranchBusy</code>。这一轮等待，Job 保留排队位置，“继续”以 <code translate="no">branch_busy</code> 被拒绝（<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">规则</a>）。</td></tr>
 <tr><th scope="row">暂停或停止抢在启动方前面</th><td>启动一轮的每一步都是比较并交换（租约、激活），或是驱动可能拒绝的交接。无论哪一步输了，都由同一个检查重新读取执行，给它看到的控制意图让路。其他情况是启动方自己的失败。</td></tr>
 <tr><th scope="row">启动方输了时看到的情况</th><td>已暂停、没有检查点也没有尝试：什么也不写，之后的 Continue 再启动这一轮。取消中或已取消、没有尝试：由停止自己结束排队中的这一轮。取消中、尝试是启动方自己的且没有驱动收到过：这个尝试报告自己丢失，执行以已取消结束，取消命令生效，尝试以 <code translate="no">cancelled_during_activation</code> 结束。</td></tr>
-<tr><th scope="row">驱动没有启动</th><td>这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，重启不会再接手。Worker 正在停止时按 owner 丢失处理，留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
+<tr><th scope="row">一轮无法启动</th><td>无论在哪一步失败，都由 <code translate="no">CanonicalAgentEntry.activate</code> 把这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，然后抛出异常。调用方不再结束它，重启也不会再接手。会话的锁被其他写入方持有时，它照样能结束这一轮。Worker 正在停止时，这一轮留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
 <tr><th scope="row">报告 owner 丢失</th><td>由调用方说明重启后能否继续这一轮（<code translate="no">continuable</code>）：owner 随它的进程结束时可以；Worker 继续运行时不可以，例如被取消的一轮，或到达时限被结束的定时运行。不能继续的一轮就此结束。</td></tr>
 <tr><th scope="row">开始前已停止的一轮</th><td>激活不返回结果。每个调用方都把这一轮报告为开始前已停止：子 Agent、合并、定时签到、渠道回复、MCP 调用和函数调用。</td></tr>
 <tr><th scope="row">它的回复</th><td>聊天的一轮在开始时才打开回复，所以由停止来写：在消息后面写一条空的、已停止的回复。页面实时和刷新后都显示已停止的回复，和刚开始就停止时一样。消息要到开始时才写的一轮没有可关闭的内容。</td></tr>
@@ -439,7 +442,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">部分（按顺序）</th><th scope="col">做什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">活动轮次的关闭函数</th><td>在本进程结束的一轮已经保存了回复，由它的<a href="dispatcher-split.zh.html#completion">关闭函数</a>写状态、把槽位标为收尾中并发送最后一帧。后面两部分检查已有内容并补齐其余；没有关闭函数或它失败时，全部由它们完成。</td></tr>
+<tr><th scope="row">活动轮次的关闭函数</th><td>在本进程结束的一轮已经保存了回复，由它的<a href="dispatcher-split.zh.html#completion">关闭函数</a>写状态并发送最后一帧。后面两部分检查已有内容并补齐其余；没有关闭函数或它失败时，全部由它们完成。</td></tr>
 <tr><th scope="row">回复行</th><td>那次提交已让未结束的行取得执行的状态；当时没能写入的在这里取得：完成、<code translate="no">error</code>、已取消或已中断；需要对账时为 <code translate="no">paused</code>。失败或取消的聊天轮次，如果消息已保存却没有回复，就补写一条，带上尝试的错误文字。完成或中断的一轮从不补写。选中的分支只会从消息前移到它的回复。</td></tr>
 <tr><th scope="row">对话状态</th><td>失败且未读；停止后为空闲；其他情况下没有别的轮次在运行就是完成。错误帧只发一次，由写下失败行的那次调用发送；关闭函数已执行或在启动时不发。</td></tr>
 <tr><th scope="row">引擎</th><td>Goal 记账，以及关闭没有轮次能报告的定时运行。正在停止的 Worker 保留这个待应用的结束，由下一个 Worker 决定 Goal 是否继续。重启可能用新的一轮来继续的中断轮次，要等这个决定作出：Goal 保持活动，并随新的一轮继续。</td></tr>
@@ -579,8 +582,8 @@
 <tr><th scope="row">需要处理</th><td>仅缺 provider 记录与真实等待、不确定效果区分开</td><td>真实审批保持可见；单独结束的模型请求不要求确认</td></tr>
 <tr><th scope="row">执行控制</th><td>共享命令、检查点和修订；能力因执行而异</td><td>只测试声明的控制。强制工具、派生和合并路径保留限制。</td></tr>
 <tr><th scope="row">进程和恢复</th><td>默认 macOS App 上的归属、独立停止、输出保留和刷新</td><td>这些检查不能确立 Windows 和 Linux 的结果</td></tr>
-<tr><th scope="row">分支运行槽</th><td>服务端：按分支准入、写入归分支、按分支报告运行状态和停止</td><td>两个分支并发完成且各有自己的 head；停止一个，另一个继续运行；运行时切换照常进行，那一轮在自己的分支上结束，选中不变</td></tr>
-<tr><th scope="row">前台操作</th><td>一张按会话和分支建键的槽表（<code translate="no">server_runtime/run_slots.py</code>）；compact、rewind、retry、edit、branch 和 function 都走 <code translate="no">reserve_operation</code>；<code translate="no">operation.cancel</code>；持久化记录和改动文件的回退 hold</td><td>一个分支上的操作和另一个分支的轮次并行；改动文件的回退被拒绝并写明正在运行的分支；另一个进程的 hold 会让本进程的操作被拒绝；第一个运行期间带同一个键重复的回退或撤销拿到第一个的结果，别的键照旧被拒绝，重复的发送得到 原请求的状态（<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>）</td></tr>
+<tr><th scope="row">多个分支上的轮次</th><td>服务端：按分支准入、写入归分支、按分支报告运行状态和停止</td><td>两个分支并发完成且各有自己的 head；停止一个，另一个继续运行；运行时切换照常进行，那一轮在自己的分支上结束，选中不变</td></tr>
+<tr><th scope="row">前台操作</th><td>每个操作一个占用对象（<code translate="no">branch_holder.take</code>），由 <code translate="no">server_runtime/run_slots.py</code> 与其他 Worker 共享；服务端经 <code translate="no">reserve_operation</code> 取得它；<code translate="no">operation.cancel</code>；持久化记录和改动文件的回退 hold</td><td>一个分支上的操作和另一个分支的轮次并行；改动文件的回退被拒绝并写明正在运行的分支；另一个进程的 hold 会让本进程的操作被拒绝；第一个运行期间带同一个键重复的回退或撤销拿到第一个的结果，别的键照旧被拒绝，重复的发送得到 原请求的状态（<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>）</td></tr>
 </tbody>
 </table>
 
@@ -591,8 +594,7 @@
 <tr><th scope="row">网页面板</th><td>只显示并发送到选中分支</td></tr>
 <tr><th scope="row">Steer 和网页排队的消息</th><td>送到选中分支的轮次</td></tr>
 <tr><th scope="row">暂停或 Worker 重启后继续</th><td>恢复的轮次是否读自己分支的上下文尚未验证</td></tr>
-<tr><th scope="row">选中分支自己的轮次在跑时的编辑和重试</th><td>等待：新分支会占用选中分支的槽</td></tr>
-<tr><th scope="row">定时运行</th><td>它的进程不占服务端的分支槽；该分支有运行未结束时拒绝消息，反过来不拒绝</td></tr>
+<tr><th scope="row">选中分支自己的轮次在跑时的编辑和重试</th><td>等待：被编辑的轮次在选中的分支上</td></tr>
 </tbody>
 </table>
 
@@ -600,11 +602,10 @@
 <caption>分支设置和分支状态方面还没做到</caption>
 <thead class="sr"><tr><th scope="col">缺口</th><th scope="col">现状</th></tr></thead>
 <tbody>
-<tr><th scope="row">合并</th><td>占用选中分支的槽，而不是来源和目标分支</td></tr>
+<tr><th scope="row">合并</th><td>占用选中的分支，而不是来源和目标分支</td></tr>
 <tr><th scope="row">菜单首项"Agent 默认（当前：…）"、输入框旁其他分支运行的徽标</th><td>数据已发送（<code translate="no">inherited</code>、<code translate="no">wait_state</code>），控件等设计批准</td></tr>
 <tr><th scope="row">不指定分支的入口（渠道）</th><td>在选中分支上继续；最后写入的分支已记录（<code translate="no">last_branch_id</code>），尚未使用</td></tr>
 <tr><th scope="row">跟随 Agent 的迁移</th><td>尚未在真实会话上运行</td></tr>
-<tr><th scope="row">运行状态只从执行存储读取</th><td>槽表仍是预留和无执行操作的实时记录，暂停和定时的轮次才查执行存储</td></tr>
 <tr><th scope="row">一种分支记录</th><td>名字、轮数和归档状态仍按末端存在 <code translate="no">meta.branches</code> 里，和 <code translate="no">branch_refs</code> 并存。迁过去需要给客户端按消息 id 指认的每个末端都建记录（派生分支、分支记录出现之前的末端），并迁移所有按末端读取的地方</td></tr>
 <tr><th scope="row">在终端界面停止回退</th><td>它的停止键作用于轮次和 <code translate="no">/compact</code></td></tr>
 </tbody>

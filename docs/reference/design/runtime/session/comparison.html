@@ -94,7 +94,7 @@
 <tr><th scope="row">Entry points</th><td>1: create the JSONL file</td><td>3: <code translate="no">Create</code> (normal) / <code translate="no">CreateTitleSession</code> (title child session) / <code translate="no">CreateTaskSession</code> (task child session)</td><td>1: add a key to the store inside <code translate="no">updateSessionStore</code></td><td>3: <code translate="no">dispatcher.process_user_turn</code> / channel handler / <code translate="no">session_context</code></td></tr>
 <tr><th scope="row">ID generation</th><td>UUID filename</td><td>UUID / <code translate="no">"title-" + parentId</code> / toolCallID</td><td>sessionKey</td><td><code translate="no">"local_" + uuid</code>; <code translate="no">session_context</code> mints <code translate="no">session_&lt;id&gt;</code></td></tr>
 <tr><th scope="row">Registration</th><td>No registration needed (discovered by scanning the directory)</td><td>Queryable automatically after a database INSERT</td><td>Written to sessions.json</td><td>Row in <code translate="no">catalog.sqlite</code> after the record is written</td></tr>
-<tr><th scope="row">Event notification</th><td>None</td><td>pubsub <code translate="no">CreatedEvent</code></td><td>None</td><td>None (creation is not broadcast; the frontend discovers it via <code translate="no">list_sessions</code>)</td></tr>
+<tr><th scope="row">Event notification</th><td>None</td><td>pubsub <code translate="no">CreatedEvent</code></td><td>None</td><td>WebSocket <code translate="no">session_updated</code> with the row, once it has a title or a message</td></tr>
 <tr><th scope="row">Atomicity</th><td>File creation is itself atomic</td><td><code translate="no">INSERT ... RETURNING</code> database transaction</td><td>read-modify-write inside a file lock</td><td>Dispatcher and channel append the first message right after creation; <code translate="no">session_context</code> creates on enter</td></tr>
 <tr><th scope="row">Empty-shell protection</th><td>None (session = file, content exists on creation)</td><td>None (a title is required on INSERT)</td><td>None</td><td>Partial: immediate first append; a draft is in no list</td></tr>
 </tbody>
@@ -194,7 +194,7 @@
 <tr><th scope="row">Post-processing</th><td>JSON schema structured output</td><td>Strip <code translate="no">&lt;think&gt;</code> tags, take the first non-empty line, truncate to 100 characters</td><td>—</td><td>JSON schema structured output; Unicode trim; 80-code-point guard</td></tr>
 <tr><th scope="row">Idempotency marker</th><td>None (inferred from whether an <code translate="no">ai-title</code> entry already exists)</td><td>Inferred from an <code translate="no">isDefaultTitle</code> regex</td><td>—</td><td><code translate="no">_auto_titled</code> bool; <code translate="no">_user_titled</code> lock</td></tr>
 <tr><th scope="row">Race protection</th><td>None</td><td>None</td><td>—</td><td>The background thread checks that the title is still the truncated value before writing</td></tr>
-<tr><th scope="row">Title broadcast</th><td>None (the frontend re-reads the JSONL)</td><td>None (the TUI reads the database directly)</td><td>—</td><td>WebSocket <code translate="no">session_updated {id, title}</code></td></tr>
+<tr><th scope="row">Title broadcast</th><td>None (the frontend re-reads the JSONL)</td><td>None (the TUI reads the database directly)</td><td>—</td><td>WebSocket <code translate="no">session_updated</code> with the row</td></tr>
 </tbody>
 </table>
 </details>

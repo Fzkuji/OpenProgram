@@ -170,7 +170,7 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
           <div className="flex flex-wrap items-center gap-2">
             {board.coordinator && (
               <Button type="button" size="sm" variant="ghost" onClick={() => openConversation(board.coordinator?.session_id)}>
-                {board.coordinator.working ? text("Coordinator is working", "协调 Agent 工作中") : text("Open the coordinator", "打开协调会话")}
+                {board.coordinator.working ? text("Coordinator is working", "协调 Agent 工作中") : text("Open the coordinator", "打开协调对话")}
               </Button>
             )}
             {buttons(false)}
@@ -191,7 +191,7 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
           description={board.coordinator
             ? text("Its tasks appear here as it adds them.", "它添加的任务会出现在这里。")
             : text("A board holds the tasks of a larger piece of work. Each one runs in a conversation of its own, several at a time, and waits for you to accept its result.",
-              "看板用来安排一项较大的工作。每个任务在自己的会话中运行，可以同时进行多个，结果由你验收。")}
+              "看板用来安排一项较大的工作。每个任务在自己的对话中运行，可以同时进行多个，结果由你验收。")}
           action={<div className="flex flex-wrap items-center justify-center gap-2">{buttons(true)}</div>}
         />
       )}
@@ -317,7 +317,7 @@ function BoardDialogs({ board, asked, about, busy, titles, close, ask, act, chan
   if (asked.kind === "send_back") {
     return (
       <TextDialog title={text("Send back", "退回")} description={about.title} label={text("What is missing", "还缺什么")}
-        placeholder={text("Its agent goes on with this in the same conversation.", "Agent 会在同一会话中按此继续。")}
+        placeholder={text("Its agent goes on with this in the same conversation.", "Agent 会在同一对话中按此继续。")}
         submitLabel={text("Send back", "退回")} onClose={close} onSubmit={(note) => act("send_back", { item_id: about.id, note })} />
     );
   }
@@ -330,7 +330,7 @@ function BoardDialogs({ board, asked, about, busy, titles, close, ask, act, chan
   if (asked.kind === "delete") {
     return (
       <ConfirmDialog destructive title={text(`Delete “${about.title}” for good?`, `永久删除“${about.title}”？`)}
-        description={text("The task, its result and its history are deleted. Its conversation stays. This cannot be undone.", "任务、结果和历史会被删除，会话保留。此操作无法撤销。")}
+        description={text("The task, its result and its history are deleted. Its conversation stays. This cannot be undone.", "任务、结果和历史会被删除，对话保留。此操作无法撤销。")}
         confirmLabel={text("Delete", "删除")} onCancel={close} onConfirm={() => { close(); void change(about, "delete"); }} />
     );
   }

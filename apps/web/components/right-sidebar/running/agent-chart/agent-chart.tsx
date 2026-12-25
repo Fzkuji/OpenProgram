@@ -12,14 +12,14 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Button } from "@/components/ui/button";
 import { availableExecutionActions, type ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
-import type { ChatMsg } from "@/lib/session-store/types";
 import type { ActivityRun } from "@/lib/net/execution/activity-runs-client";
 import { processIsActive } from "@/lib/net/execution/process-client";
 import type { ActivityPanelContext, PagePull, Translate } from "../pages/activity-page-types";
 import { ActivityKeyValue, ActivityPanelReact, ActivityRowStoreReact, createActivityRowStore, type ActivityRowStore } from "../pages/activity-page-row";
 import { useActivityPageKeys } from "../pages/use-activity-page-keys";
 import { stepTitle } from "../pages/activity-run-wording";
-import { COLUMN_WIDTH, HEADER_HEIGHT, barColor, buildChart, buildWorkChart, chartWindow, closedRoom, columnsFor, focusOn, levelsOf, readableInput, forEachNode, opensInPlace, rootHeight, sizeChart, stepFocus, travelMs, type ChartAgent, type ChartNode, type ChartOptions, type ChartRoot, type LivePhase, type WorkAgent, type WorkTask } from "./agent-chart-model";
+import { COLUMN_WIDTH, HEADER_HEIGHT, barColor, buildChart, buildWorkChart, chartWindow, closedRoom, columnsFor, focusOn, levelsOf, readableInput, forEachNode, opensInPlace, rootHeight, sizeChart, stepFocus, travelMs, type ChartAgent, type ChartNode, type ChartOptions, type ChartRoot, type WorkAgent, type WorkTask } from "./agent-chart-model";
+import { doingOf, doingWords } from "@/components/chat/messages/execution/doing";
 import { decodeHtmlEntities } from "@/lib/format-utils/inline-text";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useConversationAgentShape } from "@/components/agents/agent-avatar";
@@ -197,7 +197,7 @@ const Block = memo(function Block({ node, context, executionOf, open, mainShape,
       {node.detail && !open ? <span className={styles.detail}>{node.detail}</span> : null}
       {snapshot ? <RunActions snapshot={snapshot} context={context} /> : null}
       {stop ? <span className="flex pt-1">
-        <Button type="button" variant="ghost" className={styles.action} disabled={stop.busy || !context.connected} onClick={event => { event.stopPropagation(); stop.run(); }}>{context.text("Stop sub-agents", "停止子代理")}</Button>
+        <Button type="button" variant="ghost" className={styles.action} disabled={stop.busy || !context.connected} onClick={event => { event.stopPropagation(); stop.run(); }}>{context.text("Stop sub-agents", "停止子 Agent")}</Button>
       </span> : null}
     </span>{open ? <BlockInsides node={node} context={context} onMeasure={onMeasure} /> : null}</span>
   </div>;
@@ -285,52 +285,24 @@ function glide(seen: Seen[], view: DOMRect, ms: number, more: [HTMLElement, stri
 }
 
 /** What a chart reads of the conversation to word its blocks. */
-/** What a reply under way is doing, from the conversation's own copy of
- *  it: retrying, writing its text, or thinking before its next step. */
-function phaseOf(message: ChatMsg, text: Translate): string {
-  const retry = message.retryStatus;
-  if (retry) return `retrying:${retry.attempt}:${retry.maxAttempts ?? ""}`;
-  const tools = message.tools ?? [];
-  for (let at = tools.length - 1; at >= 0; at -= 1) {
-    const call = tools[at];
-    if (call.status !== "running" || call.tool === "agent") continue;
-    let input: unknown = call.input;
-    try { input = JSON.parse(call.input); } catch { /* the raw text */ }
-    const command = input && typeof input === "object" ? (input as { command?: unknown; cmd?: unknown }).command ?? (input as { cmd?: unknown }).cmd : undefined;
-    const flat = (words: string) => words.replace(/\s+/g, " ").trim().slice(0, 200);
-    return typeof command === "string" && command.trim() ? `command:${flat(command)}` : `step:${flat(stepTitle(call.tool, call.input, text))}`;
-  }
-  const last = message.blocks?.at(-1);
-  return last?.type === "text" && last.text?.trim() ? "writing" : "thinking";
-}
-
-function readPhase(word: string | undefined): LivePhase | null {
-  if (!word) return null;
-  if (word === "writing" || word === "thinking") return { kind: word };
-  if (word.startsWith("command:")) return { kind: "tool", command: word.slice(8) };
-  if (word.startsWith("step:")) return { kind: "tool", step: word.slice(5) };
-  const [, attempt, max] = word.split(":");
-  return { kind: "retrying", attempt: Number(attempt) || 1, max: Number(max) || undefined };
-}
-
 function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
   const { text, now } = context;
   const { execution } = context.controller;
   const executionOf = useCallback((run: ActivityRun) => execution(run.execution_id), [execution]);
   // A run just started has no reply saved yet: its execution names the reply it is writing.
   const replyOf = useCallback((run: ActivityRun) => run.message_id ?? executionOf(run)?.display?.assistant_message_id ?? null, [executionOf]);
-  // One line per reply still going, so the chart is built again when what one does changes, not on every streamed word.
-  const phases = useSessionStore(useCallback(state => {
+  // The words of each reply still going, as one text: the chart is built again when what one does changes, not on every streamed word.
+  const doings = useSessionStore(useCallback(state => {
     const rows = selectViewRows(context.sessionId)(state);
-    let words = "";
+    const words: Record<string, string> = {};
     for (const run of runs) {
       const id = run.ended_at === null ? replyOf(run) : null;
       const message = id ? rows[id] : undefined;
-      if (message) words += `${id}\t${phaseOf(message, text)}\n`;
+      if (message) words[id!] = doingWords(doingOf(message.blocks ?? [], { retry: message.retryStatus }), text);
     }
-    return words;
+    return JSON.stringify(words);
   }, [runs, context.sessionId, replyOf, text]));
-  const phaseByMessage = useMemo(() => new Map(phases.split("\n").filter(Boolean).map(line => line.split("\t") as [string, string])), [phases]);
+  const doingByMessage = useMemo(() => JSON.parse(doings) as Record<string, string>, [doings]);
   const waiting = runs.some(run => { const snapshot = executionOf(run); return snapshot ? context.waitingFor(snapshot) !== null : false; });
   const anyLive = waiting || runs.some(run => run.ended_at === null);
   // While something runs its time counts up by the second, on its own clock; idle, nothing moves.
@@ -345,7 +317,7 @@ function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
     text, now: anyLive ? beat : now,
     waitOf: run => { const snapshot = executionOf(run); return snapshot ? context.waitingFor(snapshot) : null; },
     hasActions: run => executionOf(run) !== null,
-    livePhase: run => { const id = replyOf(run); return readPhase(id ? phaseByMessage.get(id) : undefined); },
+    doing: run => doingByMessage[replyOf(run) ?? ""],
     liveCalls: run => {
       if (!run.execution_id || run.ended_at !== null) return [];
       const saved = new Set((run.steps ?? []).flatMap(event => event.kind === "step" && event.tool_call_id ? [event.tool_call_id] : []));
@@ -356,18 +328,18 @@ function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
       return [...calls, ...programs];
     },
   };
-  return { options, executionOf, beat, waiting, phases };
+  return { options, executionOf, beat, waiting, doings };
 }
 
 export function AgentChart({ head, context, box, reportName, nextWake, onOpenNextWake, stepBack, onPull }: AgentChartProps) {
   const { text } = context;
   const source = useMemo(() => ({ kind: "branch" as const, head }), [head]);
   const { runs, total, loaded, showMore } = useActivityRuns({ sessionId: context.sessionId, source, active: context.active, isOpen: NO_ROWS_OPEN, openVersion: 0, chart: true });
-  const { options, executionOf, beat, waiting, phases } = useChartOptions(context, runs);
+  const { options, executionOf, beat, waiting, doings } = useChartOptions(context, runs);
   const roots = useMemo<ChartRoot[]>(() => buildChart(runs, { ...options, reportName, nextWake, earlier: Math.min(50, total - runs.length) }),
     // `now` is `beat` while anything runs; while idle a new render needs no new chart.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runs, total, beat, waiting, phases, text, executionOf, nextWake?.at, nextWake?.line, nextWake?.strong, context.processes.calls, context.processes.items]);
+    [runs, total, beat, waiting, doings, text, executionOf, nextWake?.at, nextWake?.line, nextWake?.strong, context.processes.calls, context.processes.items]);
   const names = [text("Topics", "话题"), text("Messages", "消息"), text("Steps", "步骤"), text("Inside a step", "步骤里面")];
   return <ChartView roots={roots} names={names} context={context} box={box} executionOf={executionOf} showMore={showMore}
     empty={loaded && runs.length === 0 ? text("No runs yet.", "还没有运行记录。") : null}
@@ -401,14 +373,14 @@ export function WorkChart({ scopes: given, runsByHead, tasks, context, box, repo
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const scopes = useMemo(() => given, [scopeKey]);
   const all = useMemo(() => runsByHead.flat(), [runsByHead]);
-  const { options, executionOf, beat, waiting, phases } = useChartOptions(context, all);
+  const { options, executionOf, beat, waiting, doings } = useChartOptions(context, all);
   const stopKey = stoppable.join("\n");
   const roots = useMemo<ChartRoot[]>(() => {
     const agents: WorkAgent[] = scopes.map((scope, index) => ({ key: scope.key, name: scope.name, color: scope.color, current: scope.current, runs: runsByHead[index] ?? [] }));
     const stops = new Set(stopKey ? stopKey.split("\n") : []);
     return buildWorkChart(agents, { ...options, tasks, reportName, nextWake, earlier: 0, stoppable: key => stops.has(key) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopes, runsByHead, tasks, beat, waiting, phases, text, executionOf, stopKey, nextWake?.at, nextWake?.line, nextWake?.strong, context.processes.calls, context.processes.items]);
+  }, [scopes, runsByHead, tasks, beat, waiting, doings, text, executionOf, stopKey, nextWake?.at, nextWake?.line, nextWake?.strong, context.processes.calls, context.processes.items]);
   // A column past the fourth is what a sub-agent's own sub-agent did: inside a step still.
   const names = [text("Topics", "话题"), text("Messages", "消息"), text("Steps", "步骤"), text("Inside a step", "步骤里面")];
   // One Tab stop among the blocks, arrows between them, and Esc one column

@@ -46,7 +46,7 @@ export function labelOf(
   if (isPrivateChat(tab.sessionId)) return text("Private chat", "私密对话");
   // "New conversation" is the backend's placeholder until the first reply
   // names the session; keep showing "New chat" instead of flipping label.
-  if (tab.draft || tab.title === "New conversation") return text("New chat", "新会话");
+  if (tab.draft || tab.title === "New conversation") return text("New chat", "新对话");
   return tab.title || t("sidebar.untitled");
 }
 

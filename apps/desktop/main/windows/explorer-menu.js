@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
+const { text } = require("../app-language");
 const { OPEN_PATH_FLAG } = require("./open-path");
 
 const FILE_NAME = "explorer-menu.json";
@@ -24,32 +25,32 @@ const ENTRIES = [
 /** The entry read to know what is there; all four are written together. */
 const [SAMPLE, SAMPLE_ITEM] = ENTRIES[1];
 
-const label = (chinese) => (chinese ? "用 OpenProgram 打开" : "Open with OpenProgram");
+const label = () => text("Open with OpenProgram", "用 OpenProgram 打开");
 const commandFor = (executable, item) => `"${executable}" "${OPEN_PATH_FLAG}${item}"`;
 const quoted = (value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 /** The entries as a registry file; `null` for the executable removes them. */
-function registryFile(executable, chinese) {
+function registryFile(executable) {
   const lines = ["Windows Registry Editor Version 5.00", ""];
   for (const [key, item] of ENTRIES) {
     if (!executable) { lines.push(`[-${key}]`, ""); continue; }
-    lines.push(`[${key}]`, `@=${quoted(label(chinese))}`, `"Icon"=${quoted(executable)}`, '"MultiSelectModel"="Single"', "",
+    lines.push(`[${key}]`, `@=${quoted(label())}`, `"Icon"=${quoted(executable)}`, '"MultiSelectModel"="Single"', "",
       `[${key}\\command]`, `@=${quoted(commandFor(executable, item))}`, "");
   }
   return lines.join("\r\n");
 }
 
 /** The label and the command in an exported registry file. */
-function readEntry(text) {
-  const values = [...text.matchAll(/^@="((?:[^"\\]|\\.)*)"\r?$/gm)].map((match) => match[1].replace(/\\(.)/g, "$1"));
+function readEntry(content) {
+  const values = [...content.matchAll(/^@="((?:[^"\\]|\\.)*)"\r?$/gm)].map((match) => match[1].replace(/\\(.)/g, "$1"));
   return values.length === 2 ? { label: values[0], command: values[1] } : null;
 }
 
 /**
  * `offered`: whether this App has the entries at all (the installed App on
- * Windows). `chinese()` is the App's language.
+ * Windows).
  */
-function createExplorerMenu({ offered, executable = process.execPath, settingPath, chinese = () => false,
+function createExplorerMenu({ offered, executable = process.execPath, settingPath,
   env = process.env, fileSystem = fs, execFileImpl = execFile, temporary = os.tmpdir }) {
   const reg = path.win32.join(env.SystemRoot || env.SYSTEMROOT || "C:\\Windows", "System32", "reg.exe");
   let enabled = true;
@@ -72,7 +73,7 @@ function createExplorerMenu({ offered, executable = process.execPath, settingPat
     return readEntry(await fileSystem.promises.readFile(file, "utf16le"));
   });
   const write = (program) => withFile(async (file) => {
-    await fileSystem.promises.writeFile(file, `\uFEFF${registryFile(program, chinese())}`, "utf16le");
+    await fileSystem.promises.writeFile(file, `\uFEFF${registryFile(program)}`, "utf16le");
     await runReg(["import", file]);
   });
   const programOf = (command) => /^"([^"]+)"/.exec(command)?.[1] || "";
@@ -89,7 +90,7 @@ function createExplorerMenu({ offered, executable = process.execPath, settingPat
       return;
     }
     if (entry && !own && !asked && fileSystem.existsSync(owner)) return;
-    if (own && entry.label === label(chinese()) && same(entry.command, commandFor(executable, SAMPLE_ITEM))) return;
+    if (own && entry.label === label() && same(entry.command, commandFor(executable, SAMPLE_ITEM))) return;
     await write(executable);
   }
   /** One at a time: a changed language can follow the start at once. */

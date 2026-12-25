@@ -1,5 +1,6 @@
 /** What /api/storage answers, and the sentences of Settings > Storage and of the notice about a full disk. */
 import { STORAGE_URL } from "./settings-urls";
+import { countText, type Text } from "@/lib/i18n/format";
 
 export interface Disk {
   free: number;
@@ -62,8 +63,6 @@ export interface ConversationsReply { rows: MeasuredConversation[]; next: number
 const LISTED = 20;
 export const conversationsUrl = (offset: number) => `${STORAGE_URL}/conversations?offset=${offset}&limit=${LISTED}`;
 
-type Text = (en: string, zh: string) => string;
-
 const GB = 1024 ** 3;
 
 /** `512 B`, `34 KB`, `2.5 MB`, `1.2 GB`. */
@@ -76,7 +75,7 @@ export function sizeText(bytes: number): string {
 
 export function measuringText(running: Measuring | null, text: Text): string {
   if (!running?.files) return text("Measuring…", "正在统计…");
-  const files = running.files.toLocaleString("en-US");
+  const files = countText(text, running.files);
   const size = sizeText(running.bytes ?? 0);
   return text(`Measuring: ${files} files, ${size}`, `正在统计：${files} 个文件，${size}`);
 }

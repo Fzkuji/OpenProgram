@@ -71,14 +71,14 @@ export function blockingText(
   const waiting = blocking.reason_code === "wait_open" || blocking.reason_code === "system_access_required";
   if (blocking.selected) {
     return waiting
-      ? text("A turn on this branch is waiting for an approval. Stop it, then rewind.", "这个分支上有一轮在等待批准。先停止它，再回退。")
+      ? text("A turn on this branch is waiting for an approval. Stop it, then rewind.", "这个分支上有一轮在等待审批。先停止它，再回退。")
       : text("A turn on this branch is paused. Stop it, then rewind.", "这个分支上有一轮已暂停。先停止它，再回退。");
   }
   const name = blocking.branch_name;
   if (waiting) {
     return name
-      ? text(`Branch “${name}” is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.`, `分支“${name}”正在等待批准。现在回退文件可能会撤掉它的工作；先停止它，再回退。`)
-      : text("Another branch is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.", "另一个分支正在等待批准。现在回退文件可能会撤掉它的工作；先停止它，再回退。");
+      ? text(`Branch “${name}” is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.`, `分支“${name}”正在等待审批。现在回退文件可能会撤掉它的工作；先停止它，再回退。`)
+      : text("Another branch is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.", "另一个分支正在等待审批。现在回退文件可能会撤掉它的工作；先停止它，再回退。");
   }
   return name
     ? text(`Branch “${name}” is running. Rewinding files now could undo its work; stop it, then rewind.`, `分支“${name}”正在运行。现在回退文件可能会撤掉它的工作；先停止它，再回退。`)
@@ -351,7 +351,7 @@ export function applyErrorText(
       "回退可能没有完成，继续之前请检查文件和这段对话。",
     );
   }
-  if (error && /changed since/i.test(error)) {
+  if (error && /changed since|stale_plan/i.test(error)) {
     return text("Files changed since the check. Review the changes and rewind again.", "检查之后文件有变化，请确认后重新回退。");
   }
   if (status === 409 && error && /run|active|busy/i.test(error)) {

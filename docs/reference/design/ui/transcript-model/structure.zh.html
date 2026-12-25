@@ -59,6 +59,7 @@
 <tr><th scope="row">文本和思考 id</th><td><code translate="no">id = &lt;type&gt;:&lt;n&gt;</code>，其中 <code translate="no">n</code> 统计该类型的段数，一段是连续的同类型已存块。段的第一个块保持 <code translate="no">&lt;type&gt;:&lt;n&gt;</code>，同段后面的块是 <code translate="no">&lt;type&gt;:&lt;n&gt;.&lt;k&gt;</code>。流式 tap 把连续增量合并成一个块，所以它的块与最终分段的第一个块共用 id，未结束的步骤在最终写入重新分段时保持原位。</td></tr>
 <tr><th scope="row"><code translate="no">index</code></th><td>在 <code translate="no">blocks</code> 中的存储位置。块总按 <code translate="no">index</code> 排序保存，所以块顺序绝不取决于到达顺序。</td></tr>
 <tr><th scope="row"><code translate="no">fullOutput</code></th><td>指向真实的行：<code translate="no">&lt;reply&gt;_t_&lt;tid&gt;</code>。</td></tr>
+<tr><th scope="row"><code translate="no">state</code>、<code translate="no">reason</code>、<code translate="no">note</code></th><td>在工具块上：调用的状态，它为什么在等待或没有运行，以及拒绝它的用户写的话（<a href="../../runtime/session/conversation-record.zh.html#parts-of-a-message">一条消息的 part</a>）。服务端从记录中读出，读取、实时更新和重新连接都一样。不知道 <code translate="no">reason</code> 和 <code translate="no">note</code> 时没有这两个字段。</td></tr>
 <tr><th scope="row"><code translate="no">task</code>、<code translate="no">step</code></th><td>在文本、思考或工具块上，说明它属于哪个任务和步骤，由它在回复里的位置得出；不属于任何任务时没有（<a href="../chat/task-blocks.zh.html">任务块</a>）。</td></tr>
 </tbody>
 </table>

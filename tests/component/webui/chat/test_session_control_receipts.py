@@ -67,11 +67,8 @@ def test_direct_reply_is_scoped_without_changing_anonymous_shape(monkeypatch, ha
 
 
 def test_move_followup_list_is_not_the_request_receipt(monkeypatch):
-    from openprogram.interfaces.server.websocket_actions.session import listing
-
     monkeypatch.setattr(project, "_move_session_to_project", lambda *a: (True, None, "p1", "node"))
     monkeypatch.setattr(project, "_projects_changed", lambda *a: None)
-    monkeypatch.setattr(listing, "broadcast_session_upsert", lambda *a: None)
     monkeypatch.setattr(project, "_projects_snapshot", lambda *a, **kw: {"status": "ready", "projects": []})
     monkeypatch.setattr(project, "_claim_reconcile", lambda: None)
     ws = Socket()

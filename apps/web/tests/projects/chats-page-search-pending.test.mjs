@@ -50,7 +50,7 @@ async function searched(answer) {
 test("the line counts the chats that are not indexed yet, in both languages", () => {
   assert.match(indexPendingText(en, 1), /^1 chat is still/);
   assert.match(indexPendingText(en, 12), /^12 chats are still/);
-  assert.match(indexPendingText(zh, 12), /12 个会话正在编入索引/);
+  assert.match(indexPendingText(zh, 12), /12 个对话正在编入索引/);
   for (const none of [undefined, 0, -1]) assert.equal(indexPendingText(en, none), null);
 });
 

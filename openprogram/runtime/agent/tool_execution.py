@@ -157,14 +157,11 @@ def _cache_get(key: str) -> Optional[AgentToolResult]:
 def _cache_set(key: str, value: AgentToolResult, ttl: float) -> None:
     now = time.time()
     with _cache_lock:
-        _cache.pop(key, None)
+        for k in [k for k, entry in _cache.items() if k == key or entry.expires_at < now]:
+            del _cache[k]
         _cache[key] = _CacheEntry(value=value, expires_at=now + ttl)
         if len(_cache) > _CACHE_MAX_ENTRIES:
-            expired = [k for k, entry in _cache.items() if entry.expires_at < now]
-            for k in expired:
-                _cache.pop(k, None)
-            while len(_cache) > _CACHE_MAX_ENTRIES:
-                _cache.pop(next(iter(_cache)))
+            del _cache[next(iter(_cache))]
 
 
 def _tool_results_dir() -> Path:

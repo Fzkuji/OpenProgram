@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error
 
@@ -53,7 +53,7 @@ def short_id(session_id: str) -> str:
 
 
 def title_of(row: dict) -> str:
-    return " ".join(str(row.get("title") or row.get("preview") or "(untitled)").split())
+    return " ".join(str(row.get("title") or row.get("preview") or tr("(untitled)", "（无标题）")).split())
 
 
 @dataclass
@@ -129,8 +129,8 @@ def refuse(found: Found, *, as_json: bool = False) -> int:
 
     pen = terminal.style(sys.stderr)
     many = len(found.rows)
-    message = (tr(f'"{found.typed}" matches {many} conversations. Use an id:', f"“{found.typed}”匹配 {many} 个会话。请使用 ID：") if many
-               else tr(f'No conversation has the id or title "{found.typed}".', f"没有 ID 或标题为“{found.typed}”的会话。"))
+    message = (tr(f'"{found.typed}" matches {many} conversations. Use an id:', f"“{found.typed}”匹配 {many} 个对话。请使用 ID：") if many
+               else tr(f'No conversation has the id or title "{found.typed}".', f"没有 ID 或标题为“{found.typed}”的对话。"))
     if as_json:
         ids = ", ".join(str(row["id"]) for row in found.rows[:8])
         return emit_error(message.removesuffix(" Use an id:") + (f" Use an id: {ids}" if ids else ""),
@@ -151,7 +151,7 @@ def refuse(found: Found, *, as_json: bool = False) -> int:
     if many > len(shown):
         lines.append(pen.dim(tr(f"  {many - len(shown)} more", f"  还有 {many - len(shown)} 个")))
     if not many:
-        lines.append(f"  {pen.dim(tr('All of them:', '所有会话：'))} {pen.bold('openprogram sessions list')}")
+        lines.append(f"  {pen.dim(tr('All of them:', '所有对话：'))} {pen.bold('openprogram sessions list')}")
     print("\n".join(lines), file=sys.stderr)
     return 2 if many else 1
 
@@ -196,8 +196,8 @@ _NAMES_NONE_OR_MANY = ("not found", "no session", "multiple sessions", "no conve
 def missing(typed: str, error: str, *, as_json: bool = False, partial: bool = False) -> int:
     """The error of a command that looked ``typed`` up itself: the near
     conversations when nothing has that name, else ``error`` as it is."""
-    if any(said in error.lower() for said in _NAMES_NONE_OR_MANY):
+    if any(words in error.lower() for words in _NAMES_NONE_OR_MANY):
         found = find(typed, partial=partial)
         if not found.session_id:
             return refuse(found, as_json=as_json)
-    return emit_error(error, as_json=as_json)
+    return emit_error(said(error), as_json=as_json)

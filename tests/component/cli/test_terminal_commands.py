@@ -152,6 +152,17 @@ def test_delete_refuses_where_nobody_can_answer(store, capsys):
     assert store.get_session_meta(IDS["rain"]) is None
 
 
+def test_deleting_a_private_one_without_a_worker_takes_its_traces_and_what_it_started(store, monkeypatch, capsys):
+    from openprogram.interfaces.server.server_runtime import private_chats
+
+    forgotten: list[str] = []
+    monkeypatch.setattr(private_chats, "forget_traces", lambda sid, _sessions: forgotten.append(sid))
+    store.create_session("local_p", "main", **private_chats.session_fields(True))
+    store.create_session("local_child", "main", title="child", private=True, private_of="local_p")
+    assert sessions._cmd_session_delete("local_p", yes=True) == 0
+    assert forgotten == ["local_p", "local_child"] and store.private_sessions() == []
+
+
 # -- Waiting --------------------------------------------------------------------------
 
 def watched(monkeypatch, payload, **options):

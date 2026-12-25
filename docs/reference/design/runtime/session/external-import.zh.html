@@ -104,7 +104,7 @@
 <tr><th scope="row">只有走了另一条路才分支</th><td>来源改写最后一轮，或者丢掉最后几轮，都不产生分支。回退后又继续的来源产生一条分支，从两边都有的最后一轮开始</td></tr>
 <tr><th scope="row">可能属于旧对话</th><td>某个尚无记录的对话可能在跟进该来源时，来源等待（<a href="conversation-conversion.zh.html#waiting">旧对话的转换</a>）。从 id 或最后写入时间即可判断时，期间不读取它；之后的检查把它导入</td></tr>
 <tr><th scope="row">在这里删除</th><td>在这里删掉的对话，App 里还有也不会回来：它在 <code translate="no">.deleted</code> 里的标记列出它的来源，包括它自己的引擎跑过的会话，之后的同步跳过它们。<code translate="no">openprogram sessions import</code> 可以按要求把它带回来</td></tr>
-<tr><th scope="row">这里归档或取消归档</th><td>由 <code translate="no">harnesses.sync_archive</code> 控制，<code translate="no">runtime/harnesses/archive_sync.py</code> 将归档状态反向同步给 Codex（<code translate="no">thread/archive</code> / <code translate="no">thread/unarchive</code>）、Antigravity App（运行中走 <code translate="no">UpdateConversation</code>）、Claude Desktop（空闲时改 <code translate="no">local_*.json</code>）和 DeepSeek Harness（空闲时改 <code translate="no">workspace.json</code>）；CLI、Cursor 与 Hermes 仅保留本地归档。延后的同步在全量检查时重试</td></tr>
+<tr><th scope="row">这里归档或取消归档</th><td>由 <code translate="no">harnesses.sync_archive</code> 控制，<code translate="no">runtime/harnesses/archive_sync.py</code> 将归档状态反向同步给 Codex（<code translate="no">thread/archive</code> / <code translate="no">thread/unarchive</code>）、Antigravity App（运行中走 <code translate="no">UpdateConversation</code>）、Claude Desktop（空闲时改 <code translate="no">local_*.json</code>）和 DeepSeek Harness（空闲时改 <code translate="no">workspace.json</code>）；CLI、Cursor 与 Hermes 仅保留本地归档。延后的同步在全量检查时重试。同步被延后或失败时，<code translate="no">archive_sync_state</code> 帧告知各窗口</td></tr>
 <tr><th scope="row">在 OpenProgram 回收站里</th><td>在第三方 Harness 里移到回收站的会话由这次移动归档，恢复之前同步不再导入、也不跟随它（<a href="../../integrations/third-party-harnesses.zh.html#manage">管理会话</a>）。</td></tr>
 <tr><th scope="row">在原智能体里接着聊</th><td>DeepSeek Harness 和 Claude 的对话连到那个智能体引擎上的同一个会话；引擎跑过的轮次按最后一条助手消息或记录的 id 认出并跳过。</td></tr>
 </tbody>
@@ -148,7 +148,7 @@
 <tr><th scope="row">长回合只花新增部分的开销</th><td>一个回合可以跑几个小时，含几千次调用。每个块只清理一次、转成 JSON 一次、写入一次，和回复里已有多少无关。跟随一个 1,500 次调用的回复，每次两个，处理器时间不到 1 秒，留下的文件不到 5 MB，日志每次调用增加 13 KB（<code translate="no">tests/component/store/session/test_import_costs.py</code>）。</td></tr>
 <tr><th scope="row">开销大的做得少</th><td>两次唤醒至少隔一秒。一个 App 的列表，或连续两次读取都慢的对话，要等读取耗时的十倍才再读，所以再长的对话占用也不到一个核的十分之一。对话内容不在列表来源里的 App，列表最多每 5 秒读一次。一轮开始或结束时仍然立即写入。</td></tr>
 <tr><th scope="row">每个对话按自己的开销等待</th><td>CPU 时间按每个对话单独计量，不按整批平均：和十一个没变的对话同批时，开销大的那个原本只会等它耗时的十二分之一。每分钟一次的全量对账不缩短一秒以上的等待，等待结束后再读这个对话。</td></tr>
-<tr><th scope="row">告诉客户端哪些对话变了</th><td>每个变动的对话发一个带它那一行的 <code translate="no">session_updated</code> 帧，最多每秒一次；一次变动超过二十个时才发整个列表。</td></tr>
+<tr><th scope="row">告诉客户端哪些对话变了</th><td>行由<a href="../../ui/sidebar/session-list-scale.zh.html#change">列表的发送线程</a>发出，与任何写入之后一样。每个变动的对话另有一个 <code translate="no">external_transcript_changed</code> 帧，最多每秒一次，正在显示它的窗口随即重新读取。</td></tr>
 <tr><th scope="row">只读新增部分</th><td>从上次最后一个完整行之后读，前面 64 字节的哈希不变才信（<code translate="no">state/store/appended_lines.py</code>，和用量统计共用；Filebeat、Vector 的指纹加偏移）。470MB 的对话整份解析要 2 秒，脱敏再要 2 秒；增长部分不到一毫秒。</td></tr>
 <tr><th scope="row">新记录接到对话链上</th><td>接在上次最后一条之后的记录，交给整份读取用的同一个折叠过程；接在更早记录上的（回退、分叉），整份重读一次。已经写进来的轮次只保留能认出它们的摘要，长对话占用也小。Claude Code 和 Codex 的对话文件这样读；其他 App 的日志和数据库在变动时整份读取。对话记录里没有的 App 标题会保留。claude-code-ui 也这样追加读取，但要重放历史来重建状态。</td></tr>
 <tr><th scope="row">不等文件停写</th><td>只读完整的行，写到哪读到哪。被替换掉的“停写 4 秒、每 10 秒查一次”会把一整轮藏到它结束。</td></tr>
@@ -158,7 +158,7 @@
 <tr><th scope="row">Cursor 和 Hermes 是否在运行</th><td>最后一轮里没回结果的调用就是正在运行的工具，回复表示结束；常看的文件是它们库的预写日志。每个 App 的回合都在最后一次写入十分钟后不再算运行。</td></tr>
 <tr><th scope="row">不装 hook</th><td>hook（claude-code-ui、Ping Island、Orca 在用）能补上文件里唯一没有的信息：等用户批准权限。但它在每个会话的每个事件上都要跑命令，还要改用户自己的设置。magpie 不装，而且权限提示用户本来就在正在用的那个 App 里回答。</td></tr>
 <tr><th scope="row">这一轮写成运行中</th><td>回复写成 <code translate="no">running</code>，没有结果的调用也写成运行中，对话里就按这里自己回合的样子显示；App 那边这一轮结束后再写一次，改成完成。</td></tr>
-<tr><th scope="row">外部活动和这里的回合分开</th><td>用 <code translate="no">app_activity</code> 推送，会话列表每一行也带同样的字段，不占运行槽位：那一轮不归 OpenProgram 停止，运行槽位的准入和清理属于这里跑的回合。</td></tr>
+<tr><th scope="row">外部活动和这里的回合分开</th><td>用 <code translate="no">app_activity</code> 推送，会话列表每一行也带同样的字段，不占用分支：那一轮不归 OpenProgram 停止。</td></tr>
 <tr><th scope="row">这期间在这里发的消息会等</th><td>两个进程同时写一个 Claude Code 会话会把它分叉。在 Claude 引擎上从这里发的回合，在注册表显示 App 的进程还在这个会话里忙时先等，再留一点时间让同步把那一轮写进来，然后据此安排交接。</td></tr>
 <tr><th scope="row">文字一块一块到</th><td>Claude Code 在模型回复完整后才写下一条消息的各个块，所以文字按块到，读文件的方式都看不到逐字输出。接在<a href="../../integrations/model-gateway.zh.html">模型网关</a>上的 harness 由 Worker 自己转发流。</td></tr>
 </tbody>

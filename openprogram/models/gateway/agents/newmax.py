@@ -40,6 +40,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, row_path
 from .base import Agent, App, Wiring, Write
@@ -81,6 +83,7 @@ def _running() -> bool:
 
 #: A change refused while NewMax runs.
 RUNNING = "NewMax writes its settings back over what OpenProgram writes now: quit NewMax, then try again"
+RUNNING_ZH = "NewMax 会用自己的设置覆盖 OpenProgram 现在写入的内容：请退出 NewMax，然后重试"
 
 
 def _app(text: ConfigText) -> dict[str, Any]:
@@ -88,10 +91,12 @@ def _app(text: ConfigText) -> dict[str, Any]:
     doc = edit.load("json", text.text, "NewMax's settings") if text.text.strip() else {}
     providers = doc.get("providers")
     if providers is not None and not isinstance(providers, list):
-        raise ConfigUnreadable("NewMax's providers aren't a list, so OpenProgram leaves them alone")
+        raise ConfigUnreadable("NewMax's providers aren't a list, so OpenProgram leaves them alone",
+                               zh="NewMax 的服务商设置不是列表，因此 OpenProgram 不作更改")
     order = doc.get("providerOrder")
     if order is not None and not (isinstance(order, list) and all(isinstance(x, str) for x in order)):
-        raise ConfigUnreadable("NewMax's providerOrder isn't a list of names, so OpenProgram leaves it alone")
+        raise ConfigUnreadable("NewMax's providerOrder isn't a list of names, so OpenProgram leaves it alone",
+                               zh="NewMax 的 providerOrder 不是名称列表，因此 OpenProgram 不作更改")
     return doc
 
 
@@ -123,11 +128,12 @@ def entry_for(at: Wiring) -> dict[str, Any]:
 
 def _wire(at: Wiring) -> list[Write]:
     if not db_path().is_file():
-        raise ConfigUnreadable("NewMax hasn't made its settings yet: open NewMax once, quit it, then try again")
+        raise ConfigUnreadable("NewMax hasn't made its settings yet: open NewMax once, quit it, then try again",
+                               zh="NewMax 还没有创建设置：请打开一次 NewMax 并退出，然后重试")
     if not at.syncing and _running() and (not at.previous or (at.previous.get("values") or {}) != at.values):
         # a sync while it runs is written as well: NewMax's next save puts
         # back what it holds, and the next sync OpenProgram's models
-        raise ConfigUnreadable(RUNNING)
+        raise ConfigUnreadable(RUNNING, zh=RUNNING_ZH)
     path = config_path()
     doc = _app(ConfigText.read(path))
     providers = list(doc.get("providers") or [])
@@ -153,7 +159,7 @@ def _unwire(record: dict[str, Any]) -> None:
     runs, which would write its own copy back over it."""
     if _running():
         from .engine import AgentConfigError
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
     path = config_path()
     text = ConfigText.read(path)
     if not text.exists:
@@ -179,7 +185,7 @@ def _unwire(record: dict[str, Any]) -> None:
     try:
         text.write(edit.edit("json", text.text, sets=sets, where="NewMax's settings"))
     except OSError as exc:
-        raise ConfigUnreadable(f"NewMax's settings: {exc}") from exc
+        raise ConfigUnreadable(f"NewMax's settings: {exc}", zh=f"NewMax 的设置：{exc}") from exc
 
 
 def _notice() -> str:
@@ -187,9 +193,10 @@ def _notice() -> str:
     can miss it (magpie ``Running``)."""
     from .running import any_running
     if sys.platform == "win32" or any_running(*PROCESS):
-        return ("NewMax keeps its settings in memory while it runs and writes them all back when one "
-                "changes — quit NewMax before changing this, then open it and pick an OpenProgram model "
-                "in its model picker.")
+        return tr("NewMax keeps its settings in memory while it runs and writes them all back when one "
+                  "changes — quit NewMax before changing this, then open it and pick an OpenProgram model "
+                  "in its model picker.",
+                  "NewMax 运行时把设置保存在内存中，任何一项更改时都会全部写回；请在更改之前退出 NewMax，然后打开它，在模型菜单中选择 OpenProgram 的模型。")
     return ""
 
 

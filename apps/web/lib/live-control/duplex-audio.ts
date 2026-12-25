@@ -316,6 +316,7 @@ export class DuplexAudio {
     } catch (err) {
       const cb = this.onDeviceError;
       this.stop();
+      // one language: liveVoiceErrorText (live-control-text.ts) recognises it and says it in both
       cb?.(errorMessage(err, "Audio input device disconnected and could not be reopened."));
     } finally {
       this.reopening = false;
@@ -707,6 +708,7 @@ export class DuplexVoiceController {
       ws.onerror = () => {
         if (!this._active) return;
         this.stop();
+        // one language: liveVoiceErrorText (live-control-text.ts) compares it and says it in both
         args.onError?.("Realtime voice connection error.");
         args.onClose?.();
       };

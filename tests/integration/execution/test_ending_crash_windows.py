@@ -38,6 +38,7 @@ from openprogram.runtime.execution.projections.dag import reconcile_interrupted_
 from openprogram.runtime.execution.recovery.startup import recover_execution_startup
 from openprogram.state.store.session import default_store as default_db
 from tests.support.run_rows import read_at_a_start
+from tests.support.claims import have
 turn_hooks.handlers("execution_terminal")
 
 
@@ -135,7 +136,7 @@ def restart(root):
         "rows": [[row["id"], row.get("status"), row.get("content")] for row in rows],
         "head": session["head_id"], "status": session["status"],
         "marked": read_at_a_start(store.tables.records, SESSION),
-        "accepted": server._try_reserve_run(SESSION, "msg-2"),
+        "accepted": have(SESSION, "msg-2"),
     }
     db.append_message(SESSION, {"id": "msg-2", "role": "user", "content": "again", "predecessor": session["head_id"]})
     found["next"] = admit("msg-2").execution_id != execution.execution_id

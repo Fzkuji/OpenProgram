@@ -12,12 +12,19 @@ from openprogram.interfaces.server.remote_machines.http_proxy import (
 from openprogram.runtime.conversation.turn_runtime import loop_runner
 from openprogram.runtime.harnesses.antigravity import engine as ag_engine
 from openprogram.runtime.harnesses.cursor import engine as cursor_engine
-from openprogram.runtime.harnesses.permissions import (
-    evaluate_harness_permission,
-    has_deny_rules,
-    plan_mode_prefix,
-)
+from openprogram.runtime.harnesses import permissions
+from openprogram.runtime.harnesses.permissions import has_deny_rules, plan_mode_prefix
+from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.modes import PermissionRules
+
+
+def _asking(**fields):
+    return SimpleNamespace(**local_owner_authority(), session_id="s1", source="cli", agent_id="main", **fields)
+
+
+def evaluate_harness_permission(req, **call):
+    found = permissions.evaluate_harness_permission(req, **call)
+    return found.outcome, found.code
 
 
 @pytest.fixture
@@ -37,7 +44,7 @@ def test_harness_permission_modes_and_rules(tmp_path, monkeypatch):
     )
 
     # 1. Explicit deny beats bypass.
-    req_bypass_deny = SimpleNamespace(
+    req_bypass_deny = _asking(
         permission_mode="bypass",
         permission_rules=PermissionRules(deny=["bash(rm *)"]),
         additional_working_dirs=[],
@@ -50,20 +57,20 @@ def test_harness_permission_modes_and_rules(tmp_path, monkeypatch):
     ) == ("allow", "MODE_UNRESTRICTED")
 
     # 2. Plan mode denies non-read-only even if allow/ask rules exist, permits read-only.
-    req_plan = SimpleNamespace(
+    req_plan = _asking(
         permission_mode="plan",
         permission_rules=PermissionRules(allow=["bash(*)"]),
         additional_working_dirs=[],
     )
     assert evaluate_harness_permission(
         req_plan, tool="bash", arguments={"command": "ls"}, kind="execute"
-    ) == ("deny", "PLAN_READ_ONLY")
+    ) == ("deny", "PLAN_MODE_DENY")
     assert evaluate_harness_permission(
         req_plan, tool="read_file", arguments={"path": str(tmp_path / "a.py")}, kind="read"
-    ) == ("allow", "PLAN_READ_ONLY_SAFE")
+    ) == ("allow", "SAFE_TOOL")
 
     # 3. Allow rule skips interactive prompt in ask mode; ask rule wins over allow.
-    req_rules = SimpleNamespace(
+    req_rules = _asking(
         permission_mode="ask",
         permission_rules=PermissionRules(allow=["read_file"], ask=["bash(git push*)"]),
         additional_working_dirs=[],
@@ -76,7 +83,7 @@ def test_harness_permission_modes_and_rules(tmp_path, monkeypatch):
     ) == ("ask", "RULE_ASK")
 
     # 4. acceptEdits allows reads and workspace edits, asks on unsafe edit paths or shell commands.
-    req_accept = SimpleNamespace(
+    req_accept = _asking(
         permission_mode="acceptEdits",
         permission_rules=None,
         additional_working_dirs=[],
@@ -92,16 +99,16 @@ def test_harness_permission_modes_and_rules(tmp_path, monkeypatch):
     ) == ("ask", "MODE_APPROVAL")
 
     # 5. auto allows read-only and ordinary calls, and asks only about destructive ones.
-    req_auto = SimpleNamespace(permission_mode="auto", permission_rules=None)
+    req_auto = _asking(permission_mode="auto", permission_rules=None)
     assert evaluate_harness_permission(
         req_auto, tool="grep", arguments={"pattern": "foo"}, kind="search"
-    ) == ("allow", "SAFE_READ")
+    ) == ("allow", "SAFE_TOOL")
     assert evaluate_harness_permission(
         req_auto, tool="write_file", arguments={"path": str(tmp_path / "x.txt")}, kind="edit"
-    ) == ("allow", "AUTO_LOW_RISK")
+    ) == ("allow", "AUTO_RULES")
     assert evaluate_harness_permission(
         req_auto, tool="bash", arguments={"command": "pytest -q"}, kind="execute"
-    ) == ("allow", "AUTO_LOW_RISK")
+    ) == ("allow", "AUTO_RULES")
     assert evaluate_harness_permission(
         req_auto, tool="bash", arguments={"command": "rm -rf ~/"}, kind="execute"
     ) == ("ask", "AUTO_HIGH_RISK")
@@ -116,9 +123,9 @@ def test_a_command_is_read_however_the_agent_names_it(arguments, verdict):
     """A rule for the shell holds for every spelling; a command that was not sent is asked about."""
     rules = PermissionRules(deny=["bash(rm:*)"], allow=["bash"])
     for mode in ("auto", "bypass"):
-        req = SimpleNamespace(permission_mode=mode, permission_rules=rules)
+        req = _asking(permission_mode=mode, permission_rules=rules)
         assert evaluate_harness_permission(req, tool="Run", arguments=arguments, kind="execute")[0] == verdict
-    plain = SimpleNamespace(permission_mode="bypass", permission_rules=None)
+    plain = _asking(permission_mode="bypass", permission_rules=None)
     assert evaluate_harness_permission(plain, tool="Run", arguments=arguments, kind="execute")[0] == "allow"
 
 
@@ -163,7 +170,7 @@ def test_cursor_and_antigravity_permission_helpers(monkeypatch):
 
 
 def test_resolve_remote_http_target_variants(clean_remote_links, monkeypatch):
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     links._store("studio", "sessions", [{"id": "s-rem", "title": "Remote chat"}])
 
     # Session REST path (singular and plural)

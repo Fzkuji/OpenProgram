@@ -8,10 +8,11 @@ import type { AssistantBlock, TurnFileSummary } from "../../../../lib/chat/trans
 import { SPAWNING_TOOL_NAMES } from "../../../../lib/chat/transcript/owned-children.ts";
 import { isTaskTool } from "../../../../lib/chat/transcript/task-blocks.ts";
 import { isAgentLive } from "../../../../lib/chat/transcript/model/row-status.ts";
+import { callWords, headingOf, type CallWords } from "../../../../lib/chat/transcript/model/call-state.ts";
 import { parseToolArgs, presentTool } from "./tool-presentation.ts";
 import { GUI_TOOL_NAMES, isGuiToolCall } from "./gui-tool-view.ts";
 import { USER_BROWSERS } from "../../../../lib/computer-use/browsers.ts";
-import { callStep, callTarget, machineLabel, resultFailed } from "../../../../lib/computer-use/computer-use-call.ts";
+import { callStep, callTarget, machineLabel } from "../../../../lib/computer-use/computer-use-call.ts";
 import { plainPast, plainPresent } from "../../../../lib/interface-view/plain-words.ts";
 
 type Text = (en: string, zh: string) => string;
@@ -26,7 +27,7 @@ export { SPAWNING_TOOL_NAMES };
 export interface ToolGroupSummary {
   /** Full sentence; the row truncates it and the hover tip shows it whole. */
   label: string;
-  /** Calls in the group that failed (cancellations excluded). */
+  /** Calls in the group that failed. */
   failed: number;
   /** Badge counts; both null when the group changed no file or a count is unknown. */
   added: number | null;
@@ -37,8 +38,6 @@ export interface ToolGroupOptions {
   text: Text;
   /** The group is the live tail of a streaming turn. */
   active?: boolean;
-  /** tool_call_ids still running. */
-  runningIds?: ReadonlySet<string>;
   /** Labels of sub-agents this group spawned. */
   spawnNames?: string[];
   /** Their statuses, in the same order (running / completed / errored / …). */
@@ -187,21 +186,6 @@ export function parsePatch(patch: string): PatchSection[] {
   return sections;
 }
 
-/** A call that failed. A computer_use result says so in its first
- *  line ("Error: …", "UNKNOWN_TARGET: …"), also where no flag was stored. */
-function erred(b: AssistantBlock): boolean {
-  return b.is_error === true || (b.is_error === undefined && b.tool === "computer_use" && resultFailed(b.result));
-}
-
-function failedBlock(b: AssistantBlock): boolean {
-  return erred(b) && b.outcome !== "cancelled";
-}
-
-function succeeded(b: AssistantBlock): boolean {
-  return !erred(b) && b.outcome !== "failed" && b.outcome !== "cancelled"
-    && b.outcome !== "not_started" && b.outcome !== "unknown";
-}
-
 /** What a call says by itself, read once for as long as its block stands: a
  *  reply is summarised again with every step, and its finished calls are the
  *  same objects each time. */
@@ -238,7 +222,7 @@ function editCounts(b: AssistantBlock, facts: CallFacts): { added: number; remov
   return facts.edited = { added: d.added * times, removed: d.removed * times };
 }
 
-/** Which calls of a turn name each file, in order. */
+/** Which calls of a turn that run or ran name each file, in order. */
 interface TurnCalls { order: Map<AssistantBlock, number>; naming: Map<string, AssistantBlock[]> }
 
 const readTurns = new WeakMap<readonly AssistantBlock[], TurnCalls>();
@@ -248,7 +232,7 @@ function turnCalls(turn: readonly AssistantBlock[]): TurnCalls {
   if (!calls) {
     calls = { order: new Map(turn.map((b, at) => [b, at])), naming: new Map() };
     for (const b of turn) {
-      if (b.type !== "tool") continue;
+      if (b.type !== "tool" || callWords(b).heading) continue;
       for (const path of new Set(callFacts(b).paths)) {
         const named = calls.naming.get(path);
         if (named) named.push(b);
@@ -320,7 +304,7 @@ function fileOps(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?:
   return [{ kind: "edit", path }];
 }
 
-/** +/- for one successful writer call; null when it cannot be known from the call. */
+/** +/- for one finished writer call; null when it cannot be known from the call. */
 function callStats(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?: TurnFileSummary):
   Map<string, { added: number; removed: number } | null> {
   const facts = callFacts(b);
@@ -343,7 +327,7 @@ function badge(
 ): { added: number | null; removed: number | null } {
   const none = { added: null, removed: null };
   const groupSet = new Set(group);
-  const writers = group.filter((b) => b.type === "tool" && FILE_WRITERS.has(b.tool || "") && succeeded(b));
+  const writers = group.filter((b) => b.type === "tool" && FILE_WRITERS.has(b.tool || "") && b.state === "done");
   if (writers.length === 0) return none;
   // Per path: the settled turn summary when every write to it is in this
   // group, otherwise the sum of what each call says.
@@ -449,11 +433,11 @@ function pastPhrase(bucket: Bucket, text: Text, plain = false): string {
       return text("operated an app", "操作了应用");
     }
     case "agent":
-      return named ? text(`ran sub-agent ${named}`, `运行了子代理 ${named}`)
-        : n === 1 ? text("ran a sub-agent", "运行了 1 个子代理") : text(`ran ${n} sub-agents`, `运行了 ${n} 个子代理`);
+      return named ? text(`ran sub-agent ${named}`, `运行了子 Agent ${named}`)
+        : n === 1 ? text("ran a sub-agent", "运行了 1 个子 Agent") : text(`ran ${n} sub-agents`, `运行了 ${n} 个子 Agent`);
     case "peer":
-      return n === 1 ? text("messaged another conversation", "给另一个会话发了消息")
-        : text(`messaged ${n} conversations`, `给 ${n} 个会话发了消息`);
+      return n === 1 ? text("messaged another conversation", "给另一个对话发了消息")
+        : text(`messaged ${n} conversations`, `给 ${n} 个对话发了消息`);
     case "imagegen":
       return calls === 1 ? text("generated an image", "生成了 1 张图片") : text(`generated ${calls} images`, `生成了 ${calls} 张图片`);
     case "imageanalyze":
@@ -500,8 +484,8 @@ function presentPhrase(bucket: Bucket, text: Text, plain = false): string {
     case "browser": return text("operating the browser", "正在操作浏览器");
     case "gui": return text("running a GUI call", "正在执行 GUI 调用");
     case "computer": return t ? text(`operating ${t}`, `正在操作 ${t}`) : text("operating an app", "正在操作应用");
-    case "agent": return t ? text(`running sub-agent ${t}`, `正在运行子代理 ${t}`) : text("running a sub-agent", "正在运行子代理");
-    case "peer": return text("messaging another conversation", "正在给另一个会话发消息");
+    case "agent": return t ? text(`running sub-agent ${t}`, `正在运行子 Agent ${t}`) : text("running a sub-agent", "正在运行子 Agent");
+    case "peer": return text("messaging another conversation", "正在给另一个对话发消息");
     case "imagegen": return text("generating an image", "正在生成图片");
     case "imageanalyze": return text("analyzing an image", "正在分析图片");
     case "translate": return t ? text(`translating ${t}`, `正在翻译 ${t}`) : text("translating a document", "正在翻译文档");
@@ -578,18 +562,19 @@ function spawnStatusNote(states: string[], text: Text): string {
   ].filter(Boolean).join(text(", ", "，"));
 }
 
-function capitalise(s: string): string {
+export function capitalise(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-/** The calls of a group by kind, in order of first appearance, and the one
- *  in progress. Task bookkeeping calls say nothing here: the task block
- *  shows them. */
+/** The calls of a group that run or ran by kind, in order of first
+ *  appearance, the one in progress, and how many have not run. Task
+ *  bookkeeping calls say nothing here: the task block shows them. */
 function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
-  const { text, plain, active = false, runningIds, spawnNames = [], spawnStates = [], spawnHeads = [], sessionId, turnFiles } = options;
+  const { text, plain, spawnNames = [], spawnStates = [], spawnHeads = [], sessionId, turnFiles } = options;
   const blocks = all.filter((b) => !isTaskTool(b));
   const turn = options.turnBlocks ?? blocks;
   const buckets = new Map<Kind, Bucket>();
+  const notRun = new Map<CallWords, number>();
   let thinking = 0;
   let failed = 0;
   let order = 0;
@@ -610,9 +595,11 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
     order++;
     if (b.type === "thinking") { thinking++; return; }
     if (b.type !== "tool") return;
-    if (failedBlock(b)) failed++;
+    const words = callWords(b);
+    if (words.heading) { notRun.set(words, (notRun.get(words) ?? 0) + 1); return; }
+    if (b.state === "failed") failed++;
     const tool = b.tool || "";
-    const running = active && !!b.tool_call_id && !!runningIds?.has(b.tool_call_id);
+    const running = words.tone === "running";
     if (FILE_WRITERS.has(tool)) {
       for (const op of fileOps(b, turn, turnFiles)) {
         const target = bucket(op.kind);
@@ -667,7 +654,7 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
   const ordered = [...buckets.values()].sort((a, b) => a.first - b.first);
   const current = ordered.filter((b) => b.running !== undefined);
   const live: Bucket | undefined = current[current.length - 1];
-  return { blocks, turn, ordered, live, thinking, failed };
+  return { blocks, turn, ordered, live, notRun, thinking, failed };
 }
 
 /** What the group is doing right now, in the present tense ("editing
@@ -680,8 +667,9 @@ export function livePhrase(blocks: AssistantBlock[], options: ToolGroupOptions):
 /** Summarise one folded group of thinking and tool blocks. */
 export function summarizeToolGroup(all: AssistantBlock[], options: ToolGroupOptions): ToolGroupSummary {
   const { text, plain, active = false, spawnStates = [], turnFiles } = options;
-  const { blocks, turn, ordered, live, thinking, failed } = groupFacts(all, options);
+  const { blocks, turn, ordered, live, notRun, thinking, failed } = groupFacts(all, options);
   const phrases = ordered.filter((b) => b !== live).map((b) => pastPhrase(b, text, plain));
+  for (const [words, count] of notRun) phrases.push(headingOf(words.heading!, count, text));
   if (live) phrases.push(presentPhrase(live, text, plain) + "…");
   let label: string;
   if (phrases.length > 0) label = capitalise(phrases.join(text(", ", "，")));

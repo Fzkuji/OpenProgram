@@ -397,6 +397,7 @@ export function TerminalPage({ preset, tab, shell }: {
         <TerminalSquare size={16} aria-hidden="true" />
         {api.shells && (preset === "shell" || api.setClaudeShell)
           ? <TerminalShellMenu api={api} current={shellName} preset={preset} />
+          // one language: a product's name
           : <strong>{preset === "claude" ? "Claude Code" : text("Terminal", "终端")}</strong>}
         <span className={`${styles.terminalStatus} ${styles[`terminalStatus_${status}`]}`} role="status">
           <i aria-hidden="true" />
@@ -428,7 +429,7 @@ export function TerminalPage({ preset, tab, shell }: {
         <div
           ref={hostRef}
           className={styles.terminalHost}
-          aria-label={preset === "claude" ? "Claude Code terminal" : text("Terminal", "终端")}
+          aria-label={preset === "claude" ? text("Claude Code terminal", "Claude Code 终端") : text("Terminal", "终端")}
           onPointerDown={focusTerminal}
         />
       </TerminalContextMenu>

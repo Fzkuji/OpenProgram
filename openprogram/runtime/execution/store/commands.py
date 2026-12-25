@@ -115,7 +115,6 @@ class CommandsOperations:
         supersede_kinds: Collection[CommandKind] = (),
         supersede_code: str = "superseded",
         apply_command: bool = False,
-        after_transition: Callable[[TableHandle, ExecutionRecord], None] | None = None,
     ) -> tuple[ControlCommand, ExecutionRecord, bool]:
         with self._ending_transaction(execution_id) as connection:
             existing_row = connection.get("commands", command_id)
@@ -144,7 +143,6 @@ class CommandsOperations:
                 supersede_kinds=supersede_kinds,
                 supersede_code=supersede_code,
                 apply_command=apply_command,
-                after_transition=after_transition,
             )
             return command, execution, False
 
@@ -164,7 +162,6 @@ class CommandsOperations:
         supersede_kinds: Collection[CommandKind],
         supersede_code: str,
         apply_command: bool = False,
-        after_transition: Callable[[TableHandle, ExecutionRecord], None] | None = None,
         fingerprint: str | None = None,
     ) -> tuple[ControlCommand, ExecutionRecord]:
         """Write a new command and the execution transition it causes."""
@@ -185,8 +182,6 @@ class CommandsOperations:
             target=target,
             reason_code=reason_code,
         )
-        if after_transition is not None:
-            after_transition(connection, execution)
         if supersede_kinds:
             rows = connection.rows(
                 "commands",
@@ -229,7 +224,6 @@ class CommandsOperations:
         actor: Mapping[str, Any],
         reason_code: str,
         supersede_kinds: Collection[CommandKind] = (),
-        after_transition: Callable[[TableHandle, ExecutionRecord], None] | None = None,
         at_version: int | None = None,
     ) -> tuple[ControlCommand | None, ExecutionRecord, str]:
         """Take a stop of ``execution_id`` at whatever version it holds now.
@@ -296,7 +290,6 @@ class CommandsOperations:
                 reason_code=reason_code,
                 supersede_kinds=supersede_kinds,
                 supersede_code="superseded_by_cancel",
-                after_transition=after_transition,
                 fingerprint=_cancel_fingerprint(execution_id, reason_code, actor),
             )
         from openprogram.runtime.execution.run_control.wakeups import fire_execution
@@ -589,6 +582,11 @@ class CommandsOperations:
                     rejection_code=None if delivered else "execution_finished",
                     receipt={"user_message_id": message_id} if delivered else None,
                 )
+        if target in TERMINAL_EXECUTION_STATUSES or target is ExecutionStatus.CANCELLING:
+            # A run that ends or is being stopped asks nothing any more.
+            from ..waits import DurableWaitStore
+
+            DurableWaitStore(self).cancel_execution_in_transaction(connection, execution_id)
         record = self._require_execution(connection, execution_id)
         self._append_event(
             connection,

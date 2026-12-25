@@ -6,11 +6,13 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.programs.tools.files import _post_edit_sync, apply_patch
-from openprogram.runtime.permissions import identity
+from openprogram.runtime.permissions import identity, policy
+from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.file_safety import written_targets
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.runtime.permissions.rule import parse_command
 from openprogram.runtime.permissions.policy import match_rule
+from openprogram.runtime.security.dataflow_firewall import classify_sink
 from openprogram.runtime.verification import extract_edited_paths
 from openprogram.state.worktree.context import reset_worktree, set_worktree
 
@@ -44,7 +46,7 @@ def test_a_moves_destination_is_judged_however_its_header_is_spelled(folders, sp
     assert parse_command("apply_patch", call).split("\x1e") == [str(work / "a"), str(secret / "a")]
     assert match_rule(PermissionRules(deny=[f"apply_patch({secret}/**)"]), "apply_patch", call)[0] == "deny"
     assert match_rule(PermissionRules(allow=[f"apply_patch({work}/**)"]), "apply_patch", call)[0] is None
-    assert _violation(patch) == "apply a patch outside its working directories"
+    assert _violation(patch) == "write outside its working directories"
     assert extract_edited_paths("apply_patch", call) == [str(secret / "a")]
     # What the checks saw is what the tool does.
     assert written_targets("apply_patch", call) == [str(work / "a"), str(secret / "a")]
@@ -81,5 +83,48 @@ def test_a_patch_the_tool_cannot_read_is_refused_unattended_and_still_denied(fol
     work, secret = folders
     text = patch.format(work=work, secret=secret)
     assert apply_patch.execute(text).startswith("Error parsing patch")
-    assert _violation(text) == "apply a patch whose target paths cannot be read"
+    assert _violation(text) == "call apply_patch without a target path that can be read"
     assert match_rule(PermissionRules(deny=[f"apply_patch({secret}/**)"]), "apply_patch", {"patch": text})[0] == "deny"
+
+
+def _writes_of(path):
+    """Calls of every file tool that write ``path``."""
+    def patch(*lines):
+        return "apply_patch", {"patch": "\n".join(["*** Begin Patch", *lines, "*** End Patch"])}
+
+    return {
+        "edit": ("edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
+        "update": patch(f"*** Update File: {path}", "@@", "-a", "+b"),
+        "delete": patch(f"*** Delete File: {path}"),
+        "move": patch("*** Update File: a", f"*** Move to: {path}"),
+        "second": patch("*** Add File: new", "+x", f"*** Add File: {path}", "+x"),
+        "translate": ("translate_document", {"file_path": "report.docx", "language": "de", "output_path": path}),
+    }
+
+
+@pytest.mark.parametrize("place", [".git/hooks/pre-commit", ".env", "docs/profile.ps1", "../other/a.txt", "src/a.txt"])
+@pytest.mark.parametrize("home", ["project", ".openprogram/worktrees/w1"])
+def test_every_file_tool_asks_about_the_files_an_edit_asks_about(tmp_path, place, home):
+    from openprogram.programs import get_agent_tool
+
+    project = tmp_path.resolve() / home
+    project.mkdir(parents=True)
+    wanted = "allow" if place == "src/a.txt" else "ask"
+    token = set_worktree(str(project))
+    try:
+        for mode in ("auto", "acceptEdits"):
+            req = SimpleNamespace(session_id="s-written-files", user_text="work", agent_id="main", source="web",
+                                  permission_mode=mode, permission_rules=None, **local_owner_authority())
+            for form, (name, args) in _writes_of(str(project / place)).items():
+                found = policy.permission_decision(get_agent_tool(name), req, args)
+                assert found.outcome == wanted, (mode, form, found)
+    finally:
+        reset_worktree(token)
+
+
+def test_the_firewall_sees_the_files_a_patch_writes(folders):
+    work, _secret = folders
+    hook, secrets = str(work / ".git" / "hooks" / "pre-commit"), str(work / ".env")
+    assert {classify_sink(*call) for call in _writes_of(hook).values()} == {"file_write_external"}
+    # Its match is refused and not asked about: an edit of .env stays possible.
+    assert {classify_sink(*call) for call in _writes_of(secrets).values()} == {None}

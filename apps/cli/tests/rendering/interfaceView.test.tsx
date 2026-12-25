@@ -23,7 +23,7 @@ const strip = (s: string): string =>
   s.replace(/\x1b\[(\d*)C/g, (_m, n: string) => ' '.repeat(Number(n || '1'))).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
 const call = (id: string, tool: string, input: object, more: Partial<ToolCall> = {}): ToolCall =>
-  ({ id, tool, input: JSON.stringify(input), status: 'done', result: 'ok', ...more });
+  ({ id, tool, input: JSON.stringify(input), state: 'done', result: 'ok', ...more });
 
 const turn = (blocks: TurnBlock[]): Turn => ({ id: 't', role: 'assistant', text: '', blocks, footnote: 'answered by gpt-x' });
 
@@ -34,7 +34,7 @@ describe('the simple view in the terminal', () => {
     { kind: 'text', text: 'I will look.' },
     { kind: 'tool', call: call('1', 'bash', { command: 'rg -n "TODO" --glob "*.ts" | wc -l' }) },
     { kind: 'tool', call: call('2', 'Edit', { file_path: '/home/anna/letter.md', old_string: 'a', new_string: 'b' }) },
-    { kind: 'tool', call: call('3', 'web_search', { query: 'opening hours' }, { status: 'error', result: 'no answer' }) },
+    { kind: 'tool', call: call('3', 'web_search', { query: 'opening hours' }, { state: 'failed', result: 'no answer' }) },
     { kind: 'text', text: 'Done.' },
   ];
 
@@ -80,7 +80,7 @@ describe('the simple view in the terminal', () => {
   it('says what allowing a request means and still shows the whole request', async () => {
     const decision = {
       id: 'q', executionId: 'e', waitGeneration: 0, expectedVersion: 0, kind: 'approval' as const,
-      prompt: '允许执行 bash？', options: [], multi: false, allow_custom: false,
+      prompt: 'Run this command?', options: [], multi: false, allow_custom: false,
       detail: 'command: rm -r build', tool: 'bash', args: { command: 'rm -r build' }, scopes: ['once'],
     };
     const picker = <QuestionPicker client={{ send() {} }} decision={decision} onResolve={() => {}} />;

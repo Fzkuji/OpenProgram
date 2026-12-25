@@ -1094,7 +1094,7 @@ def _fold_into(stale: Project, owner: Project) -> Project:
         raise ProjectStoreError(
             tr(f"this folder is already the project “{owner.name}”; "
                "the missing project keeps its conversations until its own folder is found",
-               f"这个文件夹已经是项目“{owner.name}”；找到缺失项目自己的文件夹之前，它的会话会保留"))
+               f"这个文件夹已经是项目“{owner.name}”；找到缺失项目自己的文件夹之前，它的对话会保留"))
     with registry.changing():
         registry.remove(stale.id)
     return owner

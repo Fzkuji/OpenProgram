@@ -19,6 +19,7 @@ import { Turning } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { setProvidersView, useProvidersView, type ProvidersView } from "@/lib/prefs/providers-view";
@@ -39,7 +40,7 @@ import { RequestRedactionSection } from "../sections/request-redaction-section";
 import { SchemaSettings } from "../sections/schema-settings";
 import { RoutingOverview } from "./routing-overview";
 import { Masonry } from "./status/masonry";
-import { companyGroups, estimateCardHeight, fmtAgo, updatedAt } from "./status/model";
+import { companyGroups, estimateCardHeight, updatedAt } from "./status/model";
 import { CompanyCard } from "./status/provider-card";
 import { ProviderRows } from "./status/provider-rows";
 import styles from "./status/status.module.css";
@@ -188,7 +189,7 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
   const empty = payload !== null && connected.length === 0;
   const actions = (
     <div className="flex flex-wrap items-center justify-end gap-[8px]">
-      {payload && !empty ? <span className={styles.updated}>{text("Updated ", "更新于 ")}{fmtAgo(updated, now, text)}</span> : null}
+      {payload && !empty ? <span className={styles.updated}>{text("Updated ", "更新于 ")}{agoText(text, updated, now)}</span> : null}
       {!empty ? (
         <HoverTip label={text("Read every sign-in and quota again", "重新读取所有登录和额度")}>
           <Button variant="ghost" size="icon-sm" aria-label={text("Refresh", "刷新")} disabled={refreshing} onClick={() => void refresh()}>

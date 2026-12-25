@@ -234,7 +234,7 @@ class MeshApprovalBridge:
         coord: MeshCoordinator,
         wait_id: str,
         *,
-        decision: str = "approve",
+        decision: str = "",
         reason: str = "",
         scope: str = "once",
         actor_principal: str | None = None,
@@ -274,7 +274,7 @@ class MeshApprovalBridge:
             peer,
             f"/api/mesh/waits/{wait_id}/resolve",
             {
-                "decision": str(decision or "approve"),
+                "decision": str(decision or ""),
                 "reason": str(reason or ""),
                 "scope": str(scope or "once"),
                 "actor_principal": eff_principal,
@@ -302,7 +302,7 @@ class MeshApprovalBridge:
         self,
         wait_id: str,
         *,
-        decision: str = "approve",
+        decision: str = "",
         reason: str = "",
         scope: str = "once",
         actor_principal: str = "mesh-peer",
@@ -337,7 +337,7 @@ class MeshApprovalBridge:
             "id": eff_actor_id,
             "mesh_peer_node_id": peer_node_id,
         }
-        norm_dec = str(decision or "approve").strip().lower()
+        norm_dec = str(decision or "").strip().lower()  # An approval that names none is refused.
 
         if wait.kind == "approval" or (wait.kind == "confirm" and answer is None):
             out = get_approval_escalation_router().resolve_durable_wait(

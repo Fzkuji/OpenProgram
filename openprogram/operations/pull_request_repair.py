@@ -31,6 +31,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.worktree import folder_git, pull_requests
 from openprogram.state.worktree.folder_git import FolderGitError
 
@@ -186,7 +187,8 @@ def switch(path: object, number: object, *, on: bool, session_id: object) -> dic
     if pull["state"] != "OPEN":
         raise FolderGitError("the pull request is not open", code="pull_not_open")
     if pull["fork"]:
-        raise FolderGitError("the pull request comes from a fork; its checks cannot be repaired from here")
+        raise FolderGitError(tr("the pull request comes from a fork; its checks cannot be repaired from here",
+                                "这个拉取请求来自 fork，无法从这里修复它的检查"))
     run = get_pr_watchdog_service().create_run(
         repo_path=pull["root"], branch=pull["branch"], base_branch=pull["base"], pr_number=pull["number"],
         max_repair_attempts=MAX_ATTEMPTS,
@@ -389,21 +391,18 @@ def _start_turn(session_id: str, *, key: str, text: str) -> None:
     """Start the turn in the conversation, with the settings of its last chat request."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import process_notices
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
     from openprogram.runtime.execution import default_store
 
     store = default_store()
 
-    def target() -> tuple[str, Any, Any]:
-        if is_worker_stopping() or is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
-            return "wait", None, None
+    def target() -> tuple[Any, Any]:
         if default_db().get_session(session_id) is None:
             raise _Gone(session_id)
         execution, payload = process_notices._latest_chat(store.list_for_session(session_id), store)
         source = store.get_execution_input(execution.execution_id) if execution else None
         if source is None:
             raise _Gone(session_id)
-        return "ok", payload, source
+        return payload, source
 
     if not process_notices.admit_notice(
         session_id, source_name=_SOURCE, key=f"{_SOURCE}:{key}", store=store,

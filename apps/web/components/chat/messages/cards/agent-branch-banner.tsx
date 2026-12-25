@@ -59,7 +59,7 @@ export function AgentBranchBanner({ sessionId: explicitSessionId }: { sessionId?
       </span>
       <Button type="button" variant="elevated" size="xs" onClick={goBack}>
         {callerSessionId
-          ? text("Back to source conversation", "返回源会话")
+          ? text("Back to source conversation", "返回源对话")
           : text("Back to main conversation", "返回主对话")}
       </Button>
     </div>

@@ -56,7 +56,6 @@ export async function run(testContext) {
       draft: true,
     }],
     source: { windowId: "source", kind: "tab" },
-    fileDrafts: [],
     chats: [{ chatKey: "local_one", composerDraft: "hello", wasActive: true }],
   });
 
@@ -79,8 +78,6 @@ export async function run(testContext) {
       activeChatKey: "local_one",
       composerDrafts: { local_one: "hello" },
     },
-    beforeFileDrafts: [],
-    afterFileDrafts: [],
     beforeBridge: testContext.emptyBridgeSnapshot,
     afterBridge: testContext.emptyBridgeSnapshot,
   }));
@@ -149,7 +146,6 @@ export async function run(testContext) {
     testContext.assert.deepEqual(recovery.calls, [
       ["tabs", "s:local_one", true],
       ["session", "local_one", true],
-      ["files", 0],
       ["bridge", 0],
       ["clear", "committed"],
       ["delete", "committed"],
@@ -168,7 +164,6 @@ export async function run(testContext) {
     testContext.assert.deepEqual(recovery.calls, [
       ["tabs", "s:local_one", false],
       ["session", "local_one", false],
-      ["files", 0],
       ["bridge", 0],
       ["accepted", "destination-staged-explicit-window"],
     ]);
@@ -201,7 +196,6 @@ export async function run(testContext) {
     testContext.assert.deepEqual(recovery.calls, [
       ["tabs", "s:local_one", false],
       ["session", "local_one", false],
-      ["files", 0],
       ["bridge", 0],
       ["sourceRemoved", "awaiting-source"],
     ]);
@@ -216,7 +210,6 @@ export async function run(testContext) {
     testContext.assert.deepEqual(recovery.calls, [
       ["tabs", null, true],
       ["session", null, true],
-      ["files", 0],
       ["bridge", 0],
       ["clear", `before-${status}`],
       ["delete", `before-${status}`],
@@ -247,7 +240,6 @@ export async function run(testContext) {
     testContext.assert.deepEqual(recovery.calls.slice(0, 4), [
       ["tabs", outcome === "commit" ? "s:local_one" : null, true],
       ["session", outcome === "commit" ? "local_one" : null, true],
-      ["files", 0],
       ["bridge", 0],
     ]);
   }

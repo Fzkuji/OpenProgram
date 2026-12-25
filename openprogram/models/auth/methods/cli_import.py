@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from openprogram.host._platform.language import Both
 from openprogram.state.files.text_encoding import read_text
 
 from ..types import (
@@ -92,14 +93,12 @@ class CliImportMethod(LoginMethod):
     async def run(self, ui: LoginUi) -> Credential:
         path = Path(self._cfg.store_path).expanduser()  # noqa: ASYNC240 - path arithmetic, no I/O
         if not path.exists():
-            raise FileNotFoundError(
-                f"external auth store {path} not found — "
-                "run that CLI's login command first"
-            )
+            raise FileNotFoundError(Both(f"external auth store {path} not found — "
+                                              "run that CLI's login command first", f"找不到外部凭据文件 {path}；请先运行该 CLI 的登录命令"))
         try:
             data = json.loads(read_text(path))
         except ValueError as e:
-            raise RuntimeError(f"external auth file is not JSON: {e}") from e
+            raise RuntimeError(Both(f"external auth file is not JSON: {e}", f"外部凭据文件不是 JSON：{e}")) from e
 
         from ..account.account_labels import file_identity
 

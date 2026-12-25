@@ -16,7 +16,6 @@ import { pageHistory } from "../../tabs/navigation/page-history";
  */
 import { insertTransferredTabs, rebaseCenterTabsPayload, removeTransferredTabs, replaceCenterTabsPayload, snapshotCenterTabsPayload, useCenterTabs, validateTransferredTabs } from "@/lib/tabs/center-tabs-store";
 import { applySessionTransfer, snapshotSessionTransfer } from "@/lib/session-store";
-import { applyFileDraftSnapshot, snapshotFileDrafts } from "@/lib/files/files-shared";
 import { registerPendingTransfer, unregisterPendingTransfer } from "@/lib/tabs/transfer/pending-transfer-projection";
 import { deleteTransferJournal, finalizeTransferJournal, readTransferJournal, rebaseSessionSnapshot, recoverTransferJournalEntry, transferJournalStorageKey, writeTransferJournal } from "@/lib/tabs/transfer/tab-transfer-journal";
 import "@/lib/net/ws/ws-events";
@@ -29,7 +28,6 @@ import type { ChatTransferState, DesktopTransferPayload, SerializedWebViewBookke
 import { dragCoordinator } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import type { TabDragSubject, TabDropIntent } from "@/lib/tabs/transfer/tab-drag-coordinator";
 import { useSessionStore } from "@/lib/session-store";
-import { fileDraftKey, fileDrafts } from "@/lib/files/files-shared";
 import { draftChannelChoiceFor, draftChannelChoiceHost } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import type { DesktopTransferReceipt } from "@/lib/desktop/desktop-transfer-types";
 import { invalidateWebTabGeometry, liveViewIds, readyWebTabIds, scheduleVisibleWebBoundsFlush, transferLockedIds, visibleWebBounds, visibleWebCorners, webTabGeometryRevisions, webTabReadyWaiters } from "./bridge-state";
@@ -179,7 +177,6 @@ export function transferRecoveryHandlers(
     applyCenterTabs: (payload, options) =>
       replaceCenterTabsPayload(payload, options),
     applySession: (snapshot, options) => applySessionTransfer(snapshot, options),
-    applyFileDrafts: applyFileDraftSnapshot,
     applyBridge: (snapshot) => applyWebViewBookkeeping(snapshot, bridge),
     rebuildAccepted: (entry) => {
       for (const id of transferWebIds(entry.payload)) transferLockedIds.add(id);
@@ -218,7 +215,7 @@ export function transferRecoveryHandlers(
 }
 
 /** Fixed destination-undo order: bridge bookkeeping first, then the
- *  transient store/session/file-draft state, then accepted-map cleanup.
+ *  transient store/session state, then accepted-map cleanup.
  *  The journal itself outlives this call — rolled-back deletes it. */
 export function undoDestinationLocal(
   bridge: DesktopBridge | null,
@@ -235,7 +232,6 @@ export function undoDestinationLocal(
     rebaseSessionSnapshot(snapshotSessionTransfer([]), entry, "before"),
     { persist: false },
   );
-  applyFileDraftSnapshot(entry.beforeFileDrafts);
   acceptedTransfers.delete(entry.token);
   unlockTransfer(entry.payload);
 }
@@ -255,7 +251,7 @@ export function placementForDropIntent(intent: TabDropIntent): TabDropPlacement 
 }
 
 /** Pointer-down payload for tabTransfer.prepare — the dragged tabs plus
- *  every piece of chat/file draft state they own in this window. */
+ *  every piece of chat state they own in this window. */
 export function buildTransferPayload(
   subject: TabDragSubject,
   windowId: string,
@@ -270,7 +266,6 @@ export function buildTransferPayload(
   const session = useSessionStore.getState();
   const host = draftChannelChoiceHost;
   const chats: ChatTransferState[] = [];
-  const payloadFileDrafts: DesktopTransferPayload["fileDrafts"] = [];
   for (const tab of tabs) {
     {
       for (const entry of pageHistory(tab).entries.filter(page => page.kind === "session")) {
@@ -294,13 +289,6 @@ export function buildTransferPayload(
         chats.push(chat);
       }
     }
-    for (const page of pageHistory(tab).entries) {
-      if (page.kind !== "file" || !page.projectId || !page.path) continue;
-      const key = fileDraftKey(page.projectId, page.path);
-      if (payloadFileDrafts.some(draft => draft.key === key)) continue;
-      const value = fileDrafts.get(key);
-      if (value) payloadFileDrafts.push({ key, value: structuredClone(value) });
-    }
   }
   const source: DesktopTransferPayload["source"] = {
     windowId,
@@ -316,7 +304,7 @@ export function buildTransferPayload(
     }
   }
   if (subject.kind === "segment") source.memberIndex = subject.memberIndex;
-  return { tabs, source, fileDrafts: payloadFileDrafts, chats };
+  return { tabs, source, chats };
 }
 
 /** Destination staging. Returns true when destinationReady(true) was sent. */
@@ -350,7 +338,6 @@ export async function stageIncomingTransfer(
     payload.chats.map((chat) => chat.chatKey),
   );
   const afterSession = destinationSessionAfter(beforeSession, payload);
-  const draftKeys = payload.fileDrafts.map((draft) => draft.key);
   const entry: TransferJournalEntry = {
     version: 1,
     token,
@@ -362,12 +349,6 @@ export async function stageIncomingTransfer(
     afterCenterTabs: validated.after,
     beforeSession,
     afterSession,
-    beforeFileDrafts: snapshotFileDrafts(draftKeys),
-    afterFileDrafts: payload.fileDrafts.map(({ key, value }) => ({
-      key,
-      existed: true,
-      value,
-    })),
     beforeBridge,
     afterBridge: {
       ...beforeBridge,
@@ -395,7 +376,6 @@ export async function stageIncomingTransfer(
     });
     if (!inserted.ok) return fail();
     if (!applySessionTransfer(afterSession, { persist: false })) return fail();
-    applyFileDraftSnapshot(entry.afterFileDrafts);
     for (const id of webIds) liveViewIds.add(id);
   } catch {
     return fail();
@@ -421,7 +401,6 @@ export function restoreSourceBefore(
     rebaseSessionSnapshot(snapshotSessionTransfer([]), entry, "before"),
     { persist: false },
   );
-  applyFileDraftSnapshot(entry.beforeFileDrafts);
   applyWebViewBookkeeping(entry.beforeBridge, bridge);
   const waiters = sourceWaiterRecovery.get(entry.token);
   if (waiters) {
@@ -470,10 +449,6 @@ export async function handleRemoveSource(
   }
   replaceCenterTabsPayload(removal.before, { persist: false });
   const afterSession = sourceSessionAfter(beforeSession, payload, removal.after);
-  const draftKeys = payload.fileDrafts.map((draft) => draft.key);
-  const retainedFileKeys = new Set(removal.after.tabs.flatMap(tab => pageHistory(tab).entries.flatMap(page =>
-    page.kind === "file" && page.projectId && page.path ? [fileDraftKey(page.projectId, page.path)] : [])));
-  const beforeFileDrafts = snapshotFileDrafts(draftKeys);
   const entry: TransferJournalEntry = {
     version: 1,
     token,
@@ -484,9 +459,6 @@ export async function handleRemoveSource(
     afterCenterTabs: removal.after,
     beforeSession,
     afterSession,
-    beforeFileDrafts,
-    afterFileDrafts: beforeFileDrafts.map(snapshot => retainedFileKeys.has(snapshot.key)
-      ? snapshot : { key: snapshot.key, existed: false }),
     beforeBridge,
     afterBridge: {
       liveIds: beforeBridge.liveIds.filter((id) => !webIds.includes(id)),
@@ -529,7 +501,6 @@ export async function handleRemoveSource(
   try {
     removed = applySessionTransfer(afterSession, { persist: false });
     if (removed) {
-      applyFileDraftSnapshot(entry.afterFileDrafts);
       for (const id of webIds) forgetTransferredWebView(bridge, id);
     }
   } catch {

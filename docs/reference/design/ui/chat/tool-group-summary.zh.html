@@ -7,6 +7,7 @@
 <dl class="pairs">
 <dt>结束后</dt><dd>读取了 3 个文件，搜索了"tl-toggle"，修改了 execution-strip.tsx <code translate="no">+12 −4</code></dd>
 <dt>运行中</dt><dd>读取了 2 个文件，正在运行命令…</dd>
+<dt>等待</dt><dd>1 个步骤等待审批，1 个步骤排队中</dd>
 <dt>失败</dt><dd>修改了 app.tsx，运行了 2 条命令 · 1 个失败 <code translate="no">+3 −3</code></dd>
 </dl>
 
@@ -44,7 +45,8 @@
 <tr><th scope="row">思考</th><td>只有组里没有别的内容时才写“思考”或“思考中…”</td></tr>
 <tr><th scope="row">名称</th><td>桶里恰好一个不同目标时才写目标名；电脑桶的目标不全是应用时，写出两个，或写第一个和总数。同一文件的重复调用只算一次。文件写 basename，搜索词加引号并截到 24 字符，抓取只写域名，命令从不写出。</td></tr>
 <tr><th scope="row">数字</th><td>英文一个用 "a"/"an"，更多用数字。中文始终用数字加量词（<code translate="no">1 条命令</code>、<code translate="no">3 个文件</code>、<code translate="no">2 次</code>）。</td></tr>
-<tr><th scope="row">失败</th><td>标签后跟柔和的红色“· N 个失败”。失败的调用计入它的桶，但不计入徽标。存储时没有 <code translate="no">is_error</code> 的 <code translate="no">computer_use</code> 调用，结果以错误码开头（<code translate="no">Error:</code>、<code translate="no">UNKNOWN_TARGET:</code>）就算失败。</td></tr>
+<tr><th scope="row">失败</th><td>标签后跟柔和的红色“· N 个失败”。状态为 <code translate="no">failed</code> 的调用计入它的桶，但不计入徽标。被停止、被拒绝或未获允许的调用不算失败。</td></tr>
+<tr><th scope="row">未运行</th><td>只有正在运行或运行过的调用按种类命名。其余的按状态和原因各写一个短语，排在各种类之后：“1 个步骤等待审批”“2 个步骤排队中”“1 个步骤已拒绝”“1 个步骤未获允许”“1 个步骤未运行”，不写文件名和命令。数字和名词由 <code translate="no">headingOf</code> 加在每种状态的文字前面。等待回答的调用按进行中写：“正在提问…”。</td></tr>
 <tr><th scope="row">运行中</th><td>进行中调用的桶移到行尾，用现在时加“…”，闪光保留。调用结束后回到第一次出现的位置，恢复过去时。</td></tr>
 <tr><th scope="row">宽度</th><td>单行 28px。标签 <code translate="no">min-width:0</code> 加 CSS 省略号；失败提示、徽标、箭头 <code translate="no">flex:none</code>。没有字符预算。</td></tr>
 <tr><th scope="row">悬停</th><td>没有提示：这是记录内容，展开就能看到每次调用</td></tr>
@@ -54,7 +56,7 @@
 </table>
 
 <h2>改动徽标</h2>
-<p>至少一个写文件调用成功，且每个成功的调用计数都已知时显示。求和，显示零（<code translate="no">+16 −0</code>），复用 <code translate="no">.turn-files-diff</code> 胶囊。</p>
+<p>至少一个写文件调用已完成，且每个已完成的调用计数都已知时显示。求和，显示零（<code translate="no">+16 −0</code>），复用 <code translate="no">.turn-files-diff</code> 胶囊。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">计数</th></tr></thead>
 <tbody>
@@ -72,8 +74,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tool</code></th><td>block</td><td>分类；未覆盖的回落到 <code translate="no">presentTool()</code>，和时间线行一致</td></tr>
 <tr><th scope="row"><code translate="no">input</code></th><td>block，完整 JSON</td><td>路径、命令、搜索词、URL；<code translate="no">old_string</code>/<code translate="no">new_string</code>、<code translate="no">content</code>、补丁</td></tr>
-<tr><th scope="row"><code translate="no">result</code>、<code translate="no">is_error</code>、<code translate="no">outcome</code></th><td>block</td><td>成败；<code translate="no">(N replacements)</code>；<code translate="no">Added</code>、<code translate="no">Updated</code>、<code translate="no">Deleted</code></td></tr>
-<tr><th scope="row">运行中</th><td><code translate="no">msg.tools[].status</code></td><td>正在进行的调用</td></tr>
+<tr><th scope="row"><code translate="no">state</code>、<code translate="no">reason</code></th><td>block，由服务端读出（<a href="../../runtime/session/conversation-record.zh.html#parts-of-a-message">调用的状态</a>）</td><td>调用是否按种类命名、用哪种时态，或计为未运行或失败</td></tr>
+<tr><th scope="row"><code translate="no">result</code></th><td>block</td><td><code translate="no">(N replacements)</code></td></tr>
 <tr><th scope="row"><code translate="no">turnFiles</code></th><td>assistant 消息，finalize 时取自变更日志</td><td>整轮每个文件的 <code translate="no">op</code>、<code translate="no">added</code>、<code translate="no">removed</code>。没有 tool-call id，所以分组统计从参数推导，<code translate="no">turnFiles</code> 补缺。</td></tr>
 </tbody>
 </table>
@@ -96,10 +98,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">路径</th><th scope="col">职责</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">assistant-bubble.tsx</code></th><td>拆分有序 <code translate="no">blocks</code>：连续的思考和工具成为一个 <code translate="no">ExecutionStrip</code>。传入本段和整轮的 blocks、<code translate="no">msg.turnFiles</code>、运行中 id 和是否实时尾部。</td></tr>
+<tr><th scope="row"><code translate="no">assistant-bubble.tsx</code></th><td>拆分有序 <code translate="no">blocks</code>：连续的思考和工具成为一个 <code translate="no">ExecutionStrip</code>。传入本段和整轮的 blocks、<code translate="no">msg.turnFiles</code>和是否实时尾部。</td></tr>
 <tr><th scope="row"><code translate="no">tool-group-summary.ts</code></th><td>纯模块。<code translate="no">summarizeToolGroup(blocks, options)</code> 返回 <code translate="no">{label, failed, added, removed}</code>；无徽标时计数为 <code translate="no">null</code>。持有 <code translate="no">SPAWNING_TOOL_NAMES</code>；导出 <code translate="no">lineDiff()</code>（<code translate="no">LINE_DIFF_CAP</code> = 2,000）和 <code translate="no">parsePatch()</code>。</td></tr>
+<tr><th scope="row"><code translate="no">call-state.ts</code></th><td><code translate="no">apps/web/lib/chat/transcript/model/</code>：调用状态的唯一一张用词表，摘要行、步骤行、详情面板和终端界面共用</td></tr>
 <tr><th scope="row"><code translate="no">execution-strip.tsx</code></th><td><code translate="no">label: string | ToolGroupSummary</code>。纯字符串（workflow 卡片、调试面板）不带提示和徽标。</td></tr>
-<tr><th scope="row"><code translate="no">LegacyRuntimeTrace</code></th><td>没有有序 blocks 的记录：每次调用变成以函数命名的 block。旧子代理条只传派生标签。</td></tr>
+<tr><th scope="row"><code translate="no">LegacyRuntimeTrace</code></th><td>没有有序 blocks 的记录：每次调用变成以函数命名、带有状态的 block。旧子代理条只传派生标签。</td></tr>
 <tr><th scope="row"><code translate="no">execution-strip.css</code></th><td><code translate="no">.tl-label</code>、<code translate="no">.tl-fail</code>、<code translate="no">.tl-diff</code>、<code translate="no">.tl-chev</code></td></tr>
 <tr><th scope="row"><code translate="no">tool-group-summary.test.mjs</code></th><td><code translate="no">apps/web/tests/chat/messages/execution/</code>：语法、单复数、顺序、时态、失败、徽标来源、补丁解析、限长 diff</td></tr>
 </tbody>

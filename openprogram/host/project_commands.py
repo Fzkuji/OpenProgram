@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from openprogram.host import web_preview
+from openprogram.host._platform.language import Both
 from openprogram.host.web_preview import NotStarted
 from openprogram.state.store.project import command_settings
 
@@ -406,7 +407,8 @@ def set_preparation(folder: str | os.PathLike, **changes: Any) -> None:
         command = changes["prepare"] = offer.command if offer else None
     if on and not (isinstance(command, str) and command.strip()):
         if changes.get("prepare_new") is True:
-            raise ValueError("nothing prepares this project: no command is set, and its files name none; set one first")
+            raise ValueError(Both("nothing prepares this project: no command is set, and its files name none; set one first",
+                                  "这个项目没有准备命令：没有设置命令，项目的文件中也没有写明；请先设置一条命令"))
         changes["prepare_new"] = False
     command_settings.set_folder(folder, **changes)
 
@@ -422,10 +424,10 @@ def _launch(root: Path, name: str, command: str, folder: str, *, title: str, env
     from openprogram.host.processes import ProcessStore, current_owner, start
 
     if get_active_backend().backend_id != "local":
-        raise NotStarted("The commands of a project run on this computer, and this conversation's commands run on "
-                         "another machine.", "other_machine")
+        raise NotStarted(Both("The commands of a project run on this computer, and this conversation's commands run on "
+                              "another machine.", "项目的命令在这台电脑上运行，而这个对话的命令在另一台机器上运行。"), "other_machine")
     if not os.path.isdir(folder):
-        raise NotStarted(f"The folder {folder} does not exist.", "folder_missing", folder)
+        raise NotStarted(Both(f"The folder {folder} does not exist.", f"文件夹 {folder} 不存在。"), "folder_missing", folder)
     session_id, _execution, _call = current_owner()
     with _starting:
         store = ProcessStore()
@@ -436,7 +438,8 @@ def _launch(root: Path, name: str, command: str, folder: str, *, title: str, env
         try:
             record = start(command, folder, store=store, env={"PYTHONUNBUFFERED": "1", **env})
         except (OSError, ValueError, RuntimeError) as exc:
-            raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc)) from exc
+            raise NotStarted(Both(f"The command could not be started: {exc}", f"无法启动命令：{exc}"),
+                             "command_failed", str(exc)) from exc
         # The person sees its end where they started it; no turn is started for it.
         store.update(record["id"], background=True, reported=True, title=title[:120],
                      project_command={"name": name, "folder": str(root)})
@@ -457,7 +460,7 @@ def run(folder: str | os.PathLike, name: str, *, install: bool = False) -> dict[
         return prepare(root)
     found = next((item for item in commands(root) if item.name == name), None)
     if found is None:
-        raise NotStarted(f"The project has no command called {name}.", "not_found", name)
+        raise NotStarted(Both(f"The project has no command called {name}.", f"项目中没有名为 {name} 的命令。"), "not_found", name)
     page = next((item for item in web_preview.detect(root)
                  if item.command == found.command and os.path.normcase(item.folder) == os.path.normcase(found.folder)),
                 None) if found.kind == "start" else None
@@ -482,7 +485,8 @@ def prepare(folder: str | os.PathLike, command: str | None = None) -> dict[str, 
         offer = offered_preparation(root) if kept is None else None
         command = kept or (offer.command if offer else "")
     if not command:
-        raise NotStarted("Nothing prepares this project: no command is set, and its files name none.", "not_found", PREPARE)
+        raise NotStarted(Both("Nothing prepares this project: no command is set, and its files name none.",
+                              "这个项目没有准备命令：没有设置命令，项目的文件中也没有写明。"), "not_found", PREPARE)
     return _launch(root, PREPARE, command, str(root), title="Prepare the folder", env=_source_folder(root))
 
 
@@ -503,10 +507,13 @@ def folder_owner(folder: str | os.PathLike) -> str:
 
 def folder_in_worktree(worktree: str | os.PathLike, source_repo: str | os.PathLike,
                        project: str | os.PathLike | None) -> str:
-    """The project's folder in ``worktree``: the same place below it as in ``source_repo``."""
+    """The project's folder in ``worktree``: the same place below it as in ``source_repo``, also when that is a
+    worktree of the project's repository itself."""
+    from openprogram.state.store.project.folder_trust import main_place
+
     if project:
         try:
-            place = Path(worktree) / Path(project).resolve().relative_to(Path(source_repo).resolve())
+            place = Path(worktree) / main_place(Path(project).resolve()).relative_to(main_place(Path(source_repo).resolve()))
         except (OSError, ValueError):
             return str(worktree)
         if place.is_dir():
@@ -546,7 +553,8 @@ def note_about(state: dict[str, Any] | None, folder: str | os.PathLike) -> str:
 def standing_note(folder: str | os.PathLike) -> str:
     """One line for the prompt of the turns in a worktree that was prepared, or ``""``. It says the same while the
     command runs and afterwards, so that the prompt does not change with it."""
-    row = command_settings.runs(folder).get(PREPARE)
+    # A project can be a folder of its repository; it is prepared there, and the turns begin at the top of the worktree.
+    row = command_settings.runs(folder).get(PREPARE) or command_settings.last_below(folder, PREPARE)
     if row is None:
         return ""
     from openprogram.host.processes import ProcessStore

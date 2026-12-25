@@ -1,5 +1,6 @@
 /** Correlate function dispatch receipts without waiting for function completion. */
 import { optimisticAction } from '../optimistic-action';
+import { translateText } from '@/lib/i18n';
 
 type Pending = { sessionId: string; cancel: () => void; restore: () => void; toast: (message: string, opts?: { tone?: 'info' | 'warn' | 'error' }) => void };
 const pending = new Map<string, Pending>();
@@ -39,5 +40,5 @@ export function startFunctionRetry(args: {
   } catch {
     // A closed transport can throw between readyState and send.
   }
-  settleFunctionRetry(args.sessionId, args.requestId, 'Connection unavailable — retry was not sent.');
+  settleFunctionRetry(args.sessionId, args.requestId, translateText('Connection unavailable. The retry was not sent.', '连接不可用，重试没有发出。'));
 }

@@ -1,9 +1,9 @@
 <title>知识库</title>
-<meta name="description" content="把文件、文件夹、网页和笔记收集一次，任何会话、项目或 Agent 都可以搜索。">
+<meta name="description" content="把文件、文件夹、网页和笔记收集一次，任何对话、项目或 Agent 都可以搜索。">
 <h1>知识库</h1>
-<p>知识库保存你添加一次的文件、文件夹、网页和笔记。会话会搜索它，并链接到答案所在的页、工作表或行。</p>
+<p>知识库保存你添加一次的文件、文件夹、网页和笔记。对话会搜索它，并链接到答案所在的页、工作表或行。</p>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="来源（文件、文件夹、网页和笔记）读取到这台电脑上的搜索索引。会话用 search_knowledge 搜索索引，并链接所用段落的页、幻灯片、工作表或行。">
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="来源（文件、文件夹、网页和笔记）读取到这台电脑上的搜索索引。对话用 search_knowledge 搜索索引，并链接所用段落的页、幻灯片、工作表或行。">
   <defs><marker id="kc-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="66">来源</text>
   <text class="t-soft" x="0" y="88">文件、文件夹、网页、笔记</text>
@@ -11,13 +11,13 @@
   <text class="t-big" x="268" y="66">索引</text>
   <text class="t-soft" x="268" y="88">在这台电脑上</text>
   <line class="ln" x1="384" y1="62" x2="426" y2="62" marker-end="url(#kc-a)"/>
-  <text class="t-big" x="438" y="66">会话</text>
+  <text class="t-big" x="438" y="66">对话</text>
   <text class="t-soft" x="438" y="88">带页、工作表或行的段落</text>
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>来源</strong><small>文件、文件夹、网页、笔记</small></li>
   <li><strong>索引</strong><small>在这台电脑上</small></li>
-  <li class="flow-end"><strong>会话</strong><small>带页、工作表或行的段落</small></li>
+  <li class="flow-end"><strong>对话</strong><small>带页、工作表或行的段落</small></li>
 </ol>
 </figure>
 <h2 id="make-a-collection">新建知识库</h2>
@@ -25,7 +25,7 @@
 <li>打开<strong>能力 → 知识库</strong>，选择<strong>新建知识库</strong>。模型根据名称和说明判断何时搜索它。</li>
 <li>添加<strong>文件</strong>、<strong>文件夹</strong>或<strong>笔记</strong>，或输入网址或路径。也可以把文件拖放到页面上。</li>
 <li>页面显示读取进度和当前文件。<strong>停止</strong>会结束读取；已读取的内容保留，<strong>更新</strong>读取其余内容。</li>
-<li>在会话中提问。新知识库供所有会话使用；可在<strong>使用者</strong>中限制。</li>
+<li>在对话中提问。新知识库供所有对话使用；可在<strong>使用者</strong>中限制。</li>
 </ol>
 <p class="note">文件和文件夹在原位置读取，不会被改动。桌面 App 按路径添加文件；浏览器会发送文件，由知识库保存副本。要在浏览器中按路径添加文件，请输入路径。</p>
 <h2 id="sources">读取哪些内容</h2>
@@ -75,17 +75,17 @@
 </tbody>
 </table>
 <p class="note">一个文档最多识别 1,000 个扫描页或图片。添加语言后，请点击<strong>更新</strong>以重新读取这些文档。</p>
-<h2 id="choose">选择会话搜索哪些知识库</h2>
+<h2 id="choose">选择对话搜索哪些知识库</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">知识库的<strong>使用者</strong></th><td>所有会话，或所勾选项目和 Agent 的会话</td></tr>
+<tr><th scope="row">知识库的<strong>使用者</strong></th><td>所有对话，或所勾选项目和 Agent 的对话</td></tr>
 <tr><th scope="row">项目设置，以及 Agent 的<strong>知识库</strong>标签页</th><td>同一选择，从项目或 Agent 一侧设置</td></tr>
-<tr><th scope="row">输入框选项菜单中的<strong>知识库</strong></th><td>只影响此会话。<strong>跟随项目和 Agent </strong>会取消单独的选择。在手机上位于会话设置中。</td></tr>
+<tr><th scope="row">输入框选项菜单中的<strong>知识库</strong></th><td>只影响此对话。<strong>跟随项目和 Agent </strong>会取消单独的选择。在手机上位于对话设置中。</td></tr>
 </tbody>
 </table>
 <p class="note">模型会随你的消息收到这些知识库的名称和说明，并用 <code translate="no">search_knowledge</code> 搜索。找到的段落会发送给你使用的模型，文档保留在你的电脑上。</p>
-<p class="note">Claude Code、Codex 以及可在会话中接收 MCP 服务器的 Agent 也能搜索；Cursor、Antigravity 和 Pi 不能，因为它们不在会话中接收 MCP 服务器；另一台机器上的 Agent 也不能。这些情况下输入框不提供该选项。iPhone App 没有对应的开关，请在对话中使用 <code translate="no">/knowledge use NAME</code>。</p>
+<p class="note">Claude Code、Codex 以及可在对话中接收 MCP 服务器的 Agent 也能搜索；Cursor、Antigravity 和 Pi 不能，因为它们不在对话中接收 MCP 服务器；另一台机器上的 Agent 也不能。这些情况下输入框不提供该选项。iPhone App 没有对应的开关，请在对话中使用 <code translate="no">/knowledge use NAME</code>。</p>
 <h2 id="follow-a-link">打开链接指向的位置</h2>
 <p>回复中的链接会在对话旁打开文件：PDF 打开到该页，文本打开到该行，演示文稿或工作簿打开到该幻灯片或该工作表和行，notebook 打开到该单元格。ONLYOFFICE 从开头打开文件，上方的提示栏会标明幻灯片或行。没有查看器的文件类型（例如 EPUB）由提示栏标明章。</p>
 <h2 id="keep-a-reply">保存回复</h2>
@@ -101,7 +101,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">会话搜索知识库</th><td>立即从索引给出结果。随后，如果距上次检查超过十分钟，重新读取改动的文件；超过一天则重新抓取网页，没有响应的网页在一小时后重试。可在<strong>设置 → 记忆 → 知识库</strong>中关闭。</td></tr>
+<tr><th scope="row">对话搜索知识库</th><td>立即从索引给出结果。随后，如果距上次检查超过十分钟，重新读取改动的文件；超过一天则重新抓取网页，没有响应的网页在一小时后重试。可在<strong>设置 → 记忆 → 知识库</strong>中关闭。</td></tr>
 <tr><th scope="row"><strong>更新</strong></th><td>读取改动的内容，重新抓取所有网页，并重试未能读取的内容</td></tr>
 <tr><th scope="row">来源已不存在，或所在磁盘没有连接</th><td>标记为<strong>未找到</strong>。其段落保留，并说明文件无法访问。</td></tr>
 <tr><th scope="row">文件夹突然变空</th><td>段落保留，因为所在磁盘可能没有连接。点击<strong>更新</strong>会移除它们。</td></tr>
@@ -113,7 +113,7 @@
 <h2 id="problems">搜索不到内容时</h2>
 <ol>
 <li>打开知识库，查看<strong>未完整读取</strong>：每个文档都有原因，例如密码保护、超过大小限制，或内容只在云端。</li>
-<li>用<strong>试搜索</strong>输入问题中的词，显示的就是会话得到的段落。</li>
+<li>用<strong>试搜索</strong>输入问题中的词，显示的就是对话得到的段落。</li>
 <li>选择文档，查看从中读取的文字。</li>
 </ol>
 <p class="note">搜索方式是全文搜索：按词查找，不按含义查找。模型会把问题改写为文档可能使用的词。中文、日文和韩文按单字和相邻两字查找，不需要词典。</p>
@@ -123,9 +123,9 @@
 <dl class="commands">
 <dt><code translate="no">openprogram knowledge add Manuals ~/manuals https://example.com/guide</code></dt><dd>知识库不存在时新建，并读取这些来源</dd>
 <dt><code translate="no">openprogram knowledge search "replace the filter"</code></dt><dd>输出段落及其位置</dd>
-<dt><code translate="no">/knowledge use Manuals</code></dt><dd>在对话或终端界面中：此会话只搜索这个知识库。也可以用 <code translate="no">none</code> 和 <code translate="no">default</code>。</dd>
+<dt><code translate="no">/knowledge use Manuals</code></dt><dd>在对话或终端界面中：此对话只搜索这个知识库。也可以用 <code translate="no">none</code> 和 <code translate="no">default</code>。</dd>
 </dl>
 <p class="note">全部命令：<code translate="no">openprogram knowledge --help</code>，在对话中使用 <code translate="no">/knowledge help</code>。不需要启动 App。</p>
 <h2 id="storage">存储</h2>
 <p>所有内容保存在状态目录（默认 <code translate="no">~/.openprogram</code>）的 <code translate="no">knowledge/</code> 中。<a href="../server/backup.zh.html">备份</a>包含来源列表、笔记和文件副本，索引据此重新建立。<strong>设置 → 存储</strong>显示占用空间。</p>
-<p class="next"><a href="memory.zh.html">记忆</a>：OpenProgram 自动从会话中记住的内容</p>
+<p class="next"><a href="memory.zh.html">记忆</a>：OpenProgram 自动从对话中记住的内容</p>

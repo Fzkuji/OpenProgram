@@ -14,6 +14,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.routes.self_updates import require_owner
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
 from openprogram.operations.self_update.store import SelfUpdateStore
@@ -69,7 +70,7 @@ def _start_conversation(title: str, text: str, *, tools: list[str] | None,
         # The turn pins the chat model again at dispatch.
         _log.debug("chat model not pinned for versions session %s", session_id, exc_info=True)
     start_owner_turn(session_id, agent_id, text, tools=tools, name="versions-action",
-                     reason_code="versions_action_failed", guide_note=guide_note)
+                     guide_note=guide_note)
     return session_id
 
 
@@ -115,7 +116,7 @@ def register(app):
         try:
             require_owner(request)
         except ProjectionAccessError:
-            return _refusal(403, "Only the owner can see versions.")
+            return _refusal(403, tr("Only the owner can see versions.", "只有所有者可以查看版本。"))
         layout = _layout()
         if layout is None:
             return JSONResponse(_NOT_MANAGED, headers=_HEADERS)
@@ -123,20 +124,20 @@ def register(app):
             return JSONResponse(overview.read(layout), headers=_HEADERS)
         except (PointerError, OSError, ValueError) as exc:
             _log.warning("cannot read the version store: %s", exc)
-            return _refusal(503, "The list of versions could not be read.")
+            return _refusal(503, tr("The list of versions could not be read.", "无法读取版本列表。"))
 
     @app.post("/api/versions/undo")
     def api_versions_undo(request: Request, body: UndoRequest):
         try:
             require_owner(request)
         except ProjectionAccessError:
-            return _refusal(403, "Only the owner can change versions.")
+            return _refusal(403, tr("Only the owner can change versions.", "只有所有者可以更改版本。"))
         layout = _layout()
         if layout is None:
-            return _refusal(409, "This install does not keep versions.")
+            return _refusal(409, tr("This install does not keep versions.", "这种安装方式不保留版本。"))
         manifest = overview.find_version(layout, body.version)
         if manifest is None:
-            return _refusal(404, "That version is no longer kept.")
+            return _refusal(404, tr("That version is no longer kept.", "那个版本已不再保留。"))
         title, text = _undo_turn(layout, manifest, body.how)
         session_id = _start_conversation(title, text, tools=["self_update"], guide_note=_undo_guide())
         return JSONResponse({"session_id": session_id}, headers=_HEADERS)
@@ -146,13 +147,13 @@ def register(app):
         try:
             require_owner(request)
         except ProjectionAccessError:
-            return _refusal(403, "Only the owner can change versions.")
+            return _refusal(403, tr("Only the owner can change versions.", "只有所有者可以更改版本。"))
         layout = _layout()
         if layout is None:
-            return _refusal(409, "This install does not keep versions.")
+            return _refusal(409, tr("This install does not keep versions.", "这种安装方式不保留版本。"))
         entry = overview.find_unapplied(layout, body.stamp)
         if entry is None:
-            return _refusal(404, "Those saved edits are gone.")
+            return _refusal(404, tr("Those saved edits are gone.", "那些保存的修改已不存在。"))
         title, text = _apply_turn(entry)
         return JSONResponse({"session_id": _start_conversation(title, text, tools=None)}, headers=_HEADERS)
 
@@ -161,7 +162,7 @@ def register(app):
         try:
             require_owner(request)
         except ProjectionAccessError:
-            return _refusal(403, "Only the owner can see notices.")
+            return _refusal(403, tr("Only the owner can see notices.", "只有所有者可以查看通知。"))
         layout = _layout()
         if layout is None:
             return JSONResponse({"notices": []}, headers=_HEADERS)
@@ -172,7 +173,7 @@ def register(app):
         try:
             require_owner(request)
         except ProjectionAccessError:
-            return _refusal(403, "Only the owner can dismiss notices.")
+            return _refusal(403, tr("Only the owner can dismiss notices.", "只有所有者可以关闭通知。"))
         layout = _layout()
         if layout is not None:
             overview.acknowledge(layout, body.ids)

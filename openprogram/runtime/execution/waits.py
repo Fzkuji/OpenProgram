@@ -31,7 +31,7 @@ _WAIT_CHANGE_LISTENERS: set[Callable[[str, str, str], None]] = set()
 
 
 def register_wait_change_listener(cb: Callable[[str, str, str], None]) -> None:
-    """Register a thread-safe callback invoked after durable wait open/settlement commits."""
+    """Register a thread-safe callback invoked once after a commit opened or ended a wait."""
     if cb is not None:
         with _WAIT_LISTENERS_LOCK:
             _WAIT_CHANGE_LISTENERS.add(cb)
@@ -51,18 +51,6 @@ def _notify_wait_change(event_kind: str, wait_id: str, execution_id: str) -> Non
             cb(event_kind, wait_id, execution_id)
         except Exception:
             _log.debug("wait change listener failed for %s (%s)", wait_id, event_kind, exc_info=True)
-
-
-def _clear_distributed_wait(wait_id: str) -> None:
-    wid = str(wait_id or "").strip()
-    if not wid:
-        return
-    try:
-        from .store.distributed_wait_bridge import get_distributed_wait_bridge
-
-        get_distributed_wait_bridge().clear_wait(wid)
-    except Exception:
-        _log.debug("distributed wait clear failed for %s", wid, exc_info=True)
 
 
 def register_approval_wait_hooks(
@@ -98,12 +86,18 @@ class WaitStatus(str, Enum):
 _TERMINAL_WAIT_STATUSES = frozenset({
     WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED,
 })
+#: What an ended approval means for its escalation.
+_DECISIONS = {
+    WaitStatus.RESOLVED: "approve", WaitStatus.DECLINED: "deny",
+    WaitStatus.EXPIRED: "expired", WaitStatus.CANCELLED: "cancelled",
+}
 _WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "system_access", "human_takeover", "secure_input"})
 _HUMAN_TAKEOVER_ACTIONS = frozenset({"handback", "resume", "completed", "cancel"})
 _MAX_WAIT_REQUEST_BYTES = 256 * 1024
 _MAX_WAIT_ANSWER_BYTES = 64 * 1024
-_APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
-_APPROVAL_SCOPES = frozenset({"once", "session", "always", "always_path"})
+#: What an approval is answered with. Anything else is refused here, so a resolved approval is a yes.
+APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
+_APPROVAL_SCOPES = frozenset({"once", "session", "always"})
 #: The whole answer kept for a protected form (``approvals/secure_input.py``): that it was filled in.
 SECURE_INPUT_ANSWER = {"status": "filled"}
 _CONFIRM_ANSWERS = frozenset({"确认", "取消", "yes", "no", "y", "n", "true", "false", "ok" , "是", "否"})
@@ -146,9 +140,17 @@ class WaitRecord:
             "answer_ref": self.answer_ref, "outcome": self.outcome,
             "created_at": self.created_at, "expires_at": self.expires_at,
             "resolved_at": self.resolved_at, "updated_at": self.updated_at,
-            "request": dict(self.request), "policy_snapshot": dict(self.policy_snapshot),
+            "request": shown_request(self.kind, self.request), "policy_snapshot": dict(self.policy_snapshot),
             "answer": self.answer,
         }
+
+
+def shown_request(kind: str, request: Mapping[str, Any]) -> dict[str, Any]:
+    """What a client reads of a wait's request: an approval keeps facts, and the words of its card are made here."""
+    if kind != "approval":
+        return dict(request)
+    from openprogram.runtime.permissions.approvals.card_text import card_fields
+    return {**request, **card_fields(request)}
 
 
 def question_frame_data(wait: WaitRecord, *, session_id: str | None,
@@ -160,7 +162,7 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
     shows what the live card showed: the reviewed ``shown_args`` (a retry's
     candidate, say) rather than the raw call arguments.
     """
-    request = wait.request
+    request = shown_request(wait.kind, wait.request)
     return {
         "id": wait.wait_id,
         "session_id": session_id,
@@ -175,15 +177,14 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
         "allow_custom": request.get("allow_custom", True),
         "detail": request.get("detail", ""),
         # kind="form" carries its field schema; kind="ask_many" its
-        # questions list. Approval's danger summary rides in ``detail``.
+        # questions list.
         "schema": request.get("schema", {}),
         "questions": request.get("questions", []),
         "tool": request.get("tool"),
         "args": request.get("shown_args", request.get("args")),
         "risk_level": request.get("risk_level"),
-        # An outside agent's approval: why it asks, and a folder it would also write to.
-        **({"reason": request["reason"]} if request.get("reason") else {}),
-        **({"write_root": request["write_root"]} if request.get("write_root") else {}),
+        # An approval: why it is asked and the rules a longer yes keeps, and its words in Chinese.
+        **{key: request[key] for key in ("prompt_zh", "options_zh", "reason", "reason_zh") if request.get(key)},
         # A foreground sub-agent's card in its caller's conversation names it.
         **({"asked_by": request["asked_by"]} if request.get("asked_by") else {}),
         # kind="secure_input": the page or command that asks, and the fields.
@@ -219,6 +220,28 @@ def announce_question(data: Mapping[str, Any], publish: Callable[[dict], None] |
             "kind": "permission_prompt" if approval else "agent_needs_input",
             "session_id": data.get("session_id") or "",
         }, session)
+
+
+def announce_wait_ended(wait: WaitRecord, *, session_id: str | None) -> None:
+    """Tell every connected client that a wait is over: each takes the card of it away.
+
+    ``DurableWaitStore._end`` sends this once for every wait, however it ends:
+    ``question.replied`` for one that was answered or declined, ``question.rejected``
+    for one that nobody answered (Stop, expiry, the end of its run or of the process
+    that asked), ``system_access.resolved`` for a system permission.
+    """
+    from openprogram.runtime.events import emit_ws_frame
+
+    data = {"session_id": session_id, "execution_id": wait.execution_id}
+    if wait.kind == "system_access":
+        emit_ws_frame({"type": "system_access.resolved", "data": {
+            "wait_id": wait.wait_id, **data,
+            "required_capabilities": list(wait.request.get("required_capabilities", [])),
+        }})
+    elif wait.status in (WaitStatus.RESOLVED, WaitStatus.DECLINED):
+        emit_ws_frame({"type": "question.replied", "data": {"id": wait.wait_id, **data}})
+    else:
+        emit_ws_frame({"type": "question.rejected", "data": {"id": wait.wait_id, **data, "reason": wait.outcome}})
 
 
 def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None, *, fallback: str = "default") -> str:
@@ -355,12 +378,8 @@ class DurableWaitStore:
                           generation=None, producer_id=None, wait_id=None):
         """Close one exited producer's waits, or all orphaned live waits."""
         closed = []
-        closed_execs: dict[str, str] = {}
-        closed_approvals = []
-        now = time.time()
         with self.executions._transaction() as connection:
-            rows = connection.rows("execution_waits", status=["open", "claimed"])
-            for row in rows:
+            for row in connection.rows("execution_waits", status=["open", "claimed"]):
                 if wait_id is not None and row["wait_id"] != wait_id:
                     continue
                 policy = self._decode_ref(row["execution_id"], row["policy_snapshot_ref"])
@@ -373,42 +392,69 @@ class DurableWaitStore:
                         continue
                 elif self._live_owner_valid(connection, row["execution_id"], row["attempt_id"], int(row["generation"])):
                     continue
-                connection.update(
-                    "execution_waits",
-                    {
-                        "status": "cancelled",
-                        "outcome": "cancelled",
-                        "claim_owner": None,
-                        "claim_expires_at": None,
-                        "resolved_at": now,
-                        "updated_at": now,
-                    },
-                    wait_id=row["wait_id"],
-                )
-                execution = self.executions._require_execution(connection, row["execution_id"])
-                self.executions._append_event(
-                    connection, execution_id=row["execution_id"],
-                    execution_version=execution.status_version, kind="execution.wait.cancelled",
-                    payload={"wait_id": row["wait_id"], "reason": "live_owner_ended"}, created_at=now,
-                )
-                closed.append(row["wait_id"])
-                closed_execs[row["wait_id"]] = str(row["execution_id"])
-                if row["kind"] == "approval":
-                    closed_approvals.append(row["wait_id"])
-        if closed_approvals and _APPROVAL_WAIT_ON_RESOLVE is not None:
-            for wid in closed_approvals:
-                try:
-                    _APPROVAL_WAIT_ON_RESOLVE(
-                        wid,
-                        decision="cancelled",
-                        resolved_by="live_owner_ended",
-                    )
-                except Exception:
-                    _log.debug("approval escalation cancel sync skipped", exc_info=True)
-        for wid in closed:
-            _clear_distributed_wait(wid)
-            _notify_wait_change("cancelled", wid, closed_execs.get(wid, ""))
+                if self._end(connection, row, WaitStatus.CANCELLED, "cancelled",
+                             by="live_owner_ended", reason="live_owner_ended"):
+                    closed.append(row["wait_id"])
         return tuple(closed)
+
+    def _end(self, connection, row: Mapping[str, Any], status: WaitStatus, outcome: str, *, by: str,
+             command_id: str | None = None, answer_ref: str | None = None, claim_owner: str | None = None,
+             now: float | None = None, **details: Any) -> bool:
+        """The one way a wait ends: its row and event in the caller's transaction, and, once that is
+        written, everyone who acts on its end or shows its card is told. False when it had ended already."""
+        now = time.time() if now is None else now
+        wait_id, execution_id = str(row["wait_id"]), str(row["execution_id"])
+        if not connection.update(
+            "execution_waits",
+            {
+                "status": status.value, "outcome": outcome, "answer_ref": answer_ref,
+                "claim_owner": claim_owner, "claim_expires_at": None,
+                "resolved_at": now, "updated_at": now,
+            },
+            wait_id=wait_id, status=["open", "claimed"],
+        ):
+            return False
+        execution = self.executions._require_execution(connection, execution_id)
+        self.executions._append_event(
+            connection, execution_id=execution_id, execution_version=execution.status_version,
+            command_id=command_id,
+            kind=f"execution.wait.{'expired' if status is WaitStatus.EXPIRED else outcome}",
+            payload={"wait_id": wait_id, "generation": int(row["claim_generation"]), "outcome": outcome, **details},
+            created_at=now,
+        )
+        self.executions.tables.after_commit(lambda: self._tell_ended(wait_id, by))
+        return True
+
+    def _tell_ended(self, wait_id: str, by: str) -> None:
+        """Each of them is told, whatever another one does with it. Nothing raises: the end is written."""
+        try:
+            wait = self.get_wait(wait_id)
+        except Exception:
+            _log.warning("the ended wait %s could not be read", wait_id, exc_info=True)
+            return
+        if wait is None:
+            return
+
+        def approval() -> None:
+            if wait.kind == "approval" and _APPROVAL_WAIT_ON_RESOLVE is not None:
+                _APPROVAL_WAIT_ON_RESOLVE(wait_id, decision=_DECISIONS[wait.status], resolved_by=by)
+
+        def other_workers() -> None:
+            from .store.distributed_wait_bridge import get_distributed_wait_bridge
+
+            get_distributed_wait_bridge().clear_wait(wait_id)
+
+        def clients() -> None:
+            execution = self.executions.get_execution(wait.execution_id)
+            announce_wait_ended(wait, session_id=wait.request.get("asked_in_session")
+                                or (execution.session_id if execution is not None else None))
+
+        for tell in (approval, other_workers, clients):
+            try:
+                tell()
+            except Exception:
+                _log.warning("the end of wait %s was not told to %s", wait_id, tell.__name__, exc_info=True)
+        _notify_wait_change(wait.status.value, wait_id, wait.execution_id)
 
     def open_wait(
         self,
@@ -630,7 +676,7 @@ class DurableWaitStore:
         if kind == "approval":
             if not isinstance(answer, Mapping) or set(answer) != {"answer", "scope"}:
                 raise cls._invalid_answer("approval answer must contain answer and scope")
-            if answer.get("answer") not in _APPROVAL_ANSWERS:
+            if answer.get("answer") not in APPROVAL_ANSWERS:
                 raise cls._invalid_answer("approval answer is not an explicit approval")
             allowed_scopes = policy.get("allowed_scopes", ["once"])
             if (
@@ -839,75 +885,20 @@ class DurableWaitStore:
 
     def expire_due(self, *, now: float | None = None) -> int:
         current = time.time() if now is None else float(now)
-        expired_items: list[tuple[str, str]] = []
         with self.executions._transaction() as connection:
             rows = connection.rows(
                 "execution_waits", where=lambda wait: 0 < wait["expires_at"] <= current, status=["open", "claimed"],
             )
-            for row in rows:
-                connection.update(
-                    "execution_waits",
-                    {
-                        "status": "expired",
-                        "claim_owner": None,
-                        "claim_expires_at": None,
-                        "outcome": "timeout",
-                        "resolved_at": current,
-                        "updated_at": current,
-                    },
-                    wait_id=row["wait_id"],
-                    status=["open", "claimed"],
-                )
-                execution = self.executions._require_execution(connection, row["execution_id"])
-                self.executions._append_event(connection, execution_id=row["execution_id"], execution_version=execution.status_version, kind="execution.wait.expired", payload={"wait_id": row["wait_id"]}, created_at=current)
-                expired_items.append((str(row["wait_id"]), str(row["execution_id"])))
-        for wid, eid in expired_items:
-            _clear_distributed_wait(wid)
-            _notify_wait_change("expired", wid, eid)
-        return len(expired_items)
+            return sum(self._end(connection, row, WaitStatus.EXPIRED, "timeout", by="expiry", now=current) for row in rows)
 
     def cancel_execution(self, execution_id: str) -> int:
         with self.executions._transaction() as connection:
-            wait_ids = [
-                str(r["wait_id"])
-                for r in connection.rows("execution_waits", execution_id=execution_id, status=["open", "claimed"])
-                if r.get("wait_id")
-            ]
-            count = self.cancel_execution_in_transaction(connection, execution_id)
-        if count > 0:
-            for wid in wait_ids:
-                _clear_distributed_wait(wid)
-            _notify_wait_change("cancelled", "", execution_id)
-        return count
+            return self.cancel_execution_in_transaction(connection, execution_id)
 
     def cancel_execution_in_transaction(self, connection, execution_id: str) -> int:
         """Cancel unresolved waits in the caller's canonical transaction."""
-        now = time.time()
         rows = connection.rows("execution_waits", execution_id=execution_id, status=["open", "claimed"])
-        if not rows:
-            return 0
-        connection.update(
-            "execution_waits",
-            {
-                "status": "cancelled",
-                "claim_owner": None,
-                "claim_expires_at": None,
-                "outcome": "cancelled",
-                "resolved_at": now,
-                "updated_at": now,
-            },
-            execution_id=execution_id,
-            status=["open", "claimed"],
-        )
-        execution = self.executions._require_execution(connection, execution_id)
-        for row in rows:
-            self.executions._append_event(
-                connection, execution_id=execution_id,
-                execution_version=execution.status_version,
-                kind="execution.wait.cancelled", payload={"wait_id": row["wait_id"]},
-                created_at=now,
-            )
-        return len(rows)
+        return sum(self._end(connection, row, WaitStatus.CANCELLED, "cancelled", by="execution_ended") for row in rows)
 
     def resolve_system_access(
         self, wait_id: str, *, report: Mapping[str, Any], owner_id: str,
@@ -919,7 +910,6 @@ class DurableWaitStore:
             for row in (capabilities or ())
             if isinstance(row, Mapping) and row.get("id")
         }
-        now = time.time()
         with self.executions._transaction() as connection:
             row = connection.get("execution_waits", wait_id)
             if row is None or row["kind"] != "system_access" or row["status"] != WaitStatus.OPEN.value:
@@ -943,33 +933,8 @@ class DurableWaitStore:
                 }
             ):
                 return None
-            changed = connection.update(
-                "execution_waits",
-                {
-                    "status": "resolved",
-                    "claim_owner": owner_id,
-                    "claim_expires_at": None,
-                    "outcome": "granted",
-                    "resolved_at": now,
-                    "updated_at": now,
-                },
-                wait_id=wait_id,
-                status="open",
-            )
-            if changed != 1:
-                return None
-            self.executions._append_event(
-                connection, execution_id=execution.execution_id,
-                execution_version=execution.status_version,
-                kind="execution.wait.granted",
-                payload={"wait_id": wait_id, "generation": int(row["claim_generation"]), "outcome": "granted"},
-                created_at=now,
-            )
-        rec = self.get_wait(wait_id)
-        if rec is not None:
-            _clear_distributed_wait(rec.wait_id)
-            _notify_wait_change("resolved", rec.wait_id, rec.execution_id)
-        return rec
+            self._end(connection, row, WaitStatus.RESOLVED, "granted", by=owner_id, claim_owner=owner_id)
+        return self.get_wait(wait_id)
 
     def _enforce_quorum_before_answer(self, wait_id: str, *, actor: Mapping[str, Any]) -> None:
         from openprogram.state.abac_policy import get_abac_policy_engine
@@ -1052,6 +1017,7 @@ class DurableWaitStore:
                 payload["reason"] = answer
             answer_bytes = self._encode(answer, limit=_MAX_WAIT_ANSWER_BYTES, field="decline reason") if answer is not None else None
         now = time.time()
+        by = str(actor.get("principal_id") or actor.get("id") or "command")
         resolved_duplicate = False
         result_command: ControlCommand | None = None
         with self.executions._transaction() as connection:
@@ -1072,19 +1038,7 @@ class DurableWaitStore:
                 result_command = command
             else:
                 if 0 < float(row["expires_at"]) <= now:
-                    connection.update(
-                        "execution_waits",
-                        {
-                            "status": "expired",
-                            "outcome": "timeout",
-                            "claim_owner": None,
-                            "claim_expires_at": None,
-                            "resolved_at": now,
-                            "updated_at": now,
-                        },
-                        wait_id=wait_id,
-                        status=["open", "claimed"],
-                    )
+                    self._end(connection, row, WaitStatus.EXPIRED, "timeout", by=by, now=now)
                     result_command = self.executions._transition_command(connection, command_id, expected_status=CommandStatus.ACCEPTED, target=CommandStatus.REJECTED, result_version=expected_version, rejection_code="wait_expired")
                 elif row["status"] != WaitStatus.OPEN.value or int(row["claim_generation"]) != generation:
                     raise ExecutionConflict("wait_generation", "wait is not open at this generation")
@@ -1123,52 +1077,12 @@ class DurableWaitStore:
                         )
                     status = WaitStatus.RESOLVED if kind is CommandKind.WAIT_ANSWER else WaitStatus.DECLINED
                     outcome = "answered" if kind is CommandKind.WAIT_ANSWER else "declined"
-                    connection.update(
-                        "execution_waits",
-                        {
-                            "status": status.value,
-                            "claim_owner": f"command:{command_id}",
-                            "claim_expires_at": None,
-                            "answer_ref": answer_ref,
-                            "outcome": outcome,
-                            "resolved_at": now,
-                            "updated_at": now,
-                        },
-                        wait_id=wait_id,
-                        status="open",
-                        claim_generation=generation,
-                    )
+                    self._end(connection, row, status, outcome, by=by, command_id=command_id,
+                              answer_ref=answer_ref, claim_owner=f"command:{command_id}", now=now)
                     execution = self.executions._require_execution(connection, execution_id)
-                    self.executions._append_event(connection, execution_id=execution_id, execution_version=execution.status_version, command_id=command_id, kind=f"execution.wait.{outcome}", payload={"wait_id": wait_id, "generation": generation, "outcome": outcome}, created_at=now)
                     result_command = self.executions._transition_command(connection, command_id, expected_status=CommandStatus.APPLYING, target=CommandStatus.APPLIED, result_version=execution.status_version, receipt={"wait_id": wait_id, "outcome": outcome})
         record = self.get_wait(wait_id)
         assert record is not None and result_command is not None
-        if (
-            record.kind == "approval"
-            and _APPROVAL_WAIT_ON_RESOLVE is not None
-            and record.status in {
-                WaitStatus.RESOLVED,
-                WaitStatus.DECLINED,
-                WaitStatus.EXPIRED,
-            }
-        ):
-            try:
-                if record.status is WaitStatus.RESOLVED:
-                    decision = "approve"
-                elif record.status is WaitStatus.EXPIRED:
-                    decision = "expired"
-                else:
-                    decision = "deny"
-                _APPROVAL_WAIT_ON_RESOLVE(
-                    wait_id,
-                    decision=decision,
-                    resolved_by=str(actor.get("principal_id") or actor.get("id") or "command"),
-                )
-            except Exception:
-                _log.debug("approval escalation on_resolve failed for %s", wait_id, exc_info=True)
-        if record.status in _TERMINAL_WAIT_STATUSES:
-            _clear_distributed_wait(record.wait_id)
-            _notify_wait_change(record.status.value, record.wait_id, record.execution_id)
         return result_command, record, resolved_duplicate
 
 

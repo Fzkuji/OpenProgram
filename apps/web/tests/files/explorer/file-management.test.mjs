@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 const require = createRequire(import.meta.url);
 const bundle = await build({
-  stdin: { contents: 'export * from "./components/files/explorer/explorer-header"; export * from "./components/files/file-management"; export * from "./components/files/tree/file-tree"; export * from "./components/files/explorer/pierre-file-tree";', resolveDir: fileURLToPath(new URL("../../../", import.meta.url)), loader: "tsx" },
+  stdin: { contents: 'export * from "./components/files/explorer/explorer-header"; export * from "./components/files/file-management"; export * from "./components/files/tree/file-tree"; export * from "./components/files/explorer/pierre-file-tree"; export { dispatchChanged } from "./lib/net/ws/changes";', resolveDir: fileURLToPath(new URL("../../../", import.meta.url)), loader: "tsx" },
   bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic", loader: { ".css": "empty" },
   plugins: [{ name: "host", setup(builder) {
     builder.onLoad({ filter: /\.css$/ }, () => ({ contents: "export default {};", loader: "js" }));
@@ -21,7 +21,7 @@ const bundle = await build({
     builder.onResolve({ filter: /^@\/lib\/net\/ws\/ws-request$/ }, () => ({ path: "ws", namespace: "fake" }));
     builder.onResolve({ filter: /^@\/lib\/(state\/center-tabs-store|session-store|navigate)$/ }, ({ path }) => ({ path, namespace: "state" }));
     builder.onLoad({ filter: /.*/, namespace: "state" }, ({ path }) => ({ contents: path.endsWith("center-tabs-store") ? 'const state={tabs:[],activeId:null,openFileTab:()=>{}}; export const useCenterTabs=Object.assign(fn=>fn(state),{getState:()=>state});' : path.endsWith("session-store") ? 'const state={currentSessionId:null}; export const useSessionStore=Object.assign(fn=>fn(state),{getState:()=>state,subscribe:()=>()=>{}});' : 'export const navigate=()=>{};', loader: "js" }));
-    builder.onLoad({ filter: /.*/, namespace: "fake" }, ({ path }) => ({ contents: path === "i18n" ? 'export const useTranslation=()=>({text:(en)=>en});' : 'export const wsRequest=(action,payload)=>globalThis.__fileManagementQuery?.(action,payload) ?? Promise.resolve(null); export const idempotencyKeyFor=()=>"test"; export class MutationRegistryCapacityError extends Error {} export const reconcileWsMutation=()=>{}; export const wsMutationRequest=()=>{};', loader: "js" }));
+    builder.onLoad({ filter: /.*/, namespace: "fake" }, ({ path }) => ({ contents: path === "i18n" ? 'export const useTranslation=()=>({text:(en)=>en}); export const translateText=(en)=>en;' : 'export const wsRequest=(action,payload)=>globalThis.__fileManagementQuery?.(action,payload) ?? Promise.resolve(null); export const idempotencyKeyFor=()=>"test"; export class MutationRegistryCapacityError extends Error {} export const reconcileWsMutation=()=>{}; export const wsMutationRequest=()=>{};', loader: "js" }));
   } }],
 });
 const temporary = mkdtempSync(join(tmpdir(), "op-file-management-"));
@@ -276,7 +276,7 @@ test("file tree refresh preserves expanded paths and file sizes, and path copy u
     if (action !== "project_file_tree") return null;
     requests.push(payload);
     if (failPage && payload.cursor) return { project_id: payload.project_id, path: payload.path, error_code: "IO_ERROR" };
-    const response = { project_id: payload.project_id, path: payload.path, snapshot_id: refreshed ? "fresh" : "initial", next_cursor: payload.path !== "src" ? null : !payload.cursor ? "page2" : payload.cursor === "page2" ? "page3" : null, entries: payload.path === "" ? [entry("src", "dir")] : payload.cursor === "page3" ? [entry("last.txt", "file", 7)] : payload.cursor ? [entry("data.bin", "file", refreshed ? 2048 : 1024)] : [entry("empty.txt", "file"), ...(payload.path === "src" ? [entry("nested", "dir")] : [])] };
+    const response = { project_id: payload.project_id, path: payload.path, watch: `key:${payload.path}`, snapshot_id: refreshed ? "fresh" : "initial", next_cursor: payload.path !== "src" ? null : !payload.cursor ? "page2" : payload.cursor === "page2" ? "page3" : null, entries: payload.path === "" ? [entry("src", "dir")] : payload.cursor === "page3" ? [entry("last.txt", "file", 7)] : payload.cursor ? [entry("data.bin", "file", refreshed ? 2048 : 1024)] : [entry("empty.txt", "file"), ...(payload.path === "src" ? [entry("nested", "dir")] : [])] };
     if (holding) await new Promise(resolve => held.push(resolve));
     if (refreshed && payload.cursor && holdingPages) await new Promise(resolve => heldPages.push(resolve));
     return response;
@@ -348,8 +348,9 @@ test("file tree refresh preserves expanded paths and file sizes, and path copy u
     assert.match(query('[data-item-path="src/data.bin"]').textContent, /2.0 KiB/);
     assert.ok(requests.some(p => p.cursor === "page2" && p.snapshot_id === "fresh"));
     const beforeEvent = requests.length;
-    await act(async () => window.dispatchEvent(new window.CustomEvent("project-files-changed", { detail: { project_id: projectId } })));
-    assert.ok(requests.slice(beforeEvent).some(p => p.path === "src"), "event refresh reads latest expanded state");
+    await act(async () => api.dispatchChanged("files", ["key:src", "key:elsewhere"]));
+    await frame();
+    assert.deepEqual(requests.slice(beforeEvent).map(p => [p.path, p.cursor]), [["src", undefined], ["src", "page2"], ["src", "page3"]], "the folder that changed is listed as far as it was");
     assert.match(path(), /data.bin/);
     failPage = true;
     await click('button[aria-label="Refresh"]');
@@ -512,8 +513,8 @@ test("a new entry starts unnamed: leaving it empty drops it, a typed name create
   for (const method of ["select", "setSelectionRange", "focus"]) parsed.window.HTMLInputElement.prototype[method] ??= function() {};
   const committed = []; let cancelled = 0;
   const frames = () => act(async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setTimeout(resolve, 0)); });
-  function Harness({ draft }) {
-    return h(api.PierreFileTree,{projectId:"draft",entries,expanded:new Set(["src"]),selected:null,draft,
+  function Harness({ draft, rows=entries }) {
+    return h(api.PierreFileTree,{projectId:"draft",entries:rows,expanded:new Set(["src"]),selected:null,draft,
       onExpandedChange:noop,onSelect:noop,onOpen:noop,onContextMenu:noop,
       onDraftCommit:name=>committed.push(name),onDraftCancel:()=>{ cancelled++; }});
   }
@@ -535,6 +536,10 @@ test("a new entry starts unnamed: leaving it empty drops it, a typed name create
     assert.equal(input.value, "", "a new draft starts empty again");
     input.value="notes.md";
     await act(async()=>input.dispatchEvent(new window.Event("input",{bubbles:true,composed:true})));
+    await act(async()=>root.render(h(Harness,{draft:{dir:"src",kind:"file"},rows:[entries[0]]})));
+    await frames();
+    assert.equal(shadow.querySelector("input[data-item-rename-input]"), input, "a new listing keeps the editor");
+    assert.equal(input.value, "notes.md");
     await act(async()=>input.dispatchEvent(new window.Event("blur")));
     assert.deepEqual(committed, ["notes.md"], "a typed name creates the entry on blur");
   } finally { await act(async()=>root.unmount()); Object.assign(globalThis,saved); }
@@ -607,7 +612,7 @@ test("stale pagination retains rendered rows while replacing its snapshot", asyn
   } finally {if(release)await act(async()=>release());await act(async()=>root.unmount());Object.assign(globalThis,saved);delete globalThis.__fileManagementQuery;}
 });
 
-test("a mounted tree asks once per large folder and again only after a Files change", async () => {
+test("a mounted tree asks once per large folder, not when a listing changes, and again on Refresh", async () => {
   const parsed = parseHTML('<html><body><div id="root"></div></body></html>');
   const browserGlobals = ["Event", "HTMLDivElement", "ShadowRoot", "HTMLElement", "HTMLStyleElement", "Element", "HTMLTemplateElement", "SVGElement", "HTMLInputElement", "Node", "MutationObserver", "customElements"];
   const saved = { window: globalThis.window, document: globalThis.document, ResizeObserver: globalThis.ResizeObserver, IntersectionObserver: globalThis.IntersectionObserver, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame };
@@ -636,7 +641,7 @@ test("a mounted tree asks once per large folder and again only after a Files cha
       return payload.operation === "cancel" ? { state: "cancelled", bytes: 1000 } : { state: "partial", bytes: 1000, complete: false, token: `t-${payload.path}` };
     }
     if (action !== "project_file_tree") return null;
-    return { project_id: payload.project_id, path: payload.path, snapshot_id: "s", next_cursor: null, entries: payload.path === "" ? folders.map(name => ({ name, type: "dir", size: 0, mtime: 15_000_000 })) : [] };
+    return { project_id: payload.project_id, path: payload.path, watch: `key:${payload.path}`, snapshot_id: "s", next_cursor: null, entries: payload.path === "" ? folders.map(name => ({ name, type: "dir", size: 0, mtime: 15_000_000 })) : [] };
   };
   const root = createRoot(document.getElementById("root"));
   const wait = async (ms) => { for (let t = 0; t < ms; t += 25) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); }); };
@@ -650,9 +655,12 @@ test("a mounted tree asks once per large folder and again only after a Files cha
     await wait(500);
     assert.equal(sizes.length, folders.length, "remounting reuses the answers");
     sizes.length = 0;
-    await act(async () => window.dispatchEvent(new window.CustomEvent("project-files-changed", { detail: { project_id: projectId } })));
+    await act(async () => api.dispatchChanged("files", ["key:"]));
+    await wait(300);
+    assert.deepEqual(sizes, [], "a save starts no walk for folder sizes");
+    await act(async () => document.querySelector('button[aria-label="Refresh"]').dispatchEvent(new window.Event("click", { bubbles: true })));
     await wait(1000);
-    assert.equal(sizes.filter(op => op === "measure:fresh").length, folders.length, "a Files change re-measures each folder once");
+    assert.equal(sizes.filter(op => op === "measure:fresh").length, folders.length, "Refresh re-measures each folder once");
     assert.equal(sizes.filter(op => op.startsWith("continue") || op.startsWith("start")).length, 0);
   } finally {
     await act(async () => root.unmount());
@@ -728,6 +736,52 @@ test("jumping to the end of a long folder lists it page by page to its last entr
   } finally { await host.close(); }
 });
 
+test("the tree lists the shown folder whose key is told, forgets a hidden one, and asks no more for one that is gone", async () => {
+  const host = treeHost();
+  const projectId = "told";
+  const file = (name, size) => ({ name, type: "file", size, mtime: 1 }), dir = name => ({ name, type: "dir", size: 0, mtime: 1 });
+  const disk = { "": [dir("src"), ...Array.from({ length: 60 }, (_, index) => file(`t${10 + index}.txt`, 1))], src: [dir("deep"), file("a.txt", 16)], "src/deep": [file("b.txt", 1)] };
+  let asked = [];
+  globalThis.__fileManagementQuery = async (action, payload) => {
+    if (action === "list_projects") return { projects: [{ id: projectId, path: "/project" }] };
+    if (action !== "project_file_tree") return null;
+    asked.push(payload.path);
+    const entries = disk[payload.path];
+    return { project_id: projectId, path: payload.path, ...(entries ? { entries, watch: `key:${payload.path}` } : { error_code: "NOT_FOUND" }) };
+  };
+  const row = path => host.shadow().querySelector(`[role="treeitem"][data-item-path="${path}"]`);
+  const click = async node => { await act(async () => node.dispatchEvent(new window.Event("click", { bubbles: true, composed: true }))); await host.frames(); };
+  const told = async (...paths) => { asked = []; await act(async () => api.dispatchChanged("files", paths.map(path => `key:${path}`))); await host.frames(); };
+  try {
+    await act(async () => host.root.render(h(api.FileTree, { projectId })));
+    await host.frames();
+    await click(row("src/")); await click(row("src/deep/"));
+    await host.scrollTo(60);
+    disk.src = [dir("deep"), file("a.txt", 22)];
+    await told("src");
+    assert.deepEqual(asked, ["src"]);
+    assert.match(row("src/a.txt").textContent, /22 B/);
+    assert.equal(host.shadow().querySelector("[data-file-tree-virtualized-scroll]").scrollTop, 60);
+    await host.scrollTo(0);
+
+    await click(row("src/"));
+    disk["src/deep"] = [file("b.txt", 5)];
+    await told("src/deep");
+    assert.deepEqual(asked, [], "a folder that is not shown is listed when it is opened");
+    await click(row("src/"));
+    assert.deepEqual(asked, ["src/deep"]);
+    assert.match(row("src/deep/b.txt").textContent, /5 B/);
+
+    disk[""] = disk[""].slice(1); delete disk.src; delete disk["src/deep"];
+    await told("", "src", "src/deep");
+    assert.equal(row("src/"), null);
+    asked = [];
+    await click(document.querySelector('button[aria-label="Refresh"]'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    assert.deepEqual(asked, [""], "a folder that is gone is not asked for again");
+  } finally { await host.close(); }
+});
+
 test("only entries added in place count as an addition", () => {
   const dir = path => ({ path, type: "dir", size: 0 }), file = path => ({ path, type: "file", size: 1 });
   const before = [dir("a"), file("a/1"), file("z")];
@@ -761,6 +815,13 @@ test("a page arriving keeps the open name editor, and takes back a move the disk
     assert.equal(editor(), input, "the editor is the same element");
     assert.equal(editor().value, "half typ");
     assert.deepEqual(rows(), ["a/", "a/1.txt", "a/2.txt", "b/", "c/", "m.txt", "n.txt"], "in their places, a new folder closed");
+    // An entry that is gone, then another order: what was typed stays.
+    await draw([dir("a"), file("a/1.txt"), dir("b"), dir("c"), file("m.txt"), file("n.txt")]);
+    await host.frames();
+    assert.deepEqual([editor() === input, editor().value], [true, "half typ"], "an entry is gone");
+    await draw([dir("a"), file("a/1.txt"), dir("b"), dir("c"), file("n.txt"), file("m.txt")]);
+    await host.frames();
+    assert.deepEqual([editor() === input, editor().value], [true, "half typ"], "in another order");
     // Pierre renames its own row at once; the listing that follows says the
     // disk did not, and the row is called by its old name again.
     input.value = "other.txt";

@@ -23,6 +23,7 @@ import type { CenterTabGroup } from "@/lib/tabs/center-tab-groups";
 import type { TransferJournalEntry } from "@/lib/tabs/transfer/tab-transfer-journal";
 import { nextDraftSessionId, sessionTabId } from "@/lib/tabs/center-tab-ids";
 import type { CenterTab } from "@/lib/tabs/center-tabs-store";
+import { translateText } from "../i18n/index.ts";
 
 /** Legacy singleton id, kept only to migrate persisted pre-multi-draft tabs. */
 export const DRAFT_SESSION_TAB_ID = "s:draft";
@@ -150,7 +151,7 @@ export function normalizeCenterTabsPayload(
     if (leaves(group.canvas.root).some(p => p.content && tabs.some(t => t.id === p.content))) return group;
     let anchor = tabs.find(t => t.canvasAnchor && group.memberIds.includes(t.id));
     if (!anchor) {
-      anchor = { id: `canvas-empty:${crypto.randomUUID()}`, kind:"ntp", title:"Layout", canvasAnchor:true };
+      anchor = { id: `canvas-empty:${crypto.randomUUID()}`, kind:"ntp", title:translateText("Layout", "布局"), canvasAnchor:true };
       tabs.push(anchor);
     }
     return { ...group, memberIds:[anchor.id],visibleIds:[anchor.id],focusedId:anchor.id };

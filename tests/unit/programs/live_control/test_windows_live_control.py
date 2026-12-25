@@ -760,11 +760,13 @@ def test_escape_twice_stops_and_the_five_key_does_not(monkeypatch):
 def rules(monkeypatch):
     """The permission rules and settings a session finds, without a configuration file."""
     from openprogram.programs.tools.computer_use.computer_use.providers.window import provider
-    from openprogram.runtime.permissions import modes, policy, rule
+    from openprogram.runtime.permissions import modes, policy, rule, state
     from openprogram.runtime.permissions.modes import PermissionRules
     from openprogram.state.user import config
     kept = {"tools": {"permission_rules": {"allow": [], "deny": [], "ask": []}}}
-    monkeypatch.setattr(modes, "global_default_permission", lambda: "ask")
+    monkeypatch.setattr(modes, "global_default_permission", lambda: "bypass")
+    monkeypatch.setattr(state, "permission_state",
+                        lambda session: {"mode": "bypass" if session == "in bypass" else "ask", "version": 0})
     monkeypatch.setattr(config, "read_config", lambda: kept)
     monkeypatch.setattr(config, "write_config", lambda cfg: kept.update(cfg))
     monkeypatch.setattr(rule, "load_merged_rules",
@@ -815,12 +817,11 @@ def test_allow_any_app_waives_the_question_except_for_a_browser(rules):
     assert ProgramApprovals().decide(CHROME_PROGRAM) == "ask"
 
 
-def test_full_access_waives_the_question_and_an_ask_rule_still_asks(rules, monkeypatch):
-    from openprogram.runtime.permissions import modes
-    monkeypatch.setattr(modes, "global_default_permission", lambda: "bypass")
-    assert ProgramApprovals().decide(CHROME_PROGRAM) == "allow"
+def test_a_conversation_in_bypass_waives_the_question_and_an_ask_rule_still_asks(rules):
+    assert ProgramApprovals("in bypass").decide(CHROME_PROGRAM) == "allow"
+    assert ProgramApprovals("in manual").decide(CHROME_PROGRAM) == "ask", "the default mode is not asked"
     rules["tools"]["permission_rules"]["ask"].append("computer_use(window google chrome)")
-    assert ProgramApprovals().decide(CHROME_PROGRAM) == "ask"
+    assert ProgramApprovals("in bypass").decide(CHROME_PROGRAM) == "ask"
 
 
 def test_a_step_asks_before_it_is_sent_and_a_no_is_told(desk, rules):

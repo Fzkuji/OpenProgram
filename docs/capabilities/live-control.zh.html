@@ -21,7 +21,7 @@
 <thead class="sr"><tr><th scope="col">方式</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">不占用你的鼠标指针</th><td>默认方式。你的鼠标指针和正在使用的窗口保持不变。在 Windows 上，浏览器等部分程序只接受真实输入：等你有片刻没有使用鼠标和键盘时，这样的窗口会短暂切换到前台，随后焦点恢复原处</td></tr>
-<tr><th scope="row">使用真实的鼠标和键盘</th><td>某一步没有其他办法时才会询问你是否采用，只对本次会话有效。移动鼠标或按下按键，它就会暂停。点击控制条上的<strong>收回鼠标</strong>可回到默认方式</td></tr>
+<tr><th scope="row">使用真实的鼠标和键盘</th><td>某一步没有其他办法时才会询问你是否采用，只对本次对话有效。移动鼠标或按下按键，它就会暂停。点击控制条上的<strong>收回鼠标</strong>可回到默认方式</td></tr>
 <tr><th scope="row">只显示提示</th><td>只标出要点击的位置，不操作。提示由桌面 App 绘制。在<strong>设置 → 语音 → 实时控制 → 在屏幕上</strong>里选择</td></tr>
 </tbody>
 </table>
@@ -30,7 +30,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">第一次操作某个程序</th><td>询问是否允许操作该程序。<strong>允许</strong>在本次实时控制结束前有效；<strong>始终允许</strong>会添加一条<a href="permissions.zh.html">权限规则</a>，<a href="computer-use.zh.html">电脑操作</a>也遵循这条规则。可在<strong>设置 → 权限</strong>里删除。默认权限模式为完全访问时不询问</td></tr>
+<tr><th scope="row">第一次操作某个程序</th><td>询问是否允许操作该程序。<strong>允许</strong>在本次实时控制结束前有效；<strong>始终允许</strong>会添加一条<a href="permissions.zh.html">权限规则</a>，<a href="computer-use.zh.html">电脑操作</a>也遵循这条规则。可在<strong>设置 → 权限</strong>里删除。从处于 Bypass permissions 的对话中启动时不询问</td></tr>
 <tr><th scope="row">删除、发送、关闭、粘贴</th><td>只针对这一步再次询问，且只有真实的点击或按键才算回答。15 秒内没有回答视为不允许</td></tr>
 <tr><th scope="row">密码管理器和密码框</th><td>绝不操作。在发给模型的画面里，密码管理器的窗口是黑色的</td></tr>
 <tr><th scope="row">以管理员身份运行的程序（Windows）</th><td>Windows 会丢弃其他程序的输入，因此不发送操作，控制条会提示这一步需要你自己完成</td></tr>
@@ -50,7 +50,7 @@
 <tr><th scope="row">没有麦克风</th><td>控制条会说明，仍然可以输入文字</td></tr>
 <tr><th scope="row">实时语音连接失败</th><td>控制条会说明原因，你说的话改为转写成文字后发送，仍然可以输入文字</td></tr>
 <tr><th scope="row">OpenProgram 重启</th><td>任务结束。控制条会重新开始，并请你重新下达指令</td></tr>
-<tr><th scope="row">App 或控制条被关闭</th><td>不再发送任何操作，会话最迟在 20 秒后结束</td></tr>
+<tr><th scope="row">App 或控制条被关闭</th><td>不再发送任何操作，对话最迟在 20 秒后结束</td></tr>
 </tbody>
 </table>
 

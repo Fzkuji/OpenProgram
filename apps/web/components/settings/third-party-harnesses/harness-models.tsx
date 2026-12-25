@@ -84,6 +84,7 @@ type HarnessRow = {
   follow_cli_enabled?: boolean;
   follow_cli_source?: string;
   follow_cli_error?: string;
+  follow_cli_error_zh?: string;
   tiers?: Record<string, string>;
   /** False for an agent with only its own models: `model` is one of its model field's options. */
   gateway?: boolean;
@@ -382,7 +383,7 @@ export function HarnessModels() {
               </div>
               {row.follow_cli_error && !missingSourceError && (
                 <FieldDescription className="mt-0 mr-[14px] mb-3 ml-[44px] @max-[520px]:ml-[14px]" role="status">
-                  {text("Follow failed", "跟随失败")}：{row.follow_cli_error}
+                  {text("Follow failed", "跟随失败")}：{text(row.follow_cli_error, row.follow_cli_error_zh || row.follow_cli_error)}
                 </FieldDescription>
               )}
               {signInNote && (
@@ -410,6 +411,7 @@ export function HarnessModels() {
                   <div className={`${local.modelIdentity} flex items-center gap-2.5 min-w-0`}>
                     <ProviderIcon id="antigravity-color" size={20} />
                     <div className="flex min-w-0 flex-col gap-[2px]">
+                      {/* one language: a product's name */}
                       <span className={local.agentName}>Antigravity CLI (agy)</span>
                       <div className={local.modelStatus}>{text("Not installed", "未安装")}</div>
                     </div>

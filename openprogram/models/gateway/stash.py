@@ -36,6 +36,7 @@ import secrets
 import threading
 from typing import Any, Optional
 
+from .edit import Explained
 from .keys import gateway_dir
 
 _lock = threading.RLock()
@@ -51,7 +52,7 @@ CHANGED = "gateway.agents"
 TAKEOUT = "~takeout"
 
 
-class StashUnreadable(RuntimeError):
+class StashUnreadable(Explained, RuntimeError):
     """The stash file does not parse; nothing is restored or written over it."""
 
 
@@ -79,9 +80,11 @@ def load() -> dict[str, Any]:
         except FileNotFoundError:
             return {}
         except (ValueError, OSError) as exc:
-            raise StashUnreadable(f"the saved original agent settings cannot be read ({_path()}): {exc}") from exc
+            raise StashUnreadable(f"the saved original agent settings cannot be read ({_path()}): {exc}",
+                                  zh=f"无法读取保存的 Agent 原设置（{_path()}）：{exc}") from exc
         if not isinstance(data, dict):
-            raise StashUnreadable(f"the saved original agent settings are not an object ({_path()})")
+            raise StashUnreadable(f"the saved original agent settings are not an object ({_path()})",
+                                  zh=f"保存的 Agent 原设置不是对象（{_path()}）")
         return {agent: _upgraded(record) for agent, record in data.items()}
 
 
@@ -242,7 +245,8 @@ def _left_load() -> dict[str, Any]:
         return {}
     except (ValueError, OSError) as exc:
         raise StashUnreadable(f"the record of OpenProgram's files left in place cannot be read ({_left_path()}): "
-                              f"{exc}") from exc
+                              f"{exc}",
+                              zh=f"无法读取 OpenProgram 留在原处的文件的记录（{_left_path()}）：{exc}") from exc
     return data if isinstance(data, dict) else {}
 
 

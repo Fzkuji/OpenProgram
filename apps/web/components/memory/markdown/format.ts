@@ -2,6 +2,7 @@
  * Small formatting + grouping helpers for the Memory page.
  */
 import type { TimelineDay, TimelineYearGroup, TopicPage } from "../data/types";
+import { dateText, type Text } from "../../../lib/i18n/format.ts";
 
 /** Human-readable byte size: 512 B / 12.3 KB / 1.4 MB. */
 export function formatSize(bytes: number): string {
@@ -13,26 +14,6 @@ export function formatSize(bytes: number): string {
 /** Line count for document footers: empty content has 0 lines, not 1. */
 export function countTextLines(content: string): number {
   return content ? content.split("\n").length : 0;
-}
-
-/** Relative timestamp: "just now" / "5m ago" / "3h ago" / "2d ago" /
- *  locale-formatted date for anything older than a week. */
-export function formatDate(mtime: number, locale: "en" | "zh" = "en"): string {
-  const d = new Date(mtime * 1000);
-  const now = new Date();
-  const diff = now.getTime() - d.getTime();
-  if (locale === "zh") {
-    if (diff < 60000) return "刚刚";
-    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
-    if (diff < 7 * 86400000) return `${Math.floor(diff / 86400000)} 天前`;
-    return d.toLocaleDateString("zh-CN");
-  }
-  if (diff < 60000) return "just now";
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
-  if (diff < 7 * 86400000) return `${Math.floor(diff / 86400000)}d ago`;
-  return d.toLocaleDateString();
 }
 
 /** One folder of the Topic tree: its subfolders and its own pages. */
@@ -78,9 +59,8 @@ export function buildTopicTree(pages: TopicPage[]): TopicFolder {
  * is the semantic event date; the file mtime is only the last rebuild time. */
 export function groupTimelineDays(
   days: TimelineDay[],
-  locale: "en" | "zh" = "en",
+  text: Text,
 ): TimelineYearGroup[] {
-  const language = locale === "zh" ? "zh-CN" : "en-US";
   const years = new Map<string, {
     entries: TimelineYearGroup["entries"];
     months: Map<string, TimelineYearGroup["months"][number]>;
@@ -97,41 +77,32 @@ export function groupTimelineDays(
       months: Map<string, TimelineYearGroup["months"][number]>;
     } = years.get(year) ?? { entries: [], months: new Map() };
     if (month === undefined) {
-      yearGroup.entries.push({ ...day, label: locale === "zh" ? "全年记录" : "Year overview" });
+      yearGroup.entries.push({ ...day, label: text("Year overview", "全年记录") });
       years.set(year, yearGroup);
       continue;
     }
     const monthNumber = Number(month);
     if (monthNumber < 1 || monthNumber > 12) continue;
-    const monthDate = new Date(0);
-    monthDate.setUTCHours(0, 0, 0, 0);
-    monthDate.setUTCFullYear(yearNumber, monthNumber - 1, 1);
     const monthKey = `${year}-${month}`;
     const group: TimelineYearGroup["months"][number] = yearGroup.months.get(monthKey) ?? {
       key: monthKey,
-      label: new Intl.DateTimeFormat(language, { month: "long", timeZone: "UTC" }).format(monthDate),
+      label: dateText(text, monthKey, "month"),
       entries: [],
       days: [],
     };
     if (dayLabel === undefined) {
-      group.entries.push({ ...day, label: locale === "zh" ? "月度记录" : "Month overview" });
+      group.entries.push({ ...day, label: text("Month overview", "月度记录") });
       yearGroup.months.set(monthKey, group);
       years.set(year, yearGroup);
       continue;
     }
-    const dayNumber = Number(dayLabel);
-    const date = new Date(0);
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCFullYear(yearNumber, monthNumber - 1, dayNumber);
-    if (
-      date.getUTCFullYear() !== yearNumber
-      || date.getUTCMonth() !== monthNumber - 1
-      || date.getUTCDate() !== dayNumber
-    ) continue;
+    // A day that the month does not have.
+    const date = new Date(day.date);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day.date) continue;
     group.days.push({
       ...day,
       dayLabel,
-      weekday: new Intl.DateTimeFormat(language, { weekday: "long", timeZone: "UTC" }).format(date),
+      weekday: dateText(text, day.date, "weekdayName"),
     });
     yearGroup.months.set(monthKey, group);
     years.set(year, yearGroup);

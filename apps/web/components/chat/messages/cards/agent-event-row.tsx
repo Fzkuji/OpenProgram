@@ -5,7 +5,8 @@
  * agent-event-row.css). A background-agent notice draws one row per
  * finished agent ("Scout 已完成，结果交回主 agent", "分支「X」回复了"),
  * a message delivered to a branch draws one row there ("主对话发来消息"),
- * and so does a message or reply another conversation's agent sent.
+ * and so does a message or reply another conversation's agent sent, and
+ * one that was given back because it could not be delivered.
  * None is something the user typed, so none is a user bubble.
  * Opening a row shows the reply, the task, or the message it carried; a
  * find match inside a closed row opens it.
@@ -120,13 +121,13 @@ function AgentEventRow({
           <div className="agent-event-head">{head}</div>
         )}
         {jumpTarget ? (
-          <HoverTip label={<ConversationOpenTip title={text("Open conversation", "打开会话")} />}>
+          <HoverTip label={<ConversationOpenTip title={text("Open conversation", "打开对话")} />}>
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               className="agent-event-jump text-text-muted hover:text-text-primary"
-              aria-label={text("Open conversation", "打开会话")}
+              aria-label={text("Open conversation", "打开对话")}
               onClick={(e) => {
                 e.stopPropagation();
                 void openSessionAtBranch(jumpTarget.sessionId, jumpTarget.headId, {
@@ -227,6 +228,9 @@ export function AgentNoticeRows({ msg, items }: { msg: ChatMsg; items: NoticeIte
               ? text(`Branch “${name}” failed to reply`, `分支「${name}」回复失败`)
               : text(`Branch “${name}” replied`, `分支「${name}」回复了`);
           }
+        } else if (item.kind === "returned") {
+          icon = "danger-triangle";
+          label = text(item.message ?? item.line, item.message_zh ?? item.message ?? item.line);
         } else if (item.kind === "stalled") {
           icon = "danger-triangle";
           tone = "warn";

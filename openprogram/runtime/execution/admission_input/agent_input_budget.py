@@ -13,6 +13,8 @@ import binascii
 import copy
 from typing import Any, Mapping
 
+from openprogram.host._platform.language import Both
+
 
 AGENT_TURN_INPUT_MAX_BYTES = 256 * 1024
 #: The longest message a person may send, in characters
@@ -56,14 +58,14 @@ def budget_payload(value: Mapping[str, Any]) -> dict[str, Any]:
         # The person's message has its own budget, as images do.
         if len(user_text) > AGENT_USER_TEXT_MAX_CHARS:
             raise AgentInputBudgetError(
-                "input_too_large", "The message exceeds the message size limit"
+                "input_too_large", Both("The message exceeds the message size limit", "消息超出大小限制")
             )
         request = result["request"] = {**request, "user_text": ""}
     attachments = request.get("attachments")
     if attachments is None:
         return result
     if not isinstance(attachments, list) or len(attachments) > AGENT_IMAGE_COUNT_MAX:
-        raise AgentInputBudgetError("invalid_input", "Invalid image attachment list")
+        raise AgentInputBudgetError("invalid_input", Both("Invalid image attachment list", "图片附件列表无效"))
 
     total_image_bytes = 0
     for index, attachment in enumerate(attachments):
@@ -76,16 +78,16 @@ def budget_payload(value: Mapping[str, Any]) -> dict[str, Any]:
             or len(data) > 4 * ((AGENT_IMAGE_BYTES_MAX + 2) // 3)
         ):
             raise AgentInputBudgetError(
-                "image_too_large", "Image is empty or exceeds the image size limit"
+                "image_too_large", Both("Image is empty or exceeds the image size limit", "图片为空或超出大小限制")
             )
         if attachment.get("media_type") not in _IMAGE_MEDIA_TYPES:
-            raise AgentInputBudgetError("invalid_input", "Unsupported image format")
+            raise AgentInputBudgetError("invalid_input", Both("Unsupported image format", "不支持这种图片格式"))
         try:
             size = len(base64.b64decode(data, validate=True))
         except (ValueError, binascii.Error) as exc:
-            raise AgentInputBudgetError("invalid_input", "Invalid image encoding") from exc
+            raise AgentInputBudgetError("invalid_input", Both("Invalid image encoding", "图片编码无效")) from exc
         total_image_bytes += size
         if size > AGENT_IMAGE_BYTES_MAX or total_image_bytes > AGENT_TURN_IMAGE_BYTES_MAX:
-            raise AgentInputBudgetError("image_too_large", "Images exceed the image size limit")
+            raise AgentInputBudgetError("image_too_large", Both("Images exceed the image size limit", "图片超出大小限制"))
         attachments[index] = {**attachment, "data": ""}
     return result

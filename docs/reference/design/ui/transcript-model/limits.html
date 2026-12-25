@@ -105,7 +105,7 @@
 <tr><th scope="row">Wake the publisher from token retirement on Stop</th><td>terminal rows are never held, so nothing waits on the flag clearing.</td></tr>
 <tr><th scope="row">The HTTP route takes the whole branch</th><td><code translate="no">CommandReply</code> refuses over 4 MiB, so that route stays bounded while the CLI, <code translate="no">worker_turn</code> and <code translate="no">rehearsal</code> take the whole branch.</td></tr>
 <tr><th scope="row">Use <code translate="no">is_checkout_target</code> for checkout</th><td><code translate="no">/api/chat/checkout</code> already applies it (<code translate="no">chat_branches.py:595</code>); attach rows pass that rule, so F23 is closed by arrows no longer naming them.</td></tr>
-<tr><th scope="row"><code translate="no">linear_history</code> fallback leaves F42 open</th><td>broken old chains must still display, and the walk feeds the same projection so the shape cannot differ; <code translate="no">session_persistence.py:108</code> and <code translate="no">routes/chat.py:81</code> fill only the server mirror, which a version 3 transcript never reads.</td></tr>
+<tr><th scope="row"><code translate="no">linear_history</code> fallback leaves F42 open</th><td>broken old chains must still display, and the walk feeds the same projection so the shape cannot differ.</td></tr>
 <tr><th scope="row">Build on one client-side transcript fold</th><td>it keeps a client-side merge decision, the bug class this design removes; the delivery order that fold offered is met by the server-first steps.</td></tr>
 </tbody>
 </table>

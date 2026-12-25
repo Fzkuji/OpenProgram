@@ -58,7 +58,7 @@ function pendingSend(id, requestId) {
 beforeEach(() => {
   revision = 10;
   clearPendingUserText(SID);
-  store().clearConversations?.();
+  store().removeConversation(SID);
   useSessionStore.setState({ currentSessionId: SID });
   useSessionHistory.setState({ pages: {} });
   applyFirstRead(SID, { turns: [{ id: "u0", rows: [user0] }], window: window0 });

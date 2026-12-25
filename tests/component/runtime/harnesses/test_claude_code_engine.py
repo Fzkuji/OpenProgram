@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_claude_code.py")
@@ -63,9 +64,10 @@ def claude(tmp_path, monkeypatch):
 
 def _request(text="hello", *, msg="m1", mode="bypass", effort="high", model="claude-code-harness/sonnet"):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
         permission_mode=mode, thinking_effort=effort, attachments=None, branch_id=None,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 
@@ -227,8 +229,10 @@ def test_a_permission_prompt_waits_for_the_person(claude, monkeypatch, outcome, 
 
     monkeypatch.setattr(live, "ask_live_approval", ask)
     monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
-    claude.script([[{"ask": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"}}}]])
+    claude.script([[{"ask": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"},
+                             "tool_use_id": "t1"}}]])
     _run(_request(mode="ask"))
+    assert asked[0]["call"] == ("m1_reply", "t1")
     assert asked[0]["tool"] == "bash" and asked[0]["arguments"] == {"command": "rm x"}
     [answer] = [m for m in claude.inputs() if m.get("type") == "control_response"]
     assert answer["response"]["response"]["behavior"] == behavior
@@ -442,7 +446,7 @@ def test_openprograms_tools_are_called_over_the_engines_own_connection(claude, m
                  "input": {"action": "status"}}},
         message(3, "tools/call", name="project_preview", arguments={"action": "status"})]])
     req = _request(mode="ask")
-    with host_tools.turn(req, "claude-code", on_event=lambda _f: None, cancel_event=None, execution_context=None):
+    with host_tools.turn(req, "claude-code", cancel_event=None, execution_context=None):
         _run(req)
     answers = [m["response"]["response"] for m in claude.inputs() if m.get("type") == "control_response"]
     opened, tools, allowed, called = answers

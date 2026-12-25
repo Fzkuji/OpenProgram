@@ -28,6 +28,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { TasksHeader } from "@/components/tasks/tasks-tabs";
 import { PlusIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useTranslation } from "@/lib/i18n";
+import { dateText, type Text } from "@/lib/i18n/format";
 import { isAbort, keep, lastKept, readKept, readUntilAnswered } from "@/lib/abilities/kept-read";
 import { cn } from "@/lib/utils";
 import { MEMORY_REFS_KEY, readMemoryRefs, readTasks, TASKS_KEY } from "./scheduler-reads";
@@ -474,7 +475,7 @@ export function ScheduledTasks({ header, onCountChange }: {
                       onClick={() => openDetail(task.id)}
                       description={(
                         <span className={`${styles.description} flex items-baseline gap-[8px] min-w-0`}>
-                          <code className={styles.schedule}>{formatSchedule(task, text, locale)}</code>
+                          <code className={styles.schedule}>{formatSchedule(task, text)}</code>
                           {(task.prompt || task.command || task.reminder) && <span>{task.prompt || task.command || task.reminder}</span>}
                         </span>
                       )}
@@ -550,7 +551,7 @@ export function ScheduledTasks({ header, onCountChange }: {
               </DialogHeader>
               <dl className={`${styles.detail} grid grid-cols-[max-content_minmax(0,_1fr)] gap-[8px_16px]`}>
                 <dt>{detailTask.type === "once" ? text("Runs at", "执行时间") : detailTask.type === "webhook" || detailTask.type === "event" ? text("Runs", "运行") : text("Schedule", "计划")}</dt>
-                <dd>{formatSchedule(detailTask, text, locale)}</dd>
+                <dd>{formatSchedule(detailTask, text)}</dd>
                 {detailBody(detailTask, text).map(({ label, value, mono }) => (
                   <div key={label} className="contents">
                     <dt>{label}</dt>
@@ -701,7 +702,7 @@ export function ScheduledTasks({ header, onCountChange }: {
   );
 }
 
-function stateLabel(state: string, text: (en: string, zh: string) => string) {
+function stateLabel(state: string, text: Text) {
   if (state === "active") return text("Active", "已启用");
   if (state === "failed") return text("Failed", "失败");
   if (state === "missed") return text("Missed", "已错过");
@@ -716,7 +717,7 @@ function stateBadgeVariant(state: string): BadgeVariant {
   return "muted";
 }
 
-function typeLabel(type: TaskType, text: (en: string, zh: string) => string) {
+function typeLabel(type: TaskType, text: Text) {
   if (type === "once") return text("One-time", "一次性");
   if (type === "monitor") return text("Monitor", "监控");
   if (type === "event") return text("On event", "事件触发");
@@ -724,7 +725,7 @@ function typeLabel(type: TaskType, text: (en: string, zh: string) => string) {
   return text("Recurring", "周期");
 }
 
-function filterLabel(filter: TaskFilter, text: (en: string, zh: string) => string) {
+function filterLabel(filter: TaskFilter, text: Text) {
   if (filter === "all") return text("All scheduled tasks", "全部定时任务");
   if (filter === "once") return text("One-time tasks", "一次性任务");
   if (filter === "monitor") return text("Monitors", "监控任务");
@@ -735,15 +736,15 @@ function filterLabel(filter: TaskFilter, text: (en: string, zh: string) => strin
 
 // The type badge already names the kind of task; the schedule column only
 // carries the time, the cron expression or the event.
-function formatSchedule(task: Task, text: (en: string, zh: string) => string, locale: string) {
-  if (task.type === "once") return task.run_at ? new Date(task.run_at).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { dateStyle: "medium", timeStyle: "short" }) : text("Not scheduled", "未设置时间");
+function formatSchedule(task: Task, text: Text) {
+  if (task.type === "once") return dateText(text, task.run_at, "full") || text("Not scheduled", "未设置时间");
   if (task.type === "webhook") return text("When called", "被调用时");
   if (task.type === "event") return eventWords(task.event, text);
   return task.cron || "";
 }
 
 // What the task does when it runs: its watch command, prompt, command or reminder.
-function detailBody(task: Task, text: (en: string, zh: string) => string): Array<{ label: string; value: string; mono?: boolean }> {
+function detailBody(task: Task, text: Text): Array<{ label: string; value: string; mono?: boolean }> {
   const rows: Array<{ label: string; value: string; mono?: boolean }> = [];
   if (task.watch) rows.push({ label: text("Watch command", "监控命令"), value: task.watch, mono: true });
   if (task.prompt) rows.push({ label: text("Prompt", "提示"), value: task.prompt });
@@ -759,7 +760,7 @@ function detailBody(task: Task, text: (en: string, zh: string) => string): Array
 
 function Suggestions({ onChoose, text }: {
   onChoose: (template?: Partial<typeof EMPTY_FORM>) => void;
-  text: (en: string, zh: string) => string;
+  text: Text;
 }) {
   const rows = [
     { icon: <Bell />, title: text("Daily brief", "每日简报"), schedule: text("Weekdays at 8:00 AM", "工作日 8:00"), form: { type: "recurring" as TaskType, title: text("Daily brief", "每日简报"), cron: "0 8 * * 1-5", prompt: text("Summarize today's priorities.", "总结今天的优先事项。") } },

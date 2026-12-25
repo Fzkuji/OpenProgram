@@ -12,6 +12,7 @@ import pytest
 from openprogram.models.providers.types import Model
 from tests.component.agent.execution import test_agent_continuation_real as _real
 from tests.component.agent.execution.test_agent_continuation_real import _wait
+from tests.support.claims import owners
 
 # Shared pytest fixture, bound at module level so pytest collects it here.
 real_agent_chat = _real.real_agent_chat
@@ -74,7 +75,7 @@ def chat(real_agent_chat, monkeypatch):
     monkeypatch.setattr(h.server, "_broadcast", lambda text, **_kw: h.sent.append(text))
     yield h
     h.answers.release.set()
-    _wait(lambda: not h.server._branch_running_tasks)
+    _wait(lambda: not owners(h.session_id))
 
 
 def _ask(h, *models, text="which is larger?", **extra):
@@ -155,7 +156,8 @@ def test_a_model_that_fails_leaves_the_others_and_is_asked_again(chat):
     first = _asked(h, "p/one", "p/two")
     columns = _ended(h, first)
     assert [c["status"] for c in columns] == ["done", "failed"]
-    assert "the key was refused" in columns[1]["error"]
+    assert (columns[1]["error"], columns[1]["error_zh"]) == (
+        "The sign-in was refused or has expired. Sign in again.", "登录被拒绝或已过期。请重新登录。")
     refused = _act(h, "compare_take", first, column=1)
     assert (refused["ok"], refused["code"]) == (False, "compare_no_reply")
 

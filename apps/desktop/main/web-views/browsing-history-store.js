@@ -270,6 +270,7 @@ module.exports = {
 };
 
 // Self-check: `node desktop/browsing-history-store.js`
+// one language in this file: the titles of the check below
 if (require.main === module) {
   const assert = require("node:assert");
   const os = require("node:os");

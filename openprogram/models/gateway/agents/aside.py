@@ -32,6 +32,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Pick, Wiring, Write
 from .engine import AgentConfigError
 from .pi_like import PI_LEVELS, PROVIDER_ID, block_kept, level_options, provider_block, read_doc
@@ -140,7 +142,7 @@ def account_options() -> list[tuple[str, str]]:
     active, listed = accounts()
     if len(listed) < 2:
         return []
-    return [(f"u{i}", f"u{i} · {who}" + (" · active in Aside" if i == active else "")) for i, who in listed]
+    return [(f"u{i}", f"u{i} · {who}" + (tr(" · active in Aside", " · Aside 当前使用") if i == active else "")) for i, who in listed]
 
 
 def _wire(at: Wiring) -> list[Write]:
@@ -233,7 +235,7 @@ def _after(connected: bool, record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if _live.get(account()) is not True and any_running(r"(^|/)aside( |$)", r"Aside\.app/"):
-        return "Aside reads these settings at its next start — restart Aside to use this."
+        return tr("Aside reads these settings at its next start — restart Aside to use this.", "Aside 在下次启动时读取这些设置；请重启 Aside。")
     return ""
 
 

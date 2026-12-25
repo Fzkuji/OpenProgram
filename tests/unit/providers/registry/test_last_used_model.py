@@ -375,15 +375,14 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch, tmp_pat
         lambda **k: None,
     )
 
-    def inline_thread(target=None, args=(), kwargs=None, daemon=None):
+    def inline_thread(target=None, args=(), kwargs=None, daemon=None, name=None):
         return SimpleNamespace(
             start=lambda: target(*(args or ()), **(kwargs or {})),
             is_alive=lambda: False,
         )
 
     monkeypatch.setattr(
-        routes_chat,
-        "threading",
+        "openprogram.runtime.conversation.turn_admission.start_turn.threading",
         SimpleNamespace(Thread=inline_thread),
     )
 

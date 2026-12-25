@@ -9,6 +9,7 @@
 import type { AssistantBlock, ChatMsg, Citation } from "@/lib/session-store";
 import { closeOpenFence } from "@/lib/chat/markdown/open-fence";
 import { JOINED_SOURCE, formulaOpen } from "@/lib/chat/markdown/streaming-blocks";
+import { dateText, dayDate, daysSince, type Text } from "@/lib/i18n/format";
 import { isLive } from "./model/row-status.ts";
 
 export type BotReplyPart =
@@ -278,8 +279,6 @@ export function splitBubbles(text: string, options: { streaming?: boolean } = {}
   return bubbles;
 }
 
-type Text = (english: string, chinese: string) => string;
-
 /** Why a report arrived unasked, when that is known. An older report saved
  *  no title and shows none, rather than a possibly wrong reason. */
 export function reportPhrase(msg: ChatMsg, text: Text): string | null {
@@ -292,18 +291,15 @@ export function reportPhrase(msg: ChatMsg, text: Text): string | null {
 }
 
 /** The line that opens a stretch: the time, and why a report came. */
-export function botTimeLine(msg: ChatMsg | undefined, at: number, now: Date, locale: string, text: Text): string {
+export function botTimeLine(msg: ChatMsg | undefined, at: number, now: Date, text: Text): string {
   const phrase = msg ? reportPhrase(msg, text) : null;
-  return phrase ? `${breakLabel(at, now, locale)} · ${phrase}` : breakLabel(at, now, locale);
+  return phrase ? `${breakLabel(at, now, text)} · ${phrase}` : breakLabel(at, now, text);
 }
 
 /** The time as a chat shows it: today's as a clock, recent ones by day. */
-export function breakLabel(at: number, now: Date, locale: string): string {
-  const when = new Date(at * 1000);
-  const clock = when.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
-  const midnight = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((midnight(now) - midnight(when)) / 86400000);
+export function breakLabel(at: number, now: Date, text: Text): string {
+  const clock = dateText(text, at, "time");
+  const days = daysSince(at, now);
   if (days === 0) return clock;
-  if (days < 7) return `${when.toLocaleDateString(locale, { weekday: "short" })} ${clock}`;
-  return `${when.toLocaleDateString(locale, { month: "short", day: "numeric" })} ${clock}`;
+  return `${days < 7 ? dateText(text, at, "weekday") : dayDate(text, at, now)} ${clock}`;
 }

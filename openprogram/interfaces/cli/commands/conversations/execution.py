@@ -6,6 +6,7 @@ import sys
 import uuid
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import worker_client
 
 
@@ -56,16 +57,18 @@ def _cmd_execution_control(
     record = payload.get("execution") if isinstance(payload, dict) else None
     command = payload.get("command") if isinstance(payload, dict) else None
     if status == 404 or (isinstance(command, dict) and command.get("rejection_code") == "not_found"):
-        print(f"execution {execution_id}: not found")
+        print(tr(f"execution {execution_id}: not found", f"没有执行 {execution_id}"))
         return 1
     if isinstance(command, dict) and command.get("status") == "rejected":
         latest = command.get("latest_snapshot")
         version = latest.get("status_version") if isinstance(latest, dict) else None
-        print(f"execution {execution_id}: rejected ({command.get('rejection_code')}); latest_version={version}")
+        print(tr(f"execution {execution_id}: rejected ({command.get('rejection_code')}); latest_version={version}",
+                 f"执行 {execution_id}：请求被拒绝（{command.get('rejection_code')}）；最新版本 {version}"))
         return 1
     if not isinstance(record, dict):
         detail = payload.get("error") if isinstance(payload, dict) else payload
-        print(f"execution {execution_id}: {detail or f'worker returned {status}'}")
+        print(tr(f"execution {execution_id}: {detail or f'worker returned {status}'}",
+                 f"执行 {execution_id}：{worker_client.problem(payload, f'Worker 返回了 {status}')}"))
         return 1
     print(f"status={record.get('status')} reason_code={record.get('reason_code')}")
     return 0 if status < 400 else 1
@@ -80,7 +83,7 @@ def _cmd_execution_wait(
         try:
             payload = {"wait_id": wait_id, "generation": generation, "answer": json.loads(value or "null")}
         except json.JSONDecodeError:
-            print("answer must be valid JSON", file=sys.stderr)
+            print(tr("answer must be valid JSON", "answer 必须是有效的 JSON"), file=sys.stderr)
             return 2
     else:
         payload = {"wait_id": wait_id, "generation": generation}
@@ -130,7 +133,7 @@ def _cmd_execution_counterfactual(
     try:
         override_tool_results = json.loads(override_tool_results_json or "{}")
     except json.JSONDecodeError:
-        print("override-tool-results must be valid JSON", file=sys.stderr)
+        print(tr("override-tool-results must be valid JSON", "override-tool-results 必须是有效的 JSON"), file=sys.stderr)
         return 2
     encoded = urllib.parse.quote(execution_id, safe="")
     status, payload = _worker_request(
@@ -158,7 +161,7 @@ def _cmd_execution_signal(
     try:
         sig_payload = json.loads(payload_json or "null")
     except json.JSONDecodeError:
-        print("payload must be valid JSON", file=sys.stderr)
+        print(tr("payload must be valid JSON", "payload 必须是有效的 JSON"), file=sys.stderr)
         return 2
     encoded = urllib.parse.quote(execution_id, safe="")
     status, payload = _worker_request(
@@ -201,10 +204,10 @@ def _cmd_evals_matrix(suite_id: str, *, variants_json: str, version: int | None 
     try:
         variants = json.loads(variants_json)
     except json.JSONDecodeError:
-        print("variants must be valid JSON", file=sys.stderr)
+        print(tr("variants must be valid JSON", "variants 必须是有效的 JSON"), file=sys.stderr)
         return 2
     if not isinstance(variants, list):
-        print("variants must be a JSON array", file=sys.stderr)
+        print(tr("variants must be a JSON array", "variants 必须是 JSON 数组"), file=sys.stderr)
         return 2
     encoded = urllib.parse.quote(suite_id, safe="")
     body: dict[str, Any] = {"variants": variants}
@@ -228,10 +231,10 @@ def _cmd_execution_fork_live(
     try:
         override_tool_results = json.loads(override_tool_results_json or "{}")
     except json.JSONDecodeError:
-        print("override_tool_results must be valid JSON", file=sys.stderr)
+        print(tr("override_tool_results must be valid JSON", "override_tool_results 必须是有效的 JSON"), file=sys.stderr)
         return 2
     if not isinstance(override_tool_results, dict):
-        print("override_tool_results must decode to a JSON object", file=sys.stderr)
+        print(tr("override_tool_results must decode to a JSON object", "override_tool_results 必须是 JSON 对象"), file=sys.stderr)
         return 2
     encoded = urllib.parse.quote(execution_id, safe="")
     status, payload = _worker_request(

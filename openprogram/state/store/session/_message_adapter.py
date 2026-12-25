@@ -23,11 +23,11 @@ from typing import Any
 
 from openprogram.state.store.session.unread import UNREAD, UnreadDict
 from openprogram.state.store.session.nodes import MODEL_CALL, Call, ROLE_USER, ROLE_LLM, ROLE_CODE, call_as_read
-from openprogram.state.store.session.reading.parts import extra_of
+from openprogram.state.store.session.reading.parts import call_states_of, extra_of
 
 
 _USER_NATIVE = {"id", "role", "content", "timestamp"}
-_ASSISTANT_NATIVE = {"id", "role", "content", "timestamp", "token_model"}
+_ASSISTANT_NATIVE = {"id", "role", "content", "timestamp", "token_model", "call_states"}
 _TOOL_NATIVE = {"id", "role", "content", "timestamp", "function", "extra"}
 
 
@@ -201,6 +201,8 @@ def _node_to_msg(node: Call, session_id: str) -> dict:
             "token_model": node.name,
         }
         base.update(meta)
+        if any(states := call_states_of(node)):
+            base["call_states"] = states
         # Restore caller AFTER meta merge so attach-pointer rows keep
         # their pointer tag for the websocket_actions/session/load.py splicer.
         if node.caller:

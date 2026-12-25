@@ -4,10 +4,10 @@ The first step in a program asks "Let Live Control operate Notepad?". What
 the answer is written under is what a ``computer_use`` call on the same
 program is checked against (``computer_use(window notepad)``), so a rule
 made in one place holds in the other: a deny rule refuses without a
-question, an allow rule, ``computer_use.allow_any_app`` and full access as
-the default permission mode answer it, an ask rule asks in every session. "Always allow" adds an allow rule to the
-permission rules, where Settings lists it and removes it again. "Allow"
-holds until the session ends.
+question, an allow rule, ``computer_use.allow_any_app`` and the conversation
+being in Bypass permissions answer it, an ask rule asks in every session.
+"Always allow" adds an allow rule to the permission rules, where Settings
+lists it and removes it again. "Allow" holds until the session ends.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class Program:
 
 
 class ProgramApprovals:
-    """The programs one session may operate, by the rules of the conversation it was started in."""
+    """The programs one session may operate, by the rules and the mode of the conversation it was started in."""
 
     def __init__(self, conversation: str = "") -> None:
         self._conversation = conversation
@@ -64,8 +64,8 @@ class ProgramApprovals:
                 return "deny"
         if verdict == "ask":
             return "ask"
-        from openprogram.runtime.permissions.modes import global_default_permission
-        if verdict == "allow" or global_default_permission() == "bypass":
+        from openprogram.runtime.permissions.state import permission_state
+        if verdict == "allow" or permission_state(self._conversation)["mode"] == "bypass":
             return "allow"
         from openprogram.programs.tools.computer_use.computer_use.providers.window.provider import any_app_waived
         return "allow" if any_app_waived(program.name, *program.names) else "ask"

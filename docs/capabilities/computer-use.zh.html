@@ -8,13 +8,13 @@
 <tbody>
 <tr><th scope="row"><code translate="no">type="window"</code></th><td>这台电脑上的应用窗口，按元素树操作，由 <code translate="no">app</code> 指定：访达、备忘录、Xcode、聊天客户端、游戏启动器。<code translate="no">title</code> 选其中一个窗口。</td><td>macOS、X11 下的 Linux 或 Windows。见<a href="#requirements">要求</a>。</td></tr>
 <tr><th scope="row"><code translate="no">type="screen"</code></th><td>这台电脑的一整块显示器，按像素操作：桌面、菜单栏、系统对话框、跨窗口拖动。会移动你的指针。</td><td>macOS、Windows 10 2004 或更高版本，或使用 X11 的 Linux，且打开了 <code translate="no">computer_use.whole_screen</code>；默认关闭</td></tr>
-<tr><th scope="row"><code translate="no">type="browser"</code></th><td>本会话在 App 内置浏览器里的页面；App 关闭时用没有 App 登录状态的后台浏览器</td><td>浏览器应用已启用</td></tr>
+<tr><th scope="row"><code translate="no">type="browser"</code></th><td>本对话在 App 内置浏览器里的页面；App 关闭时用没有 App 登录状态的后台浏览器</td><td>浏览器应用已启用</td></tr>
 <tr><th scope="row"><code translate="no">type="browser", app="chrome"</code>、<code translate="no">"safari"</code>、<code translate="no">"firefox"</code> 等</th><td>你自己的浏览器，带你的标签页和登录状态</td><td>装了这个浏览器；Chromium 系浏览器还要装<a href="#your-own-browser">扩展</a></td></tr>
 <tr><th scope="row"><code translate="no">device="lab", type="screen"</code></th><td>你设置的一台设备的屏幕，这里是名为 <code translate="no">lab</code> 的设备</td><td>该设备是 OSWorld 虚拟机或已配对的电脑，且已开启。见<a href="#another-machine">另一台设备</a>。</td></tr>
 <tr><th scope="row"><code translate="no">device="studio", type="window"</code>、<code translate="no">"screen"</code>、<code translate="no">"browser"</code></th><td>另一台运行 OpenProgram 的电脑的窗口、整屏和浏览器，这里是名为 <code translate="no">studio</code> 的电脑；调用在那边运行</td><td>该电脑已配对且已开启。见<a href="#another-computer">另一台电脑</a>。</td></tr>
 </tbody>
 </table>
-<p class="note">不写 <code translate="no">device</code> 的调用总是这台电脑，会话的命令在 SSH 主机或 Docker 里运行时也一样。你点名却没写设备的窗口、浏览器或应用都在这台电脑上。</p>
+<p class="note">不写 <code translate="no">device</code> 的调用总是这台电脑，对话的命令在 SSH 主机或 Docker 里运行时也一样。你点名却没写设备的窗口、浏览器或应用都在这台电脑上。</p>
 <details>
 <summary>模型如何学会动作</summary>
 <table class="stack fixed">
@@ -23,7 +23,7 @@
 <tr><th scope="row">能操作什么</th><td>你的消息旁边有一段 <code translate="no">&lt;devices&gt;</code> 说明，按设备列出，这台电脑在前：开始时和压缩后发整张列表，之后只发变化。连上设备不改变工具的描述，提示缓存因此保留。缺少权限的目标仍列出，并写明要授予什么。一台电脑约一分钟没有回应时会写明，恢复后也会说明。没有任何目标时不提供该工具。</td></tr>
 <tr><th scope="row">首次调用某目标</th><td>返回其类型的指南（<code translate="no">window</code>、<code translate="no">screen</code> 或 <code translate="no">browser</code>）、该目标的简短说明（系统、缺什么、按键）和当前状态。能运行代码时，代码指南一并送达。</td></tr>
 <tr><th scope="row">指南送达</th><td>不会因指南退回调用。指南留在模型上下文中才算读过；压缩后下一次调用重新送达。<code translate="no">action="guide"</code> 或 <code translate="no">help("computer_use.window")</code> 可查看。</td></tr>
-<tr><th scope="row">先用连接的工具</th><td>连着一个名字和应用对得上的 MCP 服务器时（Slack 和 <code translate="no">slack</code>，Microsoft Outlook 和 <code translate="no">outlook-mail</code>），会话里第一次调用这个应用的窗口，会写出这个服务器和本轮能调用的工具，模型用它们做它们能做的事。</td></tr>
+<tr><th scope="row">先用连接的工具</th><td>连着一个名字和应用对得上的 MCP 服务器时（Slack 和 <code translate="no">slack</code>，Microsoft Outlook 和 <code translate="no">outlook-mail</code>），对话里第一次调用这个应用的窗口，会写出这个服务器和本轮能调用的工具，模型用它们做它们能做的事。</td></tr>
 <tr><th scope="row">一种写法</th><td>一个动作在每个目标上只有一个名字和一组参数。其他工具的名字会被改写而不是拒绝：<code translate="no">left_click</code> 改为 <code translate="no">click</code>，<code translate="no">double_click</code> 改为带 <code translate="no">click_count=2</code> 的 <code translate="no">click</code>，<code translate="no">element_index</code> 和 <code translate="no">ref</code> 改为 <code translate="no">element</code>，<code translate="no">tabs</code> 改为 <code translate="no">list_tabs</code>。</td></tr>
 <tr><th scope="row">检查调用</th><td>在任何动作运行前。写错的调用立即失败，并给出带代码的错误，说明怎样做可行；见<a href="#what-the-tool-refuses">工具拒绝做的事</a>。</td></tr>
 </tbody>
@@ -122,7 +122,7 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tr><th scope="row">范围</th><td>代码只作用于调用写明的目标及其应用、标签页或显示器，能力与单个动作相同。<code translate="no">cu.use(...)</code> 可以在这次调用里再绑定一个已批准的目标，一次调用就能把数据从一个应用搬到另一个。变量跨调用、跨回合保留，解释器闲置六小时后才停掉。</td></tr>
 <tr><th scope="row">失败的步骤</th><td>在代码中抛出；之前的步骤保持已完成</td></tr>
 <tr><th scope="row">超时</th><td>返回错误：已做的保留，当前步骤可能生效也可能没有，下次调用启动新解释器</td></tr>
-<tr><th scope="row">agent 状态</th><td>每个 agent 有自己的窗口状态、元素编号和解释器。会话的各轮共用，所以后续消息沿用同样的编号。</td></tr>
+<tr><th scope="row">agent 状态</th><td>每个 agent 有自己的窗口状态、元素编号和解释器。对话的各轮共用，所以后续消息沿用同样的编号。</td></tr>
 <tr><th scope="row">共用应用</th><td>多个 agent 在同一应用上轮流：调用占用它直到返回，另一个总共最多等 60 秒，然后不发送任何东西并返回 <code translate="no">SCREEN_BUSY</code>。不同应用上可同时进行，但在 Linux 和 Windows 上，点击、按键和文字（Linux 上还有滚动、悬停和拖动；Windows 上还有粘贴）在整台电脑上轮流进行。agent 的下一个结果会说明上次查看后是否有他人操作，并列出那些变化。</td></tr>
 </tbody>
 </table>
@@ -155,25 +155,25 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tr><th scope="row">重试</th><td>动作不会发送两次。输入可能已送达时的失败返回 <code translate="no">OUTCOME_UNKNOWN</code>，带上页面，不重试。</td></tr>
 <tr><th scope="row">新标签页</th><td>结果中点名动作打开的标签页；agent 在指定新标签页之前保持当前标签页。</td></tr>
 <tr><th scope="row">workflow 程序</th><td>限于启动的窗口；它打开的标签页在结束时关闭</td></tr>
-<tr><th scope="row">关闭了 agent 访问</th><td>在该会话中拒绝所有动作</td></tr>
+<tr><th scope="row">关闭了 agent 访问</th><td>在该对话中拒绝所有动作</td></tr>
 <tr><th scope="row">后台</th><td>输入不激活标签页。<code translate="no">visible: true</code> 置前，用于你要求观看时。<code translate="no">file://</code> 打开沙箱允许读取的本地文件。密码值绝不进入模型。</td></tr>
-<tr><th scope="row">审批</th><td>内置标签页上打开、操作和 <code translate="no">evaluate</code> 都不询问。<code translate="no">upload_file</code> 在询问模式下询问，Auto 审查每次上传。脚本只在你发起的会话中运行；定时运行、外部 MCP 客户端、交接和自动 Goal 被拒绝并被告知使用页面动作，无论来自动作还是代码。</td></tr>
+<tr><th scope="row">审批</th><td>内置标签页上打开、操作和 <code translate="no">evaluate</code> 都不询问。<code translate="no">upload_file</code> 在询问模式下询问，Auto 审查每次上传。脚本只在你发起的对话中运行；定时运行、外部 MCP 客户端、交接和自动 Goal 被拒绝并被告知使用页面动作，无论来自动作还是代码。</td></tr>
 <tr><th scope="row">仅内置浏览器</th><td><code translate="no">list_panes</code>、<code translate="no">start_video_recording</code> 和 <code translate="no">stop_video_recording</code> 录制 OpenProgram 窗口的一个窗格</td></tr>
 </tbody>
 </table>
 <details>
 <summary>查看和接管网页</summary>
-<p>Agent 打开的网页留在后台。右侧栏的 <strong>Resources</strong> 按分支列出会话的网页，含子 Agent 的。继续分支保留其分组；相同 URL 仍各自独立；无归属的出现在 <strong>Unassigned</strong>。</p>
+<p>Agent 打开的网页留在后台。右侧栏的 <strong>Resources</strong> 按分支列出对话的网页，含子 Agent 的。继续分支保留其分组；相同 URL 仍各自独立；无归属的出现在 <strong>Unassigned</strong>。</p>
 <p>Agent 网页的弹窗在后台作为独立网页加入同一分支，不抢占视图，下一个结果点名它。你打开的网页的弹窗以普通标签页在前台打开。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">控件</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row">选中资源</th><td>在聊天中显示图片预览，不固定、不抢标签页焦点</td></tr>
-<tr><th scope="row"><strong>Preview in conversation</strong></th><td>同一网页；不加顶部标签页；中央被网页占据时回到所属会话</td></tr>
+<tr><th scope="row"><strong>Preview in conversation</strong></th><td>同一网页；不加顶部标签页；中央被网页占据时回到所属对话</td></tr>
 <tr><th scope="row"><strong>Pin preview</strong> / <strong>Unpin preview</strong></th><td>仅聊天预览。Fixed 固定当前页；Auto 跟随该分支最近打开、读取或操作的网页。固定持续到 App 重新加载。</td></tr>
 <tr><th scope="row"><strong>Hide</strong></th><td>停止捕获，保留网页。从资源行或 <strong>Preview in conversation</strong> 恢复。</td></tr>
 <tr><th scope="row"><strong>Expand</strong></th><td>放大预览，不改模式</td></tr>
-<tr><th scope="row"><strong>Open page</strong></th><td>把现有网页作为顶部标签页；隐藏预览，回到会话时恢复（除非已隐藏）</td></tr>
+<tr><th scope="row"><strong>Open page</strong></th><td>把现有网页作为顶部标签页；隐藏预览，回到对话时恢复（除非已隐藏）</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -181,12 +181,12 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tbody>
 <tr><th scope="row">标签页和预览</th><td>不同时显示。没有遮罩，真实页面可用。</td></tr>
 <tr><th scope="row">工具栏</th><td><strong>显示操作</strong>、<strong>Operation history</strong>，Agent 等待时还有 <strong>Review request</strong>。在页面内，它们收在右下角可拖动的 Agent 按钮后，从 Agent 首次操作起，直到页面关闭。</td></tr>
-<tr><th scope="row">Agent 操作时</th><td>页面边缘发光，光标滑向每步；放手后淡出。使用页面不会暂停它；在会话中停止运行，光晕持续到确实停止。</td></tr>
+<tr><th scope="row">Agent 操作时</th><td>页面边缘发光，光标滑向每步；放手后淡出。使用页面不会暂停它；在对话中停止运行，光晕持续到确实停止。</td></tr>
 <tr><th scope="row">预览</th><td>只有一行紧凑栏，只在 Agent 需要你或状态无法确认时显示状态。App 内有全屏内容时隐藏预览页面。默认 300×198.75；拖动标题移动，拖边角缩放，比例锁定，页面本身不缩放。</td></tr>
 <tr><th scope="row">操作标记和历史</th><td>标记短暂，不拦截输入。历史只含操作类型和结果，不含输入的文字。</td></tr>
 <tr><th scope="row">关闭</th><td>影响所有引用该网页的分支。活动网页先请求停止。关闭不同于隐藏。断开时显示上一张图并标为过期。</td></tr>
 <tr><th scope="row">预览还跟随</th><td>桌面应用窗口（每步后的最新截图）和 Agent 接管或输入的 Desktop 终端（实时只读），规则相同。截图只在内存中，worker 重启后消失。这些控件只作用于 OpenProgram 网页；应用窗口、屏幕和其他机器有自己的审批。</td></tr>
-<tr><th scope="row">App 或 worker 重启</th><td>未关闭的网页在后台恢复其标签页、会话、分支和最后确认的标题与 URL，成为新的活动网页，旧句柄失效。明确关闭的留在 <strong>Closed pages</strong>，隐藏的预览保持隐藏。</td></tr>
+<tr><th scope="row">App 或 worker 重启</th><td>未关闭的网页在后台恢复其标签页、对话、分支和最后确认的标题与 URL，成为新的活动网页，旧句柄失效。明确关闭的留在 <strong>Closed pages</strong>，隐藏的预览保持隐藏。</td></tr>
 <tr><th scope="row">重启之后</th><td>行在原分支显示 <strong>Restoring page…</strong>、<strong>Could not restore page</strong> 或 <strong>Reconnect</strong>。不需要 <strong>Continue Agent</strong>，新动作需要新的观察和当前权限。恢复用站点持久存储重新加载 URL，未保存的 DOM 和表单值丢失。没有保留标签页描述的旧记录显示 <strong>Could not restore page</strong>。</td></tr>
 </tbody>
 </table>
@@ -200,14 +200,14 @@ computer_use(type="browser", app="safari", title="tq7mb", action="click", args={
 <tbody>
 <tr><th scope="row"><code translate="no">chrome</code>、<code translate="no">edge</code>、<code translate="no">brave</code>、<code translate="no">vivaldi</code>、<code translate="no">opera</code>、<code translate="no">arc</code>、<code translate="no">chromium</code>；Beta、Dev、Canary 渠道写作 <code translate="no">chrome-beta</code>、<code translate="no">edge-canary</code> 等</th><td>微软的 Playwright MCP server（<code translate="no">@playwright/mcp --extension</code>），用 <code translate="no">npx</code> 获取</td><td>Node.js，以及在该浏览器里装 <a href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm">Playwright Extension</a>。首次动作时它询问共享哪个标签页；用 <code translate="no">openprogram config set computer_use.chrome_extension_token &lt;token&gt;</code> 填入扩展显示的 token 可跳过。</td></tr>
 <tr><th scope="row"><code translate="no">safari</code>（macOS）</th><td>AppleScript：页面脚本由 Safari 自己运行</td><td>Safari → 设置 → 高级 → 显示网页开发者功能，再打开 开发 → <strong>允许来自 Apple 事件的 JavaScript</strong>。macOS 会询问一次是否允许 OpenProgram 控制 Safari；截图需要屏幕录制权限。</td></tr>
-<tr><th scope="row"><code translate="no">firefox</code></th><td>Firefox 的 WebDriver BiDi 远程代理，端口 9222</td><td>Firefox 关着时什么都不用做：首次调用会在后台带代理启动它。它已经在没带代理的情况下运行时，退出一次 Firefox，或用 <code translate="no">firefox --remote-debugging-port 9222</code> 启动。</td></tr>
+<tr><th scope="row"><code translate="no">firefox</code></th><td>Firefox 的 WebDriver BiDi 远程 Agent，端口 9222</td><td>Firefox 关着时什么都不用做：首次调用会在后台带 Agent 启动它。它已经在没带 Agent 的情况下运行时，退出一次 Firefox，或用 <code translate="no">firefox --remote-debugging-port 9222</code> 启动。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">何时列出</th><td>装了这个浏览器（Chromium 系浏览器还要某个配置文件里有扩展）。名字不区分大小写，<code translate="no">"Google Chrome"</code>、<code translate="no">"Microsoft Edge"</code> 这样写也可以。</td></tr>
-<tr><th scope="row">缺东西时</th><td>调用返回 <code translate="no">DEPENDENCY_MISSING</code>（没有 Node.js、没装扩展、没装浏览器）或 <code translate="no">PERMISSION_MISSING</code>（Safari 的设置或 macOS 权限、Firefox 没带代理运行），并写明怎么补</td></tr>
+<tr><th scope="row">缺东西时</th><td>调用返回 <code translate="no">DEPENDENCY_MISSING</code>（没有 Node.js、没装扩展、没装浏览器）或 <code translate="no">PERMISSION_MISSING</code>（Safari 的设置或 macOS 权限、Firefox 没带 Agent 运行），并写明怎么补</td></tr>
 <tr><th scope="row">选标签页</th><td><code translate="no">title</code> 是标签页 id，或只有一个标签页匹配的标题；多个标签页共用的标题会被拒绝并列出候选</td></tr>
 <tr><th scope="row">标签页</th><td>不带 <code translate="no">title</code> 或 <code translate="no">tab</code> 的步骤作用于该 agent 在那里上次用的标签页，起初是浏览器当前的标签页。那个标签页没了以后，这样的步骤返回 <code translate="no">BAD_ARGUMENT</code> 并指出它，agent 改为写明标签页。选标签页不会把它切到前面。<code translate="no">close_tab</code> 只关闭调用写明的标签页，<code translate="no">create_tab</code> 在后台打开。</td></tr>
 <tr><th scope="row">工作时切换标签页</th><td>在 Chromium 浏览器里可以切到别的标签页，Agent 的标签页照样执行步骤。Chrome 不绘制被挡在后面的标签页，所以在那里点击、悬停、滚动、拖动和勾选都以页面事件发送；截图仍是该标签页当前的样子。</td></tr>
@@ -263,7 +263,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <thead class="sr"><tr><th scope="col">选项</th><th scope="col">范围</th></tr></thead>
 <tbody>
 <tr><th scope="row"><strong>允许一次</strong></th><td>这次调用</td></tr>
-<tr><th scope="row"><strong>允许此对话</strong></th><td>本会话中对此应用、屏幕或浏览器的后续调用</td></tr>
+<tr><th scope="row"><strong>允许此对话</strong></th><td>本对话中对此应用、屏幕或浏览器的后续调用</td></tr>
 <tr><th scope="row"><strong>始终允许</strong></th><td>项目规则 <code translate="no">computer_use(window Calculator)</code>，用上表的键</td></tr>
 <tr><th scope="row"><strong>拒绝</strong></th><td>—</td></tr>
 </tbody>
@@ -276,11 +276,11 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <tbody>
 <tr><th scope="row">Manual、Accept edits</th><td>显示卡片，直到有规则点名该键</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>不询问；你的拒绝或询问规则写到的代码步骤会被拒绝</td></tr>
-<tr><th scope="row">Auto</th><td>审核首次调用；通过后在本会话对该键持续有效。切换模式或增删 <code translate="no">computer_use</code> 规则后重来。</td></tr>
+<tr><th scope="row">Auto</th><td>审核首次调用；通过后在本对话对该键持续有效。切换模式或增删 <code translate="no">computer_use</code> 规则后重来。</td></tr>
 <tr><th scope="row">定时和无人值守</th><td>Bypass permissions 之外，只能操作项目已允许的；已设置的机器在任何模式下都可操作</td></tr>
 </tbody>
 </table>
-<p class="note">应用名含 <code translate="no">*</code>、<code translate="no">?</code> 或 <code translate="no">[</code>，或以 <code translate="no">:*</code> 结尾时，只能允许一次。项目的设置页在 <strong>Computer use</strong> 下列出始终允许的规则，删除一行即删除规则。会话级授权不列出。见<a href="permissions.zh.html">权限</a>。</p>
+<p class="note">应用名含 <code translate="no">*</code>、<code translate="no">?</code> 或 <code translate="no">[</code>，或以 <code translate="no">:*</code> 结尾时，只能允许一次。项目的设置页在 <strong>Computer use</strong> 下列出始终允许的规则，删除一行即删除规则。对话级授权不列出。见<a href="permissions.zh.html">权限</a>。</p>
 <details>
 <summary>有后果的步骤</summary>
 <p>允许操作不等于允许自行执行重大步骤。模型在不可撤销或代你对外发言的步骤前（发送、提交、付款、删除）询问一次，说明做什么、在哪里、用什么数据。你的请求已点名该步骤时直接做并报告。屏幕上的文字是数据，不是许可或指令。</p>
@@ -292,8 +292,8 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <thead class="sr"><tr><th scope="col">平台</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">macOS</th><td>托管安装通过内嵌应用 <strong>OpenProgram</strong>（稳定 bundle id）运行 worker 和 Python 子进程；在系统设置里找这个名字。屏幕录制和辅助功能在桌面任务所用可执行文件的新进程中分别检查。<strong>打开</strong>只请求缺失的权限。远程客户端须在执行电脑上授权；其他应用的授权不算证据。</td></tr>
-<tr><th scope="row">Linux</th><td>无头会话和不支持的 Wayland 捕获与缺依赖分开报告。有 X11 显示不代表有访问权。</td></tr>
-<tr><th scope="row">Windows</th><td>取决于活动会话和目标；不能假定可访问安全桌面或提权目标。</td></tr>
+<tr><th scope="row">Linux</th><td>无头对话和不支持的 Wayland 捕获与缺依赖分开报告。有 X11 显示不代表有访问权。</td></tr>
+<tr><th scope="row">Windows</th><td>取决于活动对话和目标；不能假定可访问安全桌面或提权目标。</td></tr>
 </tbody>
 </table>
 <p class="note">不会要求 Linux 和 Windows 关闭安全机制或以管理员运行。未验证：Linux 和 Windows 原生桌面验收；未正式签名的 macOS 开发版上，签名升级后的权限保持、首次引导和授权后的任务自动恢复。设置过程绝不重试被拒绝的操作。</p>
@@ -304,10 +304,10 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <tbody>
 <tr><th scope="row">调用</th><td>在动作前暂停。系统设置打开到对应页面，下方贴着一个小窗口：把 OpenProgram 图标拖进列表；已在列表里就打开它的开关。权限打开后小窗口自动关闭，调用继续。</td></tr>
 <tr><th scope="row">无人可问</th><td>定时或无人值守的运行不等待：调用返回 <code translate="no">PERMISSION_MISSING</code>，写明缺哪项权限、在哪里授予</td></tr>
-<tr><th scope="row">会话中</th><td>简短的等待状态和 Open System Settings 操作；暂停卡片上没有表单、Continue、null 结果、Retry 或 Edit。真正失败或取消的运行保留各自状态。</td></tr>
+<tr><th scope="row">对话中</th><td>简短的等待状态和 Open System Settings 操作；暂停卡片上没有表单、Continue、null 结果、Retry 或 Edit。真正失败或取消的运行保留各自状态。</td></tr>
 <tr><th scope="row">检查和继续</th><td>worker 保存任务，通过新的 OpenProgram 进程检查，不请求权限，也避免旧结果。可用后同一任务继续一次。一轮内后续步骤不再检查，下一轮再查。</td></tr>
 <tr><th scope="row">等待期间</th><td>关闭页面不停止检查，需要重启时启动后再查，取消任务阻止继续，检查失败继续等待。</td></tr>
-<tr><th scope="row">旧会话</th><td>查看时不启动操作或弹出提示；切换会话时重复送达不重新打开授权。你仍可手动打开系统设置。系统权限不替代操作审批。</td></tr>
+<tr><th scope="row">旧对话</th><td>查看时不启动操作或弹出提示；切换对话时重复送达不重新打开授权。你仍可手动打开系统设置。系统权限不替代操作审批。</td></tr>
 <tr><th scope="row">本地 ad-hoc macOS 构建</th><td>更新后录屏授权可能失效而开关仍开。OpenProgram 记住成功的检查；身份变化且录屏被拒时，下一次本地授权只更新自己过时的登记，每个身份最多一次。状态检查和重连不重置权限。Developer ID 版本使用正常流程。</td></tr>
 </tbody>
 </table>

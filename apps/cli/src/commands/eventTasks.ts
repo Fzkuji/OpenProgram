@@ -3,6 +3,7 @@ import {
   activityDetail, activityWords, type EventState,
 } from '../../../web/components/scheduler/event-task-model.ts';
 import { errorText, plainText, workerJson } from '../utils/workerApi.js';
+import { dateText, daysSince } from '../../../web/lib/i18n/format.ts';
 import { tr } from '../i18n.js';
 
 /** A mail server or a repository may take this long. */
@@ -13,14 +14,8 @@ const SHOWN = 12;
 export const EVENT_VERBS = ['events', 'check', 'run'] as const;
 export type EventVerb = (typeof EVENT_VERBS)[number];
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
 /** The time of day, with the date when it is not today. */
-export function timeText(seconds: number, now = Date.now()): string {
-  const at = new Date(seconds * 1000);
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  return at.toDateString() === new Date(now).toDateString() ? time : `${at.getMonth() + 1}/${at.getDate()} ${time}`;
-}
+const timeText = (seconds: number, now: number): string => dateText(tr, seconds, daysSince(seconds, now) === 0 ? 'time' : 'dayTime');
 
 export function eventStateText(id: string, state: EventState, now = Date.now()): string {
   const facts = [

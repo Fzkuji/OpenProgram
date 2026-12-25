@@ -138,8 +138,8 @@ def test_the_files_panel_reads_and_changes_the_folder_on_the_host(host):
 
     read = remote.read_file(target, "README.md")
     assert read["content"] == "hello\n"
-    assert remote.write_file(target, "README.md", "changed\n", "stale")["conflict"] is True
-    assert remote.write_file(target, "README.md", "changed\n", read["revision"])["ok"]
+    assert remote.replace(target, "README.md", "changed\n", "stale")["conflict"] is True
+    assert remote.replace(target, "README.md", "changed\n", read["revision"])["ok"]
     assert remote.read_file(target, "README.md")["content"] == "changed\n"
 
     assert remote.create_entry(target, "docs", "dir") == {"ok": True}

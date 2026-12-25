@@ -57,7 +57,11 @@ _rebuilding = False
 
 
 class DependencyError(Exception):
-    """The declared packages are malformed or cannot be installed together."""
+    """The declared packages are malformed or cannot be installed together; ``zh`` says it in Chinese."""
+
+    def __init__(self, message: str, *, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
 
 
 def layer_root() -> Path:
@@ -98,7 +102,8 @@ def parse_declaration(pyproject: str | None, requirements_txt: str | None = None
             raise DependencyError(f"pyproject.toml: {exc}") from None
         declared = project.get("dependencies", []) if isinstance(project, dict) else []
         if not isinstance(declared, list) or not all(isinstance(item, str) for item in declared):
-            raise DependencyError("pyproject.toml: [project].dependencies must be a list of strings.")
+            raise DependencyError("pyproject.toml: [project].dependencies must be a list of strings.",
+                                  zh="pyproject.toml：[project].dependencies 必须是由字符串组成的列表。")
         return [item.strip() for item in declared if item.strip()]
     if requirements_txt is not None:
         lines = (line.split("#", 1)[0].strip() for line in requirements_txt.splitlines())
@@ -106,24 +111,33 @@ def parse_declaration(pyproject: str | None, requirements_txt: str | None = None
     return []
 
 
-def problems(requirements: list[str]) -> list[str]:
-    """Why each requirement cannot be installed from PyPI as a wheel."""
+def problems(requirements: list[str]) -> list[tuple[str, str]]:
+    """Why each requirement cannot be installed from PyPI as a wheel, in English and in Chinese."""
     Requirement = _requirement_class()
     found = []
     for text in requirements:
         if text.startswith("-"):
-            found.append(f"{text!r}: pip options are not requirements.")
+            found.append((f"{text!r}: pip options are not requirements.", f"{text!r}：pip 的选项不是依赖要求。"))
             continue
         try:
             requirement = Requirement(text)
         except Exception as exc:  # packaging's InvalidRequirement, whichever copy
-            found.append(f"{text!r}: {exc}")
+            found.append((f"{text!r}: {exc}", f"{text!r}：{exc}"))
             continue
         if requirement.url:
-            found.append(f"{text!r}: only PyPI packages, no URL, Git or path requirements.")
+            found.append((f"{text!r}: only PyPI packages, no URL, Git or path requirements.",
+                          f"{text!r}：只能使用 PyPI 上的包，不能使用 URL、Git 或路径。"))
         elif _normalized(requirement.name) == "openprogram":
-            found.append(f"{text!r}: OpenProgram itself is not a dependency.")
+            found.append((f"{text!r}: OpenProgram itself is not a dependency.", f"{text!r}：OpenProgram 本身不是依赖。"))
     return found
+
+
+def require_installable(requirements: list[str], of: str = "") -> None:
+    """Raise :class:`DependencyError` with every problem of ``requirements``, after the name ``of``."""
+    found = problems(requirements)
+    if found:
+        raise DependencyError((f"{of}: " if of else "") + " ".join(en for en, _zh in found),
+                              zh=(f"{of}：" if of else "") + "".join(zh for _en, zh in found))
 
 
 def declared(directory: Path, commit: str = "") -> list[str]:
@@ -284,9 +298,7 @@ def build(by_owner: dict[str, list[str]]) -> Path | None:
     if not by_owner:
         return None
     for owner, items in by_owner.items():
-        found = problems(items)
-        if found:
-            raise DependencyError(f"{owner}: " + " ".join(found))
+        require_installable(items, owner)
     pins = _runtime_pins()
     shipped = {name.split("==", 1)[0]: name.split("==", 1)[1] for name in pins}
     Requirement = _requirement_class()
@@ -296,7 +308,8 @@ def build(by_owner: dict[str, list[str]]) -> Path | None:
             version = shipped.get(_normalized(requirement.name))
             if version and not requirement.specifier.contains(version, prereleases=True):
                 raise DependencyError(f"{owner}: {item} cannot be installed: OpenProgram ships "
-                                      f"{requirement.name} {version}, and a Program uses that version.")
+                                      f"{requirement.name} {version}, and a Program uses that version.",
+                                      zh=f"{owner}：无法安装 {item}：OpenProgram 自带 {requirement.name} {version}，Program 使用这个版本。")
     root = layer_root()
     generation = root / generation_name(by_owner, pins)
     with _lock:
@@ -330,12 +343,13 @@ def build(by_owner: dict[str, list[str]]) -> Path | None:
                             capture_output=True, text=True, encoding="utf-8", errors="replace",
                             timeout=INSTALL_TIMEOUT, env=http_proxy.subprocess_proxy_env())
                     except subprocess.TimeoutExpired:
-                        raise DependencyError(f"Installing the Python packages took over {INSTALL_TIMEOUT // 60} minutes.") from None
+                        raise DependencyError(f"Installing the Python packages took over {INSTALL_TIMEOUT // 60} minutes.",
+                                              zh=f"安装 Python 包的时间超过 {INSTALL_TIMEOUT // 60} 分钟。") from None
                     if result.returncode != 0:
                         tail = [line.strip() for line in (result.stderr or result.stdout).splitlines() if line.strip()][-8:]
-                        raise DependencyError("The Python packages cannot be installed together ("
-                                              + ", ".join(f"{owner}: {' '.join(items)}" for owner, items in by_owner.items())
-                                              + "): " + " ".join(tail))
+                        names = [f"{owner}: {' '.join(items)}" for owner, items in by_owner.items()]
+                        raise DependencyError(f"The Python packages cannot be installed together ({', '.join(names)}): {' '.join(tail)}",
+                                              zh=f"这些 Python 包不能一起安装（{'；'.join(names)}）：{' '.join(tail)}")
                     _drop_runtime_copies(staging, _runtime_versions())
                     receipt = {"requirements": by_owner, "runtime": pins,
                                "installed": _folder_versions(staging), "top_levels": _top_levels(staging)}

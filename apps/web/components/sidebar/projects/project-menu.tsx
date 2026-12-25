@@ -88,7 +88,7 @@ export function ProjectMenu({project, children, onOpen, onOpenBoard, onNewSessio
       ? text("Regenerate flat logo", "重新生成 Logo")
       : text("Generate flat logo", "AI 生成 Logo");
     menu.show(event, [
-      { id: "new-chat", label: text("New chat", "新会话"), onSelect: onNewSession },
+      { id: "new-chat", label: text("New chat", "新对话"), onSelect: onNewSession },
       { id: "open", label: text("Open project", "打开项目"), onSelect: onOpen },
       ...(onOpenBoard ? [{ id: "board", label: text("Open board", "打开看板"), onSelect: onOpenBoard }] : []),
       { id: "pin", label: pinned ? text("Unpin", "取消置顶") : text("Pin", "置顶"), onSelect: togglePin },
@@ -113,7 +113,7 @@ export function ProjectMenu({project, children, onOpen, onOpenBoard, onNewSessio
         {children(<button data-state={open ? "open" : "closed"} aria-haspopup="menu" aria-expanded={open} data-active={editing || addingSection || operation !== null} type="button" aria-label={text(`Options for ${project.name}`, `${project.name} 的选项`)} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();if(open)menu.close();else showMenu(event);}} className={styles.trigger+" "+sidebarProjectActionClass+" text-text-muted opacity-0 group-hover:opacity-100 group-data-[key-focus]:opacity-100 focus:opacity-100"}><MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON}/></button>, open)}
       </div>
       <DropdownMenuContent side="bottom" align="start" sideOffset={4} onCloseAutoFocus={event=>event.preventDefault()} className={MENU_PANEL+" "+styles.menu+" min-w-[220px]"}>
-        <DropdownMenuItem className={item} onSelect={onNewSession}><MenuRow glyph="pen-new-square" label={text("New chat", "新会话")}/></DropdownMenuItem>
+        <DropdownMenuItem className={item} onSelect={onNewSession}><MenuRow glyph="pen-new-square" label={text("New chat", "新对话")}/></DropdownMenuItem>
         <DropdownMenuItem className={item} onSelect={onOpen}><MenuRow glyph="folder-open" iconClassName="text-[var(--folder-color)]" label={text("Open project", "打开项目")}/></DropdownMenuItem>
         {onOpenBoard&&<DropdownMenuItem className={item} onSelect={onOpenBoard}><MenuRow glyph="checklist" label={text("Open board", "打开看板")}/></DropdownMenuItem>}
         <DropdownMenuItem className={item} onSelect={togglePin}><MenuRow glyph="pin" label={pinned?text("Unpin", "取消置顶"):text("Pin", "置顶")}/></DropdownMenuItem>

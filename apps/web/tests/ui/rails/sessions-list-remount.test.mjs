@@ -48,7 +48,7 @@ test('mounting again with the same projects and collapsed set renders the list o
   const { createRoot } = await import('react-dom/client');
   const { SessionsList, replies, useSessionStore, listRenders } = await import(pathToFileURL(join(dir, 'test.mjs')));
   useSessionStore.setState({ currentSessionId: 'a', lastSessionId: 'a' });
-  replies.projects = [{ id: 'p1', name: 'One', session_ids: ['a'] }, { id: 'p2', name: 'Two', session_ids: [] }];
+  replies.projects = [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }];
 
   async function mountOnce() {
     const host = document.createElement('div');

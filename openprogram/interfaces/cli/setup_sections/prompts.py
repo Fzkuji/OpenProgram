@@ -8,6 +8,8 @@ prompt through these.
 """
 from __future__ import annotations
 
+from openprogram.host._platform.language import tr
+
 
 def prompt_schema_group(group: str) -> int:
     """Interactively prompt every setting in a config-schema ``group`` and
@@ -23,11 +25,12 @@ def prompt_schema_group(group: str) -> int:
 
     rows = [r for r in get_settings() if r["group"] == group]
     for r in rows:
-        key, label, widget, cur = r["key"], r["label"], r["widget"], r.get("value")
+        key, widget, cur = r["key"], r["widget"], r.get("value")
+        label = tr(r["label"], r.get("label_zh") or r["label"])
         if widget == "toggle":
             res = _confirm(label, default=bool(cur))
             if res is None:
-                print("Cancelled.")
+                print(tr("Cancelled.", "已取消。"))
                 return 1
             out = set_setting(key, res)
         else:
@@ -35,11 +38,11 @@ def prompt_schema_group(group: str) -> int:
             prompt = f"{label} ({'/'.join(choices)})" if choices else label
             raw = _text(prompt, default=str(cur if cur is not None else ""))
             if raw is None:
-                print("Cancelled.")
+                print(tr("Cancelled.", "已取消。"))
                 return 1
             out = set_setting(key, raw)
         if out.get("error"):
-            print(f"  ! {out['error']} — keeping {cur!r}")
+            print(tr(f"  ! {out['error']} — keeping {cur!r}", f"  ! {out['error']}，仍为 {cur!r}"))
         elif out.get("note"):
             print(f"  · {out['note']}")
     return 0
@@ -109,6 +112,10 @@ def _qstyle():
     )
 
 
+def _select_keys() -> str:
+    return tr("(↑/↓ enter)", "（↑/↓ 选择，回车确认）")
+
+
 def _confirm(prompt: str, default: bool = True) -> bool:
     """Arrow-key Yes/No select. Uses questionary.select for a consistent
     look with every other prompt — no y/n keypress.
@@ -119,7 +126,8 @@ def _confirm(prompt: str, default: bool = True) -> bool:
     if _have_questionary():
         import questionary
 
-        choices = ["Yes", "No"] if default else ["No", "Yes"]
+        yes, no = tr("Yes", "是"), tr("No", "否")
+        choices = [yes, no] if default else [no, yes]
         # unsafe_ask raises KeyboardInterrupt on Ctrl-C instead of
         # returning None — so Ctrl-C in ANY prompt aborts the whole
         # wizard (caught once at run_full_setup's top-level try/except)
@@ -129,11 +137,11 @@ def _confirm(prompt: str, default: bool = True) -> bool:
             choices=choices,
             use_shortcuts=False,
             use_arrow_keys=True,
-            instruction="(↑/↓ enter)",
+            instruction=_select_keys(),
             pointer=_POINTER,
             style=_qstyle(),
         ).unsafe_ask()
-        return ans == "Yes"
+        return ans == yes
     hint = "Y/n" if default else "y/N"
     try:
         s = input(f"{prompt} [{hint}] ").strip().lower()
@@ -162,7 +170,7 @@ def _choose_one(
             choices=choices,
             use_shortcuts=False,
             use_arrow_keys=True,
-            instruction="(↑/↓ enter)",
+            instruction=_select_keys(),
             pointer=_POINTER,
             style=_qstyle(),
         ).unsafe_ask()
@@ -182,11 +190,20 @@ def _choose_one(
     try:
         idx = int(raw) - 1
     except ValueError:
-        print(f"Invalid: {raw!r}")
+        print(tr(f"Invalid: {raw!r}", f"输入无效：{raw!r}"))
         return None
     if 0 <= idx < len(choices):
         return choices[idx]
     return None
+
+
+def _choose_key(prompt: str, options: dict[str, str], default: str | None = None) -> str | None:
+    """The key of the option picked from ``{key: label}``.
+
+    A label is in the reader's language, so a caller tells options apart by
+    their keys and never by the label."""
+    picked = _choose_one(prompt, list(options.values()), options.get(default or ""))
+    return next((key for key, label in options.items() if label == picked), None)
 
 
 def _checkbox(prompt: str, items: list[tuple[str, bool]]) -> list[str] | None:
@@ -203,7 +220,8 @@ def _checkbox(prompt: str, items: list[tuple[str, bool]]) -> list[str] | None:
         ans = questionary.checkbox(
             prompt,
             choices=choices,
-            instruction="(space to toggle, enter to confirm, a = all, i = invert)",
+            instruction=tr("(space to toggle, enter to confirm, a = all, i = invert)",
+                           "（空格切换，回车确认，a 全选，i 反选）"),
             pointer=_POINTER,
             style=_qstyle(),
         ).unsafe_ask()
@@ -215,7 +233,8 @@ def _checkbox(prompt: str, items: list[tuple[str, bool]]) -> list[str] | None:
         for i, (n, _) in enumerate(items, 1):
             mark = "[x]" if n in selected else "[ ]"
             print(f"  {mark} {i:>2}) {n}")
-        print("Enter numbers (1,3,5) to toggle, 'all' / 'none', or blank to finish.")
+        print(tr("Enter numbers (1,3,5) to toggle, 'all' / 'none', or blank to finish.",
+                 "输入编号切换（如 1,3,5），all 为全选，none 为全不选，直接回车完成。"))
         try:
             raw = input("? ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -238,9 +257,9 @@ def _checkbox(prompt: str, items: list[tuple[str, bool]]) -> list[str] | None:
                     else:
                         selected.add(n)
                 else:
-                    print(f"  out of range: {idx + 1}")
+                    print(tr(f"  out of range: {idx + 1}", f"  没有这个编号：{idx + 1}"))
         except ValueError:
-            print(f"  invalid: {raw!r}")
+            print(tr(f"  invalid: {raw!r}", f"  输入无效：{raw!r}"))
 
 
 def _text(prompt: str, default: str = "") -> str | None:
@@ -250,7 +269,7 @@ def _text(prompt: str, default: str = "") -> str | None:
         ans = questionary.text(
             prompt,
             default=default,
-            instruction="(enter to accept)" if default else "",
+            instruction=tr("(enter to accept)", "（回车接受）") if default else "",
             style=_qstyle(),
         ).unsafe_ask()
         return ans

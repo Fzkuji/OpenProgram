@@ -15,14 +15,13 @@ import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useRecordingStore } from "@/lib/recording/recording-store";
 import { deleteRecording, putInNewChat, readRecordings, type SavedRecording, type SavedRecordings } from "@/lib/recording/saved-recordings";
 import { sizeText } from "@/lib/settings/storage";
 import { SettingsSection } from "../../settings/settings-ui";
 import { RecordingSteps, useRecordingMeta } from "./recording-card";
 
-const AT = { dateStyle: "medium", timeStyle: "short" } as const;
-const WHEN = { en: new Intl.DateTimeFormat(undefined, AT), zh: new Intl.DateTimeFormat("zh-CN", AT) };
 /** Rows shown before "Show more". */
 const FIRST = 10;
 
@@ -60,7 +59,7 @@ export function SavedRecordingsSection({ unused = false, onChanged }: { unused?:
       title: text("Delete this recording?", "删除这次录制？"),
       description: row.shown
         ? text("Its steps and pictures are deleted from this computer, also for the conversations that show it. This cannot be undone.",
-          "它的步骤和截图会从这台电脑上删除，显示它的会话也将无法再查看。此操作无法撤销。")
+          "它的步骤和截图会从这台电脑上删除，显示它的对话也将无法再查看。此操作无法撤销。")
         : text("Its steps and pictures are deleted from this computer. This cannot be undone.", "它的步骤和截图会从这台电脑上删除。此操作无法撤销。"),
       confirmLabel: text("Delete", "删除"),
       destructive: true,
@@ -86,8 +85,8 @@ export function SavedRecordingsSection({ unused = false, onChanged }: { unused?:
       title={unused ? text("Recordings you have not used", "尚未使用的录制") : text("Recordings of tasks", "任务录制")}
       description={unused
         ? text("Recorded, but never sent in a conversation, for example because the App ended. Use one to make a routine or a workflow of it.",
-          "已录制，但没有在任何会话里发送过，例如 App 在录制时退出。可以用它们生成 routine 或 workflow。")
-        : text("A recording is deleted with the last conversation that shows it.", "录制会随最后一个显示它的会话一起删除。")}
+          "已录制，但没有在任何对话里发送过，例如 App 在录制时退出。可以用它们生成 routine 或 workflow。")
+        : text("A recording is deleted with the last conversation that shows it.", "录制会随最后一个显示它的对话一起删除。")}
     >
       {error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
@@ -111,10 +110,10 @@ export function SavedRecordingsSection({ unused = false, onChanged }: { unused?:
 function RecordingRow({ row, usable, busy, deleting, onDelete }: {
   row: SavedRecording; usable: boolean; busy: boolean; deleting: boolean; onDelete: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const meta = useRecordingMeta();
   const [open, setOpen] = useState(false);
-  const when = WHEN[locale].format(row.started_at * 1000);
+  const when = dateText(text, row.started_at, "full");
   const more = row.shown - row.conversations.length;
   const purpose = row.purpose === "routine" ? text("For a routine", "用于 routine")
     : row.purpose === "workflow" ? text("For a workflow", "用于 workflow") : text("As context", "作为上下文");
@@ -137,8 +136,8 @@ function RecordingRow({ row, usable, busy, deleting, onDelete }: {
                   <Link className="underline-offset-2 hover:underline" href={`/s/${encodeURIComponent(one.id)}`}>{one.title || text("Untitled", "未命名")}</Link>
                 </span>
               ))}
-              {more && row.conversations.length ? text(` and ${more} more`, ` 等 ${row.shown} 个会话`)
-                : more ? text(more === 1 ? "1 conversation" : `${more} conversations`, `${more} 个会话`) : null}
+              {more && row.conversations.length ? text(` and ${more} more`, ` 等 ${row.shown} 个对话`)
+                : more ? text(more === 1 ? "1 conversation" : `${more} conversations`, `${more} 个对话`) : null}
             </p>
           ) : null}
         </div>

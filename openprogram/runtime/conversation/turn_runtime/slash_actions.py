@@ -432,16 +432,6 @@ def run_merge(*, session_id: str, msg_id: str, kwargs: dict, agent_id: str,
         })
         return False
 
-    # process_merge_turn advanced the store HEAD to the merge reply, but
-    # the webui mirror (conv["head_id"] / conv["messages"]) is still on
-    # the pre-merge head — and the turn's caller calls _save_session
-    # right after this returns, which flushes the mirror back into
-    # SessionDB and would silently orphan the merge reply. Route the
-    # move through _set_active_head, the single head-write primitive
-    # that refreshes DB + mirror + message cache together.
-    from openprogram.runtime.conversation.peer_agents.merge import still_selected
-    if result.target_assistant_id and still_selected(session_id, result.branch_id):
-        interface_link.set_active_head(session_id, result.target_assistant_id)
     try:
         interface_link.branches_changed(session_id)
     except Exception:

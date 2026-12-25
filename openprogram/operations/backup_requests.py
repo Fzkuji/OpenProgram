@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.host._platform.filesystem import plain_path, read_json_or_none, write_json_atomic
 from openprogram.operations import backup
@@ -57,20 +58,21 @@ _KIND = re.compile(r"-(auto|with-keys|pre-restore|uploaded)-\d{8}-\d{6}\.tar\.gz
 
 
 class BackupError(Exception):
-    """Why a request about a backup is refused: ``code`` is stable, the message is for people."""
+    """Why a request about a backup is refused: ``code`` is stable, the message is for people, ``zh`` in Chinese."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, zh: str = "") -> None:
         super().__init__(message)
         self.code = code
+        self.zh = zh
 
 
 def archive_path(name: str) -> Path:
     """The archive of that file name in the backups directory, and nowhere else."""
     if not isinstance(name, str) or not _NAME.fullmatch(name):
-        raise BackupError("not_found", "There is no such backup.")
+        raise BackupError("not_found", "There is no such backup.", "没有这个备份。")
     path = backup.backups_dir() / name
     if path.is_symlink() or not path.is_file():
-        raise BackupError("not_found", "There is no such backup.")
+        raise BackupError("not_found", "There is no such backup.", "没有这个备份。")
     return path
 
 
@@ -113,10 +115,12 @@ _making_lock = threading.Lock()
 #: The last outcome when it could not be written, as on a full disk: the folder it belongs to, and it.
 _unwritten: tuple[Path, dict[str, Any]] | None = None
 
+#: In English and Chinese.
 _ENDED = {
-    "cancelled": "The backup was cancelled.",
-    "interrupted": "OpenProgram stopped before the backup was finished.",
-    "crashed": "The process that makes the backup ended before it was finished. The log says more.",
+    "cancelled": ("The backup was cancelled.", "备份已取消。"),
+    "interrupted": ("OpenProgram stopped before the backup was finished.", "OpenProgram 在备份完成之前停止了。"),
+    "crashed": ("The process that makes the backup ended before it was finished. The log says more.",
+                "创建备份的进程在完成之前结束了。日志中有更多信息。"),
 }
 
 
@@ -130,7 +134,7 @@ def create(*, include_credentials: bool = False, label: str | None = None) -> di
     now = _Making(kind=label or "manual", started_at=time.time())
     with _making_lock:
         if _making is not None:
-            raise BackupError("busy", "Another backup is being made.")
+            raise BackupError("busy", "Another backup is being made.", "正在创建另一个备份。")
         _making = now
     try:
         before = _read_outcome()
@@ -140,7 +144,7 @@ def create(*, include_credentials: bool = False, label: str | None = None) -> di
             made = _have_made(now, {"include_credentials": include_credentials, "label": label})
         except BackupError as exc:
             _write_outcome(before if exc.code == "busy" else {
-                **record, "finished_at": time.time(), "ok": False, "code": exc.code, "error": str(exc)})
+                **record, "finished_at": time.time(), "ok": False, "code": exc.code, "error": str(exc), "error_zh": exc.zh})
             raise
         _write_outcome({**record, "finished_at": time.time(), "ok": True, "name": made["name"], "size": made["size"]})
         return made
@@ -155,22 +159,22 @@ def _have_made(now: _Making, args: dict[str, Any]) -> dict[str, Any]:
         with own_process("backup") as host:
             now.host = host
             if now.cancelled:
-                raise BackupError("cancelled", _ENDED["cancelled"])
+                raise BackupError("cancelled", *_ENDED["cancelled"])
             answer = host.call("backup.make", args)
     except JobFailed as failed:
         # The process is gone, so what it was writing belongs to nobody.
         backup.remove_unfinished()
         code = failed.code if failed.code != "stopping" else "cancelled" if now.cancelled else "interrupted"
         if code in _ENDED:
-            raise BackupError(code, _ENDED[code]) from failed
-        raise BackupError("failed", str(failed)) from failed
+            raise BackupError(code, *_ENDED[code]) from failed
+        raise BackupError("failed", str(failed), f"创建备份的进程没有返回结果：{failed.code}") from failed
     if "failed" in answer:
         raise BackupError(**answer["failed"])
     return answer
 
 
 def make(include_credentials: bool, label: str | None, report: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
-    """The Utility host's job ``backup.make``: the row of the archive, or ``{"failed": {"code", "message"}}``."""
+    """The Utility host's job ``backup.make``: the row of the archive, or ``{"failed": {"code", "message", "zh"}}``."""
     meter = backup.Meter(report)
     try:
         path = backup.create_backup(include_credentials=include_credentials, label=label, meter=meter)
@@ -178,12 +182,12 @@ def make(include_credentials: bool, label: str | None, report: Callable[[dict[st
             backup._archive_summary(path, meter)
         except (OSError, EOFError, tarfile.TarError) as exc:
             path.unlink(missing_ok=True)
-            raise BackupError("unreadable", f"The archive could not be read back: {exc}") from exc
+            raise BackupError("unreadable", f"The archive could not be read back: {exc}", f"无法重新读取备份文件：{exc}") from exc
         info = path.stat()
     except Exception as exc:  # noqa: BLE001 - whoever asked is told why
         why = explain(exc)
         _log.warning("no backup was made: %s", why, exc_info=why.code in ("failed", "source"))
-        return {"failed": {"code": why.code, "message": str(why)}}
+        return {"failed": {"code": why.code, "message": str(why), "zh": why.zh}}
     return {"name": path.name, "size": info.st_size, "created_at": info.st_mtime, "kind": _kind(path.name)}
 
 
@@ -196,22 +200,25 @@ def explain(exc: BaseException) -> BackupError:
     if isinstance(exc, BackupError):
         return exc
     if isinstance(exc, backup.RestoreBusyError):
-        return BackupError("busy", "Another backup or restore is running.")
+        return BackupError("busy", "Another backup or restore is running.", "正在进行另一个备份或恢复。")
     folder = backup._state_dir() / "backups"
     causes = [exc]
     while causes[-1].__cause__ is not None:
         causes.append(causes[-1].__cause__)
     if is_disk_full(exc):
-        return BackupError("disk_full", f"The disk that holds the backups is full: {folder}")
+        return BackupError("disk_full", f"The disk that holds the backups is full: {folder}", f"存放备份的磁盘已满：{folder}")
     if not folder.is_dir():
-        return BackupError("folder_missing", f"The backups folder does not exist or cannot be reached: {folder}")
+        return BackupError("folder_missing", f"The backups folder does not exist or cannot be reached: {folder}",
+                           f"备份文件夹不存在或无法访问：{folder}")
     for one in causes:
         if isinstance(one, OSError) and isinstance(one.filename, (str, bytes)):
             named = Path(plain_path(os.fsdecode(one.filename)))
             if folder != named and folder not in named.parents:
-                return BackupError("source", f"A file could not be read: {named} ({one.strerror or one})")
+                return BackupError("source", f"A file could not be read: {named} ({one.strerror or one})",
+                                   f"无法读取文件：{named}（{one.strerror or one}）")
     if any(getattr(one, "errno", None) in _DENIED for one in causes):
-        return BackupError("not_writable", f"OpenProgram may not write to the backups folder: {folder}")
+        return BackupError("not_writable", f"OpenProgram may not write to the backups folder: {folder}",
+                           f"OpenProgram 没有写入备份文件夹的权限：{folder}")
     first = causes[-1]
     return BackupError("failed", f"{type(first).__name__}: {first}")
 
@@ -239,7 +246,7 @@ def running() -> dict[str, Any] | None:
 
 def last_backup() -> dict[str, Any] | None:
     """How the last backup of the App or the schedule ended: ``ok`` with its ``name`` and ``size``, or
-    ``code`` and ``error``. ``None`` before the first one and during one."""
+    ``code``, ``error`` and ``error_zh``. ``None`` before the first one and during one."""
     found = _read_outcome()
     if found is None or "finished_at" in found:
         return found
@@ -248,7 +255,8 @@ def last_backup() -> dict[str, Any] | None:
     pid = found.pop("pid", 0)
     if _making is not None or pid != os.getpid() and process_alive(pid):
         return None
-    return {**found, "finished_at": None, "ok": False, "code": "interrupted", "error": _ENDED["interrupted"]}
+    return {**found, "finished_at": None, "ok": False, "code": "interrupted",
+            **dict(zip(("error", "error_zh"), _ENDED["interrupted"]))}
 
 
 def _read_outcome() -> dict[str, Any] | None:
@@ -280,9 +288,9 @@ def _check_restorable(path: Path) -> None:
         with tarfile.open(path, "r:gz") as archive:
             names = archive.getnames()
     except (OSError, EOFError, tarfile.TarError) as exc:
-        raise BackupError("unreadable", "This file is not a readable backup.") from exc
+        raise BackupError("unreadable", "This file is not a readable backup.", "无法把这个文件作为备份读取。") from exc
     if backup._MANIFEST_NAME not in names:
-        raise BackupError("unreadable", "This file is not an OpenProgram backup.")
+        raise BackupError("unreadable", "This file is not an OpenProgram backup.", "这个文件不是 OpenProgram 的备份。")
 
 
 def adopt_upload(temporary: Path) -> dict[str, Any]:
@@ -293,7 +301,7 @@ def adopt_upload(temporary: Path) -> dict[str, Any]:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     target = backup.backups_dir() / f"{backup._profile_name()}-uploaded-{stamp}.tar.gz"
     if target.exists():
-        raise BackupError("busy", "Another backup was just uploaded. Try again.")
+        raise BackupError("busy", "Another backup was just uploaded. Try again.", "刚刚上传了另一个备份，请重试。")
     replace_file(temporary, target)
     restrict_to_user(target)
     return {"name": target.name, "size": target.stat().st_size, "created_at": target.stat().st_mtime, "kind": "uploaded"}
@@ -302,7 +310,8 @@ def adopt_upload(temporary: Path) -> dict[str, Any]:
 def request_restore(name: str) -> str:
     """Leave the request the next worker carries out; its id."""
     if _making is not None:
-        raise BackupError("busy", "A backup is being made. Restore when it is finished, or cancel it.")
+        raise BackupError("busy", "A backup is being made. Restore when it is finished, or cancel it.",
+                          "正在创建备份。请在完成后再恢复，或取消它。")
     path = archive_path(name)
     _check_restorable(path)
     request_id = uuid.uuid4().hex
@@ -384,6 +393,8 @@ def apply_requested_restore() -> dict[str, Any] | None:
     except Exception as exc:  # noqa: BLE001 - the worker starts with the state that is there, and the page says why.
         _log.warning("the requested restore failed", exc_info=True)
         result["error"] = f"{type(exc).__name__}: {exc}"
+        if zh := chinese_of(exc):
+            result["error_zh"] = zh
         # The journal goes once everything it names is back, and none exists before a file is replaced.
         result["previous_state"] = not backup.restore_journal_path(state).exists()
     return _ended(state, result)
@@ -414,7 +425,7 @@ def _interrupted(state: Path, published: bool) -> dict[str, Any]:
         return _ended(state, {**result, "ok": True})    # the worker reads the lists again at its start
     return _ended(state, {
         **result, "ok": False, "code": "interrupted",
-        "error": "OpenProgram stopped before the restore was finished.",
+        "error": "OpenProgram stopped before the restore was finished.", "error_zh": "OpenProgram 在恢复完成之前停止了。",
         "previous_state": not backup.restore_journal_path(state).exists()})
 
 

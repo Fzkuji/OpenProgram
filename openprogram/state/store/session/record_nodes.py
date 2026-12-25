@@ -566,12 +566,18 @@ def _waits_as_announced(w: Write, node: Call, caller: int | None) -> int | None:
 
 
 def end_node(w: Write, n: int) -> None:
-    """A node is over: no text of it is open, and a call only it named does not go on."""
+    """A node is over: no text of it is open, and a call only it named does not go on. One that had not begun
+    did not run."""
     for idx, in w.sql("SELECT idx FROM part WHERE node=? AND form='open'", (n,)).fetchall():
         w.close_part(n, idx)
-    for call, attrs in w.sql("SELECT n, attrs FROM node INDEXED BY node_open WHERE ended IS NULL AND caller=?",
-                             (n,)).fetchall():
-        if "announced" in ((reading.json_cell(attrs) or {}).get("form") or {}):
+    for call, status, raw in w.sql("SELECT n, status, attrs FROM node INDEXED BY node_open WHERE ended IS NULL AND caller=?",
+                                   (n,)).fetchall():
+        attrs = reading.json_cell(raw) or {}
+        if "announced" not in (attrs.get("form") or {}):
+            continue
+        if status == "pending" or (status == "suspended" and attrs.get("waits_for")):
+            w.set(call, status="stopped", attrs={"outcome": "not_started"})
+        else:
             w.set(call, status="interrupted")
 
 

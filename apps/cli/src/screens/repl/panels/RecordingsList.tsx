@@ -4,7 +4,8 @@ import { Picker } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { sizeText } from './BackupPanel.js';
-import { elapsedText, PanelNote, type PanelProps } from './panel.js';
+import { PanelNote, type PanelProps } from './panel.js';
+import { agoText } from '../../../../../web/lib/i18n/format.ts';
 import { tr } from '../../../i18n.js';
 
 interface Recording {
@@ -14,10 +15,6 @@ interface Recording {
 interface Recordings { rows: Recording[]; usable: boolean }
 export type SendsRecording = (recording: { id: string; steps: number }) => void;
 
-const ageOf = (one: Recording) => {
-  const seconds = Date.now() / 1000 - one.started_at;
-  return seconds < 86400 ? elapsedText(one.started_at, Date.now() / 1000) : tr(`${Math.floor(seconds / 86400)}d`, `${Math.floor(seconds / 86400)} 天`);
-};
 const stepsOf = (one: Recording) => tr(`${one.steps} ${one.steps === 1 ? 'step' : 'steps'}`, `${one.steps} 步`);
 const nameOf = (one: Recording) => `${one.purpose === 'routine' ? tr('for a routine', '用于 routine')
   : one.purpose === 'workflow' ? tr('for a workflow', '用于 workflow') : tr('as context', '作为上下文')} · ${stepsOf(one)}`;
@@ -26,9 +23,9 @@ function shownIn(one: Recording): string {
   if (one.recording) return tr('recording now', '正在录制');
   if (!one.shown) return tr('not used yet', '尚未使用');
   const first = one.conversations[0];
-  if (!first) return tr(`shown in ${one.shown} ${one.shown === 1 ? 'conversation' : 'conversations'}`, `显示在 ${one.shown} 个会话中`);
+  if (!first) return tr(`shown in ${one.shown} ${one.shown === 1 ? 'conversation' : 'conversations'}`, `显示在 ${one.shown} 个对话中`);
   const title = plainText(first.title, 40) || tr('Untitled', '无标题');
-  return one.shown === 1 ? tr(`shown in "${title}"`, `显示在“${title}”中`) : tr(`shown in "${title}" and ${one.shown - 1} more`, `显示在“${title}”等 ${one.shown} 个会话中`);
+  return one.shown === 1 ? tr(`shown in "${title}"`, `显示在“${title}”中`) : tr(`shown in "${title}" and ${one.shown - 1} more`, `显示在“${title}”等 ${one.shown} 个对话中`);
 }
 
 export function RecordingsList({ say, close, back, send }: Pick<PanelProps, 'say' | 'close'> & { back: () => void; send: SendsRecording }) {
@@ -49,7 +46,7 @@ export function RecordingsList({ say, close, back, send }: Pick<PanelProps, 'say
       <Confirm
         title={chosen.shown
           ? tr(`Delete for good, although ${chosen.shown === 1 ? '1 conversation shows' : `${chosen.shown} conversations show`} it (${sizeText(chosen.bytes)})?`,
-            `有 ${chosen.shown} 个会话显示它，仍要永久删除（${sizeText(chosen.bytes)}）？`)
+            `有 ${chosen.shown} 个对话显示它，仍要永久删除（${sizeText(chosen.bytes)}）？`)
           : tr(`Delete this recording for good (${sizeText(chosen.bytes)})?`, `永久删除这次录制（${sizeText(chosen.bytes)}）？`)}
         yesLabel={tr('Delete', '删除')} noLabel={tr('Cancel', '取消')} defaultYes={false}
         onCancel={() => setDeleting(false)}
@@ -80,7 +77,7 @@ export function RecordingsList({ say, close, back, send }: Pick<PanelProps, 'say
           if (value === 'back') return;
           send({ id: chosen.id, steps: chosen.steps });
           say(tr(`The recording (${stepsOf(chosen)}) goes with your next message. Say in it what to make of it; /new first for a new conversation.`,
-            `录制（${stepsOf(chosen)}）会随你的下一条消息发送。请在消息里说明要用它做什么；如需新会话，请先使用 /new。`));
+            `录制（${stepsOf(chosen)}）会随你的下一条消息发送。请在消息里说明要用它做什么；如需新对话，请先使用 /new。`));
           close();
         }}
         onCancel={() => setChosen(null)}
@@ -91,7 +88,7 @@ export function RecordingsList({ say, close, back, send }: Pick<PanelProps, 'say
     <Picker
       key="recordings"
       title={title}
-      items={data.rows.map((one) => ({ label: `${ageOf(one).padStart(8)}  ${nameOf(one)}`, description: `${sizeText(one.bytes)} · ${shownIn(one)}`, value: one, keywords: one.id }))}
+      items={data.rows.map((one) => ({ label: `${agoText(tr, one.started_at).padStart(10)}  ${nameOf(one)}`, description: `${sizeText(one.bytes)} · ${shownIn(one)}`, value: one, keywords: one.id }))}
       labelShare={0.5}
       onSelect={({ value }) => setChosen(value)}
       onCancel={back}

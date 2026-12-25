@@ -97,33 +97,6 @@ export function isRasterEditablePath(path: string): boolean {
   return ["png", "jpg", "jpeg", "webp"].includes(fileExtension(path));
 }
 
-export function isKnownBinaryExtension(ext: string): boolean {
-  return knownBinaryExtensions.has(ext.toLowerCase());
-}
-
-/** Check whether a leading byte sample is valid UTF-8 text without NUL bytes. */
-export function isUtf8TextBytes(bytes: Uint8Array): boolean {
-  if (bytes.length === 0) return true;
-  if (bytes.length > 2 * 1024 * 1024) return false;
-  const sample = bytes.length > 8192 ? bytes.subarray(0, 8192) : bytes;
-  for (let i = 0; i < sample.length; i++) {
-    if (sample[i] === 0) return false;
-  }
-  // If truncated mid-sequence at 8192 bytes, trim trailing incomplete UTF-8 bytes.
-  let end = sample.length;
-  if (bytes.length >= 8192) {
-    let tail = 0;
-    while (tail < 4 && end - 1 - tail >= 0 && (sample[end - 1 - tail] & 0xc0) === 0x80) tail++;
-    if (end - 1 - tail >= 0 && (sample[end - 1 - tail] & 0xc0) === 0xc0) end = end - 1 - tail;
-  }
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(sample.subarray(0, end));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** What the ONLYOFFICE editor does with a file; null for one it is not asked to open. */
 export function officeCapability(path: string): OfficeCapability | null {
   const ext = fileExtension(path);
@@ -144,6 +117,8 @@ export interface FileFormatDescriptor {
   archive: boolean;
   richFormat: RichTextFormat | null;
   textEditable: boolean;
+  /** The Worker is asked whether the file holds text, and gives a text in UTF-8. */
+  mayBeText: boolean;
   supportsSplit: boolean;
   inlineEditablePreview: boolean;
   visualEditor: VisualEditorKind | null;
@@ -182,6 +157,7 @@ export function describeFileFormat(path: string): FileFormatDescriptor {
     archive,
     richFormat,
     textEditable,
+    mayBeText: textEditable || visualEditor === "svg" || (preview === "download" && !archive && !knownBinaryExtensions.has(ext)),
     supportsSplit: richFormat !== null,
     inlineEditablePreview: richFormat === "tabular" || ext === "json",
     visualEditor,

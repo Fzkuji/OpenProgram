@@ -29,7 +29,7 @@
 .error { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 12px; color:var(--error-document); font-size:var(--fs-xs); border-bottom:1px solid var(--border-light); }
 
 .button:disabled { opacity:.5; cursor:default; }
-.updateNotice { display:flex; flex-wrap:wrap; gap:6px 12px; padding:8px 12px; font-size:var(--fs-xs); color:var(--text-secondary); background:var(--bg-secondary); border-bottom:1px solid var(--border-light); }
+.updateNotice { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; font-size:var(--fs-xs); color:var(--text-secondary); background:var(--bg-secondary); border-bottom:1px solid var(--border-light); }
 
 .bodyHost { flex:1; min-height:0; overflow:hidden; container-type:inline-size; }
 .splitPane > * { min-width:0; min-height:0; height:100%; overflow:auto; }

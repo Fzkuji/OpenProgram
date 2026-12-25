@@ -49,20 +49,20 @@ async function mount(run){
   }
 }
 test('model-call entry supplies its tree, owner and subsequent result to selected details',async()=>mount(async({root,document,store})=>{
-  const block={type:'tool',tool:'gui_agent',tool_call_id:'g1',input:'{"task":"Inspect window"}'};
+  const block={type:'tool',tool:'gui_agent',tool_call_id:'g1',input:'{"task":"Inspect window"}',state:'running'};
   const tree={name:'gui_agent',children:[{name:'vm_use',status:'running'}]};
   await act(async()=>root.render(createElement(FunctionStep,{block,tree,running:true,sessionId:'owner'})));
   await act(async()=>document.querySelector('.tl-step-link').click());
   assert.equal(store.detailNode.session_id,'owner');
   assert.equal(guiToolView(store.detailNode).steps[0].status,'running');
-  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,result:'{"status":"infeasible","handoff_instruction":"Reopen app"}'},tree,running:false,sessionId:'owner'})));
+  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,state:'done',result:'{"status":"infeasible","handoff_instruction":"Reopen app"}'},tree,running:false,sessionId:'owner'})));
   assert.equal(guiToolView(store.detailNode).handoff,'Reopen app');
   assert.equal(store.detailNode.status,'completed');
   const selected=store.detailNode;
-  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,result:'{"status":"succeeded"}'},tree,running:false,sessionId:'another-owner'})));
+  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,state:'done',result:'{"status":"succeeded"}'},tree,running:false,sessionId:'another-owner'})));
   assert.equal(store.detailNode,selected,'the same call ID in another conversation cannot replace the selection');
   store.detailNode={path:'different'};
-  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,result:'{"status":"succeeded"}'},tree,running:false,sessionId:'owner'})));
+  await act(async()=>root.render(createElement(FunctionStep,{block:{...block,state:'done',result:'{"status":"succeeded"}'},tree,running:false,sessionId:'owner'})));
   assert.equal(store.detailNode.path,'different');
 }));
 test('manual tree entry preserves structured output and source conversation',async()=>mount(async({root,document,store})=>{
@@ -76,7 +76,7 @@ test('manual tree entry preserves structured output and source conversation',asy
 test('full-output loading does not replace another selected call',async()=>mount(async({root,document,store})=>{
   let resolve;
   globalThis.guiFetch=(session)=>{assert.equal(session,'owner');return new Promise(r=>{resolve=r;});};
-  const block={type:'tool',tool:'gui_agent',tool_call_id:'g1',node_id:'n1',message_id:'m1',truncated:true,result:'{"history":['};
+  const block={type:'tool',tool:'gui_agent',tool_call_id:'g1',node_id:'n1',message_id:'m1',truncated:true,state:'done',result:'{"history":['};
   await act(async()=>root.render(createElement(FunctionStep,{block,sessionId:'owner'})));
   await act(async()=>document.querySelector('.tl-step-link').click());
   // The head already held shows at once, with no Loading text standing in.
@@ -89,7 +89,7 @@ test('full-output loading does not replace another selected call',async()=>mount
 
 test('an open detail keeps the result that a later update sends cut',async()=>mount(async({root,document,store})=>{
   const whole='line of output\n'.repeat(200);
-  const block={type:'tool',tool:'bash',tool_call_id:'b1',input:'{"command":"ls"}',result:whole};
+  const block={type:'tool',tool:'bash',tool_call_id:'b1',input:'{"command":"ls"}',state:'done',result:whole};
   await act(async()=>root.render(createElement(FunctionStep,{block,sessionId:'owner'})));
   await act(async()=>document.querySelector('.tl-step-link').click());
   assert.equal(store.detailNode.output,whole);
@@ -102,7 +102,7 @@ test('an open detail keeps the result that a later update sends cut',async()=>mo
 test('a failed full-output read keeps the head without a notice and a later click can retry',async()=>mount(async({root,document,store})=>{
   globalThis.guiFetch=async()=>({error:'Result no longer available'});
   const warn=console.warn;console.warn=()=>{};
-  const block={type:'tool',tool:'gui_agent',tool_call_id:'g1',node_id:'n1',message_id:'m-fail',truncated:true,result:'{"history":['};
+  const block={type:'tool',tool:'gui_agent',tool_call_id:'g1',node_id:'n1',message_id:'m-fail',truncated:true,state:'done',result:'{"history":['};
   await act(async()=>root.render(createElement(FunctionStep,{block,sessionId:'owner'})));
   await act(async()=>document.querySelector('.tl-step-link').click());
   console.warn=warn;
@@ -115,24 +115,24 @@ test('a failed full-output read keeps the head without a notice and a later clic
   assert.equal(guiToolView(store.detailNode).status,'infeasible');
 }));
 
-test('a call left without a result by a stopped or failed turn is not drawn as completed',async()=>mount(async({root,document,store})=>{
+test('the detail of a call shows its state',async()=>mount(async({root,document,store})=>{
   const block={type:'tool',tool:'bash',tool_call_id:'b1',input:'{"command":"sleep 9"}'};
-  const open=async(props)=>{
-    await act(async()=>root.render(createElement(FunctionStep,{block,sessionId:'owner',...props})));
+  const open=async(state)=>{
+    await act(async()=>root.render(createElement(FunctionStep,{block:{...block,...state},sessionId:'owner'})));
     await act(async()=>document.querySelector('.tl-step-link').click());
-    return {status:store.detailNode.status,name:store.detailNode.name,note:document.querySelector('.tl-step-note').textContent};
+    return [store.detailNode.status,store.detailNode.name,document.querySelector('.tl-step-note').textContent];
   };
-  assert.deepEqual(await open({turnStatus:'cancelled'}),{status:'cancelled',name:'bash',note:'Interrupted'});
-  assert.deepEqual(await open({turnStatus:'error'}),{status:'error',name:'bash (result unknown)',note:'Result unknown'});
-  assert.equal((await open({turnStatus:'done'})).status,'completed');
-  assert.equal((await open({turnStatus:'cancelled',running:true})).status,'running');
-  assert.equal((await open({turnStatus:'error',block:{...block,result:'ok'}})).status,'completed');
-  assert.equal((await open({turnStatus:'done',block:{...block,outcome:'cancelled'}})).note,'Interrupted');
+  assert.deepEqual(await open({state:'waiting',reason:'approval'}),['pending','bash','Waits for approval']);
+  assert.deepEqual(await open({state:'running'}),['running','bash','']);
+  assert.deepEqual(await open({state:'stopped'}),['cancelled','bash','Stopped']);
+  assert.deepEqual(await open({state:'unknown'}),['unknown','bash','Result unknown']);
+  assert.deepEqual(await open({state:'not_run',reason:'blocked'}),['not_run','bash','Not allowed']);
+  assert.deepEqual(await open({state:'done',result:'ok'}),['completed','bash','ok']);
 }));
 
 test('Copy says Copied only when the text reached the clipboard',async(t)=>mount(async({root,document})=>{
   t.mock.timers.enable({apis:['setTimeout']});
-  const block={type:'tool',tool:'bash',tool_call_id:'b1',result:'ok'};
+  const block={type:'tool',tool:'bash',tool_call_id:'b1',state:'done',result:'ok'};
   globalThis.guiToasts=[];
   globalThis.guiCopy=async()=>false;
   await act(async()=>root.render(createElement(FunctionStep,{block,sessionId:'owner'})));

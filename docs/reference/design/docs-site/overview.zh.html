@@ -65,7 +65,7 @@ python -m scripts.docs_site.check_landing</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">阶段</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">构建</th><td>重新生成 CLI、配置和供应商参考页，写入 <code translate="no">docs/_site.tmp/</code>，再替换被 Git 忽略的 <code translate="no">docs/_site/</code>。</td></tr>
+<tr><th scope="row">构建</th><td>重新生成 CLI、配置和服务商参考页，写入 <code translate="no">docs/_site.tmp/</code>，再替换被 Git 忽略的 <code translate="no">docs/_site/</code>。</td></tr>
 <tr><th scope="row"><code translate="no">docs/_static_root/</code></th><td>拷入站点，不进导航和搜索；其中文本文件里的 <code translate="no">{{SITE_URL}}</code> 换成<a href="../distribution/github-publishing.zh.html#website">网站地址</a>。<code translate="no">.github/workflows/docs-pages.yml</code> 把根文件（<code translate="no">robots.txt</code>、<code translate="no">sitemap.xml</code>、<code translate="no">llms.txt</code>、Search Console 证明、IndexNow 密钥，以及构建为自定义域名写出的 <code translate="no">CNAME</code>）移到站点根，并检查证明内容。生成的 <code translate="no">sitemap.xml</code> 是唯一站点地图。</td></tr>
 <tr><th scope="row">源码检出</th><td>提供自己的 <code translate="no">docs/_site/</code>。Worker 在首屏送出后检查是否需要重建，构建要用十秒以上的处理器时间，交给 <a href="../runtime/operations/worker-processes.zh.html#utility-host">辅助主机</a>（<code translate="no">docs.build</code>）；HTTP 读取不扫描也不重建。没有监听模式。</td></tr>
 <tr><th scope="row">已安装运行时</th><td>提供 Server 的 <code translate="no">_frontend/docs/</code> 内置包，不含 <code translate="no">reference/design/</code>，也不含内置页面都没引用的图片和视频（<code translate="no">scripts/release/prune-bundled-docs.py</code>）。它缺的路径，以及完全没带文档时的所有路径，都跳转到公开站点；源码检出则返回 404。重建其他检出不会更新它：声称验收前先比较实际页面。</td></tr>
@@ -80,7 +80,7 @@ python -m scripts.docs_site.check_landing</code></pre>
 <tr><th scope="row">共用部分</th><td>每个页面的 <code translate="no">data-build</code> 都带同一个标识（<code translate="no">build.shared_id</code>）。它覆盖 <code translate="no">site.js</code> 换页时保留的内容：布局、每个 Tab 的侧边栏和 <code translate="no">assets/</code> 里的文件，不含页面正文。取到的页面标识不同时，<code translate="no">site.js</code> 整页加载。</td></tr>
 <tr><th scope="row">页面正文</th><td>只改变该页、它的 <code translate="no">.html.md</code> 副本和 <code translate="no">search-index.json</code>。标题同时出现在侧边栏，所以改标题会改变标识。</td></tr>
 <tr><th scope="row">最后提交日期</th><td>写在 <code translate="no">page-dates.json</code>，由 <code translate="no">site.js</code> 读取并填入日期行。日期来自 Git 历史，而 App 的仓库从安装时的版本开始，同一页面在那里日期不同。</td></tr>
-<tr><th scope="row">网络、终端、时间</th><td>都不使用。CLI 用法按 80 列换行。供应商页只列连接条目声明的密钥变量，不取 models.dev 上的。</td></tr>
+<tr><th scope="row">网络、终端、时间</th><td>都不使用。CLI 用法按 80 列换行。服务商页只列连接条目声明的密钥变量，不取 models.dev 上的。</td></tr>
 <tr><th scope="row">平台</th><td>各平台都按路径分段排序，行尾都是 <code translate="no">\n</code>。一个例外：<code translate="no">sandbox.unavailable_policy</code> 在 Windows 上默认值不同，配置页显示构建机器上的那个。</td></tr>
 </tbody>
 </table>
@@ -189,7 +189,7 @@ python -m scripts.docs_site.check_landing</code></pre>
 
 <h2 id="documentation-completeness">文档完整性</h2>
 <p>仓库 README 和结构相同的中文版介绍项目、经核实的入口命令、示例和引用。文档首页引向九个 Tab，不重复它。参考概览链接任务指南和生成的细节。</p>
-<p>参考生成从同一 argparse 树、设置 schema 和供应商清单输出中英文配对；名称、参数、键、默认值和协议值保持精确。</p>
+<p>参考生成从同一 argparse 树、设置 schema 和服务商清单输出中英文配对；名称、参数、键、默认值和协议值保持精确。</p>
 <ul>
 <li>源字符串目录（<code translate="no">reference_zh.json</code>）提供中文；缺翻译时生成失败。</li>
 <li>两种语言遍历每一层命令、选项相同，只在内容变化时写入。删除的命令页两种语言都删。</li>

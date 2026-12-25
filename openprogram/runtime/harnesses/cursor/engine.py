@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, launch, turn_files
 from openprogram.runtime.harnesses.cursor import client
+from openprogram.runtime.harnesses.failure import agent_failed, not_installed
+from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
 
@@ -67,39 +68,10 @@ class CursorEngine:
         ).run()
 
 
-def _error_reason(message: str):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    text = message.lower()
-    if "rate limit" in text or "usage limit" in text or "quota" in text or "429" in text:
-        return ErrorReason.RATE_LIMIT
-    if client.signs_in(message) or "login" in text or "authenticat" in text or "401" in text:
-        return ErrorReason.AUTHENTICATION
-    return ErrorReason.PROVIDER_INTERNAL
-
-
-def _failure(message: str, reason=None, model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import LLMError
-    return LLMError(message=f"{LABEL}: {message}", reason=reason or _error_reason(message),
-                    provider=PROVIDER, model=model)
-
-
-def _signed_out(model: Optional[str] = None):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    return _failure(client.SIGN_IN_MESSAGE, ErrorReason.AUTHENTICATION, model)
-
-
-class CursorTurn:
+class CursorTurn(HarnessTurn):
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-                            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out)
         from openprogram.runtime.harnesses.permissions import has_deny_rules
         from openprogram.runtime.permissions.modes import global_default_permission
         self.permission_mode = str(getattr(req, "permission_mode", None) or global_default_permission())
@@ -108,17 +80,10 @@ class CursorTurn:
         self.cwd: Optional[str] = None
         self.before: list[str] = []
         self.taken = False  # cursor-agent took the message: its chat holds it
-        self.open_cards: dict[str, dict] = {}
         self.run_: Optional[client.Run] = None
         self.thread_key = handoff.thread_key(req, history)
 
     # -- frames and blocks ------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
 
     def _add_text(self, kind: str, text: str) -> None:
         """Text as it comes, in pieces of one passage."""
@@ -133,34 +98,6 @@ class CursorTurn:
                 block["round_start"] = True
             self.blocks.append(block)
         self._emit({"type": kind, "text": text})
-
-    def _start_card(self, call_id: str, tool: str, arguments: Any) -> None:
-        if not call_id or call_id in self.open_cards:
-            return
-        if not isinstance(arguments, dict):
-            arguments = {"input": arguments}
-        shown = json.dumps(arguments, ensure_ascii=False, default=str)
-        block = {"type": "tool", "tool": tool, "tool_call_id": call_id, "input": shown}
-        last = self.blocks[-1] if self.blocks else None
-        if last is None or last.get("type") == "tool":
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[call_id] = block
-        self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
-
-    def _end_card(self, call_id: str, result: str, is_error: bool = False, outcome: str = "success") -> None:
-        block = self.open_cards.pop(call_id, None)
-        if block is None:
-            return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": call_id}
-        if shown != result:
-            event[STORED_RESULT_KEY] = result
-        self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
-                                "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
-        self._emit(event)
 
     # -- the chat ---------------------------------------------------------
 
@@ -217,12 +154,13 @@ class CursorTurn:
                 binary, text, chat_id or "00000000-0000-0000-0000-000000000000"))
         except launch.CommandLineError as exc:
             from openprogram.models.providers.failures.errors import ErrorReason
-            raise _failure(str(exc), ErrorReason.INVALID_REQUEST, self.model_id) from exc
+            raise self._failed(exc, ErrorReason.INVALID_REQUEST) from exc
         if chat_id is None:
             try:
                 chat_id = client.create_chat(binary, cwd)
             except client.CursorError as exc:
-                raise (_signed_out(self.model_id) if exc.signed_out else _failure(str(exc), model=self.model_id)) from exc
+                from openprogram.models.providers.failures.errors import ErrorReason
+                raise (self._failed(reason=ErrorReason.AUTHENTICATION) if exc.signed_out else self._failed(exc)) from exc
         self.chat_id, self.cwd = chat_id, cwd
         record: dict = {"thread_id": chat_id, "cwd": cwd}
         if (records.get(key) or {}).get("thread_id") != chat_id:
@@ -242,6 +180,9 @@ class CursorTurn:
         listed = {m["id"] for m in client.MODELS}
         return model if model in listed and model != "auto" else None
 
+    def _failed(self, said: object = "", reason=None):
+        return agent_failed(LABEL, HARNESS_ID, PROVIDER, said, model=self.model_id, reason=reason)
+
     def _turn_ids(self) -> list[str]:
         from openprogram.state.store.session.external_import import cursor
         store = cursor.cli_store(self.chat_id or "")
@@ -253,12 +194,12 @@ class CursorTurn:
 
         binary = client.binary_path()
         if binary is None:
-            raise LLMError(message="Cursor's cursor-agent is not installed on this computer.",
+            raise LLMError(**not_installed("cursor-agent", HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls
         if not client.signed_in():
-            raise _signed_out(self.model_id)  # never run into its "press any key to sign in" screen
+            raise self._failed(reason=ErrorReason.AUTHENTICATION)  # never run into its "press any key to sign in" screen
         db = default_db()
         marked: Optional[tuple[str, str]] = None
         finished = False
@@ -280,8 +221,7 @@ class CursorTurn:
         finally:
             if self.run_ is not None:
                 self.run_.stop()
-            for call_id in list(self.open_cards):
-                self._end_card(call_id, "Stopped", True, "cancelled")
+            self._close_cards()
             if self.chat_id:
                 self._remember(db, seen=finished)
             if marked:
@@ -291,12 +231,13 @@ class CursorTurn:
 
     def _follow(self, binary: str, text: str, *, retry: bool = True) -> bool:
         """Run the turn and show what it writes; True once it ended or was stopped."""
+        from openprogram.models.providers.failures.errors import ErrorReason, no_sign_in
         turn_files.ready(self.cwd)
         try:
             run = self.run_ = client.Run(self._argv(binary, text, self.chat_id), binary=binary,
                                          cwd=str(self.cwd))
         except client.CursorError as exc:
-            raise _failure(str(exc), model=self.model_id) from exc
+            raise self._failed(exc) from exc
         started = time.monotonic()
         heard = False
         while True:
@@ -304,16 +245,16 @@ class CursorTurn:
                 run.stop()
                 return True
             if time.monotonic() - started > TURN_SECONDS:
-                raise _failure("the turn ran too long", model=self.model_id)
+                raise self._failed("the turn ran too long", ErrorReason.TIMEOUT)
             event, ended = run.next_event(POLL_SECONDS)
             if ended:
                 break
             if event is None:
-                if client.signs_in(run.tail()):
+                if not heard and no_sign_in(run.tail()):
                     run.stop()
-                    raise _signed_out(self.model_id)
+                    raise self._failed(reason=ErrorReason.AUTHENTICATION)
                 if not heard and time.monotonic() - started > FIRST_EVENT_SECONDS:
-                    raise _failure("cursor-agent did not answer", model=self.model_id)
+                    raise self._failed("cursor-agent did not answer", ErrorReason.TIMEOUT)
                 continue
             heard = True
             if self._event(event):
@@ -322,14 +263,15 @@ class CursorTurn:
         if self.cancel_event.is_set():
             return True
         said = run.tail()
-        if client.signs_in(said):
-            raise _signed_out(self.model_id)
+        failed = bool(code) or not self.blocks and not self.tool_calls
+        if failed and no_sign_in(said):
+            raise self._failed(reason=ErrorReason.AUTHENTICATION)
         lowered = said.lower()
         if retry and not self.taken and ("not found" in lowered or "no chat" in lowered or "does not exist" in lowered):
             raise _Gone()
         last = said.splitlines()[-1] if said else f"cursor-agent ended (exit {code})"
-        if not self.blocks and not self.tool_calls or code:
-            raise _failure(last, model=self.model_id)
+        if failed:
+            raise self._failed(last)
         return True  # it ended with no ``result`` line, having answered
 
     def _event(self, event: dict) -> bool:
@@ -359,10 +301,7 @@ class CursorTurn:
             self.usage["agent_iteration_count"] += 1
             if event.get("is_error") or (event.get("subtype") not in (None, "success")):
                 message = str(event.get("result") or event.get("error") or event.get("subtype") or "the turn failed")
-                if client.signs_in(message):
-                    raise _signed_out(self.model_id)
-                raise _failure(message.strip().splitlines()[0] if message.strip() else "the turn failed",
-                               model=self.model_id)
+                raise self._failed(message.strip().splitlines()[0] if message.strip() else "the turn failed")
             if not any(b.get("type") == "text" for b in self.blocks) and isinstance(event.get("result"), str):
                 self._add_text("text", event["result"])
             return True
@@ -398,7 +337,9 @@ class CursorTurn:
             self._start_card(call_id, tool, arguments)  # its start was not written
         result, is_error, refused = _result(kind, body.get("result"))
         if refused and not self.force:
+            from openprogram.runtime.permissions import refusal
             result = f"{REFUSED_NOTE}\n\n{result}".strip()
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, "AGENT_DENIED")
         _, _, shown = named_call(CURSOR, name, args, result)
         self._end_card(call_id, shown or "", is_error, "error" if is_error else "success")
 

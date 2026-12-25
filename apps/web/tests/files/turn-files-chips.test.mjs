@@ -129,7 +129,7 @@ test("legacy file cards hide empty results, retry errors, and ignore stale respo
     key: id,
     assistantMsgId: id,
     sessionIdOverride: "session-1",
-    blocks: [{ type: "tool", tool: "apply_patch", is_error: false }],
+    blocks: [{ type: "tool", tool: "apply_patch", state: "done" }],
   });
 
   await act(async () => { root.render(createElement(TurnFilesChips, props("empty"))); });
@@ -190,7 +190,7 @@ test("successful legacy summaries survive card remount without loading or repeat
  const socket=new FakeSocket();setSocket(socket);const host=document.querySelector("#root"),root=createRoot(host);
  const sid="cached-session",id="cached-message";
  useSessionStore.setState({messageOrder:{[sid]:[id]},rowsByView:{[sid]:{[id]:{id,role:"assistant",status:"done",content:""}}}});
- const props={assistantMsgId:id,sessionIdOverride:sid,blocks:[{type:"tool",tool:"apply_patch",is_error:false}]};
+ const props={assistantMsgId:id,sessionIdOverride:sid,blocks:[{type:"tool",tool:"apply_patch",state:"done"}]};
  await act(async()=>root.render(createElement(TurnFilesChips,props)));await flush();
  await act(async()=>respond(socket,latestReviewRequest(socket),{files:[{path:"/repo/a.ts",rel:"a.ts",op:"modify",added:2,removed:1}],file_count:1}));
  assert.match(host.textContent,/a.ts/);
@@ -319,7 +319,7 @@ test("a turn whose file writes all failed says so without a request", async () =
   await act(async () => {
     root.render(createElement(TurnFilesChips, {
       assistantMsgId: "failed-writes", sessionIdOverride: "s",
-      blocks: [{ type: "tool", tool: "edit", is_error: true }],
+      blocks: [{ type: "tool", tool: "edit", state: "failed" }],
     }));
   });
   await flush();

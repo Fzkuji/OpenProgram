@@ -1,14 +1,16 @@
 """User message text: recordings, titles and pasted-span records."""
 from __future__ import annotations
 
+from openprogram.host._platform.language import Both
+
 
 class MessageRefused(ValueError):
     """A file or a recording of the message cannot be used, so no turn starts.
 
     Raised only before the turn is admitted; ``handle_chat`` answers it with
-    ``code`` and the text, which the sender sees."""
+    ``code`` and the text, which the sender sees in their language."""
 
-    def __init__(self, code: str, text: str) -> None:
+    def __init__(self, code: str, text: Both) -> None:
         super().__init__(text)
         self.code = code
 
@@ -26,16 +28,16 @@ def _with_recording(text: str, recording_id) -> tuple[str, dict, list]:
     from openprogram.programs._host import services as _services
     recording = _services.lookup("workflow_recording")
     if recording is None:
-        raise MessageRefused("recording_unavailable", "Workflow recording is not enabled")
+        raise MessageRefused("recording_unavailable", Both("Workflow recording is not enabled", "没有启用工作流录制"))
     if not isinstance(recording_id, str):
-        raise MessageRefused("recording_unavailable", "Invalid recording id")
+        raise MessageRefused("recording_unavailable", Both("Invalid recording id", "录制的 ID 无效"))
     live = recording.get(recording_id)
     if live is not None:
         live.finish("done")
     try:
         directory = recording.directory_of(recording_id)
     except recording.RecordingError:
-        raise MessageRefused("recording_unavailable", "The recording no longer exists") from None
+        raise MessageRefused("recording_unavailable", Both("The recording no longer exists", "录制已不存在")) from None
     block, images = recording.compose(directory)
     # The composer's placeholder for the optimistic bubble, and anything
     # else shaped like a recording block, gives way to the real one.

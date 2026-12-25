@@ -14,7 +14,7 @@ import { googleSansCodeLatin, googleSansLatin, interLatin, monoLatin } from "./f
 
 export const metadata: Metadata = {
   title: "OpenProgram",
-  description: "Agentic programming runtime",
+  description: "Agentic programming runtime", // one language: written when the page is built
   // Register both SVG and ICO. The ICO covers browser fallbacks and
   // framework error pages that request /favicon.ico directly.
   icons: {

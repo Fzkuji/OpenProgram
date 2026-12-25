@@ -128,14 +128,14 @@ async function openBadgePopover(view, trigger) {
   });
 }
 
-test("raw curl timeouts in available error state are formatted cleanly and wrap", async () => {
+test("the App's reason of a failed update shows as it words it", async () => {
   installBridge({
     status: "error",
     currentVersion: "1.10.0",
     readyVersion: null,
     installsInPlace: true,
     release: { status: "available", latestVersion: "1.11.0" },
-    error: "https://github.com/Fzkuji/OpenProgram/releases/download/updates/channel.json could not be read (curl exit 28: curl: (28) Failed to connect to github.com port 443 after 15006 ms: Timeout was reached)",
+    error: "OpenProgram couldn't reach GitHub right now. Try again in a moment.",
   });
   const view = await render(createElement(UpdateBadge));
   await view.act(flush);
@@ -143,10 +143,7 @@ test("raw curl timeouts in available error state are formatted cleanly and wrap"
   assert.ok(trigger);
   await openBadgePopover(view, trigger);
   const doc = view.container.ownerDocument;
-  assert.ok(doc.body.textContent.includes("Couldn't reach GitHub right now. Try again in a moment."));
-  assert.equal(doc.body.textContent.includes("curl exit 28"), false);
-  assert.equal(doc.body.textContent.includes("https://github.com"), false);
-  const note = [...doc.querySelectorAll("p")].find((el) => el.textContent.includes("Couldn't reach GitHub"));
+  const note = [...doc.querySelectorAll("p")].find((el) => el.textContent.includes("couldn't reach GitHub right now"));
   assert.ok(note);
   assert.ok(note.className.includes("[overflow-wrap:anywhere]"));
   await view.unmount();

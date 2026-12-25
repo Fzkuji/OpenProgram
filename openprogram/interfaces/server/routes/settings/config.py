@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import Body, Request, Response
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.server.rbac import (
     authorize_session_request,
     require_owner_route,
@@ -107,7 +108,7 @@ def register(app):
         try:
             return JSONResponse(content=resource_limits_view(session_id))
         except KeyError:
-            return JSONResponse(content={"error": "session not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("session not found", "没有这个对话")}, status_code=404)
 
     @app.put("/api/sessions/{session_id}/resource-limits")
     def put_session_resource_limits_api(session_id: str, request: Request, body: Any = Body(default=None)):
@@ -115,7 +116,7 @@ def register(app):
 
         actor, auth_err = require_owner_route(request, "system:reload")
         if auth_err is not None or actor is None:
-            return JSONResponse(content={"error": "trusted owner authority required"}, status_code=403 if auth_err and auth_err.status_code == 403 else (auth_err.status_code if auth_err else 403))
+            return JSONResponse(content={"error": tr("trusted owner authority required", "需要所有者权限")}, status_code=403 if auth_err and auth_err.status_code == 403 else (auth_err.status_code if auth_err else 403))
         _, sess_err = authorize_session_request(request, session_id, "system:reload")
         if sess_err is not None:
             return sess_err
@@ -124,11 +125,11 @@ def register(app):
         # Authority comes from the authenticated connection only. A body-supplied
         # "authority" is a forgery attempt and is refused, never merged in.
         if set(body) != {"limits", "base_revision"}:
-            return JSONResponse(content={"error": "trusted owner authority required"}, status_code=403)
+            return JSONResponse(content={"error": tr("trusted owner authority required", "需要所有者权限")}, status_code=403)
         try:
             resource_limits_view(session_id)
         except KeyError:
-            return JSONResponse(content={"error": "session not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("session not found", "没有这个对话")}, status_code=404)
         authority = actor
         try:
             from openprogram.runtime.jobs.resource_governance import save_session_resource_limits
@@ -138,15 +139,15 @@ def register(app):
                     body["base_revision"], current["revision"],
                 ):
                     return JSONResponse(
-                        content={"error": "resource limits changed", "revision": current["revision"]},
+                        content={"error": tr("resource limits changed", "资源限制已被更改"), "revision": current["revision"]},
                         status_code=409,
                     )
                 save_session_resource_limits(session_id, body["limits"], authority=authority)
                 return JSONResponse(content=resource_limits_view(session_id))
         except PermissionError:
-            return JSONResponse(content={"error": "owner authority required"}, status_code=403)
+            return JSONResponse(content={"error": tr("owner authority required", "需要所有者权限")}, status_code=403)
         except (TypeError, ValueError) as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
 
     @app.get("/api/config")
     def get_config(request: Request):
@@ -202,7 +203,7 @@ def register(app):
         try:
             key, value = validate_set_setting_payload(body, allow_extra_keys=False)
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
         from openprogram.host.worker.ports import with_port_owner_note
         from openprogram.state.settings import set_setting
         res = await asyncio.to_thread(
@@ -231,12 +232,12 @@ def register(app):
         for key, val in items.items():
             if not is_declared_credential_name(key):
                 return JSONResponse(
-                    content={"error": f"unknown credential name: {key}"},
+                    content={"error": tr(f"unknown credential name: {key}", f"没有这个凭据名称：{key}")},
                     status_code=400,
                 )
             if not is_nonempty_printable_ascii(val):
                 return JSONResponse(
-                    content={"error": f"{key}: invalid credential value"},
+                    content={"error": tr(f"{key}: invalid credential value", f"{key}：凭据的值无效")},
                     status_code=400,
                 )
 
@@ -244,7 +245,7 @@ def register(app):
             error = await asyncio.to_thread(_validate_api_key, key, val)
             if error is not None:
                 return JSONResponse(
-                    content={"error": f"{key}: credential rejected"},
+                    content={"error": tr(f"{key}: credential rejected", f"{key}：凭据被拒绝")},
                     status_code=400,
                 )
 
@@ -255,7 +256,7 @@ def register(app):
         for key, val in items.items():
             if await asyncio.to_thread(save_key, key, val) is None:
                 return JSONResponse(
-                    content={"error": f"{key}: no service reads this key"},
+                    content={"error": tr(f"{key}: no service reads this key", f"{key}：没有服务使用这个密钥")},
                     status_code=400,
                 )
         return JSONResponse(content={"saved": True})
@@ -267,7 +268,7 @@ def register(app):
             return auth_err
         if not await asyncio.to_thread(is_declared_credential_name, env_var):
             return JSONResponse(
-                content={"error": "unknown credential name"},
+                content={"error": tr("unknown credential name", "没有这个凭据名称")},
                 status_code=404,
             )
         if await request.body():
@@ -297,7 +298,7 @@ def register(app):
         env_var = body.get("env")
         if not is_declared_credential_name(env_var):
             return JSONResponse(
-                content={"error": "unknown credential name"}, status_code=404
+                content={"error": tr("unknown credential name", "没有这个凭据名称")}, status_code=404
             )
 
         from openprogram.models.auth.services import key_for_env_var, stored_key
@@ -306,18 +307,18 @@ def register(app):
             value = body["value"]
             if not is_nonempty_printable_ascii(value):
                 return JSONResponse(
-                    content={"error": "invalid credential value"}, status_code=400
+                    content={"error": tr("invalid credential value", "凭据的值无效")}, status_code=400
                 )
             stored = stored_key(env_var)
             if stored and value == mask_credential(stored):
                 return JSONResponse(
-                    content={"error": "a masked value is not a credential"},
+                    content={"error": tr("a masked value is not a credential", "遮盖后的值不是凭据")},
                     status_code=400,
                 )
         else:
             value = key_for_env_var(env_var)
             if not value:
-                return JSONResponse(content={"valid": False, "error": "No key stored"})
+                return JSONResponse(content={"valid": False, "error": tr("No key stored", "没有保存密钥")})
 
         error = await asyncio.to_thread(_validate_api_key, env_var, value)
         return JSONResponse(content={"valid": error is None, "error": error})

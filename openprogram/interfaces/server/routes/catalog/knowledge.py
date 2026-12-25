@@ -44,6 +44,7 @@ from .skills import _json_object
 
 store = on_use("openprogram.state.knowledge.collections")
 updates = on_use("openprogram.operations.knowledge_updates")
+reasons = on_use("openprogram.programs.tools.knowledge.collections.reasons")
 
 _HEADERS = {"Cache-Control": "no-store"}
 _STATUS = {"not_found": 404, "source_not_found": 404, "document_not_found": 404, "conversation_not_found": 404,
@@ -76,10 +77,17 @@ def _index(collection_id: str):
     return KnowledgeIndex.existing(store.folder_of(store.get(collection_id).id))
 
 
+def _worded(row: dict[str, Any]) -> dict[str, Any]:
+    """A source or a document, with why it was not read in Chinese too."""
+    return {**row, "reason_zh": reasons.in_chinese(row["reason"])}
+
+
 def _view(collection: Any) -> dict[str, Any]:
     kept = {source.id for source in collection.sources if store.is_kept(collection.id, source)}
     view = updates.view(collection)
-    return {**view, "sources": [{**source, "kept": source["id"] in kept} for source in view["sources"]]}
+    error = view["error"]
+    return {**view, "sources": [{**_worded(source), "kept": source["id"] in kept} for source in view["sources"]],
+            "error": error and {**error, "message_zh": reasons.in_chinese(error["message"])}}
 
 
 def _list() -> dict[str, Any]:
@@ -162,7 +170,8 @@ def _documents(collection_id: str, source: str, problems: bool, text: str, offse
     index = _index(collection_id)
     if index is None:
         return {"total": 0, "documents": []}
-    return index.documents(source, problems=problems, text=text.strip(), offset=max(0, offset), limit=_PAGE)
+    found = index.documents(source, problems=problems, text=text.strip(), offset=max(0, offset), limit=_PAGE)
+    return {**found, "documents": [_worded(document) for document in found["documents"]]}
 
 
 def _passages(collection_id: str, document: int, offset: int) -> dict[str, Any]:
@@ -172,7 +181,7 @@ def _passages(collection_id: str, document: int, offset: int) -> dict[str, Any]:
     found = index.passages(document, offset=max(0, offset)) if index is not None else None
     if found is None:
         raise KnowledgeError("document_not_found", "This document is no longer in the collection, or was read again.")
-    return found
+    return {**found, "document": _worded(found["document"])}
 
 
 def _search(query: str, collection_id: str) -> dict[str, Any]:

@@ -259,10 +259,6 @@
   },
   "openprogram/interfaces/server/websocket_actions/session/lifecycle.py": {
     "_clear_unread import": 1,
-    "delete_session_now file": 1,
-    "delete_session_now import": 1,
-    "handle_clear_sessions file": 1,
-    "handle_clear_sessions import": 1,
     "handle_delete_session import": 1,
     "handle_rename_session import": 1,
     "handle_update_session_flags import": 1

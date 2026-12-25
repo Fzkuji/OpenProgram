@@ -42,19 +42,19 @@ async function projectFolder(ctx: WorkSlashContext): Promise<{ path: string; mac
 function continueAfterLimit(ctx: WorkSlashContext, word: string): void {
   const { view, change } = ctx.limit;
   if (word && word !== 'cancel') { ctx.pushSystem(tr('Usage: /continue  or  /continue cancel', '用法：/continue 或 /continue cancel')); return; }
-  if (!view) { ctx.pushSystem(tr('No usage limit ended the last reply of this conversation.', '此会话的最近一条回复不是因用量限制而结束的。')); return; }
+  if (!view) { ctx.pushSystem(tr('No usage limit ended the last reply of this conversation.', '此对话的最近一条回复不是因用量限制而结束的。')); return; }
   if (view.state === 'not_continued') { ctx.pushSystem(limitText(view, Date.now() / 1000)); return; }
   if (word === 'cancel') {
     if (view.state !== 'waiting') { ctx.pushSystem(tr('Nothing waits to be continued.', '没有等待继续的内容。')); return; }
     change('cancel').then(
-      () => ctx.pushSystem(tr('The conversation does not go on by itself. /continue takes that back.', '会话不会自动继续。用 /continue 可恢复。')),
+      () => ctx.pushSystem(tr('The conversation does not go on by itself. /continue takes that back.', '对话不会自动继续。用 /continue 可恢复。')),
       (error) => ctx.pushSystem(tr(`Not cancelled: ${errorText(error)}`, `未取消：${errorText(error)}`)),
     );
     return;
   }
   if (view.state === 'waiting') { ctx.pushSystem(tr('It goes on by itself when the limit resets.', '用量限制重置后会自动继续。')); return; }
   change('continue').then(
-    (now) => { if (now?.state !== 'waiting') ctx.pushSystem(tr('The conversation goes on.', '会话继续进行。')); },
+    (now) => { if (now?.state !== 'waiting') ctx.pushSystem(tr('The conversation goes on.', '对话继续进行。')); },
     (error) => ctx.pushSystem(tr(`Not continued: ${errorText(error)}`, `未继续：${errorText(error)}`)),
   );
 }
@@ -83,7 +83,7 @@ async function board(ctx: WorkSlashContext, word: string, text: string): Promise
       ctx.pushSystem(tr(`Added to the board: ${text}${item_id ? ` (${shortTaskId(item_id)})` : ''}. /board starts it.`, `已添加到看板：${text}${item_id ? ` (${shortTaskId(item_id)})` : ''}。用 /board 启动。`));
     } else if (word === 'plan') {
       await boardAct(projectId, 'plan', { goal: text });
-      ctx.pushSystem(tr('An agent splits the goal into tasks. /board shows them and opens its conversation.', 'Agent 正在把目标拆分为任务。/board 可显示任务并打开它的会话。'));
+      ctx.pushSystem(tr('An agent splits the goal into tasks. /board shows them and opens its conversation.', 'Agent 正在把目标拆分为任务。/board 可显示任务并打开它的对话。'));
     } else if (word === 'back') {
       const [typed = '', ...rest] = text.split(/\s+/);
       const { items } = await workerJson<Board>(boardPath(projectId));
@@ -110,14 +110,14 @@ export function handleWorkSlash(line: string, ctx: WorkSlashContext): boolean {
   const [head = '', ...rest] = line.trim().split(/\s+/);
   const ofConversation = (panel: OpenPanel, name: string): true => {
     if (ctx.currentConversation) ctx.openPanel(panel);
-    else ctx.pushSystem(tr(`/${name} belongs to a conversation. Send a message or /resume one first.`, `/${name} 属于某个会话。请先发送消息，或用 /resume 恢复会话。`));
+    else ctx.pushSystem(tr(`/${name} belongs to a conversation. Send a message or /resume one first.`, `/${name} 属于某个对话。请先发送消息，或用 /resume 恢复对话。`));
     return true;
   };
   switch (head.toLowerCase()) {
     case '/btw': {
       const question = line.trim().slice(head.length).trim();
       if (!ctx.currentConversation) {
-        ctx.pushSystem(tr('There is nothing in this conversation to ask about yet.', '此会话中还没有可以提问的内容。'));
+        ctx.pushSystem(tr('There is nothing in this conversation to ask about yet.', '此对话中还没有可以提问的内容。'));
         return true;
       }
       if (question && !ctx.askSideQuestion(question)) ctx.pushSystem(tr('Wait for the answer to the side question before.', '请等待上一个附带问题的回答。'));

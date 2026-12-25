@@ -21,12 +21,12 @@
 <li class="flow-end"><strong>策略</strong><small><code translate="no">in_order</code>、<code translate="no">evenly</code>、<code translate="no">least_used</code>（今天用得最少）</small></li>
 </ol>
 <p>绑定和固定存在会话 metadata 里（<code translate="no">credential_binding</code>、<code translate="no">credential_pin</code>）；调用先认上下文里的对话，再认 <code translate="no">Runtime</code> 发出的缓存键（<code translate="no">op-…</code>），子会话顺着 <code translate="no">parent_session_id</code> 找到所属对话，所以程序、agent 方法、子 agent 和 Goal 轮次都用对话固定或绑定的密钥。</p>
-<p>Agent 指定是提供商在 <code translate="no">config.json</code> 里的 <code translate="no">agent_accounts</code>，<code translate="no">{agent: credential id}</code>，在<a href="../../integrations/model-gateway.zh.html">模型网关</a>里设置（<code translate="no">PUT /api/gateway/agent-accounts</code>，<code translate="no">models/auth/held_accounts.py</code>）：</p>
+<p>Agent 指定是服务商在 <code translate="no">config.json</code> 里的 <code translate="no">agent_accounts</code>，<code translate="no">{agent: credential id}</code>，在<a href="../../integrations/model-gateway.zh.html">模型网关</a>里设置（<code translate="no">PUT /api/gateway/agent-accounts</code>，<code translate="no">models/auth/held_accounts.py</code>）：</p>
 <ul>
-<li>Codex App（<code translate="no">codex</code>）和 Codex CLI（<code translate="no">codex_cli</code>）可以分别使用同一提供商的不同账号。升级已有的共享网关连接时，终端会沿用原先指定的账号。之后的修改仅对选中的客户端生效。</li>
+<li>Codex App（<code translate="no">codex</code>）和 Codex CLI（<code translate="no">codex_cli</code>）可以分别使用同一服务商的不同账号。升级已有的共享网关连接时，终端会沿用原先指定的账号。之后的修改仅对选中的客户端生效。</li>
 <li>外部 Agent 经网关的请求按它的指定走；其余请求都算作 Agent <code translate="no">openprogram</code>。</li>
-<li>被指定的提供商只用那个凭据：它冷却或停用时，请求走模型回退，不换该提供商的其他密钥。</li>
-<li>对话自己的固定优先于 <code translate="no">openprogram</code> 的指定；提供商已没有的凭据不生效。</li>
+<li>被指定的服务商只用那个凭据：它冷却或停用时，请求走模型回退，不换该服务商的其他密钥。</li>
+<li>对话自己的固定优先于 <code translate="no">openprogram</code> 的指定；服务商已没有的凭据不生效。</li>
 </ul>
 <p>所有 adapter 的流都由同一个 <code translate="no">with_credential()</code>（<code translate="no">models/providers/streaming/credential_failover.py</code>）包住；adapter 的 SDK 自己不重试。</p>
 <h2>出错时怎么办</h2>
@@ -36,7 +36,7 @@
 <tr><th scope="row">429，Retry-After ≤ 5 秒</th><td>不变</td><td>同一个凭据再试一次</td></tr>
 <tr><th scope="row">429</th><td><code translate="no">cooling</code>，时长按 Retry-After，否则 60 秒起每次翻倍，最多 15 分钟。同时在途的请求被同一个限制拒绝，只算一次</td><td>下一个可用的</td></tr>
 <tr><th scope="row">额度或余额</th><td><code translate="no">quota</code>，到服务给的重置时间，否则 24 小时</td><td>下一个可用的</td></tr>
-<tr><th scope="row">401，或指明密钥的 403</th><td>登录先刷新一次（只在这里，adapter 不再刷新）；之后 <code translate="no">invalid_key</code> 或 <code translate="no">needs_login</code></td><td>刷新后用同一个，否则下一个；密钥全部被拒：<a href="credential-model.zh.html#request">改走同厂商的另一个接入点</a></td></tr>
+<tr><th scope="row">401，或指明密钥的 403、400</th><td>登录先刷新一次（只在这里，adapter 不再刷新）；之后 <code translate="no">invalid_key</code> 或 <code translate="no">needs_login</code></td><td>刷新后用同一个，否则下一个；密钥全部被拒：<a href="credential-model.zh.html#request">改走同厂商的另一个接入点</a></td></tr>
 <tr><th scope="row">其他 403</th><td>关于模型的 403（验证、组织）封这个模型；关于地区或策略的不动密钥</td><td>下一个可用的，或报错</td></tr>
 <tr><th scope="row">登录账号以 400 拒绝推理强度</th><td>不冷却；一小时内在该模型上排在可能接受该强度的其他凭据之后</td><td>下一个可能接受的；都不接受：报错并列出它接受的强度，绝不暗中降低强度</td></tr>
 <tr><th scope="row">登录续期时连不上令牌服务，或收到 429、5xx</th><td>不变</td><td>下一个可用的；都没有：按网络失败处理并重发（<a href="../reliability/error-and-timeout-mechanism.zh.html">错误与超时</a>）</td></tr>

@@ -23,6 +23,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, App, Field, user_config_dir
 from .dsh import Home, effort_field, notice_for
 from .model_rows import env_dir
@@ -79,10 +81,12 @@ def _app() -> bool:
 
 def _notice() -> str:
     note = notice_for(
-        data_dir, "DS Bot hasn't been opened yet: it starts on this the first time it opens.",
+        data_dir, tr("DS Bot hasn't been opened yet: it starts on this the first time it opens.",
+                     "还没有打开过 DS Bot：它第一次打开时就会使用这里的设置。"),
         _app, profile_file, (), "", "")
-    return note or ("New Bots in DS Bot start on this, unless a default model for Bots is set in DS Bot. "
-                    "A Bot made before keeps its own model until you pick another for it.")
+    return note or tr("New Bots in DS Bot start on this, unless a default model for Bots is set in DS Bot. "
+                      "A Bot made before keeps its own model until you pick another for it.",
+                      "DS Bot 中的新 Bot 使用这里的设置，除非在 DS Bot 中为 Bot 设置了默认模型。之前创建的 Bot 保持原来的模型，直到你为它另选。")
 
 
 def agent() -> Agent:

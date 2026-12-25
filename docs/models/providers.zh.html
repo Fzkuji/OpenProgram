@@ -46,12 +46,12 @@
 <li>接入远端 MCP 工具。对方提供 MCP 服务时，可以在本机 MCP 页面通过以该服务商命名的服务器使用这些工具。</li>
 </ul>
 <p>如果同一个网关有多个可达地址，可在接口地址下填写最多八个备用地址。在服务商用量旁可以查看和刷新对方的额度。</p>
-<h2>哪个会话在用哪个模型</h2>
+<h2>哪个对话在用哪个模型</h2>
 <p>设置 → 模型服务 打开时是 <strong>Overview</strong>，一张按现在、24 小时或 7 天显示的图。</p>
 <table class="stack">
 <thead><tr><th scope="col">左侧</th><th scope="col">右侧</th></tr></thead>
 <tbody>
-<tr><th scope="row">窗口内正在回答或调用过模型的会话；其下是分支、子 Agent 和程序运行产生的子会话。不属于会话的调用（如取标题）在 <strong>Background calls</strong> 下。</th><td>正在使用的模型，按 Provider 分组</td></tr>
+<tr><th scope="row">窗口内正在回答或调用过模型的对话；其下是分支、子 Agent 和程序运行产生的子对话。不属于对话的调用（如取标题）在 <strong>Background calls</strong> 下。</th><td>正在使用的模型，按 Provider 分组</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -62,7 +62,7 @@
 <tr><th scope="row">Provider 旁的说明</th><td>密钥冷却中或需要修复</td></tr>
 </tbody>
 </table>
-<p class="note">悬停一行可突出它的连线。点会话打开，点 Provider 进入设置。下方 <strong>Recent model switches</strong> 列出每次切换及原因。窗口内没有调用的会话只计数。这张图需要较宽的窗格。</p>
+<p class="note">悬停一行可突出它的连线。点对话打开，点 Provider 进入设置。下方 <strong>Recent model switches</strong> 列出每次切换及原因。窗口内没有调用的对话只计数。这张图需要较宽的窗格。</p>
 <h2 id="fallback-models">回退模型</h2>
 <p>用于被限流、过载、宕机或不可达的模型。在设置 → 模型服务 → 行为里设置，或：</p>
 <pre translate="no"><code>openprogram config set model_fallback.mode same-provider
@@ -91,6 +91,7 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <tr><th scope="row"><a href="../capabilities/reminders.zh.html">定时任务</a>遇到限制</th><td>重置后重新运行这一次，除非任务的下一次触发先到，或任务已关闭。任务的运行记录里写明时间</td></tr>
 <tr><th scope="row">子 Agent 或定期检查遇到限制</th><td>不自动继续。启动子 Agent 的 Agent 会收到重置时间；下一次检查会接着处理</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print</code> 遇到限制</th><td>命令结束，并说明对话是否会在 OpenProgram 里自动继续，否则给出重置时间和接着进行的命令</td></tr>
+<tr><th scope="row">程序通过 API、MCP 或 A2A 发来的请求，或配对的电脑发来的消息</th><td>不会自动继续：提问方已收到回答。在对话中发送消息即可继续</td></tr>
 <tr><th scope="row">没有给出重置时间，或重置在八天以后</th><td>不会自动继续。余额用完也不会</td></tr>
 </tbody>
 </table>
@@ -103,22 +104,22 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <li>私钥块</li>
 <li><code translate="no">DB_PASSWORD=…</code>、<code translate="no">api_key: …</code>、<code translate="no">Authorization: Bearer …</code>、<code translate="no">postgres://user:password@host</code> 等写法里看起来随机的值</li>
 </ul>
-<p>回复及其工具调用先还原真实值，所以用 <code translate="no">[[SECRET_3f9a1c2b]]</code> 写的命令或编辑使用的是密钥本身，并带有所在位置需要的引号和转义。你的会话和文件里始终是真实值。</p>
+<p>回复及其工具调用先还原真实值，所以用 <code translate="no">[[SECRET_3f9a1c2b]]</code> 写的命令或编辑使用的是密钥本身，并带有所在位置需要的引号和转义。你的对话和文件里始终是真实值。</p>
 <p>工具调用如果写了没有对应值的占位符，就不会运行，因此占位符不会写进文件；模型会被要求重新读取该值。</p>
 <h3 id="see-and-allow-a-hidden-secret">查看并允许一个被隐去的密钥</h3>
-<p>会话里有内容被隐去后，消息框上方出现<strong>已隐去 1 项</strong>。它按种类、名称和位置列出每个密钥，不显示值。选择服务商收到什么：</p>
+<p>对话里有内容被隐去后，消息框上方出现<strong>已隐去 1 项</strong>。它按种类、名称和位置列出每个密钥，不显示值。选择服务商收到什么：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">选择</th><th scope="col">服务商收到的内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">隐去</th><td>占位符</td></tr>
 <tr><th scope="row">仅在一次回复中可见</th><td>正在进行的回复或下一次回复里是真实值</td></tr>
-<tr><th scope="row">在<em>项目</em>中可见</th><td>这个项目的所有会话里是真实值</td></tr>
+<tr><th scope="row">在<em>项目</em>中可见</th><td>这个项目的所有对话里是真实值</td></tr>
 <tr><th scope="row">始终可见</th><td>所有地方都是真实值，包括模型网关上的 Agent</td></tr>
 </tbody>
 </table>
 <p>要收回，重新选择<strong>隐去</strong>，或在设置里点<strong>重新隐去</strong>。在终端里，<code translate="no">/redaction</code> 列出它们，<code translate="no">/redaction show 3f9a1c2b once</code> 允许一个，<code translate="no">/redaction hide 3f9a1c2b</code> 收回。手机上在网页里查看这个列表；iPhone App 只在设置里提供开关。</p>
 <h3 id="hide-something-of-your-own">隐去你自己的内容</h3>
-<p>在会话里选中文字，选择<strong>对服务商隐去</strong>：从下一个请求起，服务商收到的是占位符。提示里有<strong>撤销</strong>。已经发出的请求包含这段文字。</p>
+<p>在对话里选中文字，选择<strong>对服务商隐去</strong>：从下一个请求起，服务商收到的是占位符。提示里有<strong>撤销</strong>。已经发出的请求包含这段文字。</p>
 <p>设置 → 模型服务 → 行为 → <strong>已隐去的密钥</strong>可以添加一个值，例如由普通单词组成的密码，或一种模式，例如 <code translate="no">acme_live_*</code>：<code translate="no">*</code> 代表任意一串字母、数字、<code translate="no">-</code> 和 <code translate="no">_</code>，<code translate="no">?</code> 代表其中一个。</p>
 <p>同一处还显示最近 30 天替换了多少次，以及你允许了哪些。其中的<strong>检查一段文本</strong>显示请求会隐去你粘贴的文本里的哪些内容，不保存任何内容。</p>
 <pre translate="no"><code>openprogram redaction                                # what was hidden, your entries, allowed values
@@ -131,7 +132,7 @@ openprogram redaction allow 3f9a1c2b --project shop</code></pre>
 <li>你自己的条目，方式与 API key 相同：保存在这个 profile 里，只有你能读取，只有包含凭据的备份才会带上</li>
 <li>对允许的值，保存带密钥的哈希，不保存值</li>
 <li>对列表和计数，保存种类、名称和时间。<a href="../interfaces/web.zh.html#private-chat">私密对话</a>只留下计数</li>
-<li>只有服务商能读的推理内容仍可能引用的值：加密保存，最后一次使用后最多保留 30 天，不进入备份。删除会话，或点这一处的<strong>删除这些值</strong>，就会删掉它们</li>
+<li>只有服务商能读的推理内容仍可能引用的值：加密保存，最后一次使用后最多保留 30 天，不进入备份。删除对话，或点这一处的<strong>删除这些值</strong>，就会删掉它们</li>
 </ul>
 <h3 id="what-is-not-hidden">不会隐去的内容</h3>
 <ul>

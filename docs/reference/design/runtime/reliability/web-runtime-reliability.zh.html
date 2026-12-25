@@ -2,7 +2,7 @@
 <meta name="description" content="Web 运行时关于错误可见、会话有界加载、WebSocket 投递、EventBus 执行、静态资源和容量的契约。">
 <h1>Web 运行时可靠性</h1>
 
-<p class="note">不在范围内：Agent 推理、DAG 存储语义、提供商协议、权限模型、多用户身份。各专题页保留各自细节；本页是共享契约。</p>
+<p class="note">不在范围内：Agent 推理、DAG 存储语义、服务商协议、权限模型、多用户身份。各专题页保留各自细节；本页是共享契约。</p>
 
 <figure id="current-flow">
 <svg class="fig-wide" viewBox="0 0 680 232" role="img" aria-label="来源先持久化关键状态：聊天结果、Job 终态、用户可见错误、提问或权限请求。然后把帧放入每连接队列，最多 256 帧或 4 MiB，并为关键帧保留余量。每个连接只有一个发送者向浏览器写入。关键帧仍无空间时，连接以 state_recovery_required 关闭，浏览器重连后从会话清单、UserErrorStore、待答提问、Job 存储和请求结果恢复，而不是从未发送的帧恢复。">
@@ -71,7 +71,7 @@
 <table class="stack">
 <thead><tr><th scope="col">失败</th><th scope="col">显示</th><th scope="col">保存在</th><th scope="col">不含</th></tr></thead>
 <tbody>
-<tr><th scope="row">当前会话请求</th><td>相关卡片或控件旁；一次 Toast</td><td>会话错误记录，刷新后可见</td><td>traceback、环境、未过滤的提供商响应</td></tr>
+<tr><th scope="row">当前会话请求</th><td>相关卡片或控件旁；一次 Toast</td><td>会话错误记录，刷新后可见</td><td>traceback、环境、未过滤的服务商响应</td></tr>
 <tr><th scope="row">后台 Job</th><td>会话列表标记；AttachCard 和 Jobs 显示摘要和可重试性</td><td>Job</td><td>完整子进程输出、文件内容</td></tr>
 <tr><th scope="row">设置或管理</th><td>保留最后已知状态并显示失败；绝不显示为空列表</td><td>错误中心，直到确认</td><td>凭据、令牌、机密路径</td></tr>
 <tr><th scope="row">可恢复的降级</th><td>无 Toast；相应界面显示降级状态</td><td>结构化日志和指标</td><td>重复提示</td></tr>

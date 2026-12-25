@@ -25,10 +25,13 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import folder_files, handoff, split_ref, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, turn_files
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek import client
+from openprogram.runtime.harnesses.deepseek.client import AUTH_REQUIRED
+from openprogram.runtime.harnesses.failure import agent_failed, stopped
 from openprogram.runtime.harnesses.machine import id_of
+from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
 
@@ -59,18 +62,6 @@ def dsh_effort(effort: Optional[str], supported: Optional[list[str]]) -> Optiona
     if not known:
         return None
     return min(known, key=lambda level: (abs(_EFFORT_ORDER.index(level) - rank), -_EFFORT_ORDER.index(level)))
-
-
-def _error_reason(message: str):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    text = message.lower()
-    if "balance" in text or "quota" in text or "rate limit" in text or "429" in text:
-        return ErrorReason.RATE_LIMIT
-    if "unauthorized" in text or "api key" in text or "401" in text:
-        return ErrorReason.AUTHENTICATION
-    if "context" in text and ("length" in text or "window" in text):
-        return ErrorReason.CONTEXT_LENGTH
-    return ErrorReason.UNKNOWN
 
 
 def _content_text(content: Any) -> str:
@@ -106,7 +97,7 @@ class DeepSeekHarnessEngine:
         ).run()
 
 
-class DshTurn:
+class DshTurn(HarnessTurn):
     """One turn in an ACP agent; another ACP agent's turn (Gemini CLI's) sets its own
     names, client module and session calls on a subclass."""
 
@@ -127,25 +118,13 @@ class DshTurn:
 
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.execution_context = execution_context or {}
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {
-            "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0,
-        }
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                         execution_context=execution_context)
         self.messages: "queue.Queue[dict]" = queue.Queue()
         self.session_id: Optional[str] = None
         self.cwd: Optional[str] = None
         self.message_ids: list[str] = []
-        self.last_message: Optional[str] = None
-        self.open_cards: dict[str, dict] = {}
         #: The kind of each tool call, by id, from the update that named it.
         self.kinds: dict[str, str] = {}
         self.server: Optional[AppServer] = None
@@ -155,12 +134,6 @@ class DshTurn:
         self.settled = False
 
     # -- frames and blocks ------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
 
     def _add_text(self, kind: str, text: str, message_id: Optional[str]) -> None:
         if not text:
@@ -177,36 +150,6 @@ class DshTurn:
             self.blocks.append(block)
         self.last_message = message_id
         self._emit({"type": kind, "text": text})
-
-    def _start_card(self, call_id: str, tool: str, arguments: Any) -> None:
-        if call_id in self.open_cards:
-            return
-        if not isinstance(arguments, dict):
-            arguments = {"input": arguments}
-        # A card's input is its arguments as JSON, as OpenProgram's own tools' are.
-        shown = json.dumps(arguments, ensure_ascii=False, default=str)
-        block = {"type": "tool", "tool": tool, "tool_call_id": call_id, "input": shown}
-        last = self.blocks[-1] if self.blocks else None
-        if last is None or last.get("type") == "tool":
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[call_id] = block
-        self.last_message = None
-        self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
-
-    def _end_card(self, call_id: str, result: str, is_error: bool, outcome: str) -> None:
-        block = self.open_cards.pop(call_id, None)
-        if block is None:
-            return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": call_id}
-        if shown != result:
-            event[STORED_RESULT_KEY] = result
-        self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
-                                "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
-        self._emit(event)
 
     def _context(self, used: int, size: int) -> None:
         self.usage["context_tokens"] = used
@@ -229,8 +172,15 @@ class DshTurn:
         """The session's config options in an answer to ``session/new`` or its reopening."""
         return (answer or {}).get("configOptions") or []
 
-    def _reason(self, message: str):
-        return _error_reason(message)
+    def _failed(self, said: object, reason=None):
+        return agent_failed(self.label, self.harness_id, self.provider, said, model=self.model_id,
+                            machine=self.machine, reason=reason)
+
+    def _refused(self, error: AppServerError):
+        """The error of a turn the agent answered with ``error``: ACP's own code for a missing sign-in, else its words."""
+        from openprogram.models.providers.failures.errors import ErrorReason
+        said = error if error.zh else str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")
+        return self._failed(said, ErrorReason.AUTHENTICATION if error.code == AUTH_REQUIRED else None)
 
     def _settled(self, answer: Any) -> None:
         """A matching ACP response carries the stop reason and optional token counts."""
@@ -328,7 +278,7 @@ class DshTurn:
             answer = server.request("session/new", {"cwd": cwd, "mcpServers": self._mcp_servers()}, timeout=120)
             session_id = (answer or {}).get("sessionId")
             if not session_id:
-                raise AppServerError(f"{self.label} did not start a session")
+                raise AppServerError(f"{self.label} did not start a session", zh=f"{self.label} 没有开始对话")
             options = self._options_of(answer)
             note = handoff.handoff_text(missed)
         if session_id not in loaded:
@@ -437,9 +387,8 @@ class DshTurn:
         except AppServerError as exc:
             if self.machine is None:
                 raise
-            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-            raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=self.provider,
-                           model=self.model_id) from exc
+            from openprogram.models.providers.failures.errors import ErrorReason
+            raise self._failed(exc, ErrorReason.INVALID_REQUEST) from exc
         self.server = server
         unlisten = server.listen(self._listen)
         crashed = finished = False
@@ -480,22 +429,18 @@ class DshTurn:
                 if error.exited:
                     raise error
                 if not self.cancel_event.is_set():
-                    from openprogram.models.providers.failures.errors import LLMError
-                    message = str(error).removeprefix("Internal error: ").removeprefix("turn failed: ")
-                    raise LLMError(message=f"{self.label}: {message}", reason=self._reason(message),
-                                   provider=self.provider, model=self.model_id)
+                    raise self._refused(error) from error
             finished = True
         except AppServerError as exc:
             crashed = exc.exited or not server.alive or self.prompt_sent.is_set() and not self.settled
             if self.cancel_event.is_set() and crashed:
                 finished = True
             else:
+                if not crashed:
+                    raise self._refused(exc) from exc
                 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-                tail = server.stderr_tail().splitlines()[-1:] if crashed else []
-                said = str(exc) if str(exc).startswith(self.label) else f"{self.label}: {exc}"
-                message = said if not crashed else f"{self.label} stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
-                raise LLMError(message=message, reason=ErrorReason.PROVIDER_INTERNAL if crashed else self._reason(str(exc)),
-                               provider=self.provider, model=self.model_id) from exc
+                raise LLMError(**stopped(self.label, *server.stderr_tail().splitlines()[-1:]),
+                               reason=ErrorReason.PROVIDER_INTERNAL, provider=self.provider, model=self.model_id) from exc
         except BaseException:
             # Anything else leaves a prompt running with nobody reading it: stop it and the process.
             if self.prompt_sent.is_set() and not self.settled:
@@ -507,8 +452,7 @@ class DshTurn:
             raise
         finally:
             unlisten()
-            for call_id in list(self.open_cards):
-                self._end_card(call_id, "Stopped", True, "cancelled")
+            self._close_cards()
             if crashed or not server.alive:
                 self.acp.pool().discard(self.pool_key, server)
             else:
@@ -612,20 +556,30 @@ class DshTurn:
                     result = json.dumps(update["rawOutput"], ensure_ascii=False, default=str)
                 self._end_card(str(update.get("toolCallId") or ""), result, status == "failed",
                                "error" if status == "failed" else "completed")
+            else:
+                self._output_so_far(update)
         elif kind == "usage_update":
             used, size = update.get("used"), update.get("size")
             if isinstance(used, int) and isinstance(size, int) and size > 0:
                 self._context(used, size)
 
+    def _output_so_far(self, update: dict) -> None:
+        """An update that says a call runs has all it has written, in place of what the last one had.
+        The content of any other update may be a preview."""
+        call_id, text = str(update.get("toolCallId") or ""), _content_text(update.get("content"))
+        if text and update.get("status") == "in_progress" and call_id in self.open_cards:
+            self.written[call_id] = [text]
+
     def _answer(self, message: dict) -> None:
         assert self.server is not None
         params = message.get("params") or {}
         call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
-        card = self.open_cards.get(str(call.get("toolCallId") or "")) or {}
+        call_id = str(call.get("toolCallId") or "")
+        card = self.open_cards.get(call_id) or {}
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
         from openprogram.runtime.harnesses.permissions import (
-            allowed_now, current_request, evaluate_harness_permission, names_a_tool,
+            allowed_now, current_request, evaluate_harness_permission, known_call, names_a_tool,
         )
         # The request names its tool call and may leave out what the call's updates said (ACP
         # ``ToolCallUpdate``); the card may not exist yet.
@@ -634,13 +588,15 @@ class DshTurn:
             tool = known or "tool"
         said = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
         arguments = {**_loads(card.get("input") or {}), **said}
-        kind = str(call.get("kind") or self.kinds.get(str(call.get("toolCallId") or "")) or "")
+        kind = str(call.get("kind") or self.kinds.get(call_id) or "")
         if self.titles_commands and kind == "execute" and "command" not in arguments:
             arguments["command"] = tool
+        from openprogram.runtime.permissions import refusal
         # The mode chosen now: one changed while the turn runs decides this request.
-        verdict, _reason = evaluate_harness_permission(
+        decided = evaluate_harness_permission(
             current_request(self.req), tool=tool, arguments=arguments, kind=kind,
         )
+        verdict = decided.outcome
         from openprogram.runtime.harnesses import host_tools
         if host_tools.current() is not None and host_tools.is_own(tool, arguments):
             verdict = "allow"  # decided when the call arrives, on the command it runs
@@ -648,23 +604,25 @@ class DshTurn:
             self.server.respond(message["id"], allow)
             return
         if verdict == "deny":
+            self.refused[call_id] = decided.refusal
             self.server.respond(message["id"], reject)
             return
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, self.harness_id)
         if owner is None:
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, "NO_ONE_TO_APPROVE")
             self.server.respond(message["id"], reject)
             return
-        decision = ask_live_approval(
-            owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail="",
-            allowed_scopes=("once",), risk_level="high" if kind == "execute" else "medium",
-            publish=self.on_event, cancel_event=self.cancel_event,
+        decision = self.ask(
+            ask_live_approval, owner, call_id, tool=tool, arguments=arguments,
+            allowed_scopes=("once",), judged=known_call(tool, arguments, kind),
             ended=lambda server=self.server: server is None or not server.alive,
             allowed_now=allowed_now(self.req, tool=tool, arguments=arguments, kind=kind),
         )
         if decision.allowed:
             self.server.respond(message["id"], allow)
         elif decision.outcome == "deny":
+            self.refused[call_id] = refusal.declined(tool, arguments, note=decision.note)
             self.server.respond(message["id"], reject)
         else:
             self.server.respond(message["id"], {"outcome": {"outcome": "cancelled"}})

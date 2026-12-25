@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import logging
 import asyncio
-import json
 import uuid
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said, tr
 from openprogram.runtime.events import emit_ws_frame
 
 _log = logging.getLogger(__name__)
@@ -43,10 +43,10 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
         return 409, {"error": "branch_config_conflict", "code": exc.code, "message": str(exc)}
     spec = manager.get(agent_id)
     if spec is None:
-        return 404, {"error": "agent not found"}
+        return 404, {"error": tr("agent not found", "没有这个 Agent")}
     db = default_db()
     if not db.is_created(session_id):
-        return 404, {"error": "session not found"}
+        return 404, {"error": tr("session not found", "没有这个对话")}
     session = db.get_session(session_id) or {}
     if session.get("agent_trial") and session.get("agent_id") != spec.id:
         return 409, {"error": "trial_agent_immutable"}
@@ -61,7 +61,8 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
     if cur_spec is not None and cur_always_on != target_always_on:
         return 409, {
             "error": "always_on_mode_mismatch",
-            "message": "Cannot switch between an Always-on Agent and a regular Chat Agent in an existing conversation.",
+            "message": tr("Cannot switch between an Always-on Agent and a regular Chat Agent in an existing conversation.",
+                          "在已有的对话中，不能在常驻 Agent 和普通聊天 Agent 之间切换。"),
         }
     model = {"provider": spec.model.provider or "", "id": spec.model.id or ""}
     if current.get("agent_id") == spec.id:
@@ -71,10 +72,10 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
 
     # Only this branch is held: a turn on another branch keeps running.
     target = named or session.get("active_branch_id")
-    refusal, owners = _s.reserve_branches_operation(
+    refusal, held = _s.reserve_branches_operation(
         session_id, [target] if target else [], "branch", f"agent-{uuid.uuid4().hex}")
     if refusal is not None:
-        return 409, {"error": refusal.get("error") or "A turn is running on this branch.",
+        return 409, {"error": said(refusal["error"]),
                      "code": refusal.get("code"), "blocking": refusal.get("blocking")}
     # The old Agent's model choice ends with it (the branch now follows the
     # new Agent's model); nothing of the new Agent is copied onto the branch.
@@ -84,7 +85,7 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
     except BranchConfigConflict as exc:
         return 409, {"error": "branch_config_conflict", "code": exc.code, "message": str(exc)}
     finally:
-        _s.release_branches_operation(session_id, owners)
+        _s.release_branches_operation(held)
     if selected:
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)
@@ -95,10 +96,6 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
             except Exception:
                 _log.debug("closing runtime of session %s failed", session_id, exc_info=True)
         always_on.join(session_id)
-        _s._broadcast(json.dumps({
-            "type": "session_updated",
-            "data": {"id": session_id, "agent_id": row.get("agent_id"), "active_branch_id": row.get("active_branch_id")},
-        }))
         if model["provider"] and model["id"]:
             emit_ws_frame({"type": "provider_changed", "data": _s._get_provider_info(session_id)})
     return 200, {"session_id": session_id, "agent_id": row.get("agent_id"),

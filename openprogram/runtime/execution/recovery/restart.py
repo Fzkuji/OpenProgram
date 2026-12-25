@@ -7,8 +7,9 @@ import json
 import logging
 from time import monotonic, time
 
+from ..attempts import BranchBusy
 from ..model import RESTART_NOT_CONTINUED, TERMINAL_EXECUTION_STATUSES, CommandStatus, ExecutionStatus
-from ..process_owner import owned_by_another_process, process_owner_may_be_alive
+from ..process_owner import owned_by_another_process
 
 _log = logging.getLogger(__name__)
 _REQUEST = "execution.restart.requested"
@@ -210,13 +211,6 @@ def prepare_shutdown(runner) -> None:
                 break
 
 
-_LIVE = frozenset({
-    ExecutionStatus.QUEUED, ExecutionStatus.RUNNING,
-    ExecutionStatus.PAUSING, ExecutionStatus.CANCELLING,
-})
-_STOPPING = frozenset({ExecutionStatus.PAUSING, ExecutionStatus.CANCELLING})
-
-
 def _request_of(store, execution_id) -> dict:
     payload = store.get_agent_turn_input(execution_id) or {}
     return payload.get("request") or {}
@@ -224,7 +218,7 @@ def _request_of(store, execution_id) -> dict:
 
 def _own_branch(store, execution) -> str | None:
     """The branch of a compared model's turn, which runs beside the turns on
-    every other branch: only this one supersedes it or holds it back."""
+    every other branch: only a turn on this one supersedes it."""
     request = _request_of(store, execution.execution_id)
     return request.get("branch_id") if request.get("compare") else None
 
@@ -268,23 +262,12 @@ def _superseded(store, execution, interrupted_at) -> bool:
     )
 
 
-def _conversation_is_busy(store, execution) -> bool:
-    """Another turn of this conversation holds it, so this one waits.
+def _children_run(store, execution) -> bool:
+    """Whether what an interrupted turn started still runs. Its new turn waits for that to end."""
+    from .chat_recovery import recovery_state
 
-    A run's own ancestors never count: they are what it is working for, and a
-    resumed parent must not hold back its own child. Nor does a turn stopping
-    with no process left to finish stopping, or one awaiting reconciliation.
-    Compared models answer beside each other, also after a restart.
-    """
-    own = {execution.execution_id} | {a.execution_id for a in _ancestors(store, execution)}
-    branch_id = _own_branch(store, execution)
-    return any(
-        other.execution_id not in own
-        and other.status in _LIVE
-        and not (other.status in _STOPPING and not process_owner_may_be_alive(other.owner_lease))
-        and not (branch_id and _on_another_branch(store, other.execution_id, branch_id))
-        for other in store.list_nonterminal(session_id=execution.session_id)
-    )
+    return any(store.get_execution(child).current_attempt_id
+               for child in recovery_state(store, execution)["active_children"])
 
 
 def conversation_settling(store, session_id) -> bool:
@@ -340,12 +323,15 @@ def _announce_decided(store, session_ids) -> set:
     """Tell the clients of each conversation that settled; the ones still undecided."""
     from openprogram.runtime import interface_link
 
+    from ..run_control.tokens import turn_ended
+
     undecided = set()
     for session_id in session_ids:
         try:
             if conversation_settling(store, session_id):
                 undecided.add(session_id)
             else:
+                turn_ended(session_id)  # turns nobody typed waited for the decision
                 interface_link.run_state_changed(session_id)
         except Exception:  # noqa: BLE001 - a client that waits asks again itself
             _log.exception("could not report the restart's decision for %s", session_id)
@@ -635,7 +621,7 @@ def _decide(runner, store, ids) -> None:
                         not_continued(store, store.get_execution(execution.execution_id))
                     _settle(store, store.get_execution(execution.execution_id), event, outcome)
                 else:
-                    _left_open(execution, event, waits=_conversation_is_busy(store, execution))
+                    _left_open(execution, event, waits=_children_run(store, execution))
             except Exception:
                 _log.exception("new-turn recovery failed for %s", execution.execution_id)
             continue
@@ -690,9 +676,6 @@ def _decide(runner, store, ids) -> None:
         if service.effects.list_unresolved(execution.execution_id):
             _left_open(execution, event, waits=False)
             continue
-        if _conversation_is_busy(store, execution):
-            _left_open(execution, event, waits=True)
-            continue
         try:
             kwargs = dict(
                 command_id=command_id,
@@ -704,5 +687,7 @@ def _decide(runner, store, ids) -> None:
                 runner.queue_job_resume(**kwargs, step=False)
             else:
                 asyncio.run(service.request_continue(**kwargs))
+        except BranchBusy:
+            _left_open(execution, event, waits=True)  # the next pass tries again
         except Exception:
             _log.exception("automatic restart failed for %s", execution.execution_id)

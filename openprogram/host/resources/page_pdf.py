@@ -18,11 +18,13 @@ import tempfile
 import threading
 from pathlib import Path
 
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.own_browser import own_profile_arguments
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 TIMEOUT_SECONDS = 120.0
 _BY_HAND = "Export HTML, open it in a browser and choose Print, then Save as PDF."
+_BY_HAND_ZH = "可以先保存为网页，在浏览器中打开后选择“打印”，再存为 PDF。"
 #: One at a time: each is a browser of about 200 MB.
 _printing = threading.Lock()
 
@@ -31,7 +33,7 @@ class NoBrowser(RuntimeError):
     """No installed program prints a page to a PDF."""
 
     def __init__(self) -> None:
-        self.zh = "生成 PDF 需要 Chrome、Edge 或 Chromium，此电脑上没有安装。可以先保存为网页，在浏览器中打开后选择“打印”，再存为 PDF。"
+        self.zh = "生成 PDF 需要 Chrome、Edge 或 Chromium，此电脑上没有安装。" + _BY_HAND_ZH
         super().__init__("A PDF is made with Chrome, Edge or Chromium, and none is installed here. "
                          + _BY_HAND)
 
@@ -125,13 +127,15 @@ def _print(program: str, page: str) -> bytes:
 
             kill_process_tree(process.pid)
             process.wait(timeout=10)
-            raise TimeoutError(f"The browser did not finish the PDF within two minutes. {_BY_HAND}") from None
+            raise TimeoutError(Both(f"The browser did not finish the PDF within two minutes. {_BY_HAND}",
+                                    f"浏览器没有在两分钟内生成 PDF。{_BY_HAND_ZH}")) from None
         try:
             document = target.read_bytes()
         except OSError:
             document = b""
     if not document.startswith(b"%PDF"):
-        raise RuntimeError(f"{Path(program).name} wrote no PDF (exit code {process.returncode}). {_BY_HAND}")
+        raise RuntimeError(Both(f"{Path(program).name} wrote no PDF (exit code {process.returncode}). {_BY_HAND}",
+                                f"{Path(program).name} 没有写出 PDF（退出码 {process.returncode}）。{_BY_HAND_ZH}"))
     return document
 
 

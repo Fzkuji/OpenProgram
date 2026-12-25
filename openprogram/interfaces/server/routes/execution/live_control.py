@@ -33,6 +33,8 @@ import sys
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from openprogram.host._platform.language import said, tr
+
 _log = logging.getLogger(__name__)
 _STREAM_KEEPALIVE_SECONDS = 30.0
 NOT_ENABLED = {"error": "Live Control is not enabled.", "reason_code": "live_control_not_enabled"}
@@ -57,7 +59,7 @@ def _voice_model_setting() -> str:
     try:
         from openprogram.state import settings as state_settings
 
-        raw = state_settings.get_setting("live_control.voice_model")
+        raw = state_settings.setting_value("live_control.voice_model")
     except Exception:
         raw = None
     val = str(raw or "auto").strip()
@@ -168,14 +170,14 @@ def _local_owner(request) -> JSONResponse | None:
         require_local_owner_request(request, message="Live Control is only available to the local owner.")
     except ProjectionAccessError:
         return JSONResponse(
-            {"error": "Live Control is only available to the local owner on this computer."},
+            {"error": tr("Live Control is only available to the local owner on this computer.", "只有这台电脑上的所有者可以使用实时控制。")},
             status_code=403,
         )
     return None
 
 
 def _missing() -> JSONResponse:
-    return JSONResponse({"error": "Unknown Live Control session."}, status_code=404)
+    return JSONResponse({"error": tr("Unknown Live Control session.", "没有这次实时控制。")}, status_code=404)
 
 
 def register(app):
@@ -310,11 +312,11 @@ def register(app):
         from openprogram.interfaces.speech import speech_to_text as voice
         audio = await request.body()
         if len(audio) > voice.MAX_AUDIO_BYTES:
-            return JSONResponse({"error": "The recording is too long to transcribe in one piece."}, status_code=413)
+            return JSONResponse({"error": tr("The recording is too long to transcribe in one piece.", "录音太长，无法一次转写。")}, status_code=413)
         try:
             transcribed = await asyncio.to_thread(voice.transcribe, audio)
         except voice.VoiceError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=422)
+            return JSONResponse({"error": said(exc)}, status_code=422)
         text = str(transcribed.get("text") or "").strip()
         if not text:
             return JSONResponse({"text": "", "accepted": False})
@@ -435,7 +437,7 @@ def register(app):
         except svc.LiveControlError as exc:
             return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
         if not found:
-            return JSONResponse({"error": "Unknown or expired confirmation."}, status_code=404)
+            return JSONResponse({"error": tr("Unknown or expired confirmation.", "没有这次确认，或它已过期。")}, status_code=404)
         return JSONResponse({"ok": True, "approved": approved})
 
     @app.post("/api/live-control/sessions/{session_id}/pause")
@@ -589,7 +591,7 @@ def register(app):
             if not found:
                 await websocket.send_json({
                     "type": "error",
-                    "error": "Unknown or expired confirmation.",
+                    "error": tr("Unknown or expired confirmation.", "没有这次确认，或它已过期。"),
                     "code": "confirmation_not_found",
                 })
 

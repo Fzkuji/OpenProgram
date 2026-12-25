@@ -1,7 +1,7 @@
 <title>聊天 Goal</title>
 <meta name="description" content="Goal 让目标跨聊天轮次保持有效，直到独立验收通过。">
 <h1>聊天 Goal</h1>
-<p>Goal 让目标在当前 agent 的普通轮次间保持有效，使用会话的工具、模型、权限和历史。没有嵌套的工作 agent。</p>
+<p>Goal 让目标在当前 agent 的普通轮次间保持有效，使用对话的工具、模型、权限和历史。没有嵌套的工作 agent。</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 196" role="img" aria-label="Goal 活动期间，一次成功的工作轮次之后会有下一轮自动轮次。agent 用 update_goal status complete 提交完成候选，或它的任务每一步都做完时，运行一轮独立只读验收。证据通过 runtime 复核后 Goal 结束为已达成。证据不足时回到工作轮次。">
   <defs><marker id="gl-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
@@ -109,13 +109,13 @@
 <tr><th scope="row">活动时间</th><td>跨重启保留已观察的工作，排除离线时间。worker 突然丢失后，最后的持久心跳是下界，最后一段显示为未知。迟到的回执不重启已暂停的计时器。明确的活动时间上限在未知段妨碍检查时阻止工作；移除上限可继续。没有默认时间或轮次上限。</td></tr>
 <tr><th scope="row">聊天请求</th><td>在发送前记录 Goal 身份、版本和价格。回执在暂停或编辑后仍更新原 Goal；替换 Goal 不转移费用。重复回执不重复计。已发起但无回执的请求是未知而非免费；详情同时显示已知小计和未知请求数。重启后可从账本重建，不重发请求。</td></tr>
 <tr><th scope="row">旧总计与失败</th><td>旧的游标总计在下一次归属请求时保留为遗留小计。计量失败显示未知。流式部分计数是累计下界；最终回执替换它。</td></tr>
-<tr><th scope="row">后台 Job</th><td>活动 Goal 准入的 Job 继承其身份，含后代和跨会话调用；目标会话中无关的 Goal 不计费。没有归属的 Job 保持未分配。Goal 和 Job 的预留在同一账务事务中开始和结算。缺少 token 或价格信息时保留相应预留敞口。</td></tr>
+<tr><th scope="row">后台 Job</th><td>活动 Goal 准入的 Job 继承其身份，含后代和跨对话调用；目标对话中无关的 Goal 不计费。没有归属的 Job 保持未分配。Goal 和 Job 的预留在同一账务事务中开始和结算。缺少 token 或价格信息时保留相应预留敞口。</td></tr>
 <tr><th scope="row">token 或费用上限</th><td>在获取凭证和调用 provider 前预留保守敞口，统计并行请求，发送时再查。token 上限可降低输出上限。不支持的边界、未知价格或未定价层级不能绕过硬上限：Goal 暂停或报告耗尽。过期且未开始的预留不能发送；已发起的请求不会随时间变成免费。这些边界需要经过审计的 provider 适配器。</td></tr>
 </tbody>
 </table>
 </details>
 <h2 id="goal-cli">从命令行管理目标</h2>
-<p>请始终使用同一份配置和同一个会话 ID，并保持该配置的 Worker 运行。要在首轮开始前设定限额并为重试保留请求 ID，可以这样运行。</p>
+<p>请始终使用同一份配置和同一个对话 ID，并保持该配置的 Worker 运行。要在首轮开始前设定限额并为重试保留请求 ID，可以这样运行。</p>
 <pre translate="no" tabindex="0">openprogram goals start SESSION "Review the changes" --max-tokens 10000 --max-elapsed 600 --max-cost 2 --client-request-id review-1 --json
 openprogram goals show SESSION --json</pre>
 <ul>

@@ -74,6 +74,7 @@ from typing import Any
 
 from openprogram.host._platform.environment import ensure_utf8_stdio, private_stdin
 from openprogram.host._platform.filesystem import written_file_uri_parts
+from openprogram.host._platform.language import read, tr
 from openprogram.interfaces.acp.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -81,7 +82,10 @@ from openprogram.interfaces.acp.jsonrpc import (
     Connection,
     RPCError,
 )
+from openprogram.host._platform.language import said
+from openprogram.runtime.execution.branch_holder import BranchTaken, Claim, take
 from openprogram.runtime.execution.control import ObservedCancelSubmission, submit_observed_cancel
+from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
 _log = logging.getLogger(__name__)
 
@@ -113,8 +117,6 @@ _REJECT_ONCE = "reject_once"
 _FOLLOW_POLL_S = 0.1
 # How long a cancelled prompt waits for its execution to stop.
 _CANCEL_GRACE_S = 30.0
-# The permission request's limit when the wait carries no expiry.
-_PERMISSION_TIMEOUT_S = 600.0
 # How long a suspended execution may sit with no open wait (an answer being
 # applied takes far less) before the prompt reports it stuck.
 _STALL_S = 10.0
@@ -210,8 +212,7 @@ class _Session:
         self.cancel_command_id = ""
         self.cancel_in_flight = False
         # Question ids forwarded to the client and still unanswered — a
-        # cancel must resolve them or the tool gate sits on its Event for
-        # the full 300s timeout.
+        # cancel must resolve them, or their waits stay open.
         self.open_questions: dict[str, str] = {}
         # A wait's frame can come by the prompt's sink and by the event bus.
         self.seen_questions: set[str] = set()
@@ -468,10 +469,28 @@ class ACPServer:
             sess.stop_error = None
             sess.cancel_event.clear()
         try:
+            claim = take(sess.id, owner=user_msg_id)
+        except Exception as exc:
+            with sess.lock:
+                sess.prompt_pending = False
+            if isinstance(exc, (BranchTaken, SessionLockTimeout)):
+                raise RPCError(INTERNAL_ERROR, said(exc), {"reason": "run_active"}) from exc
+            raise RPCError(INTERNAL_ERROR, f"prompt admission failed: {exc}") from exc
+        try:
+            return self._run_prompt(sess, adapter, request, claim)
+        finally:
+            claim.release()
+
+    def _run_prompt(self, sess: _Session, adapter: Any, request: Any, claim: Claim) -> dict:
+        """Admit the prompt on the branch ``claim`` has, run it and wait for its end."""
+        from openprogram.runtime.conversation.turn_admission.start_turn import run_turn
+        from openprogram.runtime.permissions.authority import local_owner_authority
+
+        try:
             admission = adapter.admit(
                 request,
                 trusted_actor=local_owner_authority(),
-                user_message_id=user_msg_id,
+                user_message_id=claim.owner,
                 config_snapshot_ref=f"acp:{sess.id}",
             )
         except Exception as exc:
@@ -493,7 +512,7 @@ class ACPServer:
                         sess.execution_status_version = None
                 return {"stopReason": "cancelled"}
         try:
-            activated = asyncio.run(adapter.activate(admission))
+            activated = run_turn(adapter, admission, claim)
             result = activated[1] if activated else None
             # An approval suspends the execution and ends this attempt; the
             # answer resumes it in a new one. The prompt lasts as long as
@@ -785,8 +804,11 @@ class ACPServer:
         tool = data.get("tool") or "?"
         expires_at = data.get("expires_at")
         timeout = (max(1.0, float(expires_at) - time.time())
-                   if isinstance(expires_at, (int, float)) and expires_at > 0
-                   else _PERMISSION_TIMEOUT_S)
+                   if isinstance(expires_at, (int, float)) and expires_at > 0 else None)
+        # Kept for longer only where the wait allows it: the store refuses any other scope.
+        scopes = {_ALLOW_ONCE: "once"}
+        if "always" in (data.get("allowed_scopes") or ()):
+            scopes[_ALLOW_ALWAYS] = "always"
         resp = None
         try:
             resp = self._conn.request("session/request_permission", {
@@ -797,19 +819,21 @@ class ACPServer:
                     "kind": _tool_kind(tool),
                     "status": "pending",
                     "rawInput": data.get("args") or {},
+                    "content": [{"type": "content", "content": {"type": "text", "text": "\n\n".join(
+                        filter(None, (read(data, "prompt"), read(data, "reason"), data.get("detail"))))}}],
                 },
                 "options": [
-                    {"optionId": _ALLOW_ONCE, "name": "Allow",
+                    {"optionId": _ALLOW_ONCE, "name": tr("Allow once", "允许一次"),
                      "kind": "allow_once"},
-                    {"optionId": _ALLOW_ALWAYS, "name": "Always allow",
-                     "kind": "allow_always"},
-                    {"optionId": _REJECT_ONCE, "name": "Reject",
+                    *([{"optionId": _ALLOW_ALWAYS, "name": tr("Always allow", "始终允许"),
+                        "kind": "allow_always"}] if _ALLOW_ALWAYS in scopes else []),
+                    {"optionId": _REJECT_ONCE, "name": tr("Deny", "拒绝"),
                      "kind": "reject_once"},
                 ],
             }, timeout=timeout)
         except Exception:
             # The client does not take permission requests, answered with
-            # an error, did not answer in time or hung up: the operation is
+            # an error, let the wait's own time limit pass or hung up: the operation is
             # declined, so the turn goes on without it instead of waiting.
             _log.warning("ACP permission request for %s not answered; declining",
                          tool, exc_info=True)
@@ -820,18 +844,12 @@ class ACPServer:
         if not expected_execution_id:
             return
         outcome = (resp or {}).get("outcome") or {}
-        choice = outcome.get("optionId")
-        action = (
-            "execution.wait.answer"
-            if outcome.get("outcome") == "selected"
-            and choice in (_ALLOW_ONCE, _ALLOW_ALWAYS)
-            else "execution.wait.decline"
-        )
-        value = (
-            {"answer": "允许", "scope": "always" if choice == _ALLOW_ALWAYS else "once"}
-            if action == "execution.wait.answer" else None
-        )
-        self._resolve_wait(data, expected_execution_id, action, value)
+        scope = scopes.get(outcome.get("optionId")) if outcome.get("outcome") == "selected" else None
+        if scope:
+            self._resolve_wait(data, expected_execution_id, "execution.wait.answer",
+                               {"answer": "允许", "scope": scope})
+        else:
+            self._resolve_wait(data, expected_execution_id, "execution.wait.decline", None)
         sess.wake_event.set()
 
     def _resolve_wait(self, data: dict, execution_id: str, action: str, value) -> None:

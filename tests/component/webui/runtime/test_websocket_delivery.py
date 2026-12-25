@@ -545,7 +545,6 @@ def test_real_get_run_state_handler_can_answer_between_history_fragments(monkeyp
 
     task = {"execution_id": "e", "msg_id": "m", "status_version": 9, "op_kind": "reply"}
     monkeypatch.setattr(run_slots, "_cluster_slot_sync_enabled", lambda: False)
-    monkeypatch.setattr(server, "_is_selected_run_active", lambda _sid: True)
     monkeypatch.setattr(server, "_run_identity", lambda _sid: task)
     monkeypatch.setattr(server, "_running_branches", lambda _sid: [])
 

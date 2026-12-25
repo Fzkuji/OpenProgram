@@ -71,8 +71,8 @@
 <tbody>
 <tr><th scope="row">标签类型</th><td>会话、文件、网页、新标签页、应用、内置页面</td></tr>
 <tr><th scope="row">位置</th><td>分组 id、成员序号和顺序、可见成员、焦点成员、画布布局</td></tr>
-<tr><th scope="row">同时携带</th><td>未保存的文件草稿；每个对话的输入框草稿和设置、待定项目、渠道选择、是否活动；每个标签页的页面历史</td></tr>
-<tr><th scope="row">上限</th><td>负载 20 MiB；文件草稿每次 3 份、每份 2 MiB、合计 6 MiB；字符串和嵌套值有界。格式不对的负载拿不到令牌。</td></tr>
+<tr><th scope="row">同时携带</th><td>每个对话的输入框草稿和设置、待定项目、渠道选择、是否活动；每个标签页的页面历史。文件未保存的更改留在所有窗口共用的草稿存储中。</td></tr>
+<tr><th scope="row">上限</th><td>负载 20 MiB；字符串和嵌套值有界。格式不对的负载拿不到令牌。</td></tr>
 </tbody>
 </table>
 
@@ -82,7 +82,7 @@
 
 <h2 id="journals-and-recovery">日志与恢复</h2>
 <ol>
-<li>修改标签 store 之前，每个渲染进程在以窗口为键的本地存储（<code translate="no" data-claim="example">openprogram.tabTransferJournal:&lt;windowId&gt;</code>）写日志：前后布局、会话状态、文件草稿、原生视图簿记。</li>
+<li>修改标签 store 之前，每个渲染进程在以窗口为键的本地存储（<code translate="no" data-claim="example">openprogram.tabTransferJournal:&lt;windowId&gt;</code>）写日志：前后布局、会话状态、原生视图簿记。</li>
 <li>主进程记录哪些角色打开了日志；持久化的决议把它们列为必需角色。</li>
 <li>重载后，渲染进程查询待处理决议，应用 <code translate="no">committed</code> 或 <code translate="no">rolled-back</code>，完成自己的角色。</li>
 <li>窗口已不在：另一个活着的窗口接管孤立角色。</li>

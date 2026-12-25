@@ -4,7 +4,7 @@
 // built exclusively from OpenProgram's Radix-Nova UI kit primitives.
 
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import {
   ArchiveRestore,
   Bug,
@@ -57,6 +57,8 @@ import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { MENU_TAG } from "@/components/ui/menu/menu-styles";
 import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers";
+import type { MarkedState } from "@/components/sidebar/sessions/state-dot";
+import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
@@ -71,6 +73,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { pullRequestsOpener } from "@/components/chat/top-bar/chips/git-chip-registry";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { navigate } from "@/lib/nav/navigate";
 import { toggleHidePersonal, toggleSimpleView } from "@/lib/interface-view/save";
 import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
@@ -80,7 +83,7 @@ import { useFunctions } from "@/lib/abilities/functions-store";
 import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { listSessionProjects } from "@/lib/projects/list-projects";
-import { formatRelativeTime } from "@/lib/format-utils/format";
+import { projectFinder } from "@/lib/projects/project-groups";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { openNewChat, openNewPrivateChat, openSession } from "@/lib/tabs/navigation/open-session";
@@ -97,11 +100,9 @@ import {
   matchesPaletteTokens,
   paletteOpensFrom,
   paletteSessions,
-  sessionStatusTone,
   shortenHomePath,
   splitHighlightTokens,
   stepPaletteTab,
-  type PaletteSessionTone,
   type PaletteTab,
 } from "@/lib/command-palette";
 import { registerShortcut } from "@/lib/keybindings/registry";
@@ -129,9 +130,6 @@ interface PaletteProject {
   hidden?: boolean;
   icon?: string | null;
   logo_url?: string | null;
-  session_count?: number;
-  unarchived_session_count?: number;
-  session_ids?: string[];
 }
 
 type Icon = ComponentType<LucideProps>;
@@ -142,7 +140,7 @@ function cleanPreviewText(raw: string | null | undefined): string {
   return raw ? stripPreviewMarkdown(decodeHtmlEntities(raw)) : "";
 }
 
-const INDICATOR_DOT_CLASS: Record<PaletteSessionTone, string> = {
+const INDICATOR_DOT_CLASS: Record<MarkedState, string> = {
   working: "indicator-dot sm --ok pulse-opacity",
   needs_input: "indicator-dot sm --warn",
   failed: "indicator-dot sm --err",
@@ -201,7 +199,7 @@ export function CommandPalette() {
 }
 
 export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const { resolved } = useKeybindings();
   const newChatKeys = useShortcutCaps("app.newChat");
   const newPrivateChatKeys = useShortcutCaps("app.newPrivateChat");
@@ -220,8 +218,8 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const commandRef = useRef<HTMLDivElement>(null);
 
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
-  const runningTasks = useSessionStore((s) => s.runningTasks);
-  const appActive = useAppActivity((s) => s.bySession);
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
+  const running = useRunningConversations();
   const functions = useFunctions((s) => s.functions);
 
   const handleOpenChange = (next: boolean) => {
@@ -307,27 +305,11 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [projects],
   );
 
-  const projectOwners = useMemo(() => {
-    const map = new Map<string, PaletteProject>();
-    for (const project of projects) {
-      for (const sessionId of project.session_ids || []) {
-        if (!map.has(sessionId)) map.set(sessionId, project);
-      }
-    }
-    return map;
-  }, [projects]);
-
-  const enrichedConversations = useMemo(
-    () =>
-      conversations.map((conv) => {
-        const owner = projectOwners.get(conv.id);
-        return {
-          ...conv,
-          project: owner?.name || conv.project,
-        };
-      }),
-    [conversations, projectOwners],
-  );
+  const enrichedConversations = useMemo(() => {
+    const projectOf = projectFinder(projects);
+    const names = new Map(projects.map((project) => [project.id, project.name]));
+    return conversations.map((conv) => ({ ...conv, project: names.get(projectOf(conv) ?? "") || conv.project }));
+  }, [conversations, projects]);
 
   const allMatchedSessions = useMemo(
     () => paletteSessions(enrichedConversations, search),
@@ -427,7 +409,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   );
 
   const allMatchedNewSession = matchesPaletteTokens(
-    `${t("nav.new_chat")} new chat session 新会话`,
+    `${t("nav.new_chat")} new chat session 新对话 会话`,
     search,
   );
   const allMatchedNewPrivateChat = matchesPaletteTokens("new private chat session incognito 新建私密对话 会话", search);
@@ -516,7 +498,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
 
   const tabLabels: Record<PaletteTab, string> = {
     all: text("All", "全部"),
-    sessions: text("Sessions", "会话"),
+    sessions: text("Sessions", "对话"),
     projects: text("Projects", "项目"),
     programs: text("Programs", "程序"),
     pages: text("Pages", "页面"),
@@ -563,26 +545,15 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const sessionSelected = selectedValue.startsWith("session:");
   const projectSelected = selectedValue.startsWith("project:");
 
-  const statusLabel = (tone: PaletteSessionTone | null): string | null => {
-    if (tone === "working") return text("Running", "运行中");
-    if (tone === "needs_input") return text("Needs input", "待输入");
-    if (tone === "failed") return text("Failed", "失败");
-    return null;
-  };
-
-  const visibleProjectLabel = (sessionId: string, fallbackProject?: string): string | undefined => {
-    const owner = projectOwners.get(sessionId);
-    if (owner) return owner.is_default ? undefined : owner.name;
-    if (!fallbackProject || fallbackProject === defaultProject?.name) return undefined;
-    return fallbackProject;
-  };
+  const visibleProjectLabel = (project?: string): string | undefined =>
+    project && project !== defaultProject?.name ? project : undefined;
 
   return (
     <CommandDialog
       open
       onOpenChange={handleOpenChange}
       title={text("Search", "搜索")}
-      description={text("Search sessions, projects, programs, and pages", "搜索会话、项目、程序和页面")}
+      description={text("Search sessions, projects, programs, and pages", "搜索对话、项目、程序和页面")}
       className="top-1/2 -translate-y-1/2 sm:max-w-[580px]"
     >
       <Command
@@ -600,7 +571,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           aria-label={text("Search", "搜索")}
           placeholder={text(
             "Search sessions, paste a link, projects, programs, or pages…",
-            "搜索会话、粘贴链接、项目、程序或页面…",
+            "搜索对话、粘贴链接、项目、程序或页面…",
           )}
         />
 
@@ -656,15 +627,13 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               heading={
                 !trimmedSearch && activeTab === "all"
                   ? text("Recents", "最近")
-                  : text("Sessions", "会话")
+                  : text("Sessions", "对话")
               }
             >
               {sessions.map((conv) => {
                 const title = displayTitle(conv) || text("Untitled", "未命名");
-                const running = Boolean(runningTasks[conv.id] || appActive[conv.id]);
-                const tone = sessionStatusTone(conv, running);
-                const statusWord = statusLabel(tone);
-                const projectLabel = visibleProjectLabel(conv.id, conv.project);
+                const state = conversationState(conv, running.has(conv.id));
+                const projectLabel = visibleProjectLabel(conv.project);
                 const harnessLabel = agentName(conv.harness);
                 const revealMsgId =
                   parsedLink?.explicitLink && parsedLink.messageId && conv.id === parsedLink.sessionId
@@ -720,11 +689,11 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                       })()}
                     </span>
                     <CommandShortcut className="inline-flex shrink-0 items-center gap-1.5 tracking-normal">
-                      {tone ? (
-                        <span className={INDICATOR_DOT_CLASS[tone]} aria-hidden="true" />
+                      {state !== "idle" ? (
+                        <span className={INDICATOR_DOT_CLASS[state]} aria-hidden="true" />
                       ) : null}
                       <span>
-                        {statusWord ?? formatRelativeTime(activityTs(conv), locale)}
+                        {state === "idle" || state === "unread" ? agoText(text, activityTs(conv)) : stateWords(state, text)}
                       </span>
                     </CommandShortcut>
                   </CommandItem>
@@ -738,7 +707,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               {extraServerHits.map((hit) => {
                 const title = hit.session_title || hit.session_id;
                 const ts = hit.updated_at || hit.timestamp || 0;
-                const projectLabel = visibleProjectLabel(hit.session_id, hit.project);
+                const projectLabel = visibleProjectLabel(hit.project);
                 return (
                   <CommandItem
                     key={`hit:${hit.session_id}:${hit.message_id ?? "title"}`}
@@ -776,7 +745,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                       })()}
                     </span>
                     <CommandShortcut className="shrink-0 tracking-normal">
-                      {formatRelativeTime(ts, locale)}
+                      {agoText(text, ts)}
                     </CommandShortcut>
                   </CommandItem>
                 );
@@ -787,7 +756,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           {filteredProjects.length > 0 && (
             <CommandGroup heading={text("Projects", "项目")}>
               {filteredProjects.map((project) => {
-                const count = project.unarchived_session_count ?? project.session_count;
+                const count = chatCounts?.[project.id];
                 const shortPath = shortenHomePath(project.path);
                 return (
                   <CommandItem
@@ -810,7 +779,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                     </span>
                     {typeof count === "number" ? (
                       <CommandShortcut className="shrink-0 tracking-normal">
-                        {text(`${count} chats`, `${count} 个会话`)}
+                        {text(`${count} chats`, `${count} 个对话`)}
                       </CommandShortcut>
                     ) : null}
                   </CommandItem>
@@ -918,7 +887,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             ) : projectSelected ? (
               <span className="inline-flex items-center gap-1.5">
                 <Kbd>{modEnterCap}</Kbd>
-                <span>{text("New chat", "新建会话")}</span>
+                <span>{text("New chat", "新建对话")}</span>
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1.5">

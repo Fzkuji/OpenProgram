@@ -22,7 +22,6 @@ dispatch 流程紧绑, 不适合拆出去因为需要在 closure 里共享 state
 from __future__ import annotations
 
 from contextlib import contextmanager
-import asyncio
 import logging
 import os
 import threading
@@ -30,9 +29,12 @@ import time
 import uuid
 from typing import Callable, Iterator, Optional, Sequence
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import chinese_of, current, tr
+from openprogram.host._platform.language import said as _said
+from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
-from openprogram.state import disk_room
+from openprogram.runtime.execution.branch_holder import BranchTaken, Claim, take
+from openprogram.state.messages.call_state import WORDS, state_of_call
 from openprogram.runtime.agent_registry import manager as _agents
 from openprogram.interfaces.channels.delivery import _format
 from openprogram.interfaces.channels import bindings as _bindings
@@ -88,6 +90,11 @@ _REPLIES = {
 def fixed_reply(name: str) -> str:
     """One of the fixed replies, in the language of the chat (:mod:`._language`)."""
     return tr(*_REPLIES[name])
+
+
+def _error_line(e: BaseException) -> str:
+    """A failure as a reply: a refusal of OpenProgram itself is a sentence for the sender as it stands."""
+    return tr("[error] ", "[错误] ") + (_said(e) if chinese_of(e) else f"{type(e).__name__}: {e}")
 
 
 _SESSION_LOCKS: dict[str, list] = {}
@@ -147,72 +154,57 @@ def _acquire_session_lock(
 
 
 # ---------------------------------------------------------------------------
-# 会话 run slot
+# 会话的分支
 # ---------------------------------------------------------------------------
 
-# 一个会话同一时间只跑一轮. 上面的锁只管 channel 之间, App 里打字发起的轮次
-# 走 run slot, 所以 channel 轮次也要占同一个 slot. 等太久就回一句 "忙",
-# 而不是让发消息的人一直等到另一轮结束.
+# 一条分支同一时间只跑一轮. 上面的锁只管 channel 之间; App 里打字发起的轮次
+# 和 channel 轮次都先取得同一个 claim. 等太久就回一句 "忙", 而不是让发消息的
+# 人一直等到另一轮结束.
 RUN_SLOT_WAIT_SECONDS = 30.0
-RUN_SLOT_POLL_SECONDS = 0.5
+#: How often a message left by a restart asks whether the restart has decided.
+RESTART_POLL_SECONDS = 0.5
 
 
-_RUN_SLOT_COND = threading.Condition()
+def _take_branch(session_key: str, owner: str, *, ambient: bool = False) -> Claim:
+    """取得会话选中分支的 claim, 最多等 ``RUN_SLOT_WAIT_SECONDS``; 房间事件一点不等.
+
+    取不到时抛 ``BranchTaken``; 等不到会话锁时抛 ``SessionLockTimeout``
+    (分支可能是空的, 只是会话被占着)."""
+    from openprogram.runtime.conversation.run_control import is_worker_draining
+    return take(session_key, owner=owner, wait=0.0 if ambient else RUN_SLOT_WAIT_SECONDS,
+                at_once=ambient, give_up=is_worker_draining)
 
 
-def notify_run_slot_released(session_key: str) -> None:
-    """Wake threads waiting to acquire a conversation run slot."""
-    with _RUN_SLOT_COND:
-        _RUN_SLOT_COND.notify_all()
-
-
-def _reserve_run_slot(session_key: str, owner: str, *, wait_seconds: float) -> bool:
-    """占会话的 run slot, 最多等 ``wait_seconds``; 占不到返回 ``False``.
-
-    占 slot 要读会话 (在会话锁下). 等锁也算在这段时间里: 时间到了还拿不到锁,
-    抛 ``SessionLockTimeout`` (slot 可能是空的, 只是会话被占着). ``0`` 表示
-    一点不等, 锁也不等."""
-    from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
-    deadline = time.monotonic() + wait_seconds
-    while not run_slot.reserve(session_key, owner,
-                               lock_wait=max(0.0, deadline - time.monotonic())):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or is_worker_draining():
-            return False
-        with _RUN_SLOT_COND:
-            _RUN_SLOT_COND.wait(timeout=min(RUN_SLOT_POLL_SECONDS, remaining))
-    return True
-
-
-def _reserve_after_restart(session_key: str, owner: str) -> bool:
-    """:func:`_reserve_run_slot` for a message that waited behind a turn when
-    the worker stopped.
+def _take_after_restart(session_key: str, owner: str) -> Claim:
+    """:func:`_take_branch` for a message that waited behind a turn when the
+    worker stopped.
 
     A message admitted while the restart still decides about that turn would
     replace it (``recovery/restart.py``), and it waits for the turn as long
     as it would have without a restart. Not while the turn itself waits for
     the person: then it is answered "busy" like any other message."""
-    from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
+    from openprogram.runtime.conversation.run_control import is_worker_draining
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.model import ExecutionStatus
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import WAITING
     from openprogram.runtime.execution.recovery import restart
 
     store = default_store()
     while not is_worker_draining():
         if restart.conversation_settling(store, session_key):
-            time.sleep(RUN_SLOT_POLL_SECONDS)
-        elif _reserve_run_slot(session_key, owner, wait_seconds=RUN_SLOT_WAIT_SECONDS):
-            # Startup recovery may have found the turn cut off just now.
-            if not restart.conversation_settling(store, session_key):
-                return True
-            run_slot.release(session_key, owner)
-            notify_run_slot_released(session_key)
-        else:
-            running = active_foreground_task(store, session_key)
-            if running is not None and running["status"] == ExecutionStatus.PAUSED.value:
-                return False
-    return False
+            time.sleep(RESTART_POLL_SECONDS)
+            continue
+        try:
+            claim = _take_branch(session_key, owner)
+        except BranchTaken as taken:
+            # Without a holder the conversation is being deleted: no wait helps.
+            if taken.holder is None or taken.holder.state == WAITING:
+                raise
+            continue
+        # Startup recovery may have found the turn cut off just now.
+        if not restart.conversation_settling(store, session_key):
+            return claim
+        claim.release()
+    raise BranchTaken(session_key)
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +441,7 @@ def start_new_conversation(
         return route
     agent_id, _session_key, base_key = route
     if base_key is None:
-        return tr("This chat is bound to one conversation and cannot start another.", "这个对话固定绑定在一个会话上，不能重开。")
+        return tr("This chat is bound to one conversation and cannot start another.", "这个聊天固定绑定在一个对话上，不能重开。")
     # 这个锁在一轮期间一直被持有, 不限时等就等于等这一轮跑完.
     with _acquire_session_lock(_session_key, timeout=RUN_SLOT_WAIT_SECONDS) as acquired:
         if not acquired:
@@ -476,7 +468,7 @@ def stop_current_work(
     except Exception as e:  # noqa: BLE001
         # 这条命令在 handle_inbound 的线程里跑, 抛出去用户什么也收不到.
         _log.exception("[%s:%s] /stop failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        return _error_line(e)
     return tr("✓ The work in progress is stopped.", "✓ 已停止正在进行的任务。") if stopped else tr(
         "Nothing is in progress.", "现在没有正在进行的任务。")
 
@@ -493,7 +485,7 @@ def continue_after_limit(
         return _limits.continue_command(route[1], arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /continue failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        return _error_line(e)
 
 
 def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> str:
@@ -506,7 +498,7 @@ def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str
         return run(arg, session_id=route[1])
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /pull-requests failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        return _error_line(e)
 
 
 def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> tuple[str, str]:
@@ -519,7 +511,7 @@ def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg:
         out = routine_handler({"session_id": route[1]}, arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /routine failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}", ""
+        return _error_line(e), ""
     return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
@@ -543,7 +535,7 @@ def research(*, channel: str, account_id: str, peer_kind: str, peer_id: str, use
         out = research_command({"session_id": session_key, "scoped": True}, arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /research failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}", ""
+        return _error_line(e), ""
     return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
@@ -592,47 +584,30 @@ def _run_session_turn(
     """路由已完成、session 锁已持有 — 跑一个完整 turn: load session →
     agent turn → 持久化 → broadcast. 返回值语义同 dispatch_inbound.
 
-    先占会话的 run slot: 占不到时这条消息不开启一轮. 房间事件没人在等
+    先取得会话的分支: 取不到时这条消息不开启一轮. 房间事件没人在等
     回复, 不等也不回话."""
     from openprogram.interfaces.channels.inbound import _active_turns
     from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
-    from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
+    from openprogram.runtime.conversation.run_control import is_worker_draining
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
-    slot = {"owner": uuid.uuid4().hex[:12], "execution_id": None,
-            "on_busy": on_busy or (lambda: None),
-            "request_id": request_id, "on_admitted": on_admitted or (lambda: None)}
+    owner = uuid.uuid4().hex[:12]
+    on_busy = on_busy or (lambda: None)
     if request_id and _already_admitted(session_key, request_id):
         # Worker 在准入之后、消息文件删掉之前停了; 那一轮由执行恢复接着跑.
         return None
     try:
-        reserved = _reserve_after_restart(session_key, slot["owner"]) if left_by_restart else (
-            _reserve_run_slot(
-                session_key, slot["owner"],
-                wait_seconds=0.0 if ambient else RUN_SLOT_WAIT_SECONDS,
-            ))
+        claim = _take_after_restart(session_key, owner) if left_by_restart else (
+            _take_branch(session_key, owner, ambient=ambient))
+    except (BranchTaken, SessionLockTimeout) as refused:
         if request_id and is_worker_draining():
             # 这时准入的一轮会被拒绝, 消息就丢了.
-            if reserved:
-                run_slot.release(session_key, slot["owner"])
-                notify_run_slot_released(session_key)
-            raise LeftForNextStart
-    except SessionLockTimeout:
-        if request_id and is_worker_draining():
             raise LeftForNextStart from None
-        # 会话锁没等到: 什么都没占, 这条没进对话.
-        slot["on_busy"]()
+        # 什么都没占, 这条没进对话.
+        on_busy()
         if ambient:
-            _log.info("[%s:%s] room event skipped: conversation locked",
-                      channel, account_id)
+            _log.info("[%s:%s] room event skipped: %s", channel, account_id, refused)
             return None
-        return fixed_reply("locked")
-    if not reserved:
-        slot["on_busy"]()
-        if ambient:
-            _log.info("[%s:%s] room event skipped: conversation busy",
-                      channel, account_id)
-            return None
-        return fixed_reply("busy")
+        return fixed_reply("busy" if isinstance(refused, BranchTaken) else "locked")
     _active_turns.begin(session_key, _active_turns.ActiveTurn(
         channel=channel, account_id=account_id, peer_id=str(peer_id),
         peer_kind=peer.get("kind") or "direct",
@@ -649,16 +624,12 @@ def _run_session_turn(
             attachments=attachments,
             block_stream=block_stream and not ambient,
             ambient=ambient, memory_mode=memory_mode, thread_id=thread_id,
-            room_full_access=room_full_access, slot=slot,
+            room_full_access=room_full_access, claim=claim,
+            request_id=request_id, on_admitted=on_admitted,
         )
     finally:
         _active_turns.end(session_key)
-        if slot["execution_id"]:
-            run_slot.finish(session_key, slot["owner"],
-                            execution_id=slot["execution_id"])
-        else:
-            run_slot.release(session_key, slot["owner"])
-        notify_run_slot_released(session_key)
+        claim.release()
 
 
 def _run_turn_body(*, channel: str, account_id: str, ambient: bool,
@@ -682,7 +653,7 @@ def _run_turn_body(*, channel: str, account_id: str, ambient: bool,
         raise
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] channel turn failed", channel, account_id)
-        err_text = tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        err_text = _error_line(e)
         if turn["streamer"] is not None:
             try:
                 turn["streamer"].close()
@@ -764,7 +735,9 @@ def _run_turn_core(
     thread_id: Optional[str],
     room_full_access: bool,
     turn: dict,
-    slot: dict,
+    claim: Claim,
+    request_id: Optional[str],
+    on_admitted: Optional[Callable[[], None]],
 ) -> Optional[str]:
     # ---- session 创建 / 加载 -------------------------------------------
     meta, _ = _load_or_init_session(
@@ -779,8 +752,7 @@ def _run_turn_core(
         try:
             from openprogram.runtime import interface_link
 
-            if interface_link.auto_unarchive_session(session_key):
-                interface_link.broadcast_session_upsert(session_key)
+            interface_link.auto_unarchive_session(session_key)
         except Exception:
             _log.debug("inbound auto-unarchive failed for %s", session_key, exc_info=True)
 
@@ -798,6 +770,7 @@ def _run_turn_core(
     # None 时所有 streaming-edit 逻辑跳过, 保持旧行为.
     progress_handle = None
     progress_lines: list[str] = []
+    state_words = WORDS[current()]
     last_edit_ts: list[float] = [0.0]
 
     if progress_stream:
@@ -848,6 +821,7 @@ def _run_turn_core(
 
     # ---- canonical Agent admission + stream event 监听 ------------------
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission.start_turn import run_turn
     from openprogram.runtime.conversation.turn_admission.turn_input import build_turn_request
 
     captured_user_id: list[str] = []
@@ -898,12 +872,12 @@ def _run_turn_core(
             _maybe_edit("\n".join(progress_lines))
         elif ev_type == "tool_result":
             tool_name = ev.get("tool") or "?"
-            is_err = bool(ev.get("is_error"))
-            marker = "✗" if is_err else "✓"
-            # 把最近一个 "⚙ {tool_name}" 改成 "✓/✗ {tool_name}"
+            state = state_of_call("done", ev.get("outcome"), bool(ev.get("is_error")))["state"]
+            line = {"done": f"✓ {tool_name}", "failed": f"✗ {tool_name}"}.get(state, f"– {tool_name} ({state_words[state]})")
+            # 把最近一个 "⚙ {tool_name}" 改成 "✓/✗ {tool_name}"; 其他结束状态写在名称后面
             for i in range(len(progress_lines) - 1, -1, -1):
                 if progress_lines[i] == f"⚙ {tool_name}":
-                    progress_lines[i] = f"{marker} {tool_name}"
+                    progress_lines[i] = line
                     break
             _maybe_edit("\n".join(progress_lines))
 
@@ -912,7 +886,7 @@ def _run_turn_core(
         speaker_display or user_display, peer, room_full_access,
     )
     req = build_turn_request(
-        session_key, user_text, agent_id=agent_id, source=channel, msg_id=slot["owner"],
+        session_key, user_text, agent_id=agent_id, source=channel, msg_id=claim.owner,
         authority=_authority,
         run_config=("additional_working_dirs", "tools_override"),
         run_cfg=run_cfg,
@@ -928,7 +902,7 @@ def _run_turn_core(
     req.memory_policy_override = memory_override(memory_mode)
     adapter = CanonicalAgentAdapter(event_sink=_on_event)
     admission = None
-    if slot["request_id"]:
+    if request_id:
         # 上次看过之后发了占位, 那是一次网络往返.
         from openprogram.interfaces.channels.inbound._journal import LeftForNextStart
         from openprogram.runtime.conversation.run_control import is_worker_draining
@@ -940,30 +914,11 @@ def _run_turn_core(
             trusted_actor=_authority,
             user_message_id=req.user_msg_id,
             config_snapshot_ref=f"channel:{channel}",
-            client_request_id=slot["request_id"],
+            client_request_id=request_id,
         )
-        slot["on_admitted"]()
-        from openprogram.runtime.conversation.run_control import run_slot
-        if not run_slot.activate(
-            session_key, slot["owner"], execution_id=admission.execution_id,
-            status_version=getattr(admission, "status_version", 0),
-            runner=threading.current_thread(),
-        ):
-            adapter.fail_admission(
-                admission, reason_code="channel_turn_activation_failed",
-            )
-            slot["on_busy"]()
-            if streamer is not None:
-                streamer.close()
-            if ambient:
-                return None
-            if progress_handle is not None:
-                _finish_placeholder(progress_handle, fixed_reply("busy"),
-                                    thread_id=thread_id)
-                return None
-            return fixed_reply("busy")
-        slot["execution_id"] = admission.execution_id
-        activated = asyncio.run(adapter.activate(admission))
+        if on_admitted is not None:
+            on_admitted()
+        activated = run_turn(adapter, admission, claim)
         # ``None``: /stop reached the turn before it ran; handled as no result below.
         result = activated[1] if activated is not None else None
     except Exception as e:  # noqa: BLE001
@@ -972,20 +927,8 @@ def _run_turn_core(
             fixed_reply("stopped")
             if admission is not None
             and _stopped_on_request(adapter.store, admission.execution_id)
-            # A refusal for a full disk is a sentence for the sender as it stands.
-            else tr("[error] ", "[错误] ") + disk_room.for_person(str(e)) if getattr(e, "code", None) == "disk_full"
-            else tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+            else _error_line(e)
         )
-        if slot["execution_id"]:
-            # 没能开始的轮次要收尾, 否则它的记录一直占着这个会话. 已经开始
-            # 过的轮次由 driver 收尾, 这里的版本号对不上, 什么也不改.
-            try:
-                adapter.fail_admission(
-                    admission, reason_code="channel_turn_activation_failed",
-                )
-            except Exception:  # noqa: BLE001
-                _log.debug("[%s:%s] admission already settled", channel,
-                           account_id, exc_info=True)
         if streamer is not None:
             streamer.close()
         if ambient:
@@ -1021,8 +964,9 @@ def _run_turn_core(
             streamer.close()
         if ambient:
             return None
-        err_text = tr("[error] ", "[错误] ") + disk_room.for_person(
-            str(getattr(result, "error", "") or tr("the agent run failed", "Agent 运行失败")))
+        told = headline(*(getattr(result, name, None) for name in ("error_reason", "error_cause", "error_retry_after_s", "error")))
+        err_text = tr("[error] ", "[错误] ") + (
+            tr(*told) if told else str(getattr(result, "error", "") or tr("the agent run failed", "Agent 运行失败")))
         from openprogram.interfaces.channels.inbound import _limits
         if goes_on := _limits.after_failure(session_key, admission.execution_id):
             err_text = f"{err_text}\n\n{goes_on}"
@@ -1140,7 +1084,7 @@ def _show_turn_in_clients(agent_id: str, session_key: str, user_msg: dict, reply
 def _pause_note(store, execution_id: str) -> str:
     """What the chat is told about a turn that stopped before its end."""
     from openprogram.runtime.execution.model import ExecutionStatus
-    from openprogram.runtime.execution.projections.foreground import WAITING_PAUSE_REASONS
+    from openprogram.runtime.execution.branch_holder import WAITING_PAUSE_REASONS
     execution = store.get_execution(execution_id)
     if execution is None or execution.status not in (ExecutionStatus.PAUSING, ExecutionStatus.PAUSED):
         # 已经有人答复, 正接着跑.
@@ -1256,7 +1200,7 @@ class _BlockStreamer:
 
     def flush(self, *, response_ended: bool = True) -> None:
         """工具调用开始: 缓冲全发. ``response_ended`` 为假表示这次响应还在继续
-        (模型供应商自己执行的工具)."""
+        (模型服务商自己执行的工具)."""
         pending = self.streamed[self.sent_upto:]
         if pending.strip() and pending.count("```") % 2 == 0:
             self._emit(len(pending))

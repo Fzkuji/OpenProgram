@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.caller import authority_of
 
 
@@ -176,7 +177,7 @@ async def handle_retry_function(ws, cmd: dict):
 
         authority = goal_turn_actor(authority, session_id)
         if authority is None:
-            _fail("this access key may not start a Goal.", code="forbidden")
+            _fail(tr("this access key may not start a Goal.", "这个访问密钥不能启动 Goal。"), code="forbidden")
             return
     options = {"anchor_msg_id": anchor, "retry_of": node.id, "authority": authority}
     if origin_window_id:

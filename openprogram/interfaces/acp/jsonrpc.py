@@ -98,13 +98,15 @@ class Connection:
     def notify(self, method: str, params: dict) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def request(self, method: str, params: dict, timeout: float = 600.0) -> Any:
-        """Call the client and block until it answers.
+    def request(self, method: str, params: dict, timeout: float | None = None) -> Any:
+        """Call the client and block until it answers, hangs up or ``timeout`` seconds pass.
 
         Used for ``session/request_permission``, which runs on the turn's
         worker thread while the reader thread routes the response back.
         """
         with self._lock:
+            if self._closed:
+                raise RPCError(INTERNAL_ERROR, "the client disconnected")
             self._next_id += 1
             rid = self._next_id
             ev = threading.Event()
@@ -194,8 +196,9 @@ class Connection:
                 self._dispatch(msg)
         finally:
             # The client is gone: nothing will answer what we asked it, so the
-            # waiters fail now instead of at their timeout.
+            # waiters fail now, and so does what is asked from here on.
             with self._lock:
+                self._closed = True
                 pending = list(self._pending.values())
                 active = list(self._futures)
             for ev, slot in pending:

@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownWideNarrow, Check, Copy, X } from "lucide-react";
-import { useTranslation } from "@/lib/i18n";
+import { translateText, useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -209,7 +210,7 @@ async function scan(job: SizeJob, restart = false, priority = false, explicit = 
         if (fresh) publish(job, { ...job.value, token: null, state: "scanning" });
         const result = await fileManagementQuery<SizeResult>("project_folder_size", job.projectId, job.path, { operation: "measure", ...(fresh ? { fresh: true } : {}) });
         if (generation !== job.generation) { if (result?.token) void fileManagementQuery("project_folder_size", job.projectId, job.path, { operation: "cancel", token: result.token }); return; }
-        publish(job, result ?? { ...job.value, state: "error", error: "Size query unavailable" });
+        publish(job, result ?? { ...job.value, state: "error", error: translateText("Size query unavailable", "无法查询大小") });
         return;
       }
       if (restart && job.value.token) await fileManagementQuery("project_folder_size", job.projectId, job.path, { operation: "cancel", token: job.value.token });
@@ -228,7 +229,7 @@ async function scan(job: SizeJob, restart = false, priority = false, explicit = 
         publish(job, { ...job.value, state: "scanning" });
         const result = await fileManagementQuery<SizeResult>("project_folder_size", job.projectId, job.path, { operation: token ? "continue" : "start", token });
         if (generation !== job.generation) { if (result?.token) void fileManagementQuery("project_folder_size", job.projectId, job.path, { operation: "cancel", token: result.token }); return; }
-        publish(job, result ?? { state: "error", error: "Size query unavailable" });
+        publish(job, result ?? { state: "error", error: translateText("Size query unavailable", "无法查询大小") });
         if (!result?.token) break;
       }
       if ((job.cancelled || !job.listeners.size) && job.value.token) {
@@ -322,7 +323,7 @@ export function FileDetails({ projectId, path, onClose, inline = false }: { proj
   }, [projectId, path, attempt, detailsKey]);
   const folder = useFolderSize(projectId, path, info?.type === "dir", true);
   const field = (label: string, value: string) => <div><dt>{label}</dt><dd>{value}</dd></div>;
-  const date = (value: number | null) => value == null ? text("Unavailable", "不可用") : new Date(value * 1000).toLocaleString(undefined, { timeZoneName: "short" });
+  const date = (value: number | null) => dateText(text, value, "exact") || text("Unavailable", "不可用");
   const content = <>
     <h3>{info?.name ?? path}</h3>
     {!info ? null : <>

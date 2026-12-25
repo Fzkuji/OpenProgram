@@ -158,7 +158,8 @@ def worktree_create(
         msg += f"\n.worktreeinclude: copied {len(wt.include_synced)} file(s): " \
                f"{', '.join(wt.include_synced)}"
     from openprogram.host import project_commands
-    if prepared := project_commands.note_about(project_commands.prepare_new(wt.worktree_path), wt.worktree_path):
+    inside = project_commands.folder_in_worktree(wt.worktree_path, wt.source_repo, repo)
+    if prepared := project_commands.note_about(project_commands.prepare_new(inside), inside):
         msg += f"\n{prepared}"
     if wt.include_failed:
         msg += f"\n.worktreeinclude: {len(wt.include_failed)} file(s) failed: " \

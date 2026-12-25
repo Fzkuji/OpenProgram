@@ -1,12 +1,12 @@
 <title>JSON Schema 结构化输出</title>
 <meta name="description" content="Runtime.exec 配 response_format 时如何协商模式、本地校验并返回 Python JSON 值。">
 <h1>JSON Schema 结构化输出</h1>
-<p><code translate="no">Runtime.exec(..., response_format=...)</code> 是唯一的公开入口。无论供应商怎么声称，结果都严格解析，并按调用方的原始 schema 校验。普通调用仍返回 <code translate="no">str</code>。</p>
+<p><code translate="no">Runtime.exec(..., response_format=...)</code> 是唯一的公开入口。无论服务商怎么声称，结果都严格解析，并按调用方的原始 schema 校验。普通调用仍返回 <code translate="no">str</code>。</p>
 <h2>模式</h2>
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">mode</code></th><th scope="col">做法</th><th scope="col">选用条件</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">native</code></th><td>供应商的 JSON Schema 字段</td><td>适配器支持、模型字段不为 <code translate="no">False</code>、schema 无损投影、支持当前工具</td></tr>
+<tr><th scope="row"><code translate="no">native</code></th><td>服务商的 JSON Schema 字段</td><td>适配器支持、模型字段不为 <code translate="no">False</code>、schema 无损投影、支持当前工具</td></tr>
 <tr><th scope="row"><code translate="no">tool</code></th><td>隐藏工具 <code translate="no">__openprogram_submit_json</code></td><td><code translate="no">fallback="auto"</code>、严格工具 schema、无损、<code translate="no">tool_choice</code> 允许</td></tr>
 <tr><th scope="row"><code translate="no">prompt</code></th><td>系统层放精简 schema，只做本地检查</td><td>仅在显式 <code translate="no">fallback="prompt"</code> 时</td></tr>
 <tr><th scope="row">无</th><td>发送前抛 <code translate="no">StructuredOutputUnsupportedError</code></td><td>其他情况</td></tr>
@@ -30,8 +30,8 @@
 <h2>一次尝试</h2>
 <ol>
 <li>文本和工具增量带 <code translate="no">output_attempt</code> 进入客户端候选缓冲，不持久化。</li>
-<li>收到供应商原始 <code translate="no">done</code> 后解析并校验。成功：<code translate="no">structured_output_end</code>，然后一个 <code translate="no">done</code>。流结束却没有终止事件按 <code translate="no">incomplete</code> 失败。</li>
-<li>可修复的失败：<code translate="no">structured_output_retry</code>；客户端清空缓冲；开始新的供应商流。</li>
+<li>收到服务商原始 <code translate="no">done</code> 后解析并校验。成功：<code translate="no">structured_output_end</code>，然后一个 <code translate="no">done</code>。流结束却没有终止事件按 <code translate="no">incomplete</code> 失败。</li>
+<li>可修复的失败：<code translate="no">structured_output_retry</code>；客户端清空缓冲；开始新的服务商流。</li>
 <li>预算用尽：<code translate="no">error</code>，没有 <code translate="no">done</code>，不持久化非法的助手消息。</li>
 </ol>
 <h2>失败处理</h2>
@@ -43,11 +43,11 @@
 <tr><th scope="row">JSON 语法、违反 schema、缺失或混合提交</th><td class="run">已发送</td><td class="review">是，最多 <code translate="no">max_validation_retries</code> 次</td></tr>
 <tr><th scope="row">拒答、内容过滤</th><td class="run">已发送</td><td class="deny">否：<code translate="no">refusal</code></td></tr>
 <tr><th scope="row"><code translate="no">max_tokens</code>、不完整、上下文长度</th><td class="run">已发送</td><td class="deny">否：保留原因，不改上限</td></tr>
-<tr><th scope="row">传输、限流、供应商内部错误</th><td class="run">已发送</td><td class="review">不触发校验修复。瞬时错误可使用传输重试额度，流中一旦报告托管工具操作或发布结构化结果，就禁止重发</td></tr>
+<tr><th scope="row">传输、限流、服务商内部错误</th><td class="run">已发送</td><td class="review">不触发校验修复。瞬时错误可使用传输重试额度，流中一旦报告托管工具操作或发布结构化结果，就禁止重发</td></tr>
 <tr><th scope="row">取消、超期</th><td>发送前或请求进行中</td><td class="deny">不修复，向上传递取消或超时</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">max_validation_retries</code>（0、1 或 2；默认 2）限制修复次数；<code translate="no">max_retries</code> 限制 Runtime 边界的全部供应商调用，修复两者都要满足。只有真的要修复时才发重试事件。修复提示只含失败类型和有界问题列表，只在这次 exec 内有效。</p>
+<p class="note"><code translate="no">max_validation_retries</code>（0、1 或 2；默认 2）限制修复次数；<code translate="no">max_retries</code> 限制 Runtime 边界的全部服务商调用，修复两者都要满足。只有真的要修复时才发重试事件。修复提示只含失败类型和有界问题列表，只在这次 exec 内有效。</p>
 <h2>与工具共存</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
@@ -60,7 +60,7 @@
 <tr><th scope="row">强制工具、<code translate="no">none</code> 或要求并行</th><td>不覆盖：能原生就原生，否则不支持</td></tr>
 </tbody>
 </table>
-<p class="note">提交不执行，也没有 <code translate="no">ToolResultMessage</code>。校验在 Agent 循环的无工具终点；没有单独的供应商路径，工具、期限、DAG、录制回放保持一套。</p>
+<p class="note">提交不执行，也没有 <code translate="no">ToolResultMessage</code>。校验在 Agent 循环的无工具终点；没有单独的服务商路径，工具、期限、DAG、录制回放保持一套。</p>
 <h2>各入口</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">入口</th><th scope="col">约定</th></tr></thead>
@@ -86,7 +86,7 @@ class JsonSchemaOutput:
 Runtime.exec(content=..., response_format={"type": "object", ...}) -&gt; JsonValue
 Runtime.exec(content=..., response_format=JsonSchemaOutput(...)) -&gt; JsonValue
 Runtime.exec(content=..., response_format=None) -&gt; str</code></pre>
-<p>裸 dict 就是 schema，不是供应商 payload。<code translate="no">Model.structured_output</code>、<code translate="no">StreamOptions.response_format</code>，以及 <code translate="no">AssistantMessage.structured_output</code>、<code translate="no">structured_output_mode</code>、<code translate="no">structured_output_attempt</code>。原始 JSON 文本留在助手内容里供历史和审计。<code translate="no">jsonschema&gt;=4.23</code> 是直接依赖。错误 <code translate="no">code</code>：<code translate="no">invalid_schema</code>、<code translate="no">unsupported</code>、<code translate="no">invalid_json</code>、<code translate="no">validation_failed</code>、<code translate="no">missing_submission</code>、<code translate="no">mixed_submission</code>、<code translate="no">refusal</code>、<code translate="no">incomplete</code>。</p>
+<p>裸 dict 就是 schema，不是服务商 payload。<code translate="no">Model.structured_output</code>、<code translate="no">StreamOptions.response_format</code>，以及 <code translate="no">AssistantMessage.structured_output</code>、<code translate="no">structured_output_mode</code>、<code translate="no">structured_output_attempt</code>。原始 JSON 文本留在助手内容里供历史和审计。<code translate="no">jsonschema&gt;=4.23</code> 是直接依赖。错误 <code translate="no">code</code>：<code translate="no">invalid_schema</code>、<code translate="no">unsupported</code>、<code translate="no">invalid_json</code>、<code translate="no">validation_failed</code>、<code translate="no">missing_submission</code>、<code translate="no">mixed_submission</code>、<code translate="no">refusal</code>、<code translate="no">incomplete</code>。</p>
 </details>
 <details><summary>解析和限制</summary>
 <ul>
@@ -99,17 +99,17 @@ Runtime.exec(content=..., response_format=None) -&gt; str</code></pre>
 </ul>
 </details>
 <details><summary>录制与回放</summary>
-<p><code translate="no">RECORDING_FORMAT_VERSION</code> 为 2。请求记录规范化的 <code translate="no">response_format</code>；记录原始供应商事件，回放时确定性重建重试、结束和错误。每次修复都是新的供应商调用和 <code translate="no">call_index</code>。拒绝 v1 结构化录制；普通 v1 保持兼容。schema 做 SHA-256 哈希（键排序）用于日志、DAG 和错误；录制保留完整 schema。</p>
+<p><code translate="no">RECORDING_FORMAT_VERSION</code> 为 2。请求记录规范化的 <code translate="no">response_format</code>；记录原始服务商事件，回放时确定性重建重试、结束和错误。每次修复都是新的服务商调用和 <code translate="no">call_index</code>。拒绝 v1 结构化录制；普通 v1 保持兼容。schema 做 SHA-256 哈希（键排序）用于日志、DAG 和错误；录制保留完整 schema。</p>
 </details>
 <details><summary>会话标题使用方</summary>
 <p><code translate="no">conversation/turn_runtime/titles.py</code>：<code translate="no">TITLE_SCHEMA</code> 为 <code translate="no">{title: string, 1–80}</code>，<code translate="no">toolset="none"</code>，<code translate="no">max_iterations=2</code>，<code translate="no">fallback="prompt"</code>，<code translate="no">max_validation_retries=1</code>。尽力而为：结构化错误时保留占位标题。使用方只做 Unicode 修剪和存储长度保护；日志只有固定的生命周期标签。</p>
 </details>
 <details><summary>没有采用的做法</summary>
 <ul>
-<li>只靠供应商 strict 并返回原文：拒答、截断和兼容端点都需要本地检查。</li>
+<li>只靠服务商 strict 并返回原文：拒答、截断和兼容端点都需要本地检查。</li>
 <li>用宽松或部分 JSON 解析修复。</li>
 <li>把每个增量解析成对象。</li>
-<li>单独的结构化供应商路径。</li>
+<li>单独的结构化服务商路径。</li>
 <li>有损 schema 改写、自动 Pydantic 类型、跨语言代码生成、增量 JSON AST。</li>
 </ul>
 <p class="note"><code translate="no">references/pi-ai</code> 有共用选项和严格工具 schema，但没有响应 schema。每个适配器开启能力前都要有 payload 契约测试。</p>

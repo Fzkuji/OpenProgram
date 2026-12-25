@@ -63,7 +63,7 @@ A host that runs conversation turns from Python imports what it needs here:
 - **`peer_agents/`** — Turns agents run for each other: starting a sub-agent run, merging a
 - **`production_driver/`** — Internal production driver for canonical Agent executions
 - **`rewinds/`** — Going back in a conversation: rewind and its marks, undo and redo of a
-- **`run_control/`** — Run control for turn execution: cancel / session binding /
+- **`run_control/`** — Run control for turn execution: cancel and session binding
 - **`session_settings/`** — What a conversation or one of its branches is configured to run with:
 - **`turn_admission/`** — How typed text or an owner event becomes an admitted turn: the turn
 - **`turn_runtime/`** — Shared persistent-turn execution for Agent and ChatAgent

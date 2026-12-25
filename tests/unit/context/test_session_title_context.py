@@ -54,7 +54,7 @@ def model(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def synchronous_titles(monkeypatch):
-    """Run the background title thread inline and record broadcasts."""
+    """Run the background title thread inline."""
     class Inline:
         def __init__(self, target, daemon=None):
             self.target = target
@@ -63,10 +63,6 @@ def synchronous_titles(monkeypatch):
             self.target()
 
     monkeypatch.setattr(titles, "threading", SimpleNamespace(Thread=Inline))
-    sent: list[tuple[str, str]] = []
-    monkeypatch.setattr(titles, "_broadcast_title_update",
-                        lambda sid, title: sent.append((sid, title)))
-    return sent
 
 
 def _append(db, turns, start=0, pred=None):
@@ -143,15 +139,14 @@ def test_generate_a_name_uses_the_shared_context(db, model):
     assert model == [titles.build_title_context(db.get_branch(SID))]
 
 
-def test_background_titles_use_the_shared_context_and_retitle_after_small_talk(db, model, synchronous_titles):
+def test_background_titles_use_the_shared_context_and_retitle_after_small_talk(db, model):
     after_one = _turn(db, 0)
     assert after_one["title"] == "Simple greeting"
     after_two = _turn(db, 1)
     assert after_two["title"] == "Update GitHub profile"
     assert model[-1] == titles.build_title_context(db.get_branch(SID))
-    _turn(db, 2)
+    assert _turn(db, 2)["title"] == "Update GitHub profile"
     assert len(model) == 3  # turn 3 retitles too
-    assert synchronous_titles[-1] == (SID, "Update GitHub profile")
 
 
 def test_no_early_retitle_after_a_substantive_opener(db, model):
