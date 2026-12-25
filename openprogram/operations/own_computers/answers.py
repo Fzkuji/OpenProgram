@@ -21,24 +21,24 @@ GIVE_KEYS = "own_computers.give_keys"
 MAX_ANSWER_BYTES = 8 * 1024 * 1024
 
 _load: Optional[Callable[[list[str]], None]] = None
-_list: Optional[Callable[[list[str], list[str], str], None]] = None
+_claim: Optional[Callable[[str, str], None]] = None
 
 
 def loads_with(load: Optional[Callable[[list[str]], None]],
-               conversations: Optional[Callable[[list[str], list[str], str], None]] = None) -> None:
-    """A running worker registers how it takes up changed items, and conversations that came or went; elsewhere
-    there is nothing to load."""
-    global _load, _list
-    _load, _list = load, conversations
+               claim: Optional[Callable[[str, str], None]] = None) -> None:
+    """A running worker registers how it takes up changed items, and a conversation that went to another computer;
+    elsewhere there is nothing to load."""
+    global _load, _claim
+    _load, _claim = load, claim
 
 
-def conversations_changed(changed: list[str], *, removed: Iterable[str] = (), machine_id: str = "") -> None:
-    """``machine_id`` is the computer the ``changed`` ones are on, when it is not this one."""
-    if _list is not None:
+def went_to(session_id: str, machine_id: str) -> None:
+    """The conversation is on that computer from now on."""
+    if _claim is not None:
         try:
-            _list(changed, list(removed), machine_id)
-        except Exception:  # noqa: BLE001 - they are stored; a page reads them on its next visit
-            _log.warning("the moved conversations were not announced", exc_info=True)
+            _claim(session_id, machine_id)
+        except Exception:  # noqa: BLE001 - it is there; that computer's list names it
+            _log.warning("the moved conversation %s was not taken up", session_id, exc_info=True)
 
 
 def loaded(changed: list[str]) -> None:
@@ -171,4 +171,4 @@ def undo(run_id: str) -> dict[str, str]:
     return results
 
 
-__all__ = ["GIVE_KEYS", "catalog", "contents", "conversations_changed", "gives_keys", "loaded", "loads_with", "refusals", "take", "undo"]
+__all__ = ["GIVE_KEYS", "catalog", "contents", "gives_keys", "loaded", "loads_with", "refusals", "take", "undo", "went_to"]

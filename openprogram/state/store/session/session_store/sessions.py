@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from openprogram.host._platform import changes
 from openprogram.state.facts import execution as execution_facts
 from openprogram.state.facts import old_conversations
 from openprogram.state.store import recordings
@@ -13,7 +14,7 @@ from openprogram.state.store.record.record import Record, open_record
 from openprogram.state.store.record.removal import has_no_room
 
 from . import shared
-from .index import row_of
+from .index import ROWS_TOPIC, row_of
 from .node_deletion import numbers_of
 from .storage import is_session_id
 
@@ -224,8 +225,12 @@ class SessionsOperations:
         clean = {k: v for k, v in fields.items() if v is not None}
         if "status" in clean:
             # The process that runs a turn is the one that writes its status.
+            runs = clean["status"] == "running"
             with self._index_lock:
-                (self._running_here.add if clean["status"] == "running" else self._running_here.discard)(session_id)
+                turned = runs != (session_id in self._running_here)
+                (self._running_here.add if runs else self._running_here.discard)(session_id)
+            if turned:
+                changes.signal(ROWS_TOPIC, session_id)
 
         pair = self._open(session_id, create_if_missing=True)
         if pair is None:
@@ -449,12 +454,13 @@ class SessionsOperations:
             return
         if self._explicit_root:
             self._delete_session(session_id)
-            return
-        from openprogram.state import disk_reserve
+        else:
+            from openprogram.state import disk_reserve
 
-        disk_reserve.use()
-        self._delete_session(session_id)
-        disk_reserve.keep()
+            disk_reserve.use()
+            self._delete_session(session_id)
+            disk_reserve.keep()
+        changes.signal(ROWS_TOPIC, session_id)      # whoever deletes one that no list had is told too
 
 
     def showing_recording(self, id: str) -> list[str] | None:

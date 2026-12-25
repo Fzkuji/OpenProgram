@@ -63,20 +63,6 @@ export function shortenHomePath(path?: string | null): string {
   return raw.replace(/^(?:\/(?:Users|home)\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, "~");
 }
 
-export type PaletteSessionTone = "working" | "needs_input" | "failed" | "unread";
-
-/** Highest-priority status indicator for a palette session row. */
-export function sessionStatusTone(
-  conv: { status?: string; unread?: boolean },
-  running: boolean,
-): PaletteSessionTone | null {
-  if (running) return "working";
-  if (conv.status === "needs_input") return "needs_input";
-  if (conv.status === "failed") return "failed";
-  if (conv.unread) return "unread";
-  return null;
-}
-
 export const COMMAND_PALETTE_OPEN_EVENT = "openprogram:command-palette";
 
 /** Open the unified floating search / command palette from anywhere (e.g. sidebar search button). */

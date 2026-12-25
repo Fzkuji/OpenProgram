@@ -459,8 +459,6 @@ def _maybe_auto_title(db, session_id: str, session: dict,
             logger.debug("background title write failed", exc_info=True)
             return
 
-        _broadcast_title_update(session_id, llm_title)
-
     t = threading.Thread(target=_bg, daemon=True)
     t.start()
 
@@ -478,7 +476,7 @@ def fn_form_llm_title(db, session_id: str, stage1_title: str) -> None:
     Mirrors the background guard in ``_maybe_auto_title._bg``: only
     writes when the title is still the stage-1 placeholder and the
     user has not manually renamed the session (``_user_titled``).
-    Stamps ``_auto_titled`` and broadcasts ``session_updated``.
+    Stamps ``_auto_titled``.
     """
     try:
         msgs = db.get_branch(session_id) or []
@@ -505,24 +503,6 @@ def fn_form_llm_title(db, session_id: str, stage1_title: str) -> None:
         db.update_session(session_id, title=llm_title, made_from=said_in(msgs, result_text), _auto_titled=True)
     except Exception:
         logger.debug("fn-form background title write failed", exc_info=True)
-        return
-
-    _broadcast_title_update(session_id, llm_title)
-
-
-def _broadcast_title_update(session_id: str, title: str) -> None:
-    """Push a session_updated event to all connected WebSocket clients."""
-    try:
-        from openprogram.runtime import interface_link
-        interface_link.broadcast({
-            "type": "session_updated",
-            "data": {"id": session_id, "title": title},
-        })
-    except Exception:
-        # The title is already stored; only the live push is lost, and a
-        # reconnecting client reads the stored one.
-        _log.debug("title broadcast failed for session %s", session_id,
-                   exc_info=True)
 
 
 # --- Branch auto-naming (see docs/design/runtime/branch-naming.md) ---------

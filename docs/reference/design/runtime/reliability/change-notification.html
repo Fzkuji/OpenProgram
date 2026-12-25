@@ -57,7 +57,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">turn_ended</code></th><td>Keyed by session: a turn's cancellation token retires the first time, the server hands back a run slot, or the Worker begins shutting down (no key)</td></tr>
 <tr><th scope="row"><code translate="no">session.records</code></th><td>A conversation's record is written, arriving text apart; while a live run is watched, also when another process wrote it (<code translate="no">record.sqlite</code> or its journal has other contents). Keyed by session</td></tr>
-<tr><th scope="row"><code translate="no">session_rows</code></th><td>Keyed by session: a conversation's list row changed without a write by this process, found in the catalog. The server sends that row to the windows</td></tr>
+<tr><th scope="row"><code translate="no">session_rows</code></th><td>The store wrote or deleted a conversation (no key): the <a href="../../ui/sidebar/session-list-scale.html#change">sender of the list</a> looks at the catalog's change log. Keyed by session: tell this row in any case</td></tr>
+<tr><th scope="row"><code translate="no">projects</code></th><td>The windows are told to read the projects again: the same sender counts the conversations of each project again</td></tr>
 <tr><th scope="row"><code translate="no">memory.checkpoint</code></th><td>A manual memory edit makes a history checkpoint pending</td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>Keyed by recording id: a step is added, typing into a new element begins, or the recording stops. It drives the server-sent stream <code translate="no">/api/recordings/{id}/events</code></td></tr>
 <tr><th scope="row"><code translate="no">work.&lt;queue&gt;</code></th><td>A store committed work for one of the control plane's queues: audit deliveries, timers, workflows, swarms, batches, forge webhooks, sandboxes</td></tr>

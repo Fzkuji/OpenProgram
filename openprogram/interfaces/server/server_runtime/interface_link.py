@@ -117,12 +117,6 @@ def auto_unarchive_session(session_id: str) -> bool:
     return auto_unarchive_session(session_id)
 
 
-def broadcast_session_upsert(session_id: str) -> None:
-    from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_session_upsert
-
-    broadcast_session_upsert(session_id)
-
-
 def run_state_changed(session_id: str) -> None:
     from openprogram.interfaces.server.websocket_actions.session.run_state import run_state_data
 

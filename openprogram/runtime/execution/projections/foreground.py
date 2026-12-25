@@ -227,18 +227,11 @@ def settle_session_status(db, store, session_id: str) -> bool:
     after the execution itself has ended (``ExecutionEventEffects``), when
     every way a turn ends has been recorded. True when it was written.
     """
-    from openprogram.runtime import interface_link
-
     if (db.get_session(session_id) or {}).get("status") != "running":
         return False
     if another_turn_runs(store, session_id):
         return False
-    status = "idle" if _last_reply_was_stopped(db, store, session_id) else "done"
-    db.update_session(session_id, status=status)
-    try:
-        interface_link.broadcast({"type": "session_updated", "data": {"id": session_id, "status": status}})
-    except Exception:
-        _log.warning("failed to broadcast settled status for %s", session_id, exc_info=True)
+    db.update_session(session_id, status="idle" if _last_reply_was_stopped(db, store, session_id) else "done")
     return True
 
 
@@ -263,11 +256,5 @@ def mark_failed_session(db, store, session_id: str, reply_id: str, *, closed_now
             status == "failed" or another_turn_runs(store, session_id)
             or (status != "running" and session.get("head_id") != reply_id)):
         return False
-    mark = unread_fields(not interface_link.session_on_screen(session_id))
-    db.update_session(session_id, status="failed", **mark)
-    try:
-        interface_link.broadcast({"type": "session_updated",
-                                  "data": {"id": session_id, "status": "failed", **mark}})
-    except Exception:
-        _log.warning("failed to broadcast failed status for %s", session_id, exc_info=True)
+    db.update_session(session_id, status="failed", **unread_fields(not interface_link.session_on_screen(session_id)))
     return True

@@ -163,7 +163,7 @@ def test_cursor_and_antigravity_permission_helpers(monkeypatch):
 
 
 def test_resolve_remote_http_target_variants(clean_remote_links, monkeypatch):
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
     links._store("studio", "sessions", [{"id": "s-rem", "title": "Remote chat"}])
 
     # Session REST path (singular and plural)

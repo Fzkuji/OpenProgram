@@ -362,10 +362,8 @@ def register(app):
         Metadata only: nothing is deleted and ``updated_at`` is left
         alone, so the session keeps its place in the list and comes
         back unchanged on unarchive. Mirrors the flag onto the live
-        conv and broadcasts ``session_updated``, exactly like the WS
-        ``update_session_flags`` action, so open tabs agree.
+        conv, like the WS ``update_session_flags`` action.
         """
-        import json as _json
         from openprogram.interfaces.server import server as _s
         from openprogram.runtime.context.session_database import default_db
 
@@ -396,10 +394,6 @@ def register(app):
             conv = _s._sessions.get(session_id)
             if conv is not None:
                 conv["archived"] = archived
-        _s._broadcast(_json.dumps({
-            "type": "session_updated",
-            "data": {"id": session_id, "archived": archived},
-        }, default=str))
         return JSONResponse(content={"session_id": session_id, "archived": archived})
 
     @app.get("/api/sessions/overview")
@@ -529,7 +523,6 @@ def register(app):
         from openprogram.interfaces.server.rbac import authorize_route_actor
         from openprogram.state.authority import is_scoped_principal
         from openprogram.state.store.session import external_import as _ext
-        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
 
         actor, _bound, err_code = authorize_route_actor(request, "chat:write")
         if err_code:
@@ -552,13 +545,10 @@ def register(app):
         finally:
             # A listing that began before this import would show it as not imported.
             bulk.raise_generation()
-        changed = [r["session_id"] for r in results if r["status"] in ("created", "appended") or r.get("moved")]
-        if changed:
-            broadcast_sessions_changed(changed)
-            # An import can register the folders its conversations ran in.
-            import json
-            from openprogram.interfaces.server import server
-            server._broadcast(json.dumps({"type": "projects_changed", "data": {}}))
+        if any(r.get("moved") for r in results):
+            # An open conversation reads which project it is in from the list of projects.
+            from openprogram.interfaces.server.websocket_actions.project import _projects_changed
+            _projects_changed()
         return JSONResponse(content={"results": results})
 
     @app.post("/api/function/{name}")
@@ -1394,20 +1384,12 @@ def run_agent_method_call(
             "status_code": 500,
         }
 
-    # The fn-form path creates the session row directly (no WS
-    # action ran), so the sidebar — which only fetches the list on
-    # mount/manual refresh — never learns about the new session.
-    # Broadcast the current list once so every connected client's
-    # sidebar shows the new conversation immediately.
     try:
-        from openprogram.interfaces.server.websocket_actions.session import broadcast_session_upsert
         from openprogram.interfaces.server.websocket_actions.session.batch import auto_unarchive_session
         auto_unarchive_session(session_id)
-        broadcast_session_upsert(session_id)
     except Exception:
-        # The session exists; sidebars pick it up on their next list fetch.
-        _log.warning(
-            "session upsert broadcast failed after fn-form run in %s", session_id, exc_info=True)
+        # The run goes on in the archived conversation.
+        _log.warning("session %s was not unarchived", session_id, exc_info=True)
 
     # ``node_id`` names the run's code node: its ``tree_update`` frames
     # carry it as ``msg_id``, the last with the run's status and output, so

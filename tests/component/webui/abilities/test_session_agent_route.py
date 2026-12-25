@@ -101,7 +101,6 @@ def test_switching_is_blocked_while_running_and_allowed_when_idle(tmp_path, monk
     assert db_idle.sessions["c1"]["provider_override"] is None
     assert db_idle.sessions["c1"]["model_override"] is None
     assert closed == ["closed"]
-    assert any('"agent_id": "coder"' in frame for frame in frames2 if isinstance(frame, str))
 
 
 def test_always_on_agents_switch_within_always_on_mode(tmp_path, monkeypatch) -> None:
@@ -113,7 +112,6 @@ def test_always_on_agents_switch_within_always_on_mode(tmp_path, monkeypatch) ->
     assert live["c1"]["agent_id"] == "butler2"
     state = store.load_state("c1")
     assert state["next_wake_at"] - state["joined_at"] == 15 * 60
-    assert any('"agent_id": "butler2"' in frame for frame in frames if isinstance(frame, str))
 
 
 def test_switching_across_always_on_and_chat_modes_is_rejected(tmp_path, monkeypatch) -> None:

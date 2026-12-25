@@ -83,8 +83,6 @@ export interface Project {
   path_replaced?: boolean;
   location_state?: string;
   location_revision?: number;
-  session_count: number;
-  unarchived_session_count?: number;
   source_folders?: string[];
   icon?: string;
   logo_url?: string;

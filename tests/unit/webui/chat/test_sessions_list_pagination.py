@@ -1,4 +1,4 @@
-"""Unit tests for Telegram-style session list pagination, single-row upsert, and incremental remote sync."""
+"""Unit tests for Telegram-style session list pagination and single rows."""
 from __future__ import annotations
 
 import asyncio
@@ -7,8 +7,9 @@ import types
 
 import pytest
 
-from openprogram.interfaces.server.remote_machines import links
+from openprogram.host._platform import changes
 from openprogram.interfaces.server.websocket_actions.session import listing
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 from tests.support.conversations import save_projects
 
 
@@ -22,6 +23,11 @@ class _FakeDB:
             rows = [r for r in rows if not r.get("archived")]
         rows.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
         return rows[:limit]
+
+    @property
+    def catalog(self):
+        return types.SimpleNamespace(shown_by_project=lambda: [
+            (row.get("project_id"), bool(row.get("archived")), 1) for row in self._rows.values()])
 
     def listed_session(self, session_id: str) -> dict | None:
         row = self._rows.get(session_id)
@@ -39,6 +45,7 @@ def _make_rows():
         rows.append({
             "id": f"s-{i}",
             "title": f"Session {i}",
+            "project_id": "p-a" if i == 9 else None,
             "created_at": 100 + i,
             "updated_at": 105 if i in (4, 5) else 100 + i,
             "pinned": i == 0,  # oldest active row is pinned -> priority
@@ -60,15 +67,13 @@ def _make_rows():
 def test_build_sessions_page_priority_and_cursor_pagination(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
-    monkeypatch.setattr(listing, "_project_name_of", lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda project_id: {"p-a": "Alpha"}.get(project_id, "Home"))
     monkeypatch.setattr(listing, "_running_session_ids", lambda: {"s-2"})
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
     page1 = listing.build_sessions_page(local_only=True, include_archived=False, limit=5)
     ids1 = [r["id"] for r in page1["rows"]]
-    assert page1["archived_count"] == 3
-    assert page1["total_active"] == 10
+    assert (page1["counts"]["active"], page1["counts"]["archived"]) == (10, 3)
     assert page1["has_more"] is True
     # Priority rows (s-0 pinned, s-1 unread, s-2 running) MUST appear on page 1
     assert {"s-0", "s-1", "s-2"}.issubset(set(ids1))
@@ -105,8 +110,7 @@ def test_build_sessions_page_priority_and_cursor_pagination(monkeypatch):
 def test_handle_list_sessions_backward_compat_and_paged_envelope(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {}.get(sid, "Home"))
-    monkeypatch.setattr(listing, "_project_name_of", lambda sid: {}.get(sid, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _id: "Home")
     monkeypatch.setattr(listing, "_running_session_ids", lambda: set())
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
@@ -135,46 +139,20 @@ def test_handle_list_sessions_backward_compat_and_paged_envelope(monkeypatch):
     assert sent[-1]["archived_count"] == 3
 
 
-def test_changed_conversations_go_out_as_their_rows_and_many_as_one_list(monkeypatch):
+def test_one_row_and_the_page_that_is_broadcast(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
-    monkeypatch.setattr(listing, "_project_name_of", lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
-    monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
-    broadcasts: list[dict] = []
-    from openprogram.interfaces.server import server as _s
-    monkeypatch.setattr(_s, "_broadcast", lambda payload: broadcasts.append(json.loads(payload)))
-
-    listing.broadcast_sessions_changed({"s-9", "s-3", "unknown"})
-    assert {(b["type"], b["data"]["id"]) for b in broadcasts} == {("session_updated", "s-9"), ("session_updated", "s-3")}
-    page = {row["id"]: row for row in listing.build_sessions_page(local_only=True)["rows"]}
-    assert all(b["data"] == page[b["data"]["id"]] for b in broadcasts)
-
-    broadcasts.clear()
-    listing.broadcast_sessions_changed({f"s-{n}" for n in range(listing._ROWS_AT_ONCE + 1)})
-    assert [b["type"] for b in broadcasts] == ["sessions_list"]
-
-
-def test_broadcast_session_upsert_and_remote_incremental_frames(monkeypatch):
-    fake_db = _FakeDB(_make_rows())
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
-    monkeypatch.setattr(listing, "_project_name_of", lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda project_id: {"p-a": "Alpha"}.get(project_id, "Home"))
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
     broadcasts: list[dict] = []
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_broadcast", lambda payload: broadcasts.append(json.loads(payload)))
 
-    listing.broadcast_session_upsert("s-9")
-    assert len(broadcasts) == 1
-    assert broadcasts[0]["type"] == "session_updated"
-    assert broadcasts[0]["data"]["id"] == "s-9"
-    assert broadcasts[0]["data"]["project"] == "Alpha"
-    assert broadcasts[0]["data"]["updated_at"] == 109
+    row = listing.build_session_row("s-9")
+    assert (row["id"], row["project"], row["updated_at"]) == ("s-9", "Alpha", 109)
 
     # broadcast_sessions_list() emits only active page 1 (never dumping full archive history)
-    broadcasts.clear()
     listing.broadcast_sessions_list()
     assert len(broadcasts) == 1
     assert broadcasts[0]["type"] == "sessions_list"
@@ -182,29 +160,6 @@ def test_broadcast_session_upsert_and_remote_incremental_frames(monkeypatch):
     assert broadcasts[0]["archived_count"] == 3
     assert broadcasts[0]["total_active"] == 10
     assert all(not r.get("archived") for r in broadcasts[0]["data"])
-
-    # Remote incremental session_updated patches _sessions in place without calling _lists_changed
-    broadcasts.clear()
-    reloads = []
-    monkeypatch.setattr(links, "_lists_changed", lambda: reloads.append(True))
-    try:
-        links._store("studio", "sessions", [{"id": "r-1", "title": "Old", "updated_at": 10}])
-        reloads.clear()
-        assert "session_updated" not in links.CHANGE_FRAMES
-
-        links._apply_remote_session_updated("studio", {"id": "r-1", "title": "New", "updated_at": 99})
-        links._apply_remote_batch_updated("studio", {"ids": ["r-1"], "patch": {"archived": True}})
-        links._apply_remote_session_deleted("studio", "r-1")
-
-        assert reloads == []
-        assert [b["type"] for b in broadcasts] == ["session_updated", "sessions_batch_updated", "session_deleted"]
-        assert broadcasts[0]["data"]["machine_id"] == "studio"
-        assert links.owner_of("r-1") is None
-        assert links.remote_session_rows(set()) == []
-    finally:
-        links._sessions.pop("studio", None)
-        links._projects.pop("studio", None)
-        links._owner.clear()
 
 
 def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, monkeypatch):
@@ -217,6 +172,8 @@ def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, 
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_broadcast", lambda _payload: None)
+    # A file just written is read again at each look, however many conversations there are.
+    monkeypatch.setattr("openprogram.state.store.project.registry._SETTLE_NS", 0)
 
     def calls(conversations: int) -> int:
         root = tmp_path / str(conversations)
@@ -231,7 +188,11 @@ def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, 
                 "VALUES(?,?,?,?,0,0,0,'{}',1,?)", (f"c-{n}", f"Conversation {n}", n + 1, 100 + n, w.stamp))
                 for n in range(conversations) if n != 11])
             monkeypatch.setattr(session_database, "default_db", lambda: store)
-            listing.broadcast_session_upsert("c-0")
+            sender = listing.ListSender()
+            sender.tell()
+            changes.signal(ROWS_TOPIC, "c-0")
+            sender.tell()
+            changes.signal(ROWS_TOPIC, "c-11")
             made = 0
 
             def count(_frame, event, _arg):
@@ -240,9 +201,10 @@ def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, 
 
             sys.setprofile(count)
             try:
-                listing.broadcast_session_upsert("c-11")
+                sender.tell()
             finally:
                 sys.setprofile(None)
+                sender.close()
             assert listing.build_session_row("c-11")["project"] == "Project 1"
             return made
         finally:
@@ -256,9 +218,9 @@ def test_ordinary_first_page_formats_only_returned_rows(monkeypatch):
         {"id": f"s-{i}", "title": f"Chat {i}", "updated_at": 10000 - i}
         for i in range(1500)
     ]
-    monkeypatch.setattr(listing, "_all_db_rows", lambda: rows)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda _sid: "")
-    monkeypatch.setattr(listing, "_project_name_of", lambda _sid: "")
+    db = _FakeDB(rows)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _id: "")
     monkeypatch.setattr(listing, "_running_session_ids", set)
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
@@ -274,7 +236,7 @@ def test_ordinary_first_page_formats_only_returned_rows(monkeypatch):
     page = listing.build_sessions_page(local_only=True, include_archived=False, limit=150)
     assert len(page["rows"]) == 150
     assert page["has_more"] is True
-    assert page["total_active"] == 1500
+    assert page["counts"]["active"] == 1500
     assert format_calls == 150
     assert page["rows"][0]["id"] == "s-0"
     assert page["rows"][-1]["id"] == "s-149"
@@ -288,8 +250,7 @@ def test_a_row_says_the_agent_a_conversation_was_imported_from_in_the_list_and_a
     from openprogram.state.store.session.session_store import SessionStore
 
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda _sid: "Home")
-    monkeypatch.setattr(listing, "_project_name_of", lambda _sid: "Home")
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _id: "Home")
     store = SessionStore(tmp_path)
     monkeypatch.setattr(session_database, "default_db", lambda: store)
     try:
@@ -318,15 +279,14 @@ def test_pagination_reaches_oldest_session_past_ten_thousand(monkeypatch):
     rows[1]["archived"] = True
     db = _FakeDB(rows)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda _: "")
-    monkeypatch.setattr(listing, "_project_name_of", lambda _: "")
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _id: "")
     monkeypatch.setattr(listing, "_running_session_ids", set)
     seen = set()
     cursor = None
     for _ in range(5):
         page = listing.build_sessions_page(local_only=True, include_archived=False,
                                            limit=3001, before_ts=cursor, exclude_ids=seen)
-        assert page["total_active"] == 10002 and page["archived_count"] == 1
+        assert (page["counts"]["active"], page["counts"]["archived"]) == (10002, 1)
         ids = [row["id"] for row in page["rows"]]
         if not seen:
             assert "0" in ids

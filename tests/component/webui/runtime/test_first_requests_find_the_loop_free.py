@@ -203,7 +203,6 @@ def test_the_conversation_list_reads_the_open_questions_off_the_loop(monkeypatch
 
     monkeypatch.setattr(waiting, "_waiting", None)
     monkeypatch.setattr(waiting, "_read", read)
-    monkeypatch.setattr(listing, "_follow_registry", lambda: None)
     monkeypatch.setattr(listing, "_all_db_rows", lambda: [
         {"id": "local_1", "title": "one", "agent_id": "main", "updated_at": 1.0, "created_at": 1.0}])
     monkeypatch.setattr(listing, "_row_visible", lambda _row: True)

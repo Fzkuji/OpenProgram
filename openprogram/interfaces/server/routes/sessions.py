@@ -522,29 +522,13 @@ def build_branch_config_patch(
     return patch, None
 
 
-def _broadcast_session_events(
-    session_id: str,
-    row: dict[str, Any] | None = None,
-    *,
-    settings_changed: bool = False,
-    list_changed: bool = False,
-) -> None:
+def _agent_settings_changed(session_id: str) -> None:
     try:
         from openprogram.runtime import interface_link
 
-        if row is not None:
-            interface_link.broadcast({"type": "session_updated", "data": row})
-        if settings_changed:
-            interface_link.broadcast({"type": "agent_settings_changed", "data": {"session_id": session_id}})
+        interface_link.broadcast({"type": "agent_settings_changed", "data": {"session_id": session_id}})
     except Exception:  # noqa: BLE001
         _log.debug("interface_link broadcast skipped for %s", session_id, exc_info=True)
-    if list_changed:
-        try:
-            from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
-
-            broadcast_sessions_changed({session_id})
-        except Exception:  # noqa: BLE001
-            _log.debug("broadcast_sessions_changed skipped for %s", session_id, exc_info=True)
 
 
 def create_configured_session(
@@ -612,13 +596,8 @@ def create_configured_session(
         db.update_branch_config(sid, row_doc.get("active_branch_id"), recomputed)
 
     created = _session_meta(db, sid) or {"id": sid, "agent_id": chosen_agent, "title": title}
-    if live_worker:
-        _broadcast_session_events(
-            sid,
-            created,
-            settings_changed=bool(branch_patch),
-            list_changed=True,
-        )
+    if live_worker and branch_patch:
+        _agent_settings_changed(sid)
     return created, None
 
 
@@ -740,13 +719,8 @@ def update_configured_session(
         changes.append("archived")
 
     updated = _session_meta(db, sid) or row
-    if live_worker and changes:
-        _broadcast_session_events(
-            sid,
-            updated,
-            settings_changed=settings_changed,
-            list_changed=("archived" in changes or "cwd" in changes or "title" in changes),
-        )
+    if live_worker and settings_changed:
+        _agent_settings_changed(sid)
     return {**_target_fields(target, sid), "changes": changes, "session": updated}, None, 200
 
 
@@ -1429,11 +1403,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
             if archive:
                 if not db.set_archived(execution.session_id, True):
                     return _unconfirmed("Archive")
-                _broadcast_session_events(
-                    execution.session_id,
-                    _session_meta(db, execution.session_id),
-                    list_changed=True,
-                )
             return {
                 "ok": True,
                 "kind": "execution",
@@ -1463,11 +1432,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
                     schedule_sync(sid, True)
                 except Exception:  # noqa: BLE001
                     _log.debug("harness archive sync skipped for %s", sid, exc_info=True)
-            _broadcast_session_events(
-                sid,
-                _session_meta(db, sid),
-                list_changed=bool(archive),
-            )
             return {
                 "ok": True,
                 "kind": "session",
@@ -1508,7 +1472,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if archive:
         out = _archive_agent_impl(f"{run_sid}:{tip}", reason)
         archived_flag = out.startswith("[archive_agent]")
-        _broadcast_session_events(run_sid, _session_meta(db, run_sid), list_changed=True)
 
     return {
         "ok": True,

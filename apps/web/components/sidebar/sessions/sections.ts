@@ -19,7 +19,7 @@ import { activityTs, bucketKey, bucketLabel, bucketSortKey, labelFor, type Legac
  *  (workspace_alignment, …) is no change of the list. */
 export const LIST_FIELDS: readonly (keyof ConvSummary)[] = [
   "title", "preview", "pinned", "archived", "group", "updated_at", "sort_at", "sort_since", "created_at",
-  "project", "unread", "status", "channel", "harness", "model", "source", "origin", "machine_id",
+  "project", "project_id", "unread", "status", "channel", "harness", "model", "source", "origin", "machine_id",
 ];
 
 /** What the view shows, apart from the conversations themselves. */
@@ -35,7 +35,7 @@ export interface ListQuery {
   /** Only this project's conversations. */
   onlyIn: ((row: ConvSummary) => boolean) | null;
   /** The project a conversation is in, or null before one is known. */
-  projectOf: (id: string) => string | null;
+  projectOf: (row: ConvSummary) => string | null;
   /** Projects whose whole card already stands in the Pinned section (pinned project or pinned machine). */
   isPinnedProject?: (projectId: string) => boolean;
   isRunning: (id: string) => boolean;
@@ -72,7 +72,7 @@ export function listView(q: ListQuery): ViewSpec {
       if (q.show === "attention" && !needsAttention(row)) return null;
       if (q.show === "unread" && activityState(row as LegacyConv, q.isRunning(row.id)) !== "unread") return null;
       if (byProject) {
-        const pid = q.projectOf(row.id);
+        const pid = q.projectOf(row);
         if (!row.pinned) return pid ?? "";
         if (!pid) return PINNED_CHATS;
         // Pinning a whole project (or its machine) is equivalent to pinning all

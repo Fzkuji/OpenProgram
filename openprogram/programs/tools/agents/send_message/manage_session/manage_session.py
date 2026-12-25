@@ -87,21 +87,6 @@ def _norm_harness(value: str) -> str:
     return agent.id if agent else folded.removesuffix("-harness")
 
 
-def _broadcast_session(session_id: str, row: dict | None = None, *, created: bool = False) -> None:
-    if (row or {}).get("private"):
-        return      # no list shows it
-    try:
-        from openprogram.runtime import interface_link
-        interface_link.broadcast({
-            "type": "session_updated",
-            "data": row or {"id": session_id},
-        })
-        if created:  # The lists of projects say which conversations each one has.
-            interface_link.broadcast({"type": "projects_changed", "data": {}})
-    except Exception:  # noqa: BLE001 - UI refresh only
-        _log.debug("session_updated broadcast failed for %s", session_id, exc_info=True)
-
-
 def _harness_values(current: dict, harness: str, entry: dict | None, explicit_model: str = "") -> dict:
     """Compute branch settings for switching a session's engine to ``harness``."""
     from openprogram.runtime.harnesses import provider_of
@@ -574,7 +559,6 @@ def _action_create(
         branch_patch["permission_mode"] = effective_perm
     if branch_patch:
         db.update_branch_config(new_sid, active_bid, branch_patch)
-    _broadcast_session(new_sid, _lookup_session_meta(db, new_sid), created=True)
     return (
         f"[manage_session] created session_id={new_sid} "
         f"[agent={chosen_agent} | harness={chosen_harness}] "
@@ -680,7 +664,6 @@ def _action_update(
 
     if not changes:
         return f"[manage_session] no changes requested for {sid}."
-    _broadcast_session(sid, _lookup_session_meta(db, sid))
     return f"[manage_session] updated {sid}: {', '.join(changes)}."
 
 
@@ -699,9 +682,6 @@ def _action_sync(db, harness: str) -> str:
     done = live.sync_now({want} if want else None, _SYNC_WAIT_SECONDS, store=db)
     combined = done.results
     changed = [r for r in combined if r.get("status") not in ("unchanged", "deferred")]
-    for r in changed:
-        if r.get("session_id"):
-            _broadcast_session(str(r["session_id"]), _lookup_session_meta(db, str(r["session_id"])))
     unfinished = "" if done.finished else (
         f"\n[manage_session sync] the sync goes on after {_SYNC_WAIT_SECONDS:g} s: this is what it did until now.")
     if not combined:

@@ -780,8 +780,7 @@ def _run_turn_core(
         try:
             from openprogram.runtime import interface_link
 
-            if interface_link.auto_unarchive_session(session_key):
-                interface_link.broadcast_session_upsert(session_key)
+            interface_link.auto_unarchive_session(session_key)
         except Exception:
             _log.debug("inbound auto-unarchive failed for %s", session_key, exc_info=True)
 

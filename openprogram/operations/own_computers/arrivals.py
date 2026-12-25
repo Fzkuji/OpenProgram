@@ -26,7 +26,7 @@ from openprogram.host._platform.disk_space import has_room, space_of
 from openprogram.host._platform.filesystem import read_json_or_none, remove_tree
 from openprogram.host.machines import here
 
-from . import answers, conversation, kept, project_files
+from . import conversation, kept, project_files
 from .departures import CannotGo, FORGOTTEN_SECONDS
 
 _log = logging.getLogger(__name__)
@@ -152,12 +152,10 @@ def _finish_placed(folder: Path) -> Optional[dict[str, Any]]:
     if not begun.get("project") and not _is_complete(begun):
         return None
     try:
-        result = _finish(folder.name)
+        return _finish(folder.name)
     except Exception:  # noqa: BLE001 - the move begins anew, or is given up
         _log.warning("the move %s could not be completed", folder.name, exc_info=True)
         return None
-    _tell(result)
-    return result
 
 
 def go_on() -> None:
@@ -179,7 +177,6 @@ def go_on() -> None:
             except Exception:  # noqa: BLE001 - said to the person who tries again
                 _log.warning("the move %s could not be completed", folder.name, exc_info=True)
                 continue
-        _tell(result)
         from . import moves
         moves.arrived_here(folder.name, result)
 
@@ -191,13 +188,7 @@ def finish(move_id: str) -> dict[str, Any]:
         done = read_json_or_none(folder / _RESULT)
         if isinstance(done, dict):
             return done
-        result = _finish(move_id)
-    _tell(result)
-    return result
-
-
-def _tell(result: Mapping[str, Any]) -> None:
-    answers.conversations_changed([result["session_id"]], removed=[result["replaced"]] if result["replaced"] else [])
+        return _finish(move_id)
 
 
 def _finish(move_id: str) -> dict[str, Any]:

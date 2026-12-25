@@ -79,11 +79,10 @@ def _auto_unarchive_on_turn(_s, session_id: str) -> None:
 
 
 def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
-    # Mark the session running + push the sidebar list right now, before
-    # the exec thread starts — so every connected tab shows the new
-    # conversation row already flowing (convRunningFlow) the instant the
-    # turn is dispatched, not a round-trip later when the exec thread's
-    # own running_task broadcast lands. setdefault so the thread's later
+    # Mark the session running right now, before the exec thread starts — so
+    # every connected tab shows the conversation's row already flowing
+    # (convRunningFlow) the instant the turn is dispatched, not a round-trip
+    # later when the exec thread's own running_task broadcast lands. setdefault so the thread's later
     # _running_tasks[...] = {...} overwrite stays the single source of
     # the task entry (no double running_task with a different started_at).
     session_id, msg_id = turn.session_id, turn.msg_id
@@ -101,23 +100,18 @@ def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
         raise
     if turn.side_branch_id:
         return
-    # Broadcast just the touched session row (full summary + updated_at) so
-    # peers insert unknown rows and re-sort by activity without shipping the
-    # whole 10,000-row table on every turn.
-    from openprogram.interfaces.server.websocket_actions.session import broadcast_session_upsert
 
-    def _broadcast_row() -> None:
+    def _unarchive() -> None:
         try:
             _auto_unarchive_on_turn(_s, session_id)
-            broadcast_session_upsert(session_id)
         except Exception:
-            # Runs off-loop; sidebars refetch the list on their next load.
-            _log.debug("session upsert broadcast failed", exc_info=True)
+            # Runs off-loop; the turn goes on in the archived conversation.
+            _log.warning("session %s was not unarchived", session_id, exc_info=True)
 
     try:
-        asyncio.get_running_loop().run_in_executor(None, _broadcast_row)
+        asyncio.get_running_loop().run_in_executor(None, _unarchive)
     except RuntimeError:
-        _broadcast_row()
+        _unarchive()
 
 
 def _release_surface(turn: _AdmittedTurn) -> None:

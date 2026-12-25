@@ -1,6 +1,7 @@
 """Component tests for project logo HTTP routes and WS metadata."""
 from __future__ import annotations
 
+import asyncio
 import base64
 
 import pytest
@@ -90,7 +91,7 @@ def test_generate_serve_batch_and_delete_project_logo(app_client, monkeypatch):
     assert img.headers["cache-control"] == "no-store"
 
     # WS project dict carries logo_url; remote_projects strips it.
-    ws_dict = project_ws._project_dict(store.get_project("demo"))
+    ws_dict = asyncio.run(project_ws.project_row(store.get_project("demo")))
     assert ws_dict["logo_url"] == body["logo_url"]
     with remote_links._lock:
         old_projects = dict(remote_links._projects)

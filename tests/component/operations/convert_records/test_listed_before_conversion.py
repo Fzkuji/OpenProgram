@@ -76,7 +76,7 @@ def test_all_of_them_are_listed_before_anything_is_converted(store: SessionStore
 def test_the_page_has_them_with_their_project(store: SessionStore) -> None:
     page = listing.build_sessions_page(local_only=True, limit=3)
     assert page["rows"][0]["project"] == "Notes" and {row["id"] for row in page["rows"]} >= {"rewound", "helpers"}
-    assert (page["archived_count"], page["total_active"]) == (1, 4)
+    assert (page["counts"]["archived"], page["counts"]["active"], page["counts"]["projects"]["p1"]) == (1, 4, 1)
     assert [row["id"] for row in listing.build_sessions_page(local_only=True, project_id="p1")["rows"]] == ["helpers", "copied"]
 
 

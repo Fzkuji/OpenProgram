@@ -54,40 +54,27 @@ registerHooks({
 
 globalThis.__testToasts = toasts;
 
-const { handleSessionUpdated } = await import("../../../lib/net/ws/frames/session-list.ts");
-const { useSessionStore } = await import("../../../lib/session-store/index.ts");
-useSessionStore.getState().upsertConversation({ id: "s-1", title: "Demo", archived: false });
+const { handleArchiveSyncState } = await import("../../../lib/net/ws/frames/session-list.ts");
 
-test("handleSessionUpdated shows info toast on deferred archive/unarchive and warn on failed", () => {
+test("archive_sync_state shows an info toast when it is deferred and a warning when it failed", () => {
   toasts.length = 0;
 
-  handleSessionUpdated({
-    id: "s-1",
-    archived: true,
-    external_archive_sync: { desired: true, status: "deferred" },
-  });
+  handleArchiveSyncState({ session_id: "s-1", desired: true, status: "deferred" });
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0].opts.tone, "info");
   assert.match(toasts[0].message, /Archived locally/);
 
-  handleSessionUpdated({
-    id: "s-1",
-    archived: false,
-    external_archive_sync: { desired: false, status: "deferred" },
-  });
+  handleArchiveSyncState({ session_id: "s-1", desired: false, status: "deferred" });
   assert.equal(toasts.length, 2);
   assert.equal(toasts[1].opts.tone, "info");
   assert.match(toasts[1].message, /Unarchived locally/);
 
-  handleSessionUpdated({
-    id: "s-1",
-    external_archive_sync: { desired: false, status: "failed" },
-  });
+  handleArchiveSyncState({ session_id: "s-1", desired: false, status: "failed" });
   assert.equal(toasts.length, 3);
   assert.equal(toasts[2].opts.tone, "warn");
 
-  handleSessionUpdated({ id: "s-1", external_archive_sync: { desired: false, status: "synced" } });
-  handleSessionUpdated({ id: "s-1", external_archive_sync: { desired: true, status: "unsupported" } });
-  handleSessionUpdated({ id: "s-1", external_archive_sync: { desired: true, status: "pending" } });
+  handleArchiveSyncState({ session_id: "s-1", desired: false, status: "synced" });
+  handleArchiveSyncState({ session_id: "s-1", desired: true, status: "unsupported" });
+  handleArchiveSyncState({ session_id: "s-1", desired: true, status: "pending" });
   assert.equal(toasts.length, 3);
 });

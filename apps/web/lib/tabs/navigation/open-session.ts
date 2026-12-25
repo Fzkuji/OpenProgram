@@ -117,7 +117,7 @@ export function reopenActiveSessionRoute(): boolean {
  *  remains, as closing its tab would: a tab that showed it goes back to its
  *  previous page or closes with focus on its neighbour. When that closes the
  *  last tab a fresh New chat opens. Tab activation then routes to the focused tab. */
-export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRemoved: boolean }): void {
+export function forgetSessionAndRefocus(sessionId: string): void {
   // The first whole read can still be in flight before a window or rows exist.
   dropHistoryWindow(sessionId);
   forgetConversationDetails(sessionId);
@@ -128,10 +128,8 @@ export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRe
   forgetComparisons(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
-  if (!options?.alreadyRemoved) {
-    forgetQueuedSends([sessionId]);
-    useSessionStore.getState().removeConversation(sessionId);
-  }
+  forgetQueuedSends([sessionId]);
+  useSessionStore.getState().removeConversation(sessionId);
   leaveSession(sessionId);
 }
 

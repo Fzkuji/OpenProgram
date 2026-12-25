@@ -30,9 +30,6 @@ export interface SidebarProject extends EditableProject {
   /** The machine the project's folder is on. */
   machine_id?: string;
   machine_name?: string;
-  session_count: number;
-  unarchived_session_count?: number;
-  session_ids?: string[];
   custom_name?: boolean;
   status?: string;
 }

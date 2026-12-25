@@ -45,7 +45,6 @@ import type { MoveTarget } from "./list-context";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
-import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { GalleryVerticalEndIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { HEADER_ACTION_BUTTON } from "./activity-header";
 import {
@@ -94,9 +93,7 @@ export function RecentsFilter({
   const [open, setOpen] = useState(false);
   const iconRef = useRef<AnimatedNavIconHandle>(null);
 
-  const loadedArchived = useSessionStore((s) => conversationTotals(s.conversations).archived);
-  const storeArchivedCount = useSessionStore((s) => s.archivedCount);
-  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
+  const archivedCount = useSessionStore((s) => s.counts?.archived ?? 0);
   const machines = useMachines((s) => s.items);
   const projectOptions = useMemo<Option<string>[]>(() => {
     const parentOf = (id: string) => parents?.get(id) ?? "";
@@ -111,8 +108,6 @@ export function RecentsFilter({
         ])),
     ];
   }, [projects, parents, machines, t]);
-
-  const archivedCount = archivedLoaded ? loadedArchived : Math.max(storeArchivedCount, loadedArchived);
 
   // A filter that hides conversations lights the trigger so it is visible
   // without opening the menu. Grouping and sort order only arrange the list,

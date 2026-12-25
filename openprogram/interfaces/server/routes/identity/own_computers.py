@@ -144,20 +144,10 @@ def _load(changed: list[str]) -> None:
         asyncio.run_coroutine_threadsafe(_start_servers(list(dict.fromkeys(servers))), loop)
 
 
-def _list(changed: list[str], removed: list[str], machine_id: str) -> None:
-    from openprogram.interfaces.server import server
+def _claim(session_id: str, machine_id: str) -> None:
     from openprogram.interfaces.server.remote_machines import links
-    from openprogram.interfaces.server.websocket_actions.project import _projects_changed
-    from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_changed
 
-    if machine_id:
-        for session_id in changed:
-            links.claim(session_id, machine_id)
-        return
-    for session_id in removed:
-        server._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
-    broadcast_sessions_changed(changed)
-    _projects_changed()
+    links.claim(session_id, machine_id)
 
 
 def register(app: Any) -> None:
@@ -165,7 +155,7 @@ def register(app: Any) -> None:
     from openprogram.operations.own_computers import answers, kept
 
     changes.publish(kept.TOPIC)
-    answers.loads_with(_load, _list)
+    answers.loads_with(_load, _claim)
     _register_own(app)
     _register_setup(app)
     _register_conversations(app)

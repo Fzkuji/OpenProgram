@@ -8,6 +8,7 @@ import types
 
 import pytest
 
+from openprogram.runtime.context import session_database
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state.store.project import project_store
 from openprogram.interfaces.server.websocket_actions import project as ws_project
@@ -35,8 +36,8 @@ def fake_registry(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(project_store, "list_projects", lambda: [default, p1])
     monkeypatch.setattr(project_store, "conversations_by_project",
                         lambda _projects=None: {"default": [], "p1": ["s-live", "s-dead", "s-live2"]})
-    monkeypatch.setattr(
-        ws_project, "_alive_session_ids", lambda: {"s-live", "s-live2"})
+    monkeypatch.setattr(session_database, "default_db", lambda: types.SimpleNamespace(catalog=types.SimpleNamespace(
+        shown=lambda: {"s-live", "s-live2"}, shown_by_project=lambda: [("p1", False, 1), ("p1", True, 1)])))
     return p1
 
 
@@ -61,6 +62,7 @@ def test_projects_list_session_ids_alive_filtered(fake_registry):
     p1 = by_id["p1"]
     assert p1["session_ids"] == ["s-live", "s-live2"]  # s-dead dropped
     assert p1["session_count"] == 2                    # count == len(ids)
+    assert p1["unarchived_session_count"] == 1
     assert by_id["default"]["session_ids"] == []
     assert by_id["default"]["is_default"] is True
 

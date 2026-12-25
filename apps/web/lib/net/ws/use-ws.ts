@@ -6,7 +6,7 @@
  * stands in `frames/`, one file per subject.
  */
 import { useEffect } from "react";
-import { HISTORY_PROTOCOL, beginHistoryConnection } from "@/lib/chat/history/session-history";
+import { beginHistoryConnection } from "@/lib/chat/history/session-history";
 import { clearAdmissionObservations } from "@/lib/chat/send/chat-admission";
 import { showToast } from "@/lib/format-utils/toast";
 import { interfaceWindowId } from "@/lib/framework/connection";
@@ -21,6 +21,7 @@ import { isLoopbackHost } from "@/lib/net/loopback-host";
 import { clearSessionByMsgId } from "@/lib/net/ws/chat-stream";
 import { createSocketFrameReader, type WsFrame } from "@/lib/net/ws/history-fragments";
 import { socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
+import { requestFirstPage } from "@/lib/net/ws/session-list-requests";
 import { showing } from "@/lib/net/ws/shown-conversations";
 import { flushTextFrames } from "@/lib/net/ws/text-frames";
 import { returnSendsOnPageHide, settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
@@ -339,12 +340,7 @@ export function useWS(): void {
         connection.send(JSON.stringify(showing(connection, {
           action: "set_window_hidden", hidden: document.visibilityState === "hidden",
         })));
-        socket?.send(JSON.stringify({
-          action: "list_sessions",
-          history_version: HISTORY_PROTOCOL,
-          include_archived: false,
-          limit: 150,
-        }));
+        requestFirstPage(frames);
         // A run's step ("Compacting context…") ends with a frame of its
         // own, which a socket that was down may have missed: the step is
         // dropped here. A compaction still going then reads as an ordinary

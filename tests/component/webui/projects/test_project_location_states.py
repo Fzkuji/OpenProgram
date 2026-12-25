@@ -37,7 +37,7 @@ def test_list_projects_reports_missing_and_counts(tmp_path, monkeypatch):
     store = _store(tmp_path, monkeypatch)
     folder = tmp_path / "paper"
     folder.mkdir()
-    store.create_session("s1", "main", project_path=str(folder))
+    store.create_session("s1", "main", title="Draft", project_path=str(folder))
     store.update_session("s1", archived=True)
     shutil.rmtree(folder)
     broadcasts = []

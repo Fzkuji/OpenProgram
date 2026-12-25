@@ -56,7 +56,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { MENU_TAG } from "@/components/ui/menu/menu-styles";
-import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers";
+import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
+import { activityTs, displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
@@ -80,6 +81,7 @@ import { useFunctions } from "@/lib/abilities/functions-store";
 import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { listSessionProjects } from "@/lib/projects/list-projects";
+import { projectFinder } from "@/lib/projects/project-groups";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
@@ -97,11 +99,9 @@ import {
   matchesPaletteTokens,
   paletteOpensFrom,
   paletteSessions,
-  sessionStatusTone,
   shortenHomePath,
   splitHighlightTokens,
   stepPaletteTab,
-  type PaletteSessionTone,
   type PaletteTab,
 } from "@/lib/command-palette";
 import { registerShortcut } from "@/lib/keybindings/registry";
@@ -129,9 +129,6 @@ interface PaletteProject {
   hidden?: boolean;
   icon?: string | null;
   logo_url?: string | null;
-  session_count?: number;
-  unarchived_session_count?: number;
-  session_ids?: string[];
 }
 
 type Icon = ComponentType<LucideProps>;
@@ -142,7 +139,7 @@ function cleanPreviewText(raw: string | null | undefined): string {
   return raw ? stripPreviewMarkdown(decodeHtmlEntities(raw)) : "";
 }
 
-const INDICATOR_DOT_CLASS: Record<PaletteSessionTone, string> = {
+const INDICATOR_DOT_CLASS: Record<ActivityState, string> = {
   working: "indicator-dot sm --ok pulse-opacity",
   needs_input: "indicator-dot sm --warn",
   failed: "indicator-dot sm --err",
@@ -220,6 +217,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const commandRef = useRef<HTMLDivElement>(null);
 
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
   const functions = useFunctions((s) => s.functions);
@@ -307,27 +305,11 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [projects],
   );
 
-  const projectOwners = useMemo(() => {
-    const map = new Map<string, PaletteProject>();
-    for (const project of projects) {
-      for (const sessionId of project.session_ids || []) {
-        if (!map.has(sessionId)) map.set(sessionId, project);
-      }
-    }
-    return map;
-  }, [projects]);
-
-  const enrichedConversations = useMemo(
-    () =>
-      conversations.map((conv) => {
-        const owner = projectOwners.get(conv.id);
-        return {
-          ...conv,
-          project: owner?.name || conv.project,
-        };
-      }),
-    [conversations, projectOwners],
-  );
+  const enrichedConversations = useMemo(() => {
+    const projectOf = projectFinder(projects);
+    const names = new Map(projects.map((project) => [project.id, project.name]));
+    return conversations.map((conv) => ({ ...conv, project: names.get(projectOf(conv) ?? "") || conv.project }));
+  }, [conversations, projects]);
 
   const allMatchedSessions = useMemo(
     () => paletteSessions(enrichedConversations, search),
@@ -563,19 +545,15 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const sessionSelected = selectedValue.startsWith("session:");
   const projectSelected = selectedValue.startsWith("project:");
 
-  const statusLabel = (tone: PaletteSessionTone | null): string | null => {
+  const statusLabel = (tone: ActivityState | null): string | null => {
     if (tone === "working") return text("Running", "运行中");
     if (tone === "needs_input") return text("Needs input", "待输入");
     if (tone === "failed") return text("Failed", "失败");
     return null;
   };
 
-  const visibleProjectLabel = (sessionId: string, fallbackProject?: string): string | undefined => {
-    const owner = projectOwners.get(sessionId);
-    if (owner) return owner.is_default ? undefined : owner.name;
-    if (!fallbackProject || fallbackProject === defaultProject?.name) return undefined;
-    return fallbackProject;
-  };
+  const visibleProjectLabel = (project?: string): string | undefined =>
+    project && project !== defaultProject?.name ? project : undefined;
 
   return (
     <CommandDialog
@@ -662,9 +640,9 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               {sessions.map((conv) => {
                 const title = displayTitle(conv) || text("Untitled", "未命名");
                 const running = Boolean(runningTasks[conv.id] || appActive[conv.id]);
-                const tone = sessionStatusTone(conv, running);
+                const tone = activityState(conv as LegacyConv, running);
                 const statusWord = statusLabel(tone);
-                const projectLabel = visibleProjectLabel(conv.id, conv.project);
+                const projectLabel = visibleProjectLabel(conv.project);
                 const harnessLabel = agentName(conv.harness);
                 const revealMsgId =
                   parsedLink?.explicitLink && parsedLink.messageId && conv.id === parsedLink.sessionId
@@ -738,7 +716,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               {extraServerHits.map((hit) => {
                 const title = hit.session_title || hit.session_id;
                 const ts = hit.updated_at || hit.timestamp || 0;
-                const projectLabel = visibleProjectLabel(hit.session_id, hit.project);
+                const projectLabel = visibleProjectLabel(hit.project);
                 return (
                   <CommandItem
                     key={`hit:${hit.session_id}:${hit.message_id ?? "title"}`}
@@ -787,7 +765,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           {filteredProjects.length > 0 && (
             <CommandGroup heading={text("Projects", "项目")}>
               {filteredProjects.map((project) => {
-                const count = project.unarchived_session_count ?? project.session_count;
+                const count = chatCounts?.[project.id];
                 const shortPath = shortenHomePath(project.path);
                 return (
                   <CommandItem

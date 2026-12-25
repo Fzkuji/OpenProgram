@@ -31,6 +31,7 @@ export function conversationSummary(c: { id?: unknown; [field: string]: unknown 
     preview: c.private ? null : (c.preview as string | null | undefined) ?? null,
     pinned: !!c.pinned,
     archived: !!c.archived,
+    project_id: (c.project_id as string | null | undefined) || undefined,
     group: (c.group as string | null | undefined) ?? "",
     status: (c.status as ConvSummary["status"] | null | undefined) || undefined,
     unread: !!c.unread,

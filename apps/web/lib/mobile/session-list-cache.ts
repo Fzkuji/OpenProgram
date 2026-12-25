@@ -122,6 +122,7 @@ type CacheableRow = {
   group?: unknown;
   unread?: unknown;
   project?: unknown;
+  project_id?: unknown;
   sort_at?: unknown;
   sort_since?: unknown;
   [k: string]: unknown;
@@ -152,6 +153,7 @@ function toCacheSummary(row: CacheableRow): Record<string, unknown> {
   if (row.group !== undefined) out.group = row.group;
   if (row.unread !== undefined) out.unread = row.unread;
   if (row.project !== undefined) out.project = row.project;
+  if (row.project_id !== undefined) out.project_id = row.project_id;
   if (row.sort_at !== undefined) out.sort_at = row.sort_at;
   if (row.sort_since !== undefined) out.sort_since = row.sort_since;
   return out;

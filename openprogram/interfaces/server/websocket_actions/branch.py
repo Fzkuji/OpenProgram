@@ -631,12 +631,6 @@ def run_branch_session(session_id: str | None, msg_id: str | None,
         data["title"] = (default_db().get_session(new_id) or {}).get("title") or ""
     except Exception:  # noqa: BLE001 — the title is a convenience
         data["title"] = ""
-    try:
-        from openprogram.interfaces.server.websocket_actions.session import broadcast_session_upsert
-        broadcast_session_upsert(new_id)
-    except Exception:  # noqa: BLE001 — the requester opens it regardless
-        _log.debug(
-            "sidebar row broadcast failed after branching %s", new_id, exc_info=True)
     return data
 
 
@@ -650,7 +644,7 @@ async def handle_branch_session(ws, cmd: dict) -> None:
         out: {"type": "branch_session_result",
               "data": {"session_id", "msg_id", "ok", "new_session_id",
                        "title"? (on success), "error"?, "code"?}}
-             + a ``session_updated`` broadcast of its row on success.
+             + its row, which the list's sender tells every client.
     """
     data = await run_for_conversation(cmd.get("session_id"), 
         run_branch_session, cmd.get("session_id"), cmd.get("msg_id"), cmd.get("title"), cmd.get("branch_id"),

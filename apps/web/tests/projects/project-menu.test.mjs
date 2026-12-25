@@ -35,9 +35,9 @@ const { useMachines } = await import("../../lib/machines/store.ts");
 const { forgetProjectLists } = await import("../../lib/projects/list-projects.ts");
 
 const PROJECTS = [
-  { id: "home", name: "Home", path: "/home/me", is_default: true, session_count: 0 },
-  { id: "alpha", name: "Alpha", path: "/work/alpha", is_default: false, session_count: 2, location_revision: 3 },
-  { id: "gone", name: "Gone", path: "/work/gone", is_default: false, session_count: 0, path_missing: true, location_revision: 7 },
+  { id: "home", name: "Home", path: "/home/me", is_default: true },
+  { id: "alpha", name: "Alpha", path: "/work/alpha", is_default: false, location_revision: 3 },
+  { id: "gone", name: "Gone", path: "/work/gone", is_default: false, path_missing: true, location_revision: 7 },
 ];
 
 function setup({ sessionId = null, current = null, replies = {}, machines = [] } = {}) {
@@ -163,7 +163,7 @@ test("an open menu re-lists in place when a project changes elsewhere, keeping i
   const list = view.container.querySelector(".project-menu-list");
   list.scrollTop = 40;
   globalThis.menuReplies.list_projects = () => ({
-    projects: [...PROJECTS.filter((p) => p.id !== "gone"), { id: "beta", name: "Beta", path: "/work/beta", is_default: false, session_count: 0 }],
+    projects: [...PROJECTS.filter((p) => p.id !== "gone"), { id: "beta", name: "Beta", path: "/work/beta", is_default: false }],
     current_project_id: null,
     session_id: null,
   });
@@ -183,7 +183,7 @@ test("projects sit under their machine, this computer first; a project on a mach
   const box = { id: "box", name: "Box", enabled: true, status: { state: "disconnected" }, connection: { kind: "ssh", label: "SSH", where: "me@box", known: true }, shell: { remote_files: true, instance_scope: "machine" } };
   const { pending } = setup({ machines: [box] });
   globalThis.menuReplies.list_projects = () => ({
-    projects: [...PROJECTS, { id: "far", name: "Far", path: "/srv/far", is_default: false, session_count: 0, machine_id: "box" }],
+    projects: [...PROJECTS, { id: "far", name: "Far", path: "/srv/far", is_default: false, machine_id: "box" }],
     current_project_id: null,
     session_id: null,
   });
