@@ -450,14 +450,23 @@ def _give(claim: Claim, branch_id: str | None) -> Holder | None:
     from openprogram.runtime.execution import default_store
     from openprogram.state.store.session.operations import record_operation
 
+    from .run_control.tokens import turn_ended
+
     claim.branch_id = _on(claim.session_id, branch_id)
-    other = next((place for place in holders(default_store(), claim.session_id) if place.has(claim.branch_id)), None)
-    if other is not None:
-        return other
+    store = default_store()
+    # Every attempt is created under this lock, that of a Continue without the
+    # conversation's: the branch is asked for and given in one step.
+    with store.tables.lock:
+        other = next((place for place in holders(store, claim.session_id) if place.has(claim.branch_id)), None)
+        if other is not None:
+            return other
+        with _lock:
+            _claims[claim.op_id] = claim
     if _host is not None and not _host.acquire(claim):
+        with _lock:
+            del _claims[claim.op_id]
+        turn_ended(claim.session_id)  # who found it meanwhile looks again
         raise BranchTaken(claim.session_id)
-    with _lock:
-        _claims[claim.op_id] = claim
     if claim.kind == "reply":
         return None
     try:

@@ -145,6 +145,37 @@ def test_continue_is_refused_beside_another_turn_and_an_answered_turn_goes_on(ch
     assert chat.store.get_command(f"continue:{paused.execution_id}") is not None
 
 
+def test_a_branch_is_given_out_in_one_step(chat, monkeypatch):
+    """A Continue that comes while somebody takes the branch does not find it free as well."""
+    from openprogram.runtime.execution import branch_holder
+    from tests.support.claims import have
+
+    async def activator(*_args):
+        return None
+
+    paused = _pause(chat, _admit(chat), "paused_before_first_effect")
+    holders, found_free, continued, given = branch_holder.holders, threading.Event(), threading.Event(), []
+
+    def slow_look(store, session_id=None):
+        places = holders(store, session_id)
+        if threading.current_thread() is takes:
+            found_free.set()
+            continued.wait(1)
+        return places
+
+    monkeypatch.setattr(branch_holder, "holders", slow_look)
+    takes = threading.Thread(target=lambda: given.append(have(chat.sid, "typed")), daemon=True)
+    takes.start()
+    assert found_free.wait(10)
+    with pytest.raises(BranchBusy):
+        asyncio.run(chat.control.request_continue(
+            command_id="continue", execution_id=paused.execution_id, expected_version=paused.status_version,
+            actor={"surface": "t"}, activator=activator))
+        continued.set()
+    takes.join(20)
+    assert given == [True]
+
+
 def test_a_refused_restart_continuation_is_tried_again(chat, monkeypatch):
     from openprogram.runtime.execution.recovery import restart
 

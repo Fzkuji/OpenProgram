@@ -211,19 +211,23 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
     why there is none. The branch taken here is the turn's from then on;
     without a turn it is given back before the sender hears of it."""
     from openprogram.runtime.conversation.production_driver import AgentDriverError
+    from openprogram.runtime.conversation.run_control.priority import sending
     from openprogram.runtime.execution.store import ExecutionConflict
     from openprogram.state.store.session.branch_config import BranchConfigConflict
 
-    msg_id = await _reserve_run(ws, _s, req)
-    if msg_id is None:
-        return None
     committed = None
     try:
-        try:
-            committed = await _commit(ws, _s, req, conv, msg_id)
-        finally:
-            if committed is None:
-                await run_for_conversation(req.session_id, req.claim.release)
+        # Until its turn is admitted, a Goal's next turn gives way to it. A
+        # message on another branch supersedes nothing that waits for this one.
+        with nullcontext() if req.side_branch_id else sending(req.session_id):
+            msg_id = await _reserve_run(ws, _s, req)
+            if msg_id is None:
+                return None
+            try:
+                committed = await _commit(ws, _s, req, conv, msg_id)
+            finally:
+                if committed is None:
+                    await run_for_conversation(req.session_id, req.claim.release)
     except BranchConfigConflict:
         await _send_chat_error(ws, req.session_id, "branch_config_conflict",
                                "The selected branch changed. Reload it before sending.")
@@ -437,28 +441,26 @@ async def _reserve_run(ws, _s, req: _ChatRequest) -> str | None:
     # when it knows a run is active; this covers the race window it cannot
     # see. A concurrent ordinary ``chat`` remains a queue fallback, never an
     # implicit steer, so the user's selected running-message mode stays exact.
-    from openprogram.runtime.conversation.run_control.priority import note_user_waiting, sending
+    from openprogram.runtime.conversation.run_control.priority import note_user_waiting
 
     session_id = req.session_id
     msg_id = uuid.uuid4().hex
     # A duplicate of this request is never queued as a new send.
     request_id = client_request_id_of(req.cmd)
     named = {"branch_id": req.side_branch_id} if req.side_branch_id else {}
-    # A message on another branch supersedes nothing that waits for this one.
-    with nullcontext() if named else sending(session_id):
-        refusal, req.claim = await run_for_conversation(session_id, lambda: _s.reserve_operation(
-            session_id, "reply", msg_id, key=f"send:{request_id}" if request_id else None,
-            on_repeat="refuse", fingerprint=req.client_request_fingerprint, **named))
-        if refusal is None:
-            return msg_id
-        await run_for_conversation(session_id, _refuse_deleted, _s, session_id)
-        locked = refusal["code"] == "conversation_locked"
-        if not locked:
-            if await _send_repeat_refusal(ws, _s, session_id, req.cmd, req.client_request_fingerprint):
-                return None
-            if not named:
-                # Leave no gap between the active send and its queue hint.
-                note_user_waiting(session_id, True)
+    refusal, req.claim = await run_for_conversation(session_id, lambda: _s.reserve_operation(
+        session_id, "reply", msg_id, key=f"send:{request_id}" if request_id else None,
+        on_repeat="refuse", fingerprint=req.client_request_fingerprint, **named))
+    if refusal is None:
+        return msg_id
+    await run_for_conversation(session_id, _refuse_deleted, _s, session_id)
+    locked = refusal["code"] == "conversation_locked"
+    if not locked:
+        if await _send_repeat_refusal(ws, _s, session_id, req.cmd, req.client_request_fingerprint):
+            return None
+        if not named:
+            # Leave no gap between the active send and its queue hint.
+            note_user_waiting(session_id, True)
     if locked:
         # Nothing runs that the message could queue behind, so it is not
         # answered ``run_active``. The client keeps the text to send again.

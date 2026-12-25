@@ -469,9 +469,11 @@ class ACPServer:
             sess.cancel_event.clear()
         try:
             claim = take(sess.id, owner=user_msg_id)
-        except (BranchTaken, SessionLockTimeout) as exc:
+        except Exception as exc:
             with sess.lock:
                 sess.prompt_pending = False
+            if not isinstance(exc, (BranchTaken, SessionLockTimeout)):
+                raise
             raise RPCError(INTERNAL_ERROR, said(exc), {"reason": "run_active"}) from exc
         try:
             return self._run_prompt(sess, adapter, request, claim)

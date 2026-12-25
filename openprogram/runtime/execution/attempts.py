@@ -132,14 +132,16 @@ class AttemptStore:
         attempt_id: str | None = None,
         starts: bool = True,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
-        """Create the attempt of a start. ``starts=False``: it only records that the turn failed."""
+        """Create the attempt of a start. ``starts=False``: it only records that the turn failed,
+        which a held conversation lock does not prevent, as with every ending."""
         if not owner_id:
             raise AttemptConflict("invalid_lease", "owner_id is required")
         attempt_id = attempt_id or f"attempt_{uuid.uuid4().hex}"
         execution = self.executions.get_execution(execution_id)
         if execution is None:
             raise AttemptConflict("execution_not_found", "execution does not exist")
-        with self._admission_transaction(execution.session_id) as connection:
+        with (self._admission_transaction(execution.session_id) if starts
+              else self.executions._ending_transaction(execution_id)) as connection:
             execution = self.executions._require_execution(connection, execution_id)
             if execution.status_version != expected_version:
                 raise AttemptConflict(

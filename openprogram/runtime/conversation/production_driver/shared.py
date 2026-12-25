@@ -83,8 +83,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# Seconds before each try to end a turn that did not start while its conversation stays locked.
-_HELD_LOCK_WAITS = (0.0, 2.0, 5.0, 15.0, 30.0)
 # How often a turn that waits for its branch looks for what other processes ended.
 _BRANCH_RESYNC_SECONDS = 2.0
 
@@ -573,25 +571,11 @@ class CanonicalAgentEntry:
             unsubscribe()
 
     async def _end_unstarted(self, admission: CanonicalAgentAdmission, owner_id: str, cause: Exception) -> None:
-        """End a turn that did not start, waiting out a held conversation lock.
-
-        The lock that stopped the start may still be held, and a turn left
-        queued has every later message of the conversation refused.
-        """
-        from openprogram.state.store.session.files.session_lock import SessionLockTimeout
-
-        for wait in _HELD_LOCK_WAITS:
-            await asyncio.sleep(wait)
-            try:
-                await asyncio.to_thread(self._record_unstarted, admission, owner_id, cause)
-                return
-            except SessionLockTimeout as held:
-                _log.info("failed start of execution %s not recorded yet: %s", admission.execution_id, held)
-            except Exception:
-                _log.warning("failed start not recorded for execution %s", admission.execution_id, exc_info=True)
-                return
-        _log.warning("failed start not recorded for execution %s: its conversation stayed locked",
-                     admission.execution_id)
+        """End a turn that did not start: one left queued has every later message of the conversation refused."""
+        try:
+            await asyncio.to_thread(self._record_unstarted, admission, owner_id, cause)
+        except Exception:
+            _log.warning("failed start not recorded for execution %s", admission.execution_id, exc_info=True)
 
     def _record_unstarted(self, admission: CanonicalAgentAdmission, owner_id: str, cause: Exception) -> None:
         """Record the end of a turn that the start of ``owner_id`` left open.

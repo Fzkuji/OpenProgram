@@ -197,24 +197,28 @@ def _a2a(h, monkeypatch) -> None:
 def test_a_start_that_never_gets_the_conversations_lock_ends_the_turn(
     real_agent_chat, frames, monkeypatch, start,
 ):
-    """The lock is held past the lease and past the first try to end the turn."""
-    from openprogram.runtime.conversation.production_driver import shared
+    """The lock is held from the lease on, also while the end of the turn is recorded."""
     from openprogram.runtime.conversation.run_control import is_turn_running
     from openprogram.runtime.execution.attempts import AttemptStore
+    from openprogram.runtime.execution.store.run_records import RunRecords
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
     h = real_agent_chat
-    lease, refused = AttemptStore.lease, []
+    lease, lock, refused = AttemptStore.lease, RunRecords.conversation_lock, []
 
-    def held_twice(self, execution_id, **kwargs):
-        if len(refused) < 2:
-            refused.append(self.executions.get_execution(execution_id).session_id)
-            raise SessionLockTimeout(refused[-1], 5.0, "another writer")
+    def held(self, session_id, *, timeout):
+        if refused:
+            raise SessionLockTimeout(session_id, timeout, "another writer")
+        return lock(self, session_id, timeout=timeout)
+
+    def held_from_here(self, execution_id, **kwargs):
+        refused.append(self.executions.get_execution(execution_id).session_id)
         return lease(self, execution_id, **kwargs)
 
-    monkeypatch.setattr(AttemptStore, "lease", held_twice)
-    monkeypatch.setattr(shared, "_HELD_LOCK_WAITS", (0.0, 0.01, 0.01))
-    start(h, monkeypatch)
+    with monkeypatch.context() as locked:
+        locked.setattr(AttemptStore, "lease", held_from_here)
+        locked.setattr(RunRecords, "conversation_lock", held)
+        start(h, monkeypatch)
 
     [execution] = h.store.list_for_session(refused[0])
     assert (execution.status, execution.reason_code) == (ExecutionStatus.FAILED, "activation_failed")
@@ -344,7 +348,7 @@ def _reason_codes() -> list[str]:
 
 
 def test_the_reason_codes_are_found():
-    assert {"activation_failed", "agent_runner_error", "goal_state_conflict"} <= set(_reason_codes())
+    assert {"activation_failed", "cancel.session", "goal_state_conflict"} <= set(_reason_codes())
 
 
 @pytest.mark.parametrize("reason_code", _reason_codes())
