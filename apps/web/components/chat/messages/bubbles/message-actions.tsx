@@ -32,6 +32,7 @@ import {
 
 import { selectRow, selectViewRows, useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { translateText, useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { copyText } from "@/lib/clipboard";
 import { copiedParts, rememberCopiedMessage } from "@/lib/chat/clipboard/copied-message";
@@ -44,7 +45,7 @@ import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
-import { formatMessageTimestampParts } from "@/lib/chat/transcript/message-time";
+import { formatMessageTime } from "@/lib/chat/transcript/message-time";
 import { turnUserMessageId } from "@/lib/chat/transcript/chapter";
 import { setTurnChapter } from "@/lib/chat/transcript/chapter-pin";
 import { BookPlus, GitFork, Share, Square, Volume2 } from "lucide-react";
@@ -222,16 +223,17 @@ export function NavButton({
 }
 
 export function MessageTimestamp({ timestamp }: { timestamp?: number }) {
-  const formatted = formatMessageTimestampParts(timestamp);
-  if (!formatted) return null;
+  const { text } = useTranslation();
+  const fullTime = dateText(text, timestamp, "exact");
+  if (!fullTime) return null;
   return (
     <span
       className="message-timestamp"
-      data-tip={formatted.fullTime}
-      aria-label={formatted.fullTime}
+      data-tip={fullTime}
+      aria-label={fullTime}
       tabIndex={0}
     >
-      {formatted.shortTime}
+      {formatMessageTime(text, timestamp)}
     </span>
   );
 }

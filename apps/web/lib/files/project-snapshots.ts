@@ -3,8 +3,9 @@
  * none, which other conversations worked in the folder, and what
  * /api/project-snapshots answers for Settings > Backup.
  */
+import { countText, type Text } from "../i18n/format.ts";
 
-export type Text = (en: string, zh: string) => string;
+export type { Text };
 
 /** Why there was no snapshot (`NoSnapshot.reason` of the Worker). */
 export type NoSnapshotReason =
@@ -54,7 +55,7 @@ const gigabytes = (bytes: number) => `${Math.round(bytes / 2 ** 30)} GB`;
 export function noSnapshotReason(reason: string, limits: SnapshotLimits | undefined, text: Text): string {
   switch (reason) {
     case "too_large": {
-      const files = (limits?.files ?? 0).toLocaleString("en-US");
+      const files = countText(text, limits?.files ?? 0);
       const size = gigabytes(limits?.bytes ?? 0);
       return limits
         ? text(`The project has more than ${files} files or ${size}, too many for snapshots.`, `项目超过 ${files} 个文件或 ${size}，超出快照的上限。`)

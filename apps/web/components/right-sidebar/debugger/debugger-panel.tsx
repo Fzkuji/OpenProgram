@@ -16,8 +16,9 @@ import { SidebarNotice } from "../sidebar-notice";
 import { Button } from "@/components/ui/button";
 import { SectionHeader } from "../../sidebar/sessions/section-header";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { ExecutionStrip } from "../../chat/messages/execution/execution-strip";
-import { executionTitle, executionRequest, executionStatusLabel, activityRows, shortTime, updatedTime } from "./debugger-presentation";
+import { executionTitle, executionRequest, executionStatusLabel, activityRows } from "./debugger-presentation";
 import { ExecutionActionButton, ExecutionBranchDialog, ExecutionCommandNotice, ExecutionSteerDialog } from "./execution-dialogs";
 import { ExecutionCodePolicySelect, ExecutionStandingNote, ExecutionTechnicalDetails } from "./execution-technical-details";
 import { ExecutionWaitForms } from "./execution-wait-forms";
@@ -280,7 +281,7 @@ export function DebuggerPanel({
       {/* The outcome of the user's own optimistic action stays; loading and
           reconnecting are never narrated. */}
       {connection.state === "conflict" && <div className={styles.connectionLine} data-health="stale">
-        <span data-tip={connection.message || text("The server rejected an optimistic version", "服务器拒绝了乐观版本")}>{text("Conflict", "冲突")}{fetchedAt ? ` · ${shortTime(fetchedAt)}` : ""}</span>
+        <span data-tip={connection.message || text("The server rejected an optimistic version", "服务器拒绝了乐观版本")}>{text("Conflict", "冲突")}{fetchedAt ? ` · ${dateText(text, fetchedAt, "time")}` : ""}</span>
       </div>}
 
       <div className={`${styles.layout} ${(detailOnly || executions.length === 1) ? styles.singleExecution : ""}`}>
@@ -297,7 +298,7 @@ export function DebuggerPanel({
             <div className={`${styles.heroTop} grid grid-cols-[minmax(0,_1fr)] gap-[8px] items-start`}>
               <div>
                 <h3>{executionTitle(snapshot, snapshot.number ?? total, text)}</h3>
-                <p className={styles.muted}>{text("Updated", "更新于")} {updatedTime(snapshot.updated_at)}</p>
+                <p className={styles.muted}>{text("Updated", "更新于")} {dateText(text, snapshot.updated_at, "dayTime")}</p>
               </div>
               <div className={`${styles.statusBadge} ${statusClass(snapshot.status)}`}><span className={styles.statusDot} />{executionStatusLabel(snapshot, text)}</div>
             </div>
@@ -310,7 +311,7 @@ export function DebuggerPanel({
           {progressRows.length > 0 && <section className={styles.card}>
             <div className={`${styles.cardHeader} flex flex-wrap items-baseline justify-between gap-[8px] mb-[8px]`}><h4>{text("Progress", "执行进展")}</h4></div>
             <ol className={styles.eventList}>{activityRows(events, text).slice(0, 8).map((event) => (
-              <li key={event.sequence}><span>{event.title}</span>{event.time && <time>{shortTime(event.time * 1000)}</time>}</li>
+              <li key={event.sequence}><span>{event.title}</span>{event.time && <time>{dateText(text, event.time, "time")}</time>}</li>
             ))}</ol>
           </section>}
           {techStrip}

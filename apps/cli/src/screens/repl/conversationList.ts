@@ -6,6 +6,7 @@
 import type { WsEnvelope } from '../../ws/client.js';
 import type { PickerItem, PickerMark } from '../../components/Picker.js';
 import type { PastConversation } from './types.js';
+import { agoText } from '../../../../web/lib/i18n/format.ts';
 import { tr } from '../../i18n.js';
 
 export type ConversationState = 'needs_input' | 'failed' | 'working' | 'unread' | 'idle';
@@ -85,14 +86,6 @@ const MARKS: Record<ConversationState, PickerMark> = {
   idle: { glyph: '·', tone: 'muted' },
 };
 
-export function ago(then: number, now: number): string {
-  const seconds = Math.max(0, now - then);
-  for (const [size, unit] of [[604800, 'w'], [86400, 'd'], [3600, 'h'], [60, 'm']] as const) {
-    if (seconds >= size) return `${Math.floor(seconds / size)}${unit}`;
-  }
-  return tr('now', '刚刚');
-}
-
 /** The picker's rows: "Needs you" from every computer, then each computer's
  *  projects, the latest used first. A conversation is listed once. */
 export function conversationItems(list: ConversationList, now: number): PickerItem<string>[] {
@@ -112,7 +105,7 @@ export function conversationItems(list: ConversationList, now: number): PickerIt
     const mark = MARKS[state];
     const item: PickerItem<string> = {
       label: `${source}${row.title || row.id}`.replace(/\s+/g, ' '),
-      description: [mark.word, needsUser ? place : '', ago(at(row), now)].filter(Boolean).join(' · '),
+      description: [mark.word, needsUser ? place : '', agoText(tr, at(row), now)].filter(Boolean).join(' · '),
       value: row.id!,
       mark,
       section: needsUser ? tr('Needs you', '需要你处理') : place,

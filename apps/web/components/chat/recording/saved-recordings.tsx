@@ -15,14 +15,13 @@ import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useRecordingStore } from "@/lib/recording/recording-store";
 import { deleteRecording, putInNewChat, readRecordings, type SavedRecording, type SavedRecordings } from "@/lib/recording/saved-recordings";
 import { sizeText } from "@/lib/settings/storage";
 import { SettingsSection } from "../../settings/settings-ui";
 import { RecordingSteps, useRecordingMeta } from "./recording-card";
 
-const AT = { dateStyle: "medium", timeStyle: "short" } as const;
-const WHEN = { en: new Intl.DateTimeFormat(undefined, AT), zh: new Intl.DateTimeFormat("zh-CN", AT) };
 /** Rows shown before "Show more". */
 const FIRST = 10;
 
@@ -111,10 +110,10 @@ export function SavedRecordingsSection({ unused = false, onChanged }: { unused?:
 function RecordingRow({ row, usable, busy, deleting, onDelete }: {
   row: SavedRecording; usable: boolean; busy: boolean; deleting: boolean; onDelete: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const meta = useRecordingMeta();
   const [open, setOpen] = useState(false);
-  const when = WHEN[locale].format(row.started_at * 1000);
+  const when = dateText(text, row.started_at, "full");
   const more = row.shown - row.conversations.length;
   const purpose = row.purpose === "routine" ? text("For a routine", "用于 routine")
     : row.purpose === "workflow" ? text("For a workflow", "用于 workflow") : text("As context", "作为上下文");

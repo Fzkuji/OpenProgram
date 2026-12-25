@@ -9,6 +9,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import {
   gatewayQuotas, gatewayStatus, httpError, modelRows, remoteStatus, taskChange, taskRows, voiceStatus,
 } from './workerResponses.js';
+import { countText, dateText } from '../../../web/lib/i18n/format.ts';
 import { tr } from '../i18n.js';
 
 /** Slash commands safe or needed mid-turn so they run immediately instead of waiting in the queue. */
@@ -248,7 +249,7 @@ async function importConversations(ctx: SessionPickerContext, id: string, ids: s
     if (!open.length && again) { say(again); return; }
     if (!open.length) { say(rows.length ? tr('Its conversations are all here already.', '它的会话都已在这里。') : tr('No conversations found on this computer.', '本机上没有找到会话。')); return; }
     const shown = open.slice(0, 20).map(row => [
-      row.source_id, row.state, row.updated_at ? new Date(row.updated_at * 1000).toLocaleDateString() : '-', row.title,
+      row.source_id, row.state, dateText(tr, row.updated_at, 'date') || '-', row.title,
     ]);
     say([
       tr(`${open.length} to import:`, `可导入 ${open.length} 个：`), ...formatTableLines(shown),
@@ -592,7 +593,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         const billed = usagePrice(totals.billed_cost, unpriced > 0 || incomplete);
         const included = usagePrice(totals.included_cost, unknown > unpriced || incomplete);
         const lines = [
-          tr(`Usage${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}: ${Number(totals.total_tokens ?? 0).toLocaleString('en-US')} tokens (${String(totals.events ?? 0)} calls)`, `用量${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}：${Number(totals.total_tokens ?? 0).toLocaleString('en-US')} 个 token（${String(totals.events ?? 0)} 次调用）`),
+          tr(`Usage${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}: ${countText(tr, Number(totals.total_tokens ?? 0))} tokens (${String(totals.events ?? 0)} calls)`, `用量${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}：${countText(tr, Number(totals.total_tokens ?? 0))} 个 token（${String(totals.events ?? 0)} 次调用）`),
           tr(`Billed: ${billed}  Included list: ${included}`, `计费：${billed}  套餐内目录价：${included}`),
         ];
         if (models.length) {
@@ -600,7 +601,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
             ...formatTableLines(
               models.map((m) => [
                 `${String(m.provider ?? '')}/${String(m.model ?? '')}`,
-                `${Number(m.total_tokens ?? 0).toLocaleString('en-US')} tok`,
+                `${countText(tr, Number(m.total_tokens ?? 0))} tok`,
                 m.included ? tr('Included', '套餐内') : usagePrice(m.cost, Number(m.unpriced_events ?? 0) > 0),
               ]),
             ),

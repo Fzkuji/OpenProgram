@@ -74,7 +74,7 @@
 .rings[data-rings="1"] > :first-child { grid-column: 3; }
 .rings[data-rings="2"] > :first-child { grid-column: 2; }
 .ringLabel { font-size: var(--fs-2xs); line-height: 14px; color: var(--text-secondary); white-space: nowrap; }
-.ringUnder { font-size: var(--fs-2xs); line-height: 14px; color: var(--text-muted); white-space: nowrap; max-width: 44px; overflow: hidden; text-overflow: ellipsis; }
+.ringUnder { font-size: var(--fs-2xs); line-height: 14px; color: var(--text-muted); white-space: nowrap; max-width: 52px; overflow: hidden; text-overflow: ellipsis; }
 .ringTrack { fill: none; stroke: var(--meter-track); stroke-width: 3; }
 .ringFill { fill: none; stroke: var(--meter-fill); stroke-width: 3; transition: stroke-dasharray var(--motion-medium, 200ms) var(--ease-standard); }
 .ring[data-tone="warning"] .ringFill { stroke: var(--warning-soft); }

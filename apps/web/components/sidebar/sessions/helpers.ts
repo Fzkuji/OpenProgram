@@ -5,6 +5,7 @@
 
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
+import { dateText, type Text } from "@/lib/i18n/format";
 
 export function wsSend(payload: unknown): boolean {
   return sendRuntimeCommand(payload);
@@ -99,46 +100,22 @@ export function bucketSortKey(k: BucketKey): string {
   return "z";
 }
 
-/** One formatter per (BCP-47 locale, options): constructing an
- *  `Intl.DateTimeFormat` costs far more than formatting with one, and the
- *  sidebar labels every conversation on each render. */
-const dateFormats = new Map<string, Intl.DateTimeFormat>();
-export function dateFormat(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const tag = locale.startsWith("zh") ? "zh-CN" : "en-US";
-  const key = `${tag}|${JSON.stringify(options)}`;
-  let format = dateFormats.get(key);
-  if (!format) {
-    format = new Intl.DateTimeFormat(tag, options);
-    dateFormats.set(key, format);
-  }
-  return format;
-}
-
-/** Month bucket labels by locale family and key ("en|m-2026-6"). */
-const monthLabels = new Map<string, string>();
-
 /** Human label for a bucket. The fixed buckets take their i18n
  *  strings from the caller; month/year buckets format themselves. */
 export function bucketLabel(
   k: BucketKey,
-  locale: string,
+  text: Text,
   fixed: { today: string; past7: string },
 ): string {
   if (k === "today") return fixed.today;
   if (k === "past7") return fixed.past7;
   if (k.startsWith("m-")) {
-    const cacheKey = `${locale.startsWith("zh") ? "zh" : "en"}|${k}`;
-    let label = monthLabels.get(cacheKey);
-    if (label === undefined) {
-      const [, y, m] = k.split("-").map(Number);
-      label = dateFormat(locale, { month: "long" }).format(new Date(y, m, 1));
-      monthLabels.set(cacheKey, label);
-    }
-    return label;
+    const [, y, m] = k.split("-").map(Number);
+    return dateText(text, new Date(y, m, 1), "month");
   }
   if (k.startsWith("y-")) {
     const y = k.slice(2);
-    return locale.startsWith("zh") ? `${y} 年` : y;
+    return text(y, `${y} 年`);
   }
   return k;
 }

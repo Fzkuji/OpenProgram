@@ -34,6 +34,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { prefetchSettings, refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { HARNESSES_URL } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
+import { countText, dateText, lastDays } from "@/lib/i18n/format";
 
 type AgentRow = Totals & { agent: string; label: string; sessions: number };
 type ModelRow = Totals & { agent: string; model: string };
@@ -61,16 +62,6 @@ const DAYS = 30;
 const REREAD_MS = 10_000;
 /** How long the Undo of a move to the trash stays up. */
 const UNDO_MS = 6_000;
-const DATE_FORMATS = new Map<string, Intl.DateTimeFormat>();
-function formatHarnessDate(ts: number, locale: string): string {
-  const tag = locale === "zh" ? "zh-CN" : "en-US";
-  let fmt = DATE_FORMATS.get(tag);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    DATE_FORMATS.set(tag, fmt);
-  }
-  return fmt.format(new Date(ts * 1000));
-}
 /** The segment that lists the trash. */
 const TRASH = "trash";
 
@@ -124,7 +115,7 @@ export function ThirdPartyHarnessesSection() {
 }
 
 function HarnessHistory() {
-  const { locale, text } = useTranslation();
+  const { text } = useTranslation();
   const data = useSettingsData<Report>(HARNESSES_URL);
   const [agent, setAgent] = useState("");
   const [query, setQuery] = useState("");
@@ -246,7 +237,7 @@ function HarnessHistory() {
     }
     await refreshSettings(HARNESSES_URL);
   }
-  const when = (ts: number) => formatHarnessDate(ts, locale);
+  const when = (ts: number) => dateText(text, ts, "dayTime");
   const estimateTip = text("At API list prices, not your subscription bill", "按 API 价格估算，不是订阅账单");
 
   const empty = data && data.agents.every((a) => a.calls === 0);
@@ -283,7 +274,7 @@ function HarnessHistory() {
       {data && data.enabled && !empty && (
         <>
           <div className={usage.section}>
-            <h3 className={usage.sectionTitle}>{text(`Last ${DAYS} days`, `最近 ${DAYS} 天`)}</h3>
+            <h3 className={usage.sectionTitle}>{lastDays(text, DAYS)}</h3>
             <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
               {data.agents.map((a) => {
                 const quota = data.quota.find((q) => q.agent === a.agent);
@@ -324,7 +315,7 @@ function HarnessHistory() {
                         />
                         <div className={usage.cardLabel}>
                           {w.resets_at ? text(`Resets ${when(w.resets_at)}`, `${when(w.resets_at)} 重置`) + " · " : ""}
-                          {quota.credits != null && i === 0 ? text(`Credits ${Math.round(quota.credits).toLocaleString()}`, `点数 ${Math.round(quota.credits).toLocaleString()}`) + " · " : ""}
+                          {quota.credits != null && i === 0 ? text(`Credits ${countText(text, quota.credits, "whole")}`, `点数 ${countText(text, quota.credits, "whole")}`) + " · " : ""}
                           {text(`as of ${when(quota.observed_at)}`, `截至 ${when(quota.observed_at)}`)}
                         </div>
                       </div>

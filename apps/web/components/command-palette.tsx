@@ -72,6 +72,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { pullRequestsOpener } from "@/components/chat/top-bar/chips/git-chip-registry";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { navigate } from "@/lib/nav/navigate";
 import { toggleHidePersonal, toggleSimpleView } from "@/lib/interface-view/save";
 import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
@@ -82,7 +83,6 @@ import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { projectFinder } from "@/lib/projects/project-groups";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { openNewChat, openNewPrivateChat, openSession } from "@/lib/tabs/navigation/open-session";
@@ -198,7 +198,7 @@ export function CommandPalette() {
 }
 
 export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const { resolved } = useKeybindings();
   const newChatKeys = useShortcutCaps("app.newChat");
   const newPrivateChatKeys = useShortcutCaps("app.newPrivateChat");
@@ -702,7 +702,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                         <span className={INDICATOR_DOT_CLASS[tone]} aria-hidden="true" />
                       ) : null}
                       <span>
-                        {statusWord ?? formatRelativeTime(activityTs(conv), locale)}
+                        {statusWord ?? agoText(text, activityTs(conv))}
                       </span>
                     </CommandShortcut>
                   </CommandItem>
@@ -754,7 +754,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                       })()}
                     </span>
                     <CommandShortcut className="shrink-0 tracking-normal">
-                      {formatRelativeTime(ts, locale)}
+                      {agoText(text, ts)}
                     </CommandShortcut>
                   </CommandItem>
                 );

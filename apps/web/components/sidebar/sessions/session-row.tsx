@@ -2,8 +2,8 @@
 
 import { memo, useContext, useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { LOCAL_ID } from "@/lib/machines/store";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { activityTs } from "@/lib/session-store/conversation-views";
 import type { ConvSummary } from "@/lib/session-store/types";
 import { ConvRow, type ConvRowActivity } from "./conv-item";
@@ -33,7 +33,7 @@ function projectsForAll(projects: readonly MoveTarget[], keepers: readonly strin
 
 /** One conversation of the list: its row, with what the list knows about it. */
 export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSummary }) {
-  const { t, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const list = useContext(ListContext);
   const { actions, selection } = list;
   const conv = row as LegacyConv;
@@ -60,7 +60,7 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
   if (list.activityAt !== null) {
     activity = {
       project: home?.name,
-      time: formatRelativeTime(activityTs(conv), locale === "zh" ? "zh" : "en", list.activityAt),
+      time: agoText(text, activityTs(conv), list.activityAt),
     };
   }
   return (

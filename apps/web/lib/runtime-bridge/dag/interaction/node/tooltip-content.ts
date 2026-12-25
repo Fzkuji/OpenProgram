@@ -2,6 +2,7 @@
  * stay in interaction/node/tooltip.ts; this module only decides what the card says. */
 
 import { translateText } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import type { GNode } from "../../types";
 
 export type TooltipRow =
@@ -113,7 +114,7 @@ export function tooltipRows(
       const tokens = estimateTokens(node);
       rows.push(kv(
         tokens.exact ? "tokens" : translateText("tokens (est.)", "tokens（估）"),
-        tokens.n.toLocaleString(),
+        countText(translateText, tokens.n),
       ));
     }
     const out = bodyText(node);

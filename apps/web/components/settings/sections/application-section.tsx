@@ -11,6 +11,7 @@ import { type DesktopUpdateState } from "@/lib/desktop/desktop-bridge";
 import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { SYSTEM_VERSION_URL } from "@/lib/settings/settings-urls";
 import { Button } from "@/components/ui/button";
@@ -326,8 +327,8 @@ export function ApplicationSection() {
                     <span>
                       {updateState?.release?.publishedAt
                         ? text(
-                          `Published ${new Date(updateState.release.publishedAt).toLocaleDateString()}`,
-                          `发布于 ${new Date(updateState.release.publishedAt).toLocaleDateString()}`,
+                          `Published ${dateText(text, updateState.release.publishedAt, "date")}`,
+                          `发布于 ${dateText(text, updateState.release.publishedAt, "date")}`,
                         )
                         : null}
                     </span>

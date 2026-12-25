@@ -86,10 +86,10 @@ export function RosterRow({ name, status, indent, cost = null, tip = "", outgoin
         <span className={`${styles.name} min-w-0 flex-initial`}>{outgoing ? <span className={styles.arrow} aria-hidden="true">→ </span> : null}{name}</span>
         {waitsOnReader(status) ? <span className="flex-none"><Status tone="warn">{rosterBadgeWords(status, text)}</Status></span> : <RosterBadge status={status} text={text} />}
       </span>
-      {cost !== null ? <span className={styles.cost}>{fmtUsd(cost)}</span> : null}
+      {cost !== null ? <span className={styles.cost}>{fmtUsd(cost, text)}</span> : null}
     </span>
   </Button>;
   // The cost is on the tip too, since a narrow panel drops it from the row.
-  const label = [cost !== null ? fmtUsd(cost) : "", tip].filter(Boolean).join(" · ");
+  const label = [cost !== null ? fmtUsd(cost, text) : "", tip].filter(Boolean).join(" · ");
   return label ? <HoverTip label={label} side="left">{row}</HoverTip> : row;
 }

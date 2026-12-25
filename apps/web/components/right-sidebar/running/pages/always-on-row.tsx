@@ -7,12 +7,12 @@ import { AgentAvatarById } from "@/components/agents/agent-avatar";
 import { aliveLabel, deliveryLabel, goalStatusLabel, outcomeLabel, reportKindTag, scheduleLabel, spendLabel, wakeCostLabel } from "@/components/agents/always-on-labels";
 import { addReportPreference, dontReportText, removeReportPreference, wakeConversation, type ConversationReport } from "@/lib/chat/conversation-work";
 import type { ActivityRun } from "@/lib/net/execution/activity-runs-client";
-import { updatedTime } from "../../debugger/debugger-presentation";
 import type { ActivityPanelContext, AlwaysOnRowProps, ReportInsideProps } from "./activity-page-types";
 import { ActivityActionRow, ActivityDetail, ActivityKeyValue, ActivityNote, ActivityRow } from "./activity-page-row";
 import { Glyph } from "../running-rows";
 import { duration, when } from "../running-format";
 import styles from "./activity-page.module.css";
+import { dateText } from "@/lib/i18n/format";
 
 const reportsOf = (context: ActivityPanelContext) => context.work?.always_on.reports ?? [];
 /** The message a report is posted as (always_on/store.py, report_message_id). */
@@ -94,7 +94,7 @@ export function AlwaysOnRow({ context, scope }: AlwaysOnRowProps) {
         {lastCost ? <ActivityKeyValue label={text("Its cost", "本次花费")} value={lastCost} /> : null}
         {typeof spent === "number" || budget !== null ? <ActivityKeyValue label={text("Spent today", "今日花费")} value={spendLabel(spent ?? 0, budget, text)} /> : null}
         <ActivityKeyValue label={text("Next wake", "下次唤醒")} value={alwaysOn.next_wake_at
-          ? alwaysOn.next_wake_reason ? `${updatedTime(alwaysOn.next_wake_at)} · ${alwaysOn.next_wake_reason}` : updatedTime(alwaysOn.next_wake_at)
+          ? alwaysOn.next_wake_reason ? `${dateText(text, alwaysOn.next_wake_at, "dayTime")} · ${alwaysOn.next_wake_reason}` : dateText(text, alwaysOn.next_wake_at, "dayTime")
           : text("After its next use", "下次使用后")} />
       </ActivityDetail>
       {last?.outcome === "interrupted" ? <ActivityDetail>

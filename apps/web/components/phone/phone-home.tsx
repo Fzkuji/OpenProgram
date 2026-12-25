@@ -304,7 +304,7 @@ function ChatRow({ row, onMenu }: { row: Row; onMenu: (id: string, run?: RowActi
       swipeout
       noChevron
       title={displayTitle(conv)}
-      after={state === "working" || state === "needs_input" ? undefined : chatTime(time(conv), locale)}
+      after={state === "working" || state === "needs_input" ? undefined : chatTime(text, time(conv))}
       badge={state === "needs_input" ? text("Waiting", "等你") : undefined}
       badgeColor="orange"
       text={[word, preview].filter(Boolean).join(" · ")}
@@ -689,7 +689,7 @@ function PhoneProjects() {
         className={group.pinned ? "phone-tg-pinned" : undefined}
         onClick={() => pushUrl(`/chats?project=${encodeURIComponent(group.id)}`)}
         title={title}
-        after={chatTime(group.latest, locale)}
+        after={chatTime(text, group.latest)}
         badge={group.waiting || undefined}
         text={`${text(`${count} ${count === 1 ? "chat" : "chats"}`, `${count} 个对话`)}${group.rows[0] ? ` · ${displayTitle(group.rows[0].conv)}` : ""}`}
       >

@@ -18,6 +18,7 @@ import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui"
 import { computerUseRuleApp } from "@/lib/computer-use/computer-use-rule";
 import { retryDelay } from "@/lib/abilities/kept-read";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { cn } from "@/lib/utils";
 
@@ -207,15 +208,6 @@ function auditTypeVariant(evType: string): "destructive" | "warning" | "secondar
   if (evType === "security.permission_denied" || evType === "security.path_violation") return "destructive";
   if (evType === "sandbox.violation") return "warning";
   return "secondary";
-}
-
-function formatAuditTime(ts: number): string {
-  if (!Number.isFinite(ts) || ts <= 0) return "";
-  try {
-    return new Date(ts * 1000).toLocaleString();
-  } catch {
-    return "";
-  }
 }
 
 function verdictVariant(decision: Behavior | "unmatched"): "destructive" | "warning" | "success" | "secondary" {
@@ -788,7 +780,7 @@ function PermissionRulesPanelInner({
                       {ev.reason && <span className="text-fs-xs text-text-muted">{ev.reason}</span>}
                     </div>
                     <span className="text-fs-xs text-text-muted">
-                      {formatAuditTime(ev.ts)}
+                      {dateText(text, ev.ts, "exact")}
                     </span>
                   </li>
                 ))}

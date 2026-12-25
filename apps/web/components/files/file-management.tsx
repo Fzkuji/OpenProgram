@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownWideNarrow, Check, Copy, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -322,7 +323,7 @@ export function FileDetails({ projectId, path, onClose, inline = false }: { proj
   }, [projectId, path, attempt, detailsKey]);
   const folder = useFolderSize(projectId, path, info?.type === "dir", true);
   const field = (label: string, value: string) => <div><dt>{label}</dt><dd>{value}</dd></div>;
-  const date = (value: number | null) => value == null ? text("Unavailable", "不可用") : new Date(value * 1000).toLocaleString(undefined, { timeZoneName: "short" });
+  const date = (value: number | null) => dateText(text, value, "exact") || text("Unavailable", "不可用");
   const content = <>
     <h3>{info?.name ?? path}</h3>
     {!info ? null : <>

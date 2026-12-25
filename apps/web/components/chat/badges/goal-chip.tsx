@@ -24,6 +24,7 @@ import { HttpError } from "@/lib/net/fetch-client";
 import { updateSessionGoal, useSessionGoal, type GoalState } from "@/lib/chat/goal-state";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { formatElapsed } from "@/lib/format-utils/elapsed";
 import { revealTask, taskBlockElement } from "@/lib/chat/transcript/use-row-tasks";
 
@@ -415,7 +416,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
             {controls.operations.map((operation) => <div key={operation.effect_id}>
               <span>{operation.tool_name || text("Operation", "操作")} · {operation.status}</span>
               <code>{operation.effect_id}</code>
-              <span>{new Date((operation.dispatched_at ?? operation.created_at) * 1000).toLocaleString(locale)}</span>
+              <span>{dateText(text, operation.dispatched_at ?? operation.created_at, "exact")}</span>
               <Button variant="elevated" onClick={() => setInspection(operation.execution_id)}>{text("Inspect execution", "查看执行详情")}</Button>
             </div>)}
           </section> : null}

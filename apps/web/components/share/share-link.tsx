@@ -7,16 +7,14 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Input } from "@/components/ui/input";
 import { QrCode } from "@/components/ui/qr-code";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { copyNotes, ONLY_WHILE_ON, wayText, type Reach, type SharedLink } from "@/lib/share/shared-links";
 
-const WHEN = { dateStyle: "medium", timeStyle: "short" } as const;
-const FORMAT = { en: new Intl.DateTimeFormat(undefined, WHEN), zh: new Intl.DateTimeFormat("zh-CN", WHEN) };
-
 export function useUntil(): (share: Pick<SharedLink, "expires_at">) => string {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   return ({ expires_at }) => {
     if (expires_at === null) return text("until you end it", "在你结束前一直有效");
-    const at = FORMAT[locale].format(expires_at * 1000);
+    const at = dateText(text, expires_at, "full");
     return text(`until ${at}`, `有效期至 ${at}`);
   };
 }

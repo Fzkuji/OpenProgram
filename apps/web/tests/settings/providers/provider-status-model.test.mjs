@@ -11,11 +11,11 @@ installLoader({});
 const m = await import("../../../components/settings/providers/status/model.ts");
 const { applyQuotaFrame } = await import("../../../components/settings/providers/status/use-provider-status.ts");
 const text = (en) => en;
+const { untilText } = await import("../../../lib/i18n/format.ts");
+const until = (at, short) => untilText((en) => en, at, NOW, short);
 
 test("health labels name the state, with the time a rate limit lifts", () => {
-  const at = new Date((NOW + 1800) * 1000);
-  const clock = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-  assert.equal(m.healthLabel({ state: "rate_limited", until: NOW + 1800 }, text), `Rate limited · ${clock}`);
+  assert.equal(m.healthLabel({ state: "rate_limited", until: NOW + 1800 }, text, NOW), `Rate limited · ${until(NOW + 1800)}`);
   assert.equal(m.healthLabel({ state: "signed_out", until: null }, text), "Signed out");
   assert.equal(m.healthLabel({ state: "not_configured", until: null }, text), "Not set up");
   assert.deepEqual(["ready", "rate_limited", "no_credit", "unknown"].map(m.chipTone), ["ok", "warn", "bad", "muted"]);
@@ -56,7 +56,7 @@ test("the compact row says the worst window first and money with its cap", () =>
   assert.equal(w.left, 0.15);
   assert.equal(w.tone, "warning");
   assert.equal(w.parts[0].b, "62%");
-  assert.match(w.parts[0].t, /^ 5h · \d\d:\d\d$/);
+  assert.ok(w.parts[0].t.startsWith(` 5h · `));
   assert.deepEqual(w.parts[1], { b: "15%", t: " Week" });
   const b = m.compactQuota(STATES.balance, NOW, text);
   assert.deepEqual(b.parts, [{ b: "$18.42", t: " balance" }, { b: "", t: "≈ 26 wk" }]);
@@ -140,8 +140,8 @@ test("a card is one row per credential: who it is, up to three rings, and one la
   const [group] = m.companyGroups([go, zen]);
   const rows = m.cardRows(group, NOW, text);
   assert.deepEqual(rows.map((r) => [r.name, r.sub]), [["····XL2d", "Go"], ["····ZauU", "Zen · API key"]]);
-  assert.deepEqual(rows[0].rings.map(ring), [["5h", 62, "normal", m.fmtReset(NOW + 4 * 3600, NOW)], ["Week", 87, "normal", m.fmtReset(NOW + 3 * 86400, NOW)], ["Month", 0, "danger", m.fmtReset(NOW + 14 * 86400, NOW)]]);
-  assert.deepEqual(rows[0].end, { top: "Limited", bottom: m.fmtReset(NOW + 14 * 86400, NOW), tone: "warning", fix: null });
+  assert.deepEqual(rows[0].rings.map(ring), [["5h", 62, "normal", until(NOW + 4 * 3600, true)], ["Week", 87, "normal", until(NOW + 3 * 86400, true)], ["Month", 0, "danger", until(NOW + 14 * 86400, true)]]);
+  assert.deepEqual(rows[0].end, { top: "Limited", bottom: until(NOW + 14 * 86400), tone: "warning", fix: null });
   assert.deepEqual(rows[1].rings, []);
   assert.deepEqual(rows[1].end, { top: "$1.20", bottom: "30 days", tone: "normal", fix: null });
 });
@@ -155,7 +155,7 @@ test("the last column holds an amount while a credential works, else why it does
   assert.deepEqual(end({ quota: { limits: [balance(18.42)] } }), { top: "¥18.42", bottom: "Balance", tone: "normal", fix: null });
   assert.deepEqual(end({ health: { state: "no_credit" }, quota: { limits: [balance(-0.26)] } }), { top: "-¥0.26", bottom: "Balance", tone: "danger", fix: "top_up" });
   assert.deepEqual(end({ spend_usd: 0 }), { top: "", bottom: "", tone: "normal", fix: null }, "nothing spent, nothing said");
-  assert.deepEqual(end({ health: { state: "rate_limited", until: NOW + 1800 }, cooldown_until: NOW + 1800 }), { top: "Cooling", bottom: m.fmtReset(NOW + 1800, NOW), tone: "warning", fix: null });
+  assert.deepEqual(end({ health: { state: "rate_limited", until: NOW + 1800 }, cooldown_until: NOW + 1800 }), { top: "Cooling", bottom: until(NOW + 1800), tone: "warning", fix: null });
   assert.deepEqual(end({ health: { state: "invalid_key" }, status_at: NOW - 18 * 3600 }), { top: "Invalid", bottom: "18 h ago", tone: "danger", fix: "replace_key" });
   assert.deepEqual(end({ health: { state: "signed_out" }, status_at: NOW - 2 * 86400 }), { top: "Signed out", bottom: "2 d ago", tone: "danger", fix: "sign_in" });
   assert.deepEqual(end({ enabled: false, health: { state: "invalid_key" } }), { top: "Off", bottom: "", tone: "muted", fix: null }, "a key set aside says only that");
@@ -167,7 +167,7 @@ test("rings: rates and key limits by their cap, unlimited full, a failed read da
   const unlimited = limit({ limit_key: "premium", label: "Premium", unit: "requests", used_fraction: null, left_fraction: null, window_minutes: null, resets_at: null });
   assert.deepEqual(m.ringsOf({ limits: [rpm, cap] }, NOW, text).map(ring), [["Req/m", 100, "normal", "of 8.3K"], ["Limit", 62, "normal", "of $10"]]);
   assert.deepEqual(m.ringsOf({ limits: [unlimited] }, NOW, text).map(ring), [["Premium", 100, "normal", "Unlimited"]]);
-  assert.deepEqual(m.ringsOf({ limits: [], read_error: "HTTP 500", read_at: NOW - 18 * 60 }, NOW, text).map(ring), [["Unread", null, "normal", "18 m ago"]]);
+  assert.deepEqual(m.ringsOf({ limits: [], read_error: "HTTP 500", read_at: NOW - 18 * 60 }, NOW, text).map(ring), [["Unread", null, "normal", "18 min ago"]]);
   assert.equal(m.quotaRow(limit({ limit_key: "key_limit", label: "Key limit", unit: "usd", limit: null, remaining: null, used: 3.2, used_fraction: null, left_fraction: null, window_minutes: null, resets_at: null }), NOW, text).value, "$3.20");
   assert.equal(m.quotaRow(limit({ limit_key: "key_limit", label: "Key limit", unit: "usd", limit: null, remaining: null, used: 3.2, used_fraction: null, left_fraction: null, window_minutes: null, resets_at: null }), NOW, text).rest, " used");
   const w = (key, mins, left) => limit({ limit_key: key, label: key, window_minutes: mins, used_fraction: 1 - left, left_fraction: left });
@@ -195,7 +195,7 @@ test("the masonry puts each card into the shortest column, never above the card 
 });
 
 test("a negative amount puts its sign before the currency, and a way named API adds no API key", () => {
-  assert.equal(m.fmtAmount(-0.26, "cny"), "-¥0.26");
+  assert.equal(m.fmtAmount(-0.26, "cny", text), "-¥0.26");
   const api = { ...status("minimax", { keys: [cred("k", { key_tail: "Bg5k" })] }), way_label: { title: "API (International)", title_zh: "", short: "API", short_zh: "" } };
   const plan = { ...status("minimax-coding-plan", { keys: [cred("p", { key_tail: "Bg5k" })] }), way_label: { title: "Token Plan", title_zh: "", short: "Token Plan", short_zh: "" } };
   const rows = m.cardRows({ family: "minimax", label: "MiniMax", ways: [api, plan] }, NOW, (en) => en);

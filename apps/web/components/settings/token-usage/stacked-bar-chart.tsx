@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import local from "./usage.module.css";
 
 /** One day of the chart: its time and one value per stacked series. */
@@ -39,17 +40,6 @@ export function computeYAxisTicks(
 
 const PAD = { t: 14, r: 16, b: 26, l: 52 };
 
-const DAY_FORMATS = new Map<string, Intl.DateTimeFormat>();
-function formatChartDay(ts: number, locale: string): string {
-  const tag = locale === "zh" ? "zh-CN" : "en-US";
-  let fmt = DAY_FORMATS.get(tag);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(tag, { month: "short", day: "numeric" });
-    DAY_FORMATS.set(tag, fmt);
-  }
-  return fmt.format(new Date(ts * 1000));
-}
-
 /** Daily stacked bars with a y scale, date ticks and a hover total.
  *  Token Usage draws one series per source/model/function; a provider's
  *  usage panel draws its top model over the others, with an optional
@@ -72,14 +62,14 @@ export function StackedBarChart({
   /** A horizontal reference line, in the values' unit. */
   line?: number | null;
 }) {
-  const { locale, text } = useTranslation();
+  const { text } = useTranslation();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [w, setW] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
   const H = height;
   const innerH = H - PAD.t - PAD.b;
 
-  const fmtDate = useCallback((ts: number) => formatChartDay(ts, locale), [locale]);
+  const fmtDate = useCallback((ts: number) => dateText(text, ts, "day"), [text]);
 
   useEffect(() => {
     const el = wrapRef.current;

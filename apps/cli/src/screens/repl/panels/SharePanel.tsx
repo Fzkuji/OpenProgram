@@ -10,6 +10,7 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { copyToClipboard } from '../../../utils/clipboard.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
+import { dateText } from '../../../../../web/lib/i18n/format.ts';
 import { language, tr } from '../../../i18n.js';
 
 type Way = 'lan' | 'tailnet';
@@ -30,11 +31,10 @@ const ONLY_WHILE_ON = () => tr('The link opens only while this computer is on an
 /** The interface's language, for the words around the messages. */
 const ownLanguage = (): string => language();
 
-const pad = (n: number) => String(n).padStart(2, '0');
 export function untilText(share: Pick<SharedLink, 'expires_at'>): string {
   if (share.expires_at === null) return tr('until you end it', '直到你手动结束');
-  const at = new Date(share.expires_at * 1000);
-  return tr(`until ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`, `至 ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`);
+  const at = dateText(tr, share.expires_at, 'full');
+  return tr(`until ${at}`, `至 ${at}`);
 }
 
 /** The addresses of a link and what its owner should know, as lines of the terminal. */

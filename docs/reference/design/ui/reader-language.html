@@ -1,6 +1,6 @@
 <title>The language of OpenProgram's own sentences: design</title>
 <meta name="description" content="How the Worker, the command line and the chat channels learn which language a person reads, and which texts never depend on it.">
-<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
+<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs">
 <h1>The language of OpenProgram's own sentences: design</h1>
 <p>A sentence of the Worker is written in English and Chinese where it is used: <code translate="no">tr("Stopped.", "已停止。")</code>. Which one comes out depends on who asked, not on the process.</p>
 
@@ -33,6 +33,26 @@
 
 <h2>Help of the command line</h2>
 <p>The parser holds its texts in English. Their Chinese comes from the catalogue of the reference pages, <code translate="no">scripts/docs_site/reference_zh.json</code>; <code translate="no">python -m scripts.generators.cli_help_zh</code> writes what the help needs into the package. A test fails on a text without Chinese. Lines are broken by terminal cells, because <code translate="no">argparse</code> counts characters.</p>
+
+<h2 id="dates">Dates, numbers and "ago"</h2>
+<p>One module words them for the web page and the terminal interface: <code translate="no">apps/web/lib/i18n/format.ts</code>. Its functions take <code translate="no">text</code>, the function that knows the reader's language, so a date follows the language of the page and not that of the browser. The command line has <code translate="no">ago</code> and <code translate="no">clock</code> of <code translate="no">terminal.py</code>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Function</th><th scope="col">What it writes</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">dateText</code></th><td>One of the named shapes: 14:30; Dec 25; Dec 25, 2026, 14:30</td></tr>
+<tr><th scope="row"><code translate="no">dayText</code></th><td>Today, Yesterday, Dec 20, Dec 25, 2025</td></tr>
+<tr><th scope="row"><code translate="no">untilText</code></th><td>When a wait or a limit ends: 14:30, Mon 14:30, Jan 9, 2027. A quota ring has no room for a day and a clock and shows Mon</td></tr>
+<tr><th scope="row"><code translate="no">agoText</code></th><td>just now, 5 min ago, 3 h ago, 2 d ago, 4 mo ago, 1 y ago, in whole units rounded down</td></tr>
+<tr><th scope="row"><code translate="no">lastDays</code></th><td>Last 7 days</td></tr>
+<tr><th scope="row"><code translate="no">countText</code></th><td>1,234.5; 1,234.50 for money; 312K where there is little room</td></tr>
+</tbody>
+</table>
+<ul>
+<li>English is the computer's own English. On a computer in another language it is British English, which keeps 24 hours and the day before the month.</li>
+<li>A time may be seconds, milliseconds or ISO text. A date without a clock is that day in every time zone.</li>
+<li>The lint rule <code translate="no">words/own-format</code> reports a formatter or a text that ends in "ago" anywhere else in the web page. It has no recorded exceptions.</li>
+<li>A duration is worded by <code translate="no">formatElapsed</code> (<code translate="no">lib/format-utils/elapsed-text.ts</code>). The time column of the Activity pages shows HH:MM in both languages, because it is no wider.</li>
+</ul>
 
 <h2>Choices</h2>
 <table class="stack fixed">

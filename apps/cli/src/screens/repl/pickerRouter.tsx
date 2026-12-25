@@ -30,7 +30,7 @@ import {
   type JobResourceView,
   type JobRow,
 } from '../../ws/client.js';
-import { randomLocalId, tsToDate } from './helpers.js';
+import { randomLocalId } from './helpers.js';
 import { conversationItems, type ConversationList } from './conversationList.js';
 import { cancelExecution } from './cancelExecution.js';
 import { applySessionChoice, signInState, type SessionPickerContext } from '../../commands/domainCommands.js';

@@ -153,7 +153,7 @@ test("Settings lists the links with their views, changes one, and ends one and a
   const view = await render(h(SharedLinksSettings));
   await settle();
   const text = document.body.textContent;
-  assert.match(text, /Trip plan.*Password.*until you end it.*opened 3 times, last 2h ago/s);
+  assert.match(text, /Trip plan.*Password.*until you end it.*opened 3 times, last 2 h ago/s);
   assert.match(text, /Untitled.*Page.*Not reachable now.*not opened yet/s);
   await click(button("Change access…"));
   await click(button("1 hour"));

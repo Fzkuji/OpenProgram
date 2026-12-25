@@ -435,7 +435,7 @@ export function RemoteQuotas({ remote }: { remote: Remote }) {
                 <span>
                   {limit.unit === "percent"
                     ? fmtPercent(leftFraction(limit))
-                    : fmtAmount(limit.remaining, limit.unit)}{" "}
+                    : fmtAmount(limit.remaining, limit.unit, text)}{" "}
                   {text("left", "剩余")}
                 </span>
               </div>

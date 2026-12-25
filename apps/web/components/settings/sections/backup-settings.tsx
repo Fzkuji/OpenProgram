@@ -23,6 +23,7 @@ import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { formatBytes } from "@/lib/files/archive";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { errorDetailText } from "@/lib/net/error-text";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
@@ -36,9 +37,6 @@ import { ProjectSnapshotsSection } from "./project-snapshots-section";
 import { ReadFailed } from "../read-failed";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 
-const MADE_AT = { dateStyle: "medium", timeStyle: "short" } as const;
-const WHEN = { en: new Intl.DateTimeFormat(undefined, MADE_AT), zh: new Intl.DateTimeFormat("zh-CN", MADE_AT) };
-
 /** How often the page asks while a backup is made, and otherwise: the schedule or another window can begin one. */
 const FOLLOW_MS = 1000;
 const LOOK_MS = 15_000;
@@ -47,7 +45,7 @@ type Schedule = "off" | "daily" | "weekly";
 type Question = { kind: "restore" | "delete"; backup: Backup };
 
 export function BackupSettings() {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const page = useSettingsData<BackupsReply>(BACKUPS_URL);
   const failure = useSettingsFailure(BACKUPS_URL);
   const running = useHasLocalOpenProgramWork();
@@ -182,8 +180,7 @@ export function BackupSettings() {
   };
   const last = page?.last_backup ?? null;
   const restored = page?.last_restore ?? null;
-  const formatDate = (seconds: number) => WHEN[locale].format(seconds * 1000);
-  const when = (backup: Backup) => formatDate(backup.created_at);
+  const when = (backup: Backup) => dateText(text, backup.created_at, "full");
 
   return (
     <SettingsPage
@@ -226,7 +223,7 @@ export function BackupSettings() {
             label={last.ok ? text("Last backup", "上次备份") : text("The last backup was not made", "上次备份未完成")}
             description={(
               <span role={isBackupProblem(last) ? "alert" : undefined} className={isBackupProblem(last) ? "text-destructive" : undefined}>
-                {[kinds[last.kind], formatDate(last.finished_at ?? last.started_at), last.ok ? formatBytes(last.size ?? 0) : null]
+                {[kinds[last.kind], dateText(text, last.finished_at ?? last.started_at, "full"), last.ok ? formatBytes(last.size ?? 0) : null]
                   .filter(Boolean).join(" · ")}
                 {last.ok ? null : <><br />{backupFailureText(last.code, last.error ?? "", page?.directory ?? "", text)}</>}
               </span>
@@ -280,7 +277,7 @@ export function BackupSettings() {
             label={restored.ok ? text("Last restore", "上次恢复") : text("The last restore failed", "上次恢复失败")}
             description={(
               <span className={restored.ok ? undefined : "text-destructive"}>
-                {[restored.finished_at ? formatDate(restored.finished_at) : null, restored.archive].filter(Boolean).join(" · ")}
+                {[dateText(text, restored.finished_at, "full"), restored.archive].filter(Boolean).join(" · ")}
                 {restored.ok ? null : <><br />{restoreOutcome(restored, text)}</>}
               </span>
             )}
@@ -330,7 +327,7 @@ export function BackupSettings() {
         ))}
       </SettingsSection>
 
-      <ProjectSnapshotsSection formatDate={formatDate} />
+      <ProjectSnapshotsSection />
 
       {signedOut ? (
         <p role="alert" className="text-fs-base text-text-primary">

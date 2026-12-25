@@ -14,13 +14,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 import {
   listedVersions,
   savedEditsTitle,
-  versionDate,
   versionName,
   versionsQuery,
 } from "@/lib/settings/versions";
@@ -86,7 +86,7 @@ export function VersionsSettings() {
                   {version.current ? <Badge>{text("In use", "正在使用")}</Badge>
                     : version.local ? <Badge variant="secondary">{text("Local", "本地")}</Badge> : null}
                 </span>
-                <span className="text-fs-base text-text-muted">{versionDate(version.built_at, text)}</span>
+                <span className="text-fs-base text-text-muted">{dateText(text, version.built_at, "dayTime")}</span>
                 {version.current ? <span /> : (
                   <Button
                     variant="elevated"

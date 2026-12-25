@@ -132,5 +132,5 @@ test("a reason and a refusal are the Worker's sentences in the reader's language
   const off = { message: "Laptop cannot be reached.", message_zh: "无法连接 Laptop。" };
   assert.deepEqual([said(off, en), said(off, zh)], ["Laptop cannot be reached.", "无法连接 Laptop。"]);
   assert.equal(said({ message: "OSError: x", message_zh: "" }, zh), "OSError: x");
-  assert.match(standingWords(laptop({ last: { at: 1 } }), () => "now", en), /Off\. What was shared stays/);
+  assert.match(standingWords(laptop({ last: { at: 1 } }), en), /Off\. What was shared stays/);
 });

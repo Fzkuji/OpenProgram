@@ -2,6 +2,7 @@ import type { ConvSummary } from "@/lib/session-store/types";
 import { needsAttention, type ViewContent, type ViewSpec } from "@/lib/session-store/conversation-views";
 import { outsideAgent } from "@/lib/models/harnesses";
 import type { RecentsView } from "@/lib/prefs/recents-view";
+import type { Text } from "@/lib/i18n/format";
 import { activityState } from "./activity";
 import { activityTs, bucketKey, bucketLabel, bucketSortKey, labelFor, type LegacyConv } from "./helpers";
 
@@ -119,7 +120,7 @@ export function listSections(list: ViewContent, o: {
   groupBy: RecentsView["groupBy"];
   sortDirection: RecentsView["sortDirection"];
   today: number;
-  locale: string;
+  text: Text;
   labels: { pinned: string; recents: string; today: string; past7: string; working: string; completed: string;
     waiting?: string; failed?: string };
 }): ListSection[] {
@@ -137,7 +138,7 @@ export function listSections(list: ViewContent, o: {
   return [
     ...section("pinned", o.labels.pinned),
     ...buckets.flatMap((key) => section(key,
-      bucketLabel(bucketKey(activityTs(list.groups.get(key)!.rows[0]), o.today), o.locale, o.labels))),
+      bucketLabel(bucketKey(activityTs(list.groups.get(key)!.rows[0]), o.today), o.text, o.labels))),
   ];
 }
 

@@ -42,6 +42,7 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
 import { useTranslation } from "@/lib/i18n";
+import { lastDays } from "@/lib/i18n/format";
 import { pinnedProjectIds, useRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { wsFire } from "@/lib/net/ws/ws-request";
@@ -291,7 +292,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   } | null>(null);
 
   // By state the rows have a second line: project, computer and how long
-  // ago ("3m ago"), which counts on while it is shown.
+  // ago ("3 min ago"), which counts on while it is shown.
   const twoLines = view.groupBy === "state";
   const now = useNow(twoLines ? MINUTES : null);
 
@@ -583,13 +584,13 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
   // The date, state or single section of the other modes.
   const sections = useMemo(() => projectMode ? [] : listSections(list, {
-    groupBy: view.groupBy, sortDirection: view.sortDirection, today, locale,
+    groupBy: view.groupBy, sortDirection: view.sortDirection, today, text,
     labels: {
       pinned: t("sidebar.pinned"), recents: t("sidebar.recents"), today: t("sidebar.today"),
-      past7: t("sidebar.activity_7d"), working: t("sidebar.working"), completed: t("sidebar.completed"),
+      past7: lastDays(text, 7), working: t("sidebar.working"), completed: t("sidebar.completed"),
       waiting: text("Waiting for you", "等你确认"), failed: t("sidebar.failed"),
     },
-  }), [projectMode, list, view.groupBy, view.sortDirection, today, locale, t, text]);
+  }), [projectMode, list, view.groupBy, view.sortDirection, today, t, text]);
 
   const byDate = !projectMode && view.groupBy === "none";
   const oldKey = (key: string | null | undefined) => byDate && key && isOldBucketKey(key) ? key : null;

@@ -1,6 +1,6 @@
 <title>OpenProgram 自身文字的语言：设计</title>
 <meta name="description" content="Worker、命令行和聊天渠道如何得知读者的语言，以及哪些文字从不随语言改变。">
-<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
+<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs">
 <h1>OpenProgram 自身文字的语言：设计</h1>
 <p>Worker 的每句话都在使用它的地方写成英文和中文：<code translate="no">tr("Stopped.", "已停止。")</code>。输出哪一种取决于提出请求的人，而不是进程。</p>
 
@@ -33,6 +33,26 @@
 
 <h2>命令行的帮助</h2>
 <p>解析器中的文字是英文。中文来自参考页的目录 <code translate="no">scripts/docs_site/reference_zh.json</code>；<code translate="no">python -m scripts.generators.cli_help_zh</code> 把帮助需要的部分写入安装包。缺少中文的文字会使测试失败。行按终端单元格折行，因为 <code translate="no">argparse</code> 按字符计数。</p>
+
+<h2 id="dates">日期、数字和“多久之前”</h2>
+<p>网页和终端界面由同一个模块给出这些文字：<code translate="no">apps/web/lib/i18n/format.ts</code>。其中的函数接收 <code translate="no">text</code>，即知道读者语言的函数，因此日期跟随页面的语言，而不是浏览器的语言。命令行使用 <code translate="no">terminal.py</code> 的 <code translate="no">ago</code> 和 <code translate="no">clock</code>。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">函数</th><th scope="col">给出的文字</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">dateText</code></th><td>一种具名格式：14:30；12月25日；2026年12月25日 14:30</td></tr>
+<tr><th scope="row"><code translate="no">dayText</code></th><td>今天、昨天、12月20日、2025年12月25日</td></tr>
+<tr><th scope="row"><code translate="no">untilText</code></th><td>等待或限额结束的时间：14:30、周一 14:30、2027年1月9日。额度圆环的宽度容不下日期加时刻，只显示周一</td></tr>
+<tr><th scope="row"><code translate="no">agoText</code></th><td>刚刚、5 分钟前、3 小时前、2 天前、4 个月前、1 年前，取整单位并向下舍入</td></tr>
+<tr><th scope="row"><code translate="no">lastDays</code></th><td>最近 7 天</td></tr>
+<tr><th scope="row"><code translate="no">countText</code></th><td>1,234.5；金额为 1,234.50；空间有限时为 31.2万</td></tr>
+</tbody>
+</table>
+<ul>
+<li>英文采用这台电脑自己的英文。电脑使用其他语言时采用英式英文，保持 24 小时制和先日后月的顺序。</li>
+<li>时间可以是秒、毫秒或 ISO 文字。没有时刻的日期在任何时区都是同一天。</li>
+<li>lint 规则 <code translate="no">words/own-format</code> 会报告网页中其他位置的格式化器，以及以“ago”结尾的文字。该规则没有登记的例外。</li>
+<li>时长由 <code translate="no">formatElapsed</code>（<code translate="no">lib/format-utils/elapsed-text.ts</code>）给出。活动页面的时间列在两种语言中都显示 HH:MM，因为该列只有这么宽。</li>
+</ul>
 
 <h2>选择</h2>
 <table class="stack fixed">

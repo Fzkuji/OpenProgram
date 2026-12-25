@@ -18,7 +18,7 @@ import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { ManageEmptyState, ManagePage, ManageRow, ManageSubnav, ManageSummary, managePageStyles as shared } from "@/components/ui/manage-page";
 import { groupPending, openPendingItem, type PendingItem } from "@/lib/agents/pending-inbox";
 import { useTranslation } from "@/lib/i18n";
-import { pendingWhen } from "./inbox-format";
+import { agoText } from "@/lib/i18n/format";
 import type { TasksHeader } from "./tasks-tabs";
 
 type InboxFilter = "all" | "approval" | "finding" | "done";
@@ -77,7 +77,7 @@ export function TasksInbox({
           item.task_id ? text("Scheduled task", "定时任务") : item.agent_name,
           secondaryTitle,
           item.body.split("\n")[0],
-          pendingWhen(item.at, text),
+          agoText(text, item.at),
         ].filter(Boolean).join(" · ")}
         onClick={() => openPendingItem(item)}
         actions={<ChevronRight size={14} aria-hidden className="text-text-muted" />}

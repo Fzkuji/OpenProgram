@@ -5,6 +5,7 @@ import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { platformKeys } from "@/lib/shortcut-keys";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
@@ -895,7 +896,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         {historyIndex?.state === "unavailable" && <span className={styles.entryTime}>{text("Some older model versions are unavailable.", "部分旧模型修改版本不可用。")}</span>}
         {history.map((entry) => <div className={styles.entry} key={entry.version_id}>
           <span className={styles.entryActor}>{entry.actor === "user" ? text("You", "你") : entry.actor === "model" ? text("Model", "模型") : entry.actor || text("Version", "版本")}</span>
-          {entry.created_at && <time className={styles.entryTime} dateTime={new Date(entry.created_at * 1000).toISOString()}>{new Date(entry.created_at * 1000).toLocaleString()}</time>}
+          {entry.created_at && <time className={styles.entryTime} dateTime={new Date(entry.created_at * 1000).toISOString()}>{dateText(text, entry.created_at, "exact")}</time>}
           {entry.actor === "model" && entry.status !== "committed" && <span className={styles.entryTime}>{text("After version unavailable", "修改后版本不可用")}</span>}
           <div className="ml-auto inline-flex items-center gap-1">
             <button type="button" className={styles.toolButton} disabled={entry.actor === "model" && (!entry.before_revision || entry.before_revision === "absent")}

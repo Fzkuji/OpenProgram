@@ -60,11 +60,11 @@ import { cn } from "@/lib/utils";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { Card, CardContent } from "@/components/ui/card";
-import { useTranslation, type Locale } from "@/lib/i18n";
+import { useTranslation } from "@/lib/i18n";
+import { agoText, lastDays } from "@/lib/i18n/format";
 import { useHidePersonal } from "@/lib/interface-view/store";
 import { usePhoneViewport } from "@/lib/layout/phone";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { AGO, LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
@@ -163,7 +163,7 @@ export function ChatsPage({
    *  list stays grouped by recency instead. */
   rail?: boolean;
 } = {}) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   // Same store the sidebar Recents list reads — one pipeline, no second
   // WebSocket. Adds / renames / deletes / archive flags land here the
   // moment the runtime-bridge processes `sessions_list`.
@@ -577,14 +577,14 @@ export function ChatsPage({
       label: text("By recency", "按时间"),
       items: [
         { id: "today", name: text("Today", "今天") },
-        { id: "past7", name: text("Last 7 days", "最近 7 天") },
+        { id: "past7", name: lastDays(text, 7) },
         { id: "older", name: text("Older", "更早") },
       ],
     },
   ];
   const fixedLabels = {
     today: text("Today", "今天"),
-    past7: text("Last 7 days", "最近 7 天"),
+    past7: lastDays(text, 7),
   };
 
   const sortOptions = useMemo(() => [
@@ -880,7 +880,7 @@ export function ChatsPage({
                             aria-hidden="true"
                             className={cn("size-4 text-text-muted op-disclosure-chev", open && "rotate-90")}
                           />
-                          {bucketLabel(b, locale, fixedLabels)}
+                          {bucketLabel(b, text, fixedLabels)}
                           <span className="font-normal text-text-muted">{rows.length}</span>
                         </button>
                       </h4>
@@ -891,7 +891,6 @@ export function ChatsPage({
                               key={c.id}
                               conv={c}
                               running={Boolean(runningTasks[c.id])}
-                              locale={locale}
                               untitled={untitled}
                               matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
                               highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
@@ -939,7 +938,6 @@ export function ChatsPage({
                     key={c.id}
                     conv={c}
                     running={Boolean(runningTasks[c.id])}
-                    locale={locale}
                     untitled={untitled}
                     matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
                     highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
@@ -1013,10 +1011,11 @@ export function ChatsPage({
   return <div className="main">{view}</div>;
 }
 
-/** "5m ago", renewed when it would read differently. */
-function ActivityTime({ ts, locale }: { ts: number; locale: Locale }) {
+/** "5 min ago", renewed when it would read differently. */
+function ActivityTime({ ts }: { ts: number }) {
+  const { text } = useTranslation();
   const now = useNow(ts ? AGO : null, ts * 1000);
-  return <span className="shrink-0 text-fs-xs text-text-muted">{formatRelativeTime(ts, locale, now / 1000)}</span>;
+  return <span className="shrink-0 text-fs-xs text-text-muted">{agoText(text, ts, now)}</span>;
 }
 
 function HighlightText({ text: raw, query }: { text: string; query?: string }) {
@@ -1051,7 +1050,6 @@ const EMPTY_RUNNING: Record<string, unknown> = {};
 function ChatRow({
   conv,
   running,
-  locale,
   untitled,
   matchSnippet,
   highlightQuery,
@@ -1067,7 +1065,6 @@ function ChatRow({
 }: {
   conv: ConvSummary;
   running?: boolean;
-  locale: Locale;
   untitled: string;
   matchSnippet?: string;
   highlightQuery?: string;
@@ -1166,7 +1163,7 @@ function ChatRow({
             <AgentMark harness={conv.harness} size={14} fit="contain" />
           </span>
         ) : null}
-        <ActivityTime ts={activityTs(conv)} locale={locale} />
+        <ActivityTime ts={activityTs(conv)} />
       </button>
       {!selectable ? (
         <div className="relative flex shrink-0 items-center pr-2">

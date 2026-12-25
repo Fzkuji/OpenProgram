@@ -348,7 +348,7 @@ test("the always-on row sits on the checked-out branch only, status first, detai
   await alwaysRow(ctx, { active: false }, async host => assert.doesNotMatch(host.textContent, /Always-on/));
   await alwaysRow(ctx, { active: true }, async (host, click) => {
     assert.match(host.textContent, /Always-on/);
-    assert.match(host.textContent, /Next wake 18:00/);
+    assert.match(host.textContent, /Next wake (18:00|06:00 PM)/);
     assert.doesNotMatch(host.textContent, /Standing goal/);
     await click("Always-on");
     assert.match(host.textContent, /Standing goal/);

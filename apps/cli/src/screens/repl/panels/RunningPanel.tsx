@@ -10,7 +10,8 @@ import stripAnsi from 'strip-ansi';
 import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { errorText, onWorkerChange, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import type { BackendClient } from '../../../ws/client.js';
-import { elapsedText, PanelNote, type PanelProps } from './panel.js';
+import { PanelNote, type PanelProps } from './panel.js';
+import { formatElapsed } from '../../../../../web/lib/format-utils/elapsed-text.ts';
 import { tr } from '../../../i18n.js';
 
 export interface BackgroundProcess {
@@ -42,7 +43,7 @@ export function runningItems(work: RunningWork): PickerItem<BackgroundProcess | 
       label: nameOf(item),
       description: [
         item.backend_id === 'mcp' ? 'MCP' : '',
-        item.started_at ? elapsedText(item.started_at, work.now) : '',
+        item.started_at ? formatElapsed(work.now - item.started_at, tr) : '',
         plainText(item.last_line, 120),
       ].filter(Boolean).join(' · '),
       value: item,
@@ -52,7 +53,7 @@ export function runningItems(work: RunningWork): PickerItem<BackgroundProcess | 
     ...work.calls.map((call) => ({
       label: plainText(call.name, 60),
       description: [
-        call.started_at ? elapsedText(call.started_at, work.now) : '',
+        call.started_at ? formatElapsed(work.now - call.started_at, tr) : '',
         plainText(call.description, 120) || plainText(call.command, 120),
       ].filter(Boolean).join(' · '),
       value: null,

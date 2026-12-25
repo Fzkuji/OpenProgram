@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import { RuleTester } from "eslint";
 import tsParser from "@typescript-eslint/parser";
 
-import plugin from "../../scripts/lint/plugin.mjs";
+import plugin, { words } from "../../scripts/lint/plugin.mjs";
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -52,30 +52,24 @@ tester.run("no-shell-route-subscription", rule("no-shell-route-subscription"), {
   ],
 });
 
-tester.run("no-intl-in-render", rule("no-intl-in-render"), {
+tester.run("own-format", words.rules["own-format"], {
   valid: [
-    `const format = new Intl.DateTimeFormat("en", { hour: "2-digit" }); function Row({ at }) { return format.format(at); }`,
-    `function formatAt(at) { return new Date(at).toLocaleTimeString([], { hour: "2-digit" }); }`,
-    `function Row({ n }) { return n.toLocaleString(); }`,
-    `const cache = new Map(); export function formatter(locale) { if (!cache.has(locale)) cache.set(locale, new Intl.NumberFormat(locale)); return cache.get(locale); }`,
+    `const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;`,
+    `function Row({ at }) { const { text } = useTranslation(); return <time>{dateText(text, at, "time")}</time>; }`,
+    `const label = text("Before the change", "改动之前");`,
   ],
   invalid: [
     {
-      code: `function Row({ at }) { return new Intl.DateTimeFormat("en").format(at); }`,
-      errors: [{ messageId: "intl", data: { name: "DateTimeFormat" } }],
+      code: `const format = new Intl.DateTimeFormat("en", { hour: "2-digit" });`,
+      errors: [{ messageId: "format", data: { name: "Intl.DateTimeFormat" } }],
     },
+    { code: `const whole = Intl.NumberFormat("en-US").format(n);`, errors: [{ messageId: "format" }] },
     {
-      code: `const Row = memo(({ at }) => <span>{new Date(at).toLocaleTimeString([], { hour: "2-digit" })}</span>);`,
-      errors: [{ messageId: "locale", data: { name: "toLocaleTimeString" } }],
+      code: `function when(at) { return new Date(at).toLocaleTimeString([], { hour: "2-digit" }); }`,
+      errors: [{ messageId: "format", data: { name: "toLocaleTimeString()" } }],
     },
-    {
-      code: `function useWhen(at) { const label = (t) => new Date(t).toLocaleString(undefined, { month: "short" }); return label(at); }`,
-      errors: [{ messageId: "locale" }],
-    },
-    {
-      code: `export default function Page() { const f = useMemo(() => new Intl.RelativeTimeFormat("en"), []); return f; }`,
-      errors: [{ messageId: "intl" }],
-    },
+    { code: `function Row({ n }) { return n.toLocaleString(); }`, errors: [{ messageId: "format" }] },
+    { code: "const age = text(`${n} min ago`, `${n} 分钟前`);", errors: [{ messageId: "ago" }, { messageId: "ago" }] },
   ],
 });
 

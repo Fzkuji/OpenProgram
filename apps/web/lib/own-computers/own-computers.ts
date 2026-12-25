@@ -2,12 +2,13 @@
  *  the same setup on both, and conversations that move between them. */
 import { create } from "zustand";
 
+import { agoText, type Text } from "../i18n/format.ts";
 import { jsonFetch } from "../net/fetch-client.ts";
 import { onChanged, onReconnected } from "../net/ws/change-bus.ts";
 
 export const OWN_COMPUTERS_URL = "/api/own-computers";
 
-export type Text = (en: string, zh: string) => string;
+export type { Text };
 export type ItemKind = "settings" | "skills" | "commands" | "mcp" | "instructions" | "models" | "keys";
 /** In the order they are shown. */
 export const ITEM_KINDS: readonly ItemKind[] = ["settings", "skills", "commands", "mcp", "instructions", "models", "keys"];
@@ -245,14 +246,14 @@ export const said = ({ message, message_zh }: { message?: string | null; message
 export const failureWords = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 /** One line on how it stands with a computer. */
-export function standingWords(computer: OwnComputer, ago: (at: number) => string, text: Text): string {
+export function standingWords(computer: OwnComputer, text: Text): string {
   const last = computer.last;
   const parts: string[] = [];
   if (computer.waiting) {
     parts.push(text(`${computer.waiting} ${computer.waiting === 1 ? "item waits" : "items wait"} for your choice`, `${computer.waiting} 项等待你选择`));
   }
   if (last?.error && computer.on) parts.push(said(last, text));
-  else if (last?.worked_at && computer.on) parts.push(text(`Same setup · checked ${ago(last.checked_at ?? last.worked_at)}`, `配置相同 · ${ago(last.checked_at ?? last.worked_at)}检查过`));
+  else if (last?.worked_at && computer.on) parts.push(text(`Same setup · checked ${agoText(text, last.checked_at ?? last.worked_at)}`, `配置相同 · ${agoText(text, last.checked_at ?? last.worked_at)}检查过`));
   if (!computer.on) parts.unshift(last ? text("Off. What was shared stays on both.", "已关闭。已共享的内容保留在两台电脑上。") : text("Not shared", "未共享"));
   if (computer.on) parts.push(...(last?.notices ?? []).filter((notice) => notice.startsWith("unreadable")).map((notice) => noticeWords(notice, computer.name, text)));
   if (last?.refused?.length) parts.push(text(`${last.refused.length} could not be written`, `${last.refused.length} 项无法写入`));

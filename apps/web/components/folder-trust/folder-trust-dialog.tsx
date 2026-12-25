@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { SolarIcon } from "@/components/solar-icons";
 import { useTranslation } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import { kindName, reviewWords, type PendingFile, type TrustAnswer, type useFolderReview } from "@/lib/projects/folder-trust";
 
 export type ReviewState = ReturnType<typeof useFolderReview>;
@@ -50,7 +51,7 @@ function FileRow({ file, checked, onCheck, startOpen, whole }: {
           "这个文件中有您看不到、但智能体会读取的字符，上面以 [U+…] 的形式写出。")}</p> : null}
         {shown.cut ? (
           <div className="mt-1 flex flex-wrap items-center gap-2 text-fs-sm text-text-muted">
-            <span>{text(`Only the beginning is shown; the file has ${file.size.toLocaleString()} bytes.`, `只显示开头部分，文件共 ${file.size.toLocaleString()} 字节。`)}</span>
+            <span>{text(`Only the beginning is shown; the file has ${countText(text, file.size)} bytes.`, `只显示开头部分，文件共 ${countText(text, file.size)} 字节。`)}</span>
             {all ? null : <Button variant="ghost" size="xs" onClick={() => void showAll()}>{text("Show All of It", "显示全部")}</Button>}
             {failed ? <span role="alert">{text("The rest could not be read.", "无法读取其余部分。")}</span> : null}
           </div>

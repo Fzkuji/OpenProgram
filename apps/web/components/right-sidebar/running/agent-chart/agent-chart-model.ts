@@ -6,8 +6,10 @@
  *  Pure, so the node tests can load it. */
 import type { ActivityRun, ActivityRunEvent, ActivitySubAgentEvent } from "../../../../lib/net/execution/activity-runs-client";
 import type { Translate } from "../pages/activity-page-types";
-import { attemptLabel, cleanRunTitle, clockTime, decodeEntityText, durationWords, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
+import { attemptLabel, cleanRunTitle, clockTime, decodeEntityText, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
 import { readableRequest } from "../../debugger/debugger-presentation.ts";
+import { formatElapsed } from "../../../../lib/format-utils/elapsed-text.ts";
+import { dateText } from "../../../../lib/i18n/format.ts";
 
 export const COLUMN_WIDTH = 256;
 export const HEADER_HEIGHT = 30;
@@ -333,17 +335,17 @@ function messageLine(run: ActivityRun, outcome: ReturnType<typeof runOutcome>, w
   const { text, now } = options;
   const started = run.started_at;
   const join = (...parts: string[]) => parts.filter(Boolean).join(" · ");
-  const took = started !== null && run.ended_at !== null ? durationWords(run.ended_at - started, text) : "";
+  const took = started !== null && run.ended_at !== null ? formatElapsed(run.ended_at - started, text) : "";
   const tagged = (word: string, strong = false) => ({ line: join(word, took), strong });
   switch (outcome) {
     case "waiting": {
       const since = momentOf(run);
-      return { line: join(wait?.waitLabel || text("Waiting for you", "等你"), since !== null ? durationWords(Math.max(0, now - since), text) : ""), strong: true };
+      return { line: join(wait?.waitLabel || text("Waiting for you", "等你"), since !== null ? formatElapsed(Math.max(0, now - since), text) : ""), strong: true };
     }
-    case "running": return { line: join(doingNow(run, options), run.execution_status !== "queued" && started !== null ? durationWords(Math.max(0, now - started), text) : ""), strong: true };
+    case "running": return { line: join(doingNow(run, options), run.execution_status !== "queued" && started !== null ? formatElapsed(Math.max(0, now - started), text) : ""), strong: true };
     case "paused": {
       const last = momentOf(run);
-      return { line: join(text("Paused", "已暂停"), started !== null && last !== null ? durationWords(Math.max(0, last - started), text) : ""), strong: true };
+      return { line: join(text("Paused", "已暂停"), started !== null && last !== null ? formatElapsed(Math.max(0, last - started), text) : ""), strong: true };
     }
     case "failed": return tagged(text("Failed", "失败"), true);
     case "check-failed": return tagged(text("Check failed", "检查失败"), true);
@@ -464,11 +466,8 @@ const dayKey = (seconds: number) => new Date(seconds * 1000).toDateString();
 
 /** A date short enough for the time column: it sits left of the bars. */
 function shortDay(seconds: number, text: Translate, now: number): string {
-  const day = new Date(seconds * 1000);
-  const month = text("short", "numeric") as "short" | "numeric";
-  return day.getFullYear() === new Date(now * 1000).getFullYear()
-    ? day.toLocaleDateString([], { month, day: "numeric" })
-    : day.toLocaleDateString([], { year: "2-digit", month: "numeric", day: "numeric" });
+  const thisYear = new Date(seconds * 1000).getFullYear() === new Date(now * 1000).getFullYear();
+  return dateText(text, seconds, thisYear ? text("day", "narrow") as "day" | "narrow" : "narrowYear");
 }
 
 function separator(newer: number, older: ActivityRun, text: Translate, now: number): { day: string | null; idle: string | null } | null {
@@ -536,7 +535,7 @@ const taskOf = (event: ActivityRunEvent): string | null =>
 /** How a sub-agent went, after its name on its row: how long it took, with
  *  a word only when it went wrong. One still going is told by its pulsing glyph. */
 function subAgentLine(event: ActivitySubAgentEvent, text: Translate, now: number): { line: string; strong: boolean; live?: boolean } {
-  const took = durationWords((event.ended_at ?? now) - event.at, text);
+  const took = formatElapsed((event.ended_at ?? now) - event.at, text);
   if (event.never_started) return { line: text("Never started", "没有启动"), strong: true };
   if (event.failed) return { line: `${text("Failed", "失败")} · ${took}`, strong: true };
   if (event.ended_at === null) return { line: took, strong: true, live: true };

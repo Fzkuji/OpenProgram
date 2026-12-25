@@ -12,6 +12,7 @@ import { formatBytes } from "@/lib/files/archive";
 import { projectLine, type ProjectSnapshotsReply, type SnapshotMode, type SnapshotProject } from "@/lib/files/project-snapshots";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { countText, dateText } from "@/lib/i18n/format";
 import { errorDetailText } from "@/lib/net/error-text";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
@@ -22,7 +23,7 @@ import { SettingsRow, SettingsSection } from "../settings-ui";
 
 const sizeText = (bytes: number) => (bytes >= 2 ** 30 ? `${Number((bytes / 2 ** 30).toFixed(1))} GB` : formatBytes(bytes));
 
-export function ProjectSnapshotsSection({ formatDate }: { formatDate: (seconds: number) => string }) {
+export function ProjectSnapshotsSection() {
   const { text } = useTranslation();
   const page = useSettingsData<ProjectSnapshotsReply>(PROJECT_SNAPSHOTS_URL);
   const failure = useSettingsFailure(PROJECT_SNAPSHOTS_URL);
@@ -68,8 +69,8 @@ export function ProjectSnapshotsSection({ formatDate }: { formatDate: (seconds: 
       <SettingsRow
         label={text("Record files around commands", "记录命令前后的文件")}
         description={limits ? text(
-          `What Rewind restores after a command, a tool or an outside agent changed files. Snapshots keep a copy of projects up to ${limits.files.toLocaleString("en-US")} files and ${sizeText(limits.bytes)} for ${limits.days} days. The scan keeps only files up to 512 KB, 64 for each command.`,
-          `命令、工具或外部智能体改动文件之后，回退从这里恢复。快照为不超过 ${limits.files.toLocaleString("en-US")} 个文件和 ${sizeText(limits.bytes)} 的项目保存副本，保留 ${limits.days} 天。扫描只保存 512 KB 以内的文件，每条命令最多 64 个。`,
+          `What Rewind restores after a command, a tool or an outside agent changed files. Snapshots keep a copy of projects up to ${countText(text, limits.files)} files and ${sizeText(limits.bytes)} for ${limits.days} days. The scan keeps only files up to 512 KB, 64 for each command.`,
+          `命令、工具或外部智能体改动文件之后，回退从这里恢复。快照为不超过 ${countText(text, limits.files)} 个文件和 ${sizeText(limits.bytes)} 的项目保存副本，保留 ${limits.days} 天。扫描只保存 512 KB 以内的文件，每条命令最多 64 个。`,
         ) : undefined}
       >
         {page ? (
@@ -102,7 +103,7 @@ export function ProjectSnapshotsSection({ formatDate }: { formatDate: (seconds: 
             <SettingsRow
               key={project.id}
               label={<span className="break-all">{project.folder}</span>}
-              description={projectLine(project, page.limits, { bytes: sizeText, date: formatDate }, text)}
+              description={projectLine(project, page.limits, { bytes: sizeText, date: (at) => dateText(text, at, "full") }, text)}
             >
               {project.bytes ? (
                 <Button

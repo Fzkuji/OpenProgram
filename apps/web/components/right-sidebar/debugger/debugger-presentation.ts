@@ -1,8 +1,8 @@
 import { decodeHTMLStrict } from "entities";
 import type { ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 import type { PersistedExecutionEvent } from "@/lib/net/execution/execution-client";
+import type { Text } from "@/lib/i18n/format";
 
-type Text = (en: string, zh: string) => string;
 const STATUS: Record<string, [string, string]> = {
   queued: ["Waiting to start", "等待开始"], running: ["Running", "正在执行"],
   pausing: ["Pausing", "正在暂停"], paused: ["Paused", "已暂停"],
@@ -69,12 +69,6 @@ export function executionGuidance(snapshot: ExecutionSnapshot, text: Text): stri
     : text("This task failed. Review its recorded progress and technical details before retrying.", "任务执行失败。重试前请查看进展和技术详情中的记录。");
   if (snapshot.status === "interrupted") return text("Execution stopped before a final result was saved. Its history remains available.", "执行在保存最终结果前中断，历史记录仍然保留。");
   return null;
-}
-export function shortTime(value: number): string {
-  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-}
-export function updatedTime(value: number): string {
-  return new Date(value * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 }
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};

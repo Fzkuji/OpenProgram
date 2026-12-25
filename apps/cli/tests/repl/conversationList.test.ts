@@ -14,9 +14,9 @@ const list = applyListFrame(applyListFrame(EMPTY_LIST, frame('sessions_list', ro
 describe('the /resume list', () => {
   it('groups by computer and project, with what needs the user first', () => {
     expect(conversationItems(list, NOW).map((item) => [item.section, item.label, item.description])).toEqual([
-      ['Needs you', 'Gamma', 'needs you · This computer › Web · 2h'],
-      ['This computer › Web', 'Alpha', '1m'],
-      ['Omen (not connected) › Runs', 'Beta', 'now'],
+      ['Needs you', 'Gamma', 'needs you · This computer › Web · 2 h ago'],
+      ['This computer › Web', 'Alpha', '1 min ago'],
+      ['Omen (not connected) › Runs', 'Beta', 'just now'],
     ]);
   });
 

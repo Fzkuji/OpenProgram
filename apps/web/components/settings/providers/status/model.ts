@@ -21,8 +21,7 @@ import type {
   SpendDay,
   SpendWire,
 } from "@/lib/settings/provider-status.generated";
-
-export type Text = (en: string, zh: string) => string;
+import { agoText, countText, untilText, type Text } from "@/lib/i18n/format";
 
 /** Used share at which a bar turns warning / danger (models/usage/quota.py). */
 export const WARNING_AT = 0.8;
@@ -49,29 +48,22 @@ export function fmtCount(n: number | null | undefined): string {
 
 const CURRENCY: Record<string, string> = { usd: "$", cny: "¥", eur: "€" };
 
-// Made once: `toLocaleString` with options builds a new formatter on every
-// call, and the provider cards format an amount per credential each render.
-const MONEY_WHOLE = new Intl.NumberFormat("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
-const MONEY_CENTS = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const CREDITS = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-
 /** An amount in its unit: "$18.42", "-¥0.26", "1,200 credits". */
-export function fmtAmount(amount: number | null | undefined, unit = "usd"): string {
+export function fmtAmount(amount: number | null | undefined, unit: string, text: Text): string {
   if (amount == null || !Number.isFinite(amount)) return "—";
   const symbol = CURRENCY[unit.toLowerCase()];
   if (symbol) {
-    const money = Math.abs(amount) >= 1000 ? MONEY_WHOLE : MONEY_CENTS;
-    return (amount < 0 ? "-" : "") + symbol + money.format(Math.abs(amount));
+    return (amount < 0 ? "-" : "") + symbol + countText(text, Math.abs(amount), Math.abs(amount) >= 1000 ? "whole" : "money");
   }
-  if (unit === "credits") return `${CREDITS.format(amount)} credits`;
+  if (unit === "credits") return `${countText(text, amount)} credits`;
   return fmtCount(amount);
 }
 
 /** "$0.00" for nothing, "<$0.01" for a fraction of a cent. */
-export function fmtUsd(amount: number | null | undefined): string {
+export function fmtUsd(amount: number | null | undefined, text: Text): string {
   if (amount == null || !Number.isFinite(amount)) return "—";
   if (amount > 0 && amount < 0.01) return "<$0.01";
-  return fmtAmount(amount, "usd");
+  return fmtAmount(amount, "usd", text);
 }
 
 /** USD per 1M tokens as the models table prints it: 0.27, 10.00, 0.0036. */
@@ -95,41 +87,6 @@ export function fmtContext(n: number | null | undefined): string {
   return String(n);
 }
 
-const pad = (n: number) => String(n).padStart(2, "0");
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** When a limit resets, as short as it can be said: "14:30" today, "Mon"
- *  within a week, "Dec 1" later (Codex's reset wording). */
-export function fmtReset(resetsAt: number | null | undefined, now: number): string {
-  if (resetsAt == null || !Number.isFinite(resetsAt)) return "";
-  const at = new Date(resetsAt * 1000);
-  const today = new Date(now * 1000);
-  const sameDay = at.toDateString() === today.toDateString();
-  if (sameDay || resetsAt - now < 12 * 3600) return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  if (resetsAt - now < 6.5 * 86400) return WEEKDAYS[at.getDay()];
-  return `${MONTHS[at.getMonth()]} ${at.getDate()}`;
-}
-
-/** A clock time for "Rate limited · 14:02". */
-export function fmtClock(ts: number): string {
-  const at = new Date(ts * 1000);
-  return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-}
-
-/** "just now", "4 min ago", "3 h ago", "2 days ago". */
-export function fmtAgo(ts: number | null | undefined, now: number, text: Text): string {
-  if (ts == null || !Number.isFinite(ts)) return "";
-  const s = Math.max(0, now - ts);
-  if (s < 60) return text("just now", "刚刚");
-  const m = Math.floor(s / 60);
-  if (m < 60) return text(`${m} min ago`, `${m} 分钟前`);
-  const h = Math.floor(m / 60);
-  if (h < 48) return text(`${h} h ago`, `${h} 小时前`);
-  const d = Math.floor(h / 24);
-  return text(`${d} days ago`, `${d} 天前`);
-}
-
 // ── health ─────────────────────────────────────────────────────────────────
 
 export function chipTone(state: HealthState): ChipTone {
@@ -143,11 +100,11 @@ export function chipTone(state: HealthState): ChipTone {
   }
 }
 
-export function healthLabel(health: Pick<HealthWire, "state" | "until">, text: Text): string {
+export function healthLabel(health: Pick<HealthWire, "state" | "until">, text: Text, now?: number): string {
   switch (health.state) {
     case "ready": return text("Ready", "可用");
     case "rate_limited":
-      return health.until ? text(`Rate limited · ${fmtClock(health.until)}`, `限流中 · ${fmtClock(health.until)}`) : text("Rate limited", "限流中");
+      return [text("Rate limited", "限流中"), untilText(text, health.until, now)].filter(Boolean).join(" · ");
     case "signed_out": return text("Signed out", "已退出登录");
     case "no_credit": return text("No credit", "余额不足");
     case "invalid_key": return text("Invalid key", "密钥无效");
@@ -222,7 +179,7 @@ export function quotaRow(limit: QuotaLimitWire, now: number, text: Text): QuotaR
   const key = baseKey(limit);
   const left = leftFraction(limit);
   const tone = barTone(limit);
-  const reset = fmtReset(limit.resets_at, now);
+  const reset = untilText(text, limit.resets_at, now);
   const rate = RATE_LABELS[key];
   const named = rate ?? WINDOW_LABELS[limit.label];
   const label = named ? text(named[0], named[1]) : limit.label;
@@ -255,15 +212,15 @@ export function quotaRow(limit: QuotaLimitWire, now: number, text: Text): QuotaR
   if (limit.limit == null && limit.remaining == null && limit.used != null) {
     return {
       key: limit.limit_key, label, left: null, tone,
-      value: fmtAmount(limit.used, limit.unit),
+      value: fmtAmount(limit.used, limit.unit, text),
       rest: text(" used", " 已用"),
       under: reset ? text(`Resets ${reset}`, `${reset} 重置`) : "",
     };
   }
-  const value = fmtAmount(limit.remaining ?? (limit.limit != null && limit.used != null ? limit.limit - limit.used : null), limit.unit);
+  const value = fmtAmount(limit.remaining ?? (limit.limit != null && limit.used != null ? limit.limit - limit.used : null), limit.unit, text);
   return {
     key: limit.limit_key, label, left: limit.limit ? left : null, tone, value,
-    rest: limit.limit != null ? text(` of ${fmtAmount(limit.limit, limit.unit).replace(/\.00$/, "")}`, ` / ${fmtAmount(limit.limit, limit.unit).replace(/\.00$/, "")}`) : "",
+    rest: limit.limit != null ? text(` of ${fmtAmount(limit.limit, limit.unit, text).replace(/\.00$/, "")}`, ` / ${fmtAmount(limit.limit, limit.unit, text).replace(/\.00$/, "")}`) : "",
     under: reset ? text(`Resets ${reset}`, `${reset} 重置`) : "",
   };
 }
@@ -314,7 +271,7 @@ export function quotaForm(p: Pick<ProviderStatus, "quota" | "spend">, now: numbe
     const amount = balance.remaining ?? 0;
     return {
       form: "balance",
-      amount: fmtAmount(amount, balance.unit),
+      amount: fmtAmount(amount, balance.unit, text),
       unit: balance.unit,
       tone: barTone(balance),
       runway: runway(amount, balance.unit, p.spend, text),
@@ -415,7 +372,7 @@ export function spendView(spend: SpendWire, text: Text, plan?: string | null): S
     return {
       value: fmtCount(spend.total_tokens), suffix: text("tok", "token"), byCost: false,
       tip: spend.list_price_usd > 0
-        ? covered + text(` · ${fmtUsd(spend.list_price_usd)} at API prices`, ` · 按 API 价约 ${fmtUsd(spend.list_price_usd)}`)
+        ? covered + text(` · ${fmtUsd(spend.list_price_usd, text)} at API prices`, ` · 按 API 价约 ${fmtUsd(spend.list_price_usd, text)}`)
         : covered,
     };
   }
@@ -424,7 +381,7 @@ export function spendView(spend: SpendWire, text: Text, plan?: string | null): S
     // No price known for these calls: tokens say more than "$0.00".
     return { value: fmtCount(spend.total_tokens), suffix: text("tok", "token"), byCost: false, tip: unpriced };
   }
-  return { value: fmtUsd(cost), suffix: text("30d", "30 天"), byCost: true, tip: unpriced };
+  return { value: fmtUsd(cost, text), suffix: text("30d", "30 天"), byCost: true, tip: unpriced };
 }
 
 export function sparkValues(series: SpendDay[], byCost: boolean): number[] {
@@ -542,11 +499,11 @@ function ringOf(limit: QuotaLimitWire, now: number, text: Text): Ring | null {
   if (!unlimited && (left == null || (key !== "key_limit" && BALANCE_KEYS.has(key)))) return null;
   const named = RATE_RING[key] ?? RING_LABELS[limit.label];
   const label = named ? text(named[0], named[1]) : key === "key_limit" ? text("Limit", "上限") : limit.label;
-  const amount = (n: number | null) => (limit.unit === "percent" ? "" : BALANCE_KEYS.has(key) || CURRENCY[limit.unit.toLowerCase()] ? fmtAmount(n, limit.unit).replace(/\.00$/, "") : fmtCount(n));
+  const amount = (n: number | null) => (limit.unit === "percent" ? "" : BALANCE_KEYS.has(key) || CURRENCY[limit.unit.toLowerCase()] ? fmtAmount(n, limit.unit, text).replace(/\.00$/, "") : fmtCount(n));
   const cap = limit.limit != null && limit.unit !== "percent" ? text(`of ${amount(limit.limit)}`, `共 ${amount(limit.limit)}`) : "";
-  const under = unlimited ? text("Unlimited", "不限") : fmtReset(limit.resets_at, now) || cap;
+  const under = unlimited ? text("Unlimited", "不限") : untilText(text, limit.resets_at, now, true) || cap;
   const share = unlimited ? 1 : (left as number);
-  const tip = [limit.label, unlimited ? text("Unlimited", "不限") : text(`${fmtPercent(share)} left`, `剩余 ${fmtPercent(share)}`), cap, limit.resets_at ? text(`resets ${fmtReset(limit.resets_at, now)}`, `${fmtReset(limit.resets_at, now)} 重置`) : ""].filter(Boolean).join(" · ");
+  const tip = [limit.label, unlimited ? text("Unlimited", "不限") : text(`${fmtPercent(share)} left`, `剩余 ${fmtPercent(share)}`), cap, limit.resets_at ? text(`resets ${untilText(text, limit.resets_at, now)}`, `${untilText(text, limit.resets_at, now)} 重置`) : ""].filter(Boolean).join(" · ");
   return { key: limit.limit_key, left: share, tone: unlimited ? "normal" : barTone(limit), label, under, tip };
 }
 
@@ -558,19 +515,9 @@ export function ringsOf(quota: ProviderStatus["quota"] | undefined, now: number,
   const kept = rings.length > MAX_RINGS ? [...rings].sort((a, b) => (a.ring.left ?? 1) - (b.ring.left ?? 1)).slice(0, MAX_RINGS) : rings;
   const out = [...kept].sort((a, b) => span(a.limit) - span(b.limit)).map((x) => x.ring);
   if (!out.length && quota?.read_error) {
-    out.push({ key: "unread", left: null, tone: "normal", label: text("Unread", "未读到"), under: quota.read_at ? fmtAge(quota.read_at, now, text) : "", tip: quota.read_error });
+    out.push({ key: "unread", left: null, tone: "normal", label: text("Unread", "未读到"), under: agoText(text, quota.read_at, now), tip: quota.read_error });
   }
   return out;
-}
-
-/** "18 m", "3 h", "2 d": how long ago, short enough for a row's second line. */
-export function fmtAge(ts: number, now: number, text: Text): string {
-  const m = Math.max(0, Math.floor((now - ts) / 60));
-  if (m < 1) return text("now", "刚刚");
-  if (m < 60) return text(`${m} m ago`, `${m} 分钟前`);
-  const h = Math.floor(m / 60);
-  if (h < 48) return text(`${h} h ago`, `${h} 小时前`);
-  return text(`${Math.floor(h / 24)} d ago`, `${Math.floor(h / 24)} 天前`);
 }
 
 /** The amount a working credential holds: credits, a balance, else what it spent in 30 days. */
@@ -579,20 +526,20 @@ function amountOf(quota: ProviderStatus["quota"] | undefined, spend: number | nu
   const credits = limits.find((l) => baseKey(l) === "credits" && l.limit == null && l.remaining != null);
   if (credits) return { top: fmtCount(credits.remaining), bottom: text("Credits", "Credits"), tone: "normal", fix: null };
   const balance = limits.find((l) => baseKey(l) === "balance" && l.limit == null && l.remaining != null);
-  if (balance) return { top: fmtAmount(balance.remaining, balance.unit), bottom: text("Balance", "余额"), tone: (balance.remaining ?? 0) <= 0 ? "danger" : "normal", fix: null };
-  if (billing === "api_key" && spend != null && spend > 0) return { top: fmtUsd(spend), bottom: text("30 days", "30 天"), tone: "normal", fix: null };
+  if (balance) return { top: fmtAmount(balance.remaining, balance.unit, text), bottom: text("Balance", "余额"), tone: (balance.remaining ?? 0) <= 0 ? "danger" : "normal", fix: null };
+  if (billing === "api_key" && spend != null && spend > 0) return { top: fmtUsd(spend, text), bottom: text("30 days", "30 天"), tone: "normal", fix: null };
   return NO_END;
 }
 
 /** The last column of a credential's row (design: one column for amounts and states). */
 export function rowEnd(p: Pick<ProviderStatus, "billing" | "fix">, k: Pick<KeyHealth, "enabled" | "health" | "quota" | "spend_usd" | "cooldown_until" | "status_at">, now: number, text: Text): RowEnd {
   if (!k.enabled) return { top: text("Off", "已停用"), bottom: "", tone: "muted", fix: null };
-  const found = (k.status_at ?? k.quota?.read_at) ? fmtAge((k.status_at ?? k.quota?.read_at) as number, now, text) : "";
+  const found = agoText(text, k.status_at ?? k.quota?.read_at, now);
   const h = k.health;
   switch (h.state) {
     case "rate_limited": {
       const cooling = !!k.cooldown_until && k.cooldown_until > now;
-      return { top: cooling ? text("Cooling", "冷却中") : text("Limited", "已用完"), bottom: h.until ? fmtReset(h.until, now) : "", tone: "warning", fix: null };
+      return { top: cooling ? text("Cooling", "冷却中") : text("Limited", "已用完"), bottom: untilText(text, h.until, now), tone: "warning", fix: null };
     }
     case "no_credit": {
       const amount = amountOf(k.quota, null, p.billing, text);
@@ -652,7 +599,7 @@ export function cardRows(group: CompanyGroup, now: number, text: Text): CardRow[
         sub: [way, plan].filter(Boolean).join(" · "),
         inUse: k.active && p.keys.filter((x) => x.enabled).length > 1,
         rings: ringsOf(k.quota, now, text), end, stale,
-        updated: stale ? text(`Updated ${fmtAgo(k.quota.fetched_at, now, text)}`, `更新于 ${fmtAgo(k.quota.fetched_at, now, text)}`) : "",
+        updated: stale ? text(`Updated ${agoText(text, k.quota.fetched_at, now)}`, `更新于 ${agoText(text, k.quota.fetched_at, now)}`) : "",
         off: !k.enabled,
         troubled: end.tone === "danger" || end.tone === "warning",
         way, used: k.use_count > 0, refused: k.enabled && k.health.state === "invalid_key",

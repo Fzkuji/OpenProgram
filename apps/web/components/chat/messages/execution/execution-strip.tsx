@@ -40,6 +40,7 @@ import type { AssistantBlock, ChatMsg, DetailNode } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
 import type { TNode } from "./tree-types";
 import { useTranslation } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import { useMachineNames } from "@/lib/machines/store";
 import {
   useExecutionStreamStore,
@@ -611,7 +612,7 @@ export const FunctionStep = memo(function FunctionStep({
   const fullLines = block.full_output?.total_lines;
   const fullNote = block.full_output && fullResult === undefined
     ? (fullLines
-      ? text(`${fullLines.toLocaleString()} lines · full output saved`, `共 ${fullLines.toLocaleString()} 行，全文已保存`)
+      ? text(`${countText(text, fullLines)} lines · full output saved`, `共 ${countText(text, fullLines)} 行，全文已保存`)
       : text("Full output saved", "全文已保存"))
     : undefined;
   const detailStatus = loadingFull ? "running" : words.status;

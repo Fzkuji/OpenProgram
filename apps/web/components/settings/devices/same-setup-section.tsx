@@ -18,9 +18,9 @@ import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Switch } from "@/components/ui/switch";
 import { MoveProgress, MoveOutcome } from "@/components/own-computers/move-progress";
 import { isRemoteOpenProgram, useMachines } from "@/lib/machines/store";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import {
   cancelMove, failureWords, keepSameSetup, loadOwnComputers, moveAgain, sameSetup, standingWords, undoSetupRun, useOwnComputers,
   type Move, type OwnComputer, type SetupRun,
@@ -36,7 +36,6 @@ export function SameSetupSection() {
   const failure = useOwnComputers((s) => s.failure);
   const [review, setReview] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const ago = (at: number) => formatRelativeTime(at, locale === "zh" ? "zh" : "en");
 
   // Read again when a computer is paired, removed or switched off above.
   const paired = useMachines((s) => s.items.filter(isRemoteOpenProgram).map((machine) => `${machine.id} ${machine.enabled}`).join("\n"));
@@ -110,7 +109,7 @@ export function SameSetupSection() {
           <SettingsRow
             key={computer.id}
             label={computer.name}
-            description={computer.enabled ? standingWords(computer, ago, text) : text("Switched off above", "已在上方关闭")}
+            description={computer.enabled ? standingWords(computer, text) : text("Switched off above", "已在上方关闭")}
           >
             {computer.waiting ? <Badge variant="warning" dot>{text("Choose", "待选择")}</Badge> : null}
             {computer.on || computer.last ? (
@@ -138,7 +137,7 @@ export function SameSetupSection() {
           </SettingsRow>
         ))}
         {runs.map((run) => (
-          <SettingsRow key={run.id} label={runTitle(run, text)} description={`${ago(run.at)} · ${runItems(run, locale)}`}>
+          <SettingsRow key={run.id} label={runTitle(run, text)} description={`${agoText(text, run.at)} · ${runItems(run, locale)}`}>
             {run.undone
               ? <Badge variant="secondary">{text("Undone", "已撤销")}</Badge>
               : <Button variant="ghost" disabled={busy !== null} onClick={() => void undo(run)}>{text("Undo", "撤销")}</Button>}

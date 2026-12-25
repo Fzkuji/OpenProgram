@@ -6,6 +6,7 @@ import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { memoryDraft, parseMemoryOrigins } from "./data/autosave";
 import { UnifiedDiff } from "@/components/chat/messages/turn-files/unified-diff";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import styles from "./memory-page.module.css";
 import { useMemoryUrl } from "./data/api";
 import type { TopicOrigins } from "./markdown/origin-marks";
@@ -34,7 +35,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
   /** The file is not there (deleted elsewhere): the page closes this editor. */
   onGone?: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const api = useMemoryUrl();
   const [draft] = useState(() => memoryDraft(url));
   const [state, setState] = useState(draft.state);
@@ -191,7 +192,7 @@ export function MemoryDocument({ path, url, title, badge, meta, leading, scrollT
       detail={mode === "history" ? <div className={`${styles.historyPanel} flex flex-1 min-h-0 overflow-hidden`}>
         <div className={styles.revisionList}>
           {entries.map(entry => <button type="button" key={entry.revision} aria-pressed={revision === entry.revision && latest === null} className={styles.revisionRow} onClick={() => { setLatest(null); setRevision(entry.revision); }}>
-            <time>{new Date(entry.timestamp).toLocaleString(locale)}</time>
+            <time>{dateText(text, entry.timestamp, "exact")}</time>
             <span>{entry.message}</span><code>{entry.revision.slice(0, 8)}</code>
           </button>)}
           {more && <Button type="button" variant="elevated" size="sm" className="mt-2" disabled={busy} onClick={older}>{text("Load older versions", "加载更早版本")}</Button>}

@@ -1,15 +1,11 @@
+import { dateText, dayDate, daysSince, type Text } from "@/lib/i18n/format";
+
 /** A chat's time in the phone list: today the time, this week the weekday,
  *  earlier this year the month and day, and before this year the full date.
  *  Weeks start on Monday. */
-export function chatTime(ts: number | undefined, locale: string, now: Date = new Date()): string {
-  if (!ts) return "";
-  const date = new Date(ts < 1e12 ? ts * 1000 : ts);
-  const lang = locale === "zh" ? "zh-CN" : undefined;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const weekStart = new Date(today);
-  weekStart.setDate(today.getDate() - ((today.getDay() + 6) % 7));
-  if (date >= today) return date.toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit" });
-  if (date >= weekStart) return date.toLocaleDateString(lang, { weekday: "short" });
-  if (date.getFullYear() !== now.getFullYear()) return date.toLocaleDateString(lang, { year: "numeric", month: "short", day: "numeric" });
-  return date.toLocaleDateString(lang, { month: "short", day: "numeric" });
+export function chatTime(text: Text, ts: number | undefined, now: Date = new Date()): string {
+  const days = daysSince(ts, now);
+  if (days <= 0) return dateText(text, ts, "time");
+  if (days <= (now.getDay() + 6) % 7) return dateText(text, ts, "weekday");
+  return dayDate(text, ts, now);
 }

@@ -36,7 +36,7 @@ await build({
   outfile: join(temp, "page.mjs"),
   bundle: true, packages: "external", format: "esm", platform: "node", jsx: "automatic",
   loader: { ".css": "empty" }, plugins: [{ name: "services", setup(b) {
-    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
+    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n$|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ resolveDir: web, contents:
       a.path.endsWith("net/applications") ? 'export const applicationRequest = async (...args) => { globalThis.calls.push(args); return {}; };'
       : a.path.includes("application-list") ? 'export const useApplicationList=()=>globalThis.applicationList; export const refreshApplications=async()=>[];'

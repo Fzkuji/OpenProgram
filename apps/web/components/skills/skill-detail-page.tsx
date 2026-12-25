@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { skillQuery, type SkillDetail, type SkillScope } from "@/lib/abilities/skills-store";
-import { useTranslation, type Locale } from "@/lib/i18n";
+import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { useSessionStore } from "@/lib/session-store";
 import mdStyles from "@/components/files/preview/markdown-preview.module.css";
 import styles from "./skills-page.module.css";
@@ -64,38 +65,10 @@ async function readTrace(name: string): Promise<InvokeTraceEntry[]> {
   return Array.isArray(data) ? data as InvokeTraceEntry[] : [];
 }
 
-function relTime(ms: number, locale: Locale): string {
-  const diff = Date.now() - ms;
-  if (diff < 0) return locale === "zh" ? "刚刚" : "just now";
-  const sec = Math.floor(diff / 1000);
-  if (locale === "zh") {
-    if (sec < 60) return `${sec} 秒前`;
-    const min = Math.floor(sec / 60);
-    if (min < 60) return `${min} 分钟前`;
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return `${hr} 小时前`;
-    const d = Math.floor(hr / 24);
-    if (d < 7) return `${d} 天前`;
-    if (d < 30) return `${Math.floor(d / 7)} 周前`;
-    if (d < 365) return `${Math.floor(d / 30)} 个月前`;
-    return `${Math.floor(d / 365)} 年前`;
-  }
-  if (sec < 60) return `${sec}s ago`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  const d = Math.floor(hr / 24);
-  if (d < 7) return `${d}d ago`;
-  if (d < 30) return `${Math.floor(d / 7)}w ago`;
-  if (d < 365) return `${Math.floor(d / 30)}mo ago`;
-  return `${Math.floor(d / 365)}y ago`;
-}
-
 export function SkillDetailPage({ name, projectId = "", source = "" }: { name: string } & SkillScope) {
   const scopeQuery = skillQuery({ projectId, source });
   const detailKey = skillPath(name) + scopeQuery;
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const router = useRouter();
   const setComposerInput = useSessionStore((s) => s.setComposerInput);
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
@@ -553,7 +526,7 @@ export function SkillDetailPage({ name, projectId = "", source = "" }: { name: s
                   {trace.length === 100 ? "+" : ""} {text(trace.length === 1 ? "call" : "calls", "次调用")}
                 </div>
                 <div className="mt-1 text-fs-2xs text-text-secondary">
-                  {text(`last: ${relTime(trace[0].ts * 1000, locale)}`, `最近：${relTime(trace[0].ts * 1000, locale)}`)}
+                  {text(`last: ${agoText(text, trace[0].ts)}`, `最近：${agoText(text, trace[0].ts)}`)}
                 </div>
               </>
             )}

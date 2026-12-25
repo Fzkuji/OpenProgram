@@ -18,6 +18,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { sendSecureInput } from "@/lib/chat/decisions/secure-input";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import type { SecureFormField } from "@/lib/net/ws/wire.generated";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import type { PendingDecision } from "@/lib/session-store";
@@ -38,7 +39,7 @@ export function SecureForm({ decision: q, onResolve }: {
   decision: PendingDecision;
   onResolve: (id: string) => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState("");
@@ -86,7 +87,7 @@ export function SecureForm({ decision: q, onResolve }: {
   const labelOf = (field: SecureFormField) => field.label || (
     field.kind === "code" ? text("One-time code", "一次性验证码") : field.kind === "pin" ? "PIN"
       : field.kind === "password" ? text("Password", "密码") : text("Text", "文字"));
-  const closes = q.expiresAt ? new Date(q.expiresAt * 1000).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : "";
+  const closes = dateText(text, q.expiresAt, "time");
   const expand = collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求");
   const error = problem || (submission && !answerPending ? submission.error : "");
 

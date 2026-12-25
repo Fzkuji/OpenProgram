@@ -11,9 +11,9 @@ import { useAppActivity, type AppActivity } from "@/lib/chat/run/app-activity";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
 import { MINUTES, useNow } from "@/lib/clock/use-now";
 import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -198,7 +198,7 @@ function appDoing(activity: AppActivity | undefined, text: (en: string, zh: stri
 }
 
 function Details({ id, folded, low }: { id: string; folded: boolean; low: boolean }) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const nameOf = useMachineName();
   const conv = useSessionStore((s) => s.conversations[id]) as LegacyConv | undefined;
   const task = useSessionStore((s) => s.runningTasks[id]);
@@ -235,7 +235,7 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
     ? text(`took ${formatElapsed(data.completed_at - data.started_at)}`, `用时 ${formatElapsed(data.completed_at - data.started_at, text)}`) : "";
   const time = running
     ? started ? formatElapsed(Math.max(0, now / 1000 - started), text) : ""
-    : formatRelativeTime(activityTs(conv), locale === "zh" ? "zh" : "en", now / 1000);
+    : agoText(text, activityTs(conv), now);
   const local = !conv.machine_id || conv.machine_id === LOCAL_ID;
   const agent = conv.harness ? agentName(conv.harness) ?? conv.harness : "";
   // A chat synced from an app is that app's too, while it runs there.
