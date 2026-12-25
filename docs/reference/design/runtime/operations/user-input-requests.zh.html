@@ -93,13 +93,26 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">事件</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">加载会话</th><td>未解决的问题以问题卡片已能处理的同一帧重发</td></tr>
+<tr><th scope="row">加载对话</th><td>未解决的问题以问题卡片已能处理的同一帧重发</td></tr>
+<tr><th scope="row">重新连接</th><td>客户端读取所显示对话的待答问题，移除不在其中的卡片</td></tr>
 <tr><th scope="row">回答</th><td>问题接口和 execution 回答命令使用同一记录和同一鉴权</td></tr>
 <tr><th scope="row">停止执行</th><td>取消其待答问题</td></tr>
 <tr><th scope="row">子进程退出</th><td>只关闭该进程的运行中问题</td></tr>
 <tr><th scope="row">执行者失效</th><td>取消遗留问题；迟到回答不能继续已结束的调用</td></tr>
 </tbody>
 </table>
+
+<h3 id="end-of-a-wait">等待的结束</h3>
+<p>只有 <code translate="no">DurableWaitStore._end</code> 结束等待：写入记录和对应事件，并在该次提交之后通知每个客户端一次。客户端只凭这一帧移除卡片，已结束的等待不再显示。</p>
+<table class="stack">
+<thead><tr><th scope="col">结束方式</th><th scope="col">帧</th></tr></thead>
+<tbody>
+<tr><th scope="row">任一客户端回答或拒绝，或权限模式改变后自动批准</th><td><code translate="no">question.replied</code></td></tr>
+<tr><th scope="row">停止、超时、执行结束或提问的进程结束</th><td><code translate="no">question.rejected</code>，带 <code translate="no">reason</code></td></tr>
+<tr><th scope="row">系统权限：已授予，或其执行已结束</th><td><code translate="no">system_access.resolved</code></td></tr>
+</tbody>
+</table>
+<p>执行结束或正在停止时，在同一事务中结束其待答的等待（<code translate="no">_transition_execution</code>）。聊天渠道没有卡片，其 <code translate="no">/answer</code> 只接受待答问题的回答。</p>
 
 <details>
 <summary>参考设计</summary>

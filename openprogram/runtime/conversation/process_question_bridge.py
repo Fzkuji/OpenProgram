@@ -44,10 +44,8 @@ def _bridge_question_to_parent(
     secure = data.get("kind") == "secure_input" and forms is not None
     if data.get("taken_back"):
         # The page or command of a protected form went on: the form closes.
-        if waits.cancel_live_waits(execution_id=execution_id, attempt_id=attempt_id, generation=generation,
-                                   producer_id=producer_id, wait_id=str(qid)):
-            from openprogram.runtime.agent.questions import retract_question
-            retract_question(str(qid))
+        waits.cancel_live_waits(execution_id=execution_id, attempt_id=attempt_id, generation=generation,
+                                producer_id=producer_id, wait_id=str(qid))
         return
     if data.get("session_id") != parent_session_id or attempt_id is None:
         wait = None

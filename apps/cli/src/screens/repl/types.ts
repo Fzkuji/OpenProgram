@@ -119,8 +119,8 @@ export type PickerKind =
   | 'acct_list' | 'acct_action' | 'acct_rename' | 'acct_add_code'
   | 'acct_login_name' | 'acct_login_method' | 'acct_login'
   // runtime.ask / confirm / approval occupies the input slot — same role
-  // as the web composer's question/approval mode. Driven by the
-  // pendingDecisions queue, not a user slash command.
+  // as the web composer's question/approval mode. Driven by
+  // useOpenQuestions, not by a user slash command.
   | 'question';
 
 /**

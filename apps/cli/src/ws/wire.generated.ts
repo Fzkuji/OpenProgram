@@ -409,14 +409,15 @@ export interface QuestionAsked {
 
 export interface QuestionReplied {
   id: string;
-  session_id?: string;
-  execution_id?: string;
+  session_id: string | null;
+  execution_id: string;
 }
 
 export interface QuestionRejected {
   id: string;
-  session_id?: string;
-  reason?: string;
+  session_id: string | null;
+  execution_id: string;
+  reason: string;
 }
 
 export interface HistoryFragment {

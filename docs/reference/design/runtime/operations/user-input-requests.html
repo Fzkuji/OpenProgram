@@ -94,12 +94,25 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <thead class="sr"><tr><th scope="col">Event</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><th scope="row">Session load</th><td>Open questions replayed as the same frame the question card already handles</td></tr>
+<tr><th scope="row">Reconnect</th><td>A client reads the open questions of the conversations it shows and drops every card that is not among them</td></tr>
 <tr><th scope="row">Answer</th><td>Question endpoints and the execution answer command use one record and one authorization check</td></tr>
 <tr><th scope="row">Execution stopped</th><td>Its open questions cancelled</td></tr>
 <tr><th scope="row">Child exits</th><td>Only that producer's live questions closed</td></tr>
 <tr><th scope="row">Owner lost</th><td>Abandoned live questions cancelled; a stale reply cannot continue an ended call</td></tr>
 </tbody>
 </table>
+
+<h3 id="end-of-a-wait">End of a wait</h3>
+<p><code translate="no">DurableWaitStore._end</code> is the only code that ends a wait: it writes the record and its event, and after that commit tells every client once. A client removes a card on this frame and by no other sign, and never shows an ended wait again.</p>
+<table class="stack">
+<thead><tr><th scope="col">How it ended</th><th scope="col">Frame</th></tr></thead>
+<tbody>
+<tr><th scope="row">Answered or declined, by any client or by a changed permission mode</th><td><code translate="no">question.replied</code></td></tr>
+<tr><th scope="row">Stop, expiry, end of the run or of the process that asked</th><td><code translate="no">question.rejected</code> with <code translate="no">reason</code></td></tr>
+<tr><th scope="row">System permission: granted, or its run ended</th><td><code translate="no">system_access.resolved</code></td></tr>
+</tbody>
+</table>
+<p>A run that ends or is being stopped ends its open waits in the same transaction (<code translate="no">_transition_execution</code>). A chat channel holds no card; its <code translate="no">/answer</code> takes open questions only.</p>
 
 <details>
 <summary>Reference designs</summary>
