@@ -56,6 +56,8 @@ def machine(request, tmp_path):
     folders = [str(programs), str(shell), str(shell.parent / "usr" / "bin"), "/usr/bin", "/bin"]
     if git := shutil.which("git"):
         folders.append(str(Path(git).parent))
+        # Git Bash reads Git's own ``bin`` as its ``/bin``, where no ``git`` is; ``cmd`` has one too.
+        folders.append(str(Path(git).parents[1] / "cmd"))
     folders = [folder for folder in folders if folder == str(programs) or not shutil.which("rg", path=folder)]
     environment = {**os.environ, "PATH": os.pathsep.join(folders), "HOME": str(tmp_path),
                    "GIT_CEILING_DIRECTORIES": str(tmp_path)}
