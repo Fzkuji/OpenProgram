@@ -14,6 +14,7 @@ WebSocket's file actions name a project and a path inside it, and
 """
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
@@ -61,7 +62,8 @@ def refuse_outside_projects(request: Request) -> None:
     if not _is_limited(request):
         return
     asked = request.query_params
-    if asked.get("project_id"):
+    # Only where the route itself looks for the path in that project: another one does not read the name.
+    if asked.get("project_id") and "project_id" in inspect.signature(request.scope["endpoint"]).parameters:
         refuse_home_project(request, asked["project_id"])
         return
     path = asked.get("path") or ""

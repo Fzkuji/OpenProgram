@@ -4,10 +4,13 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import logging
 import time
 from typing import Callable, Iterable
 
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC, first_list_served
+
+_log = logging.getLogger(__name__)
 
 
 def _project_names() -> Callable[[str], str]:
@@ -34,8 +37,12 @@ def _project_name_of(session_id: str) -> str:
     return (_ps.project_for_session(session_id) or _ps.get_default_project()).name or "Home"
 
 
-def _project_member_ids(project_id: str) -> set[str] | None:
-    """Return all session IDs belonging to ``project_id`` (with default fallback), or None if unknown."""
+def _project_member_ids(project_id: str) -> set[str]:
+    """Return all session IDs belonging to ``project_id``, none for a project that is unknown or cannot be read.
+
+    Its readers take ``None`` for "no filter", so an unknown project must never answer that: a limited caller is
+    let through because it names a project (``rbac._WS_NAMED_BY``).
+    """
     try:
         from openprogram.interfaces.server.remote_machines.links import project_key, remote_projects, split_project_key
         from openprogram.state.store.project import project_store as _ps
@@ -50,9 +57,10 @@ def _project_member_ids(project_id: str) -> set[str] | None:
             return set()
 
         target = _ps.get_project(project_id)
-        return None if target is None else set(_ps.conversation_ids(target.id))
+        return set() if target is None else set(_ps.conversation_ids(target.id))
     except Exception:
-        return None
+        _log.warning("the conversations of project %s could not be read", project_id, exc_info=True)
+        return set()
 
 
 def _all_db_rows() -> list[dict]:
