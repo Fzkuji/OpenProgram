@@ -157,7 +157,7 @@
 
 <h3 id="agent-writes">agent 工具的写入</h3>
 <p><code translate="no">write</code>、<code translate="no">edit</code> 和 <code translate="no">apply_patch</code> 通过 <code translate="no">openprogram/programs/tools/files/changing.py</code> 修改文件。工具在 <code translate="no">read_seen</code> 返回的字节上计划修改，<code translate="no">carry_out</code> 准备、写入并记录。</p>
-<p>位置对象负责与文件所在位置有关的部分：本机是 <code translate="no">ThisComputer</code>，其他机器上的项目是 <code translate="no">_remote.py</code> 中的 <code translate="no">OnMachine</code>（<a href="../session/environments.zh.html#file-tools">远程文件工具</a>）。<code translate="no">mesh://</code> 路径使用单独的函数。</p>
+<p>位置对象负责与文件所在位置有关的部分：本机是 <code translate="no">ThisComputer</code>，其他机器上的项目是 <code translate="no">_remote.py</code> 中的 <code translate="no">OnMachine</code>（<a href="../session/environments.zh.html#file-tools">远程文件工具</a>），<code translate="no">mesh://</code> 路径是 <code translate="no">OnPairedComputer</code>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -166,8 +166,11 @@
 <tr><th scope="row">准备</th><td>先为这次修改的每个文件建立回执。有一个无法建立时，什么都不写入</td></tr>
 <tr><th scope="row">写入</th><td><code translate="no">file_state.write_checked</code> 比较文件与所读内容的 SHA-256，或要求该文件不存在，然后用同一个句柄原位写入。文件在此期间变化时保持不变，已写入的其他文件恢复原内容和访问权限，工具列出无法恢复的文件</td></tr>
 <tr><th scope="row">在机器上写入</th><td><code translate="no">RemoteFS.write_bytes</code> 和 <code translate="no">delete</code> 在修改文件的同一条命令中比较。连接中断后仍处于已修改状态的文件记录在修改日志中，因此 Undo 可以恢复它</td></tr>
+<tr><th scope="row">在已配对的电脑上写入</th><td>工具持有 UTF-8 形式的文本。文件所在的电脑负责解码和编码（<code translate="no">mesh/remote_ops.py</code>），保留访问权限，并把文件的文本与 <code translate="no">expected</code> 比较，即工具所读文本的 SHA-256。如果修改之后原文本不能再得到原来的字节，例如删除 UTF-16 文件，它也会拒绝</td></tr>
+<tr><th scope="row">那里的租约和大小</th><td>每个文件从准备到记录或恢复期间持有写入租约。文本最多 512 KiB</td></tr>
+<tr><th scope="row">在已配对的电脑上读取</th><td>回答包含遮盖了敏感部分的文本、它的编码和遮盖之前的大小。被截断、被遮盖或编码在那台电脑上未知的文本可以读取，但工具拒绝修改，因为 Undo 无法恢复它</td></tr>
 <tr><th scope="row">记录</th><td>修改日志、读取基线和批准所固定的文件状态都采用写入的字节，而不是磁盘随后的内容。因此写入之后紧接着的保存是一次后续修改：Undo 被拒绝，下一次写入要求重新读取</td></tr>
-<tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改</td></tr>
+<tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改。1.16.1 版本的已配对电脑不做比较；在已配对的电脑上删除的文件恢复后，访问权限与新文件相同</td></tr>
 </tbody>
 </table>
 

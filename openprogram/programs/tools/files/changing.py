@@ -6,8 +6,8 @@ still holds what the tool read, and what is recorded for Undo and for the next
 edit is what was written: a save by the user in between stays, and one right
 after it is not taken for the agent's.
 
-A place is where the files are: :class:`ThisComputer`, or ``_remote.OnMachine``
-for a project's machine. It answers for what depends on that; everything else
+A place is where the files are: :class:`ThisComputer`, ``_remote.OnMachine``
+for a project's machine, or ``_remote.OnPairedComputer``. It answers for what depends on that; everything else
 is the same everywhere.
 """
 from __future__ import annotations
@@ -200,6 +200,8 @@ def _prepare(place, changes: list[Change]) -> list[tuple[Change, tuple | None]]:
             prepared.append((change, place.prepare(change)))
         except Exception as exc:
             _take_back(place, prepared, str(exc))
+            if isinstance(exc, Refused):
+                raise
             raise Refused(f"Error: mutation journal preparation failed for {place.shown(change.path)}: {exc}") from exc
     return prepared
 

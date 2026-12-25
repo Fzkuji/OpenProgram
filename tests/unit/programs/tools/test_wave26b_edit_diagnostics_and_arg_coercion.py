@@ -240,26 +240,20 @@ def test_remote_and_mesh_edit_include_closest_match_and_ambiguous_lines(monkeypa
         def read_file_result(self, _rel_path: str) -> dict:
             return {"content": self.text, "truncated": False}
 
-        def read_file(self, _rel_path: str) -> str:
-            return self.text
-
-        def write_file(self, _rel_path: str, content_str: str) -> None:
-            self.text = content_str
-
     backend = _FakeMeshBackend(content)
     _remote.set_mesh_backend_factory(lambda _target: backend)
     try:
         uri = "mesh://mesh-node-26b/proj-a/src/app.py"
         _remote.mesh_read(uri, 1, 50)
-        m_miss = _remote.mesh_edit(
-            uri,
-            "def process_job(job_id):\n    return task_id + 1",
-            "pass",
-        )
+        m_miss = _run("edit", {
+            "file_path": uri,
+            "old_string": "def process_job(job_id):\n    return task_id + 1",
+            "new_string": "pass",
+        })
         assert f"Error: old_string not found in {uri}" in m_miss
         assert "Closest match in file (lines 2-3" in m_miss
 
-        m_amb = _remote.mesh_edit(uri, "item = 1", "item = 2")
+        m_amb = _run("edit", {"file_path": uri, "old_string": "item = 1", "new_string": "item = 2"})
         assert f"occurs 2 times in {uri} (at lines 1, 4)" in m_amb
     finally:
         _remote.set_mesh_backend_factory(None)

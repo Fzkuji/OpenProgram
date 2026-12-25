@@ -876,19 +876,16 @@ def test_a_paired_computers_file_with_text_left_out_is_not_rewritten(monkeypatch
         machine_id = "mesh:peer"
         written = None
 
-        def read_file(self, _path):
-            return self.read_file_result(_path)["content"]
-
         def read_file_result(self, _path):
             return {"content": "key = [REDACTED]\nb = 2\n", "bytes": 60, "truncated": False}
 
-        def write_file(self, _path, content):
+        def write_file(self, _path, content, **_condition):
             self.written = content
 
     backend = Backend()
     monkeypatch.setattr(r, "_MESH_BACKEND_FACTORY", type("Var", (), {"get": staticmethod(lambda: lambda _target: backend)}))
     r.mesh_read("mesh://peer/app/a.env", 1, 100)
-    assert "refusing to edit" in r.mesh_edit("mesh://peer/app/a.env", "b = 2", "b = 9")
+    assert "masked a part of it" in _run("edit", file_path="mesh://peer/app/a.env", old_string="b = 2", new_string="b = 9")
     assert backend.written is None
 
 

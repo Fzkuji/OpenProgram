@@ -84,12 +84,7 @@ def execute(file_path: str, content: str | None = None,
     from openprogram.runtime.permissions.approvals.file_state import fingerprint, write_checked_atomic
     from . import _remote
     from .changing import THIS_COMPUTER, Change, Refused, as_bytes, carry_out
-    place = _remote.place()
-    if place is THIS_COMPUTER and _remote.is_mesh_uri(file_path):
-        if source_path is not None:
-            return "Error: source_path is not available for mesh:// URIs; pass text content directly"
-        return _remote.mesh_write(file_path, content or "")
-
+    place = _remote.place(file_path)
     publish = None
     encoding_note = ""
     shown = file_path

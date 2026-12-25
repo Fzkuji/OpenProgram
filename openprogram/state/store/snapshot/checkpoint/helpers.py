@@ -1252,7 +1252,6 @@ def checkpoint_after_mesh_edit(
     *,
     before_bytes: bytes | None,
     after_bytes: bytes | None,
-    operation: str = "modify",
     mode: str = "",
 ) -> bool:
     """Commit such a write into CheckpointStore for unified rewind recovery. ``mode`` is the octal
@@ -1270,7 +1269,7 @@ def checkpoint_after_mesh_edit(
                 before_bytes=before_bytes,
                 after_bytes=after_bytes,
                 is_mesh=True,
-                operation=operation,
+                operation="modify",
                 **({"before_mode": mode} if mode else {}),
             )
             _register(shim, turn_id, propagate=False)

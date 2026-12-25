@@ -402,23 +402,10 @@ def execute(patch: str, **_: Any) -> str:
     # An SSH conversation patches the remote disk.
     from . import _remote
     from .changing import THIS_COMPUTER, Refused, carry_out
-    place = _remote.place()
-    if place is not THIS_COMPUTER:
-        if any(_m is not None for _, _, _m, _ in parsed_ops):
-            return "Error: '*** Move to:' is only supported on local workspace files"
-    else:
-        _mesh_flags = [
-            _remote.is_mesh_uri(_p)
-            for _op, _path, _move, _body in parsed_ops
-            for _p in ((_path, _move) if _move else (_path,))
-            if _p
-        ]
-        if any(_mesh_flags):
-            if not all(_mesh_flags):
-                return "Error: apply_patch cannot mix local paths and mesh:// URIs in one patch"
-            if any(_m is not None for _, _, _m, _ in parsed_ops):
-                return "Error: '*** Move to:' is not supported on mesh:// URIs"
-            return _remote.mesh_apply_patch([(_op, _path, _body) for _op, _path, _move, _body in parsed_ops])
+    moves = [move_to for _op, _path, move_to, _body in parsed_ops if move_to]
+    place = _remote.place(*(path for _op, path, _move, _body in parsed_ops), *moves)
+    if moves and place is not THIS_COMPUTER:
+        return "Error: '*** Move to:' is only supported on local workspace files"
 
     try:
         changes, said = _plan(place, parsed_ops)

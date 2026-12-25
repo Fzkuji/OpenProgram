@@ -48,13 +48,8 @@ def edit(file_path: str,
         return "Error: specify old_string (or symbol for structural AST symbol editing)"
     # An SSH conversation edits the remote disk.
     from . import _remote
-    from .changing import THIS_COMPUTER, Change, Refused, as_bytes, carry_out
-    place = _remote.place()
-    if place is THIS_COMPUTER and _remote.is_mesh_uri(file_path):
-        if target_symbol and not old_string:
-            return "Error: structural symbol-only replacement requires old_string on mesh:// URIs"
-        return _remote.mesh_edit(file_path, old_string, new_string, replace_all)
-
+    from .changing import Change, Refused, as_bytes, carry_out
+    place = _remote.place(file_path)
     shown = file_path
     try:
         # A relative path is one of the worktree bound to the current context; an
