@@ -55,6 +55,7 @@ SERVER = {
     # As long as the Worker runs.
     "task _run_mesh_transport": "holds the connections to paired computers, while there is one",
     "call transcript_publisher.start": "sends the changes of open conversations to pages",
+    "call sender.start": "sends the changes of the conversation list to pages",
     "call availability.start": "asks GitHub for the newest release once a day",
     "call start_watcher": "waits for changes of skill files",
     "call _au.start": "asks PyPI and npm for plugin versions over the network",

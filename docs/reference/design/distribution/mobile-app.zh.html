@@ -196,7 +196,7 @@
 <tr><th scope="row">一条消息变了</th><td>它显示的内容（文字、思考、工具调用）的哈希变了，才告诉 Telegram</td></tr>
 <tr><th scope="row">离开一个对话</th><td><code translate="no">close_view</code>：不再发送它的变化。最近离开的 10 个对话的各轮留在内存里。系统警告内存不足时，这些也释放，其他能重新生成或重新读取的内容一起释放</td></tr>
 <tr><th scope="row">各轮已不在内存里的对话</th><td>Telegram 保留它已有的消息，App 只留最后一条和用户写的最后一条，供列表使用。再次打开时，对话立即从 Telegram 的数据库显示，同时读取最新的几轮，再往前读到 Telegram 有消息的地方，期间改过或删掉的内容因此也会更新。电脑关着时，用手机上保存的那一页代替最新的几轮</td></tr>
-<tr><th scope="row">发给手机的内容</th><td>应用<a href="../ui/transcript-model/reads.zh.html#named">列出它会读的帧和字段</a>。它保存列表及其标记和摘要，每次连接读取一次，其余时间跟随 <code translate="no">session_updated</code> 和 <code translate="no">session_deleted</code></td></tr>
+<tr><th scope="row">发给手机的内容</th><td>应用<a href="../ui/transcript-model/reads.zh.html#named">列出它会读的帧和字段</a>。它保存列表及其标记和摘要，每次连接读取一次，其余时间跟随 <code translate="no">session_updated</code> 和 <code translate="no">session_deleted</code>。<a href="../ui/sidebar/session-list-scale.zh.html#change">许多行同时变化</a>时，它采用代替这些行发来的那一页，并从自己的标记起请求其余变化</td></tr>
 <tr><th scope="row">没有变化的消息</th><td>不重新排版，也不重新生成：一行在自身变化之前保留排好的文字</td></tr>
 <tr><th scope="row">界面询问的内容</th><td><code translate="no">TelegramGlance</code> 保存服务器队列最后给出的各对话设置、各项目所在的电脑和电脑名称。主线程从这里读取，不等待队列</td></tr>
 </tbody>
