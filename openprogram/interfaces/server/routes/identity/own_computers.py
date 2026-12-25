@@ -20,7 +20,7 @@ A paired computer asks, with the device credential it got when it was paired:
   POST  …/departures/look, /departures/{id}; GET …/departures/{id}/files/{name};
   POST  …/departures/{id}/left; DELETE …/departures/{id}    one is fetched from here
 
-A refusal is ``{"error", "code"}``. The work is in :mod:`openprogram.operations.own_computers`.
+A refusal is ``{"error", "message_zh", "code"}``. The work is in :mod:`openprogram.operations.own_computers`.
 """
 from __future__ import annotations
 
@@ -59,9 +59,9 @@ def _refused(exc: Exception) -> tuple[dict[str, Any], int]:
     if isinstance(exc, (departures.CannotGo, project_files.NotPlaced)):
         return {"error": exc.message, "message_zh": in_chinese(exc.code), "code": exc.code}, 409
     if isinstance(exc, conversation.NoSuchConversation):
-        return {"error": "The conversation is no longer there.", "code": "gone"}, 404
+        return {"error": "The conversation is no longer there.", "message_zh": in_chinese("gone"), "code": "gone"}, 404
     if isinstance(exc, LookupError):
-        return {"error": "It is no longer there.", "code": "gone"}, 404
+        return {"error": "It is no longer there.", "message_zh": in_chinese("gone"), "code": "gone"}, 404
     if isinstance(exc, (ValueError, TypeError)):
         return {"error": str(exc) or "invalid request", "code": "invalid"}, 400
     _log.warning("own computers: a request failed", exc_info=exc)

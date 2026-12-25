@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from openprogram.runtime.harnesses import kept, launch
+from openprogram.runtime.harnesses.failure import stopped
 
 _log = logging.getLogger(__name__)
 
@@ -45,8 +46,9 @@ _NESTED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
 
 
 class ClaudeError(Exception):
-    def __init__(self, message: str, *, exited: bool = False) -> None:
+    def __init__(self, message: str, *, exited: bool = False, zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.exited = exited
 
 
@@ -493,7 +495,7 @@ class ClaudeProcess:
                 self._process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
                 self._process.stdin.flush()
         except (OSError, ValueError) as exc:
-            raise ClaudeError("Claude Code stopped", exited=True) from exc
+            raise ClaudeError(**stopped("Claude Code"), exited=True) from exc
 
     def control(self, request: dict, *, timeout: float = 60) -> dict:
         """Send a control request and wait for its answer."""
@@ -504,7 +506,7 @@ class ClaudeProcess:
         if self.exited.is_set():
             with self._answers_lock:
                 self._answers.pop(request_id, None)
-            raise ClaudeError("Claude Code stopped", exited=True)
+            raise ClaudeError(**stopped("Claude Code"), exited=True)
         try:
             self.send({"type": "control_request", "request_id": request_id, "request": request})
             try:

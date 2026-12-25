@@ -332,34 +332,6 @@ def _kv_set_gemini_cache(adapter: Any, kv_key: str, cache_name: str, ttl_s: floa
         _log.debug("gemini cache KV set skipped", exc_info=True)
 
 
-def _is_permanent_cache_unsupported_error(exc: Exception) -> bool:
-    """Return True only when the endpoint explicitly rejects cachedContent (not 429/5xx/network)."""
-    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
-        return False
-    status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    if isinstance(status, int):
-        if status in {408, 425, 429} or 500 <= status < 600:
-            return False
-        if status in {400, 404, 405, 501}:
-            return True
-    msg = f"{type(exc).__name__} {exc}".lower()
-    if any(tok in msg for tok in ("resource_exhausted", "unavailable", "deadline", "timed out", "rate limit", "429", "502", "503", "504")):
-        return False
-    return any(
-        tok in msg
-        for tok in (
-            "invalid_argument",
-            "failed_precondition",
-            "unimplemented",
-            "unsupported",
-            "cachedcontent",
-            "cached_content",
-            "minimum token",
-            "too small",
-        )
-    )
-
-
 async def _maybe_attach_cached_content(
     client: Any,
     model: Model,
@@ -448,7 +420,9 @@ async def _maybe_attach_cached_content(
             created = await client.aio.caches.create(model=model_id, config=create_cfg)
             cache_name = str(getattr(created, "name", "") or "")
         except Exception as exc:
-            if _is_permanent_cache_unsupported_error(exc):
+            from openprogram.models.providers.failures.errors import ErrorReason, classify_error
+            # The endpoint takes no cached content here; any other failure passes, or is not about it.
+            if classify_error(exc)[0] is ErrorReason.INVALID_REQUEST or getattr(exc, "code", None) == 501:
                 with _GEMINI_CACHE_LOCK:
                     if len(_GEMINI_CACHE_UNSUPPORTED) < 256:
                         _GEMINI_CACHE_UNSUPPORTED.add(unsupported_key)

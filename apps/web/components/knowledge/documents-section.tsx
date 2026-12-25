@@ -162,7 +162,7 @@ export function DocumentsSection({ collection }: { collection: Collection }) {
             <div>
               {rows.documents.map((document) => {
                 return <ManageRow key={document.id} icon={<FileText size={16} />} name={document.title}
-                  description={<span data-tip={document.path}>{document.reason ? reasonText(document.reason, text) : document.path}</span>}
+                  description={<span data-tip={document.path}>{document.reason ? reasonText(document, text) : document.path}</span>}
                   onClick={document.passages ? () => setOpened(document) : undefined}
                   actions={<OpenButton kind={kindOf(document.source)} path={document.path} place={{}} />} />;
               })}

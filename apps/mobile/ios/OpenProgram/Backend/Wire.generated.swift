@@ -531,6 +531,8 @@ enum Wire {
         var msgId: String? { return json["msg_id"] as? String }
         var content: String? { return json["content"] as? String }
         var errorDetail: String? { return json["error_detail"] as? String }
+        var errorHeadline: String? { return json["error_headline"] as? String }
+        var errorHeadlineZh: String? { return json["error_headline_zh"] as? String }
         var rowId: String? { return json["row_id"] as? String }
         var reason: String? { return json["reason"] as? String }
         var reasonCode: String? { return json["reason_code"] as? String }
@@ -673,12 +675,12 @@ enum Wire {
     }
 
     /// Codes that prove a send ran nothing (interfaces/send_refusal.py). Any other code leaves it unknown.
-    static let sendRefusals: [String: (message: String, retryable: Bool)] = [
-        "forbidden": ("The message was not sent: your access does not allow sending in this conversation.", false),
-        "invalid_request": ("The message was not sent: the Worker could not read the request.", false),
-        "machine_unreachable": ("The message was not sent: the computer that holds this conversation is not connected.", true),
-        "ui_verification_active": ("The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.", true),
-        "unknown_action": ("The message was not sent: this Worker does not take messages.", false),
-        "worker_stopping": ("The message was not sent: OpenProgram is restarting. Send it again once it is connected.", true),
+    static let sendRefusals: [String: (message: String, messageZh: String, retryable: Bool)] = [
+        "forbidden": ("The message was not sent: your access does not allow sending in this conversation.", "消息未发送：你的访问权限不允许在这个对话中发送消息。", false),
+        "invalid_request": ("The message was not sent: the Worker could not read the request.", "消息未发送：Worker 无法读取这次请求。", false),
+        "machine_unreachable": ("The message was not sent: the computer that holds this conversation is not connected.", "消息未发送：保存这个对话的电脑没有连接。", true),
+        "ui_verification_active": ("The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.", "消息未发送：OpenProgram 正在检查更新，检查结束后可以重新发送。", true),
+        "unknown_action": ("The message was not sent: this Worker does not take messages.", "消息未发送：这个 Worker 不接收消息。", false),
+        "worker_stopping": ("The message was not sent: OpenProgram is restarting. Send it again once it is connected.", "消息未发送：OpenProgram 正在重启，重新连接后可以重新发送。", true),
     ]
 }

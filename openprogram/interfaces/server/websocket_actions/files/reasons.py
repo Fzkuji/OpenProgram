@@ -1,15 +1,47 @@
-"""Why a file action was refused, in the reader's language.
+"""Why a file action was refused: its code, and its sentence in the reader's language.
 
-A refusal is written, classified by its words (``shared._normalise_*``) and kept
-for a repeated request in English. The reply to the client is the only place
-where it becomes a sentence of the reader's language. A sentence that is not
-listed, such as one of the operating system, stays as it is.
+Whoever refuses names the code (:class:`Refusal`); the class of an error of the
+system names it (:func:`system_code`). The sentence is kept for a repeated
+request in English. The reply to the client is the only place where it becomes
+a sentence of the reader's language. A sentence that is not listed, such as one
+of the operating system, stays as it is.
 """
 from __future__ import annotations
 
 import re
 
 from openprogram.host.language import tr
+
+
+class Refusal(str):
+    """The sentence of a refused file action, with the ``code`` a client decides by."""
+
+    code: str
+
+    def __new__(cls, sentence: str, code: str) -> Refusal:
+        refusal = super().__new__(cls, sentence)
+        refusal.code = code
+        return refusal
+
+
+OUTSIDE = Refusal("path escapes project root", "INVALID_REQUEST")
+
+
+def system_code(exc: Exception) -> str:
+    """The code of an error of the system, or of a machine that is not reached."""
+    if isinstance(exc, PermissionError):
+        return "PERMISSION"
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+        return "NOT_FOUND"
+    if isinstance(exc, FileExistsError):
+        return "CONFLICT"
+    return "UNREACHABLE" if isinstance(exc, ConnectionError) else "IO_ERROR"
+
+
+def failed(exc: Exception) -> Refusal:
+    """What an action answers that ended with ``exc``."""
+    return Refusal(f"{type(exc).__name__}: {exc}", system_code(exc))
+
 
 _ZH = {
     "root is not accepted; use project_id and relative path": "不接受 root；请使用 project_id 和相对路径",
@@ -74,4 +106,4 @@ def reply(result: dict) -> dict:
     return {**result, "error": in_reader_language(error)} if isinstance(error, str) and error else result
 
 
-__all__ = ["in_reader_language", "reply"]
+__all__ = ["OUTSIDE", "Refusal", "failed", "in_reader_language", "reply", "system_code"]

@@ -26,10 +26,13 @@ from pathlib import Path
 from typing import Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, ProcessPool
+from openprogram.runtime.harnesses.failure import not_installed, not_started
 from openprogram.state.files.text_encoding import read_text
 
 #: The ACP protocol version spoken.
 PROTOCOL_VERSION = 1
+#: ACP's ``auth_required`` error.
+AUTH_REQUIRED = -32000
 #: Where the macOS app keeps its command-line launcher.
 _APP_LAUNCHER = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
 
@@ -362,7 +365,7 @@ class AcpServer(AppServer):
 def start_acp_server(extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None) -> AcpServer:
     binary = binary_path()
     if binary is None:
-        raise AppServerError("DeepSeek Harness is not installed on this computer.")
+        raise AppServerError(**not_installed("DeepSeek Harness", "deepseek-harness"))
     from openprogram.runtime.harnesses.claude_code.client import node_path_env
     server = AcpServer([binary, "--profile", "acp", *(extra_args or [])], env={**node_path_env(), **(env or {})})
     try:
@@ -370,7 +373,7 @@ def start_acp_server(extra_args: Optional[list[str]] = None, env: Optional[dict[
     except (AppServerError, OSError) as exc:
         tail = server.stderr_tail().splitlines()[-1:] if server.stderr_tail() else []
         server.kill()
-        raise AppServerError(f"DeepSeek Harness did not start: {tail[0] if tail else exc}") from exc
+        raise AppServerError(**not_started("DeepSeek Harness", tail[0] if tail else exc)) from exc
     return server
 
 

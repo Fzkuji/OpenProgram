@@ -1611,7 +1611,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         # In a thread: a project whose folder is gone waits for a search of the disk.
         target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:
-            status = 403 if error == "path escapes project root" else 404
+            status = 403 if error.code == "INVALID_REQUEST" else 404
             return _PlainResponse(error, status_code=status, media_type="text/plain")
         target = filesystem_path(target)
         if not os.path.isfile(target):  # noqa: ASYNC240 - one stat of a local file

@@ -174,39 +174,21 @@ def _retry_sleep_seconds(attempt: int, retry_after_s: Optional[float] = None) ->
     return base * random.uniform(0.75, 1.25)
 
 
-# Substrings marking a *permanent* provider error. Retrying these only
-# burns attempts and wall-clock time — the request is malformed or the
-# credentials are bad, so the next identical attempt fails identically.
-_PERMANENT_ERROR_MARKERS = (
-    "not a valid image",
-    "invalid image",
-    "image data is not",
-    "login expired",
-    "login failed",
-    "re-auth",
-    "unauthorized",
-    "invalid api key",
-    "invalid_api_key",
-)
-
-
 def _is_permanent_error(exc: Exception) -> bool:
     """True if retrying ``exc`` is pointless (malformed request / bad auth).
 
     Honors a provider's explicit verdict first: a ``ProviderStreamError``
     (or any exception) that already set ``retryable=False`` has been judged
     non-retryable by the provider's own stream-retry layer — exec must NOT
-    re-retry it with a fresh budget. Without this, exec only string-matched
-    the message and so re-tried provider-declared-permanent failures (e.g.
-    codex's empty ``{"type":"error"}`` event surfaced as
-    "Error Code None: None", retryable=False) the full max_retries times,
-    multiplying one transient backend hiccup into a long, doomed retry storm
-    that still crashed the run.
+    re-retry it with a fresh budget. Anything else is what
+    ``failures/errors.py`` ``read_failure`` says; an unknown failure is retried.
     """
     if getattr(exc, "retryable", None) is False:
         return True
-    msg = f"{type(exc).__name__}: {exc}".lower()
-    return any(marker in msg for marker in _PERMANENT_ERROR_MARKERS)
+    from openprogram.models.providers.failures.errors import read_failure
+
+    entry = read_failure(exc)
+    return entry.name != "unknown" and not entry.retryable
 
 
 def _build_llm_error(
@@ -252,14 +234,6 @@ def _build_llm_error(
         had_image as _had_image,
     )
 
-    # Try to pull HTTP status from the cause if the provider attached
-    # it (HTTP providers stash it on the exc via ProviderStreamError).
-    http_status = getattr(cause, "http_status", None) or getattr(
-        cause, "status_code", None
-    )
-    retry_after_s = getattr(cause, "retry_after_s", None)
-    error_text = getattr(cause, "error_text", "") or ""
-
     if override_reason is not None:
         reason = override_reason
         # An overridden reason (currently only TIMEOUT) is always
@@ -268,11 +242,7 @@ def _build_llm_error(
         # deadline, not because the kind was permanent.
         retryable = False
     else:
-        reason, kind_retryable = classify_error(
-            cause,
-            http_status=http_status,
-            error_text=error_text,
-        )
+        reason, kind_retryable = classify_error(cause)
         # Even if the underlying kind was retryable, when we gave up
         # because the budget was exhausted, retryable stays True
         # (caller may decide to retry the whole turn with a fresh
@@ -288,8 +258,9 @@ def _build_llm_error(
         message=message,
         reason=reason,
         retryable=retryable,
-        http_status=http_status,
-        retry_after_s=retry_after_s,
+        # HTTP providers stash it on the exception (ProviderStreamError).
+        http_status=getattr(cause, "http_status", None) or getattr(cause, "status_code", None),
+        retry_after_s=getattr(cause, "retry_after_s", None),
         attempts=attempts,
         elapsed_s=elapsed_s,
         had_image=_had_image(content),
@@ -326,18 +297,10 @@ def _fire_on_retry(
         classify_error,
     )
 
-    http_status = getattr(cause, "http_status", None) or getattr(
-        cause, "status_code", None
-    )
-    reason, _ = classify_error(
-        cause,
-        http_status=http_status,
-        error_text=getattr(cause, "error_text", "") or "",
-    )
     info = RetryInfo(
         attempt=attempt,
         max_attempts=max_attempts,
-        reason=reason,
+        reason=classify_error(cause)[0],
         sleep_s=sleep_s,
         elapsed_s=elapsed_s,
         retry_after_s=retry_after_s,

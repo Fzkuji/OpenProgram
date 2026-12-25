@@ -231,6 +231,9 @@ class TurnError(TypedDict):
     msg_id: NotRequired[str]
     content: str
     error_detail: NotRequired[str]
+    # What happened, in one sentence (``failures/failure_text.py``).
+    error_headline: NotRequired[str]
+    error_headline_zh: NotRequired[str]
     # The reply that became an error row.
     row_id: NotRequired[str]
     reason: NotRequired[str | None]

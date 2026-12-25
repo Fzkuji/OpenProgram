@@ -37,7 +37,7 @@ INVALID_CREDENTIAL = "invalid_credential"
 VALID_NO_BALANCE = "valid_no_balance"
 VALID_MODEL_UNAVAILABLE = "valid_model_unavailable"
 # A 403 that names the region or plan: the key may be fine, but it cannot be
-# used from here or on this plan (``errors._NOT_AVAILABLE_MARKERS``).
+# used from here or on this plan (``errors.not_served``).
 NOT_AVAILABLE = "not_available"
 MISSING = "missing"
 NOT_APPLICABLE = "not_applicable"
@@ -147,12 +147,8 @@ def _is_model_unavailable(status: int, body: str) -> bool:
 
 def _is_not_available(status: int, body: str) -> bool:
     """A 403 whose body says the region or the plan is not served."""
-    if status != 403:
-        return False
-    from openprogram.models.providers.failures.errors import _NOT_AVAILABLE_MARKERS
-    low = (body or "").lower()
-    return any(marker in low for marker in _NOT_AVAILABLE_MARKERS if marker not in (
-        "permission_denied", "permission_error"))
+    from openprogram.models.providers.failures.errors import not_served
+    return status == 403 and bool(not_served(body or ""))
 
 
 _NOT_AVAILABLE_DETAIL = "Not available in your region or plan (HTTP 403)."
@@ -209,13 +205,10 @@ def _is_no_balance(status: int, body: str) -> bool:
     return is_billing_exhausted(body)
 
 
-def _is_invalid_google_key(status: int, body: str) -> bool:
-    """Google AI Studio and Vertex AI return HTTP 400 with ``API_KEY_INVALID``
-    for a malformed or rejected API key."""
-    if status != 400:
-        return False
-    low = (body or "").lower()
-    return "api key not valid" in low or "api_key_invalid" in low
+def _is_refused(status: int, body: str) -> bool:
+    """A refusal of the key itself: 401, 403, or another status whose body says so (Google: 400)."""
+    from openprogram.models.providers.failures.errors import read_failure
+    return status in (401, 403) or read_failure(Exception(body or ""), http_status=status).name == "key"
 
 
 # auth-only HTTP probe
@@ -334,7 +327,7 @@ def _interpret(
     if _is_not_available(status, body):
         return _result(provider_id, NOT_AVAILABLE, kind=kind, via=via, http_status=status,
                        latency_ms=latency, detail=_NOT_AVAILABLE_DETAIL)
-    if status in (401, 403) or _is_invalid_google_key(status, body):
+    if _is_refused(status, body):
         # The provider's own reason ("This API key has expired") says more
         # than the status does.
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via=via,
@@ -421,7 +414,7 @@ def _layer2_response(
     if _is_not_available(status, text):
         return _result(provider_id, NOT_AVAILABLE, kind=kind, via=via, http_status=status,
                        latency_ms=latency, model=model, detail=_NOT_AVAILABLE_DETAIL)
-    if status in (401, 403) or _is_invalid_google_key(status, text):
+    if _is_refused(status, text):
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via=via,
                        http_status=status, latency_ms=latency, model=model,
                        detail=_with_reason(f"Key rejected (HTTP {status}).", text))

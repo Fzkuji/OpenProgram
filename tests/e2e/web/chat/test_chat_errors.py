@@ -60,7 +60,7 @@ createRoot(document.getElementById('root')).render(<QueryClientProvider client={
             page.goto('http://errors.test/'); inject()
             # Live: the reply's rows and text arrive as published, then the
             # error frame, then the update that settles the row as failed.
-            page.evaluate("turn.event({type:'tool_use',tool:'bash',tool_call_id:'tool',input:'{}'}); turn.event({type:'tool_result',tool:'bash',tool_call_id:'tool',result:'ok'}); turn.event({type:'text',text:'Partial answer'}); turn.frame({type:'error',content:historyPayload.error_detail,reason:'transport',retryable:true}); turn.publishReply({status:'error',errorDetail:historyPayload.error_detail,errorReason:'transport',errorRetryable:true})")
+            page.evaluate("turn.event({type:'tool_use',tool:'bash',tool_call_id:'tool',input:'{}'}); turn.event({type:'tool_result',tool:'bash',tool_call_id:'tool',result:'ok'}); turn.event({type:'text',text:'Partial answer'}); turn.frame({type:'error',content:historyPayload.error_detail,reason:'transport',retryable:true}); turn.publishReply({status:'error',errorDetail:historyPayload.error_detail,errorHeadline:'Temporary network error. Try again.',errorReason:'transport',errorRetryable:true})")
             def check():
                 expect(page.locator('.chat-text')).to_have_text('Partial answer')
                 expect(page.locator('.turn-error')).to_have_count(1)

@@ -1106,7 +1106,7 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
         _refuse_deleted(_s, session_id, msg_id)
         if turn_error is not None and disk_room.refused_write(turn_error):
             from openprogram.runtime.conversation.production_driver import AgentDriverError
-            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT) from turn_error
+            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT, zh=disk_room.NOT_SENT_ZH) from turn_error
         raise
     if _request.run_note:
         # ``--print`` on the Worker: note what its requests send, for the

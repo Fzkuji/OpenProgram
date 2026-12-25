@@ -289,8 +289,8 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
         if run is not None:
             run.ended = _print_turn.ENDED_FAILED
             run.error = str(exc)
-            run.error_reason, run.error_retryable, run.error_kind = (
-                exc.reason, exc.retryable, exc.kind)
+            run.error_reason, run.error_retryable, run.error_kind, run.error_headline = (
+                exc.reason, exc.retryable, exc.kind, exc.headline)
             if stream is not None:
                 stream.status(
                     run,

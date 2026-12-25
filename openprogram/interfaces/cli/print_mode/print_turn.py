@@ -76,6 +76,8 @@ class PrintRun:
     error_reason: str | None = None
     error_retryable: bool | None = None
     error_kind: str | None = None
+    # What happened in one sentence, in English and Chinese (``failure_text.headline``).
+    error_headline: tuple[str, str] | None = None
     reply: str = ""
     structured_output: Any = None
     # The turn's result as the turn path returned it (in-process runs only).
@@ -456,6 +458,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         raise PrintTurnError("the run ended without a result")
     run.result = result
     if getattr(result, "failed", False):
+        from openprogram.models.providers.failures.failure_text import headline
         # A failed turn's result carries no tool calls, whatever ran before
         # the failure, so the count is unknown rather than zero.
         run.ended = ENDED_FAILED
@@ -463,6 +466,8 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         run.error_reason = getattr(result, "error_reason", None)
         run.error_retryable = getattr(result, "error_retryable", None)
         run.error_kind = getattr(result, "error_kind", None)
+        run.error_headline = headline(run.error_reason, getattr(result, "error_cause", None),
+                                      getattr(result, "error_retry_after_s", None))
         return run
     run.tool_calls = len(getattr(result, "tool_calls", None) or [])
     if getattr(result, "stopped", False):

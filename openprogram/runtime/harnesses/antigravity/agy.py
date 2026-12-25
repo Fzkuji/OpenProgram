@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.runtime.harnesses import launch
+from openprogram.runtime.harnesses.failure import not_started
 
 #: How long a run may go before agy itself ends it (``--print-timeout``).
 PRINT_TIMEOUT = "360m"
@@ -57,14 +58,12 @@ TIMEOUT_EXIT = 3
 STOP_GRACE_SECONDS = 3.0
 _MISSING_SECONDS = 300.0
 _MODELS_RETRY_SECONDS = 600.0
-_SIGN_IN = re.compile(r"not (?:logged|signed) in|sign in to|please (?:log|sign) in|login required|"
-                      r"authentication required|unauthenticated|run [`']?agy[`']? to sign in", re.I)
-SIGN_IN_MESSAGE = ("Antigravity's agy is not signed in. Run `agy` in a terminal once to sign in, "
-                   "then send the message again.")
 
 
 class AgyError(Exception):
-    pass
+    def __init__(self, message: str, *, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
 
 
 def home() -> Path:
@@ -169,11 +168,6 @@ def child_env(binary: str) -> dict[str, str]:
     if folder not in path.split(os.pathsep):
         env["PATH"] = os.pathsep.join([folder, path]) if path else folder
     return env
-
-
-def signs_in(text: str) -> bool:
-    """Whether ``text`` is agy saying it has no sign-in."""
-    return bool(_SIGN_IN.search(text or ""))
 
 
 # -- models -----------------------------------------------------------------
@@ -307,7 +301,7 @@ class Run:
                 launch.start_argv(argv, env), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, **process_tree_popen_kwargs())
         except (OSError, launch.CommandLineError) as exc:
-            raise AgyError(f"agy did not start: {exc}") from exc
+            raise AgyError(**not_started("agy", exc)) from exc
         self.out: list[bytes] = []
         self.said: deque[str] = deque(maxlen=40)
         self._threads = [threading.Thread(target=self._read_out, daemon=True, name="agy-out"),

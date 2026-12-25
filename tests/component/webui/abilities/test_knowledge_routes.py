@@ -90,6 +90,7 @@ def test_documents_their_passages_and_a_search(client, tmp_path):
     assert listed["total"] == 2
     (bad,) = client.get(f"{at}/documents", params={"problems": True}).json()["documents"]
     assert bad["title"] == "b.pdf" and bad["state"] == "damaged"
+    assert (bad["reason"].partition(",")[0], bad["reason_zh"]) == ("it is not a PDF file", "不是 PDF 文件，或文件已损坏")
     passages = client.get(f"{at}/documents/{listed['documents'][0]['id']}").json()
     assert passages["passages"][0]["content"] == "The warehouse is in Leipzig"
     assert client.get(f"{at}/documents/999").status_code == 404

@@ -80,10 +80,7 @@ def extract_retry_delay(error_text: str) -> int | None:
     from openprogram.models.providers.failures.errors import parse_retry_after
 
     seconds = parse_retry_after(None, error_text)
-    if seconds is None:
-        written = re.search(r"retry[- ]?after[:\s]+(\d+)", error_text, re.IGNORECASE)
-        seconds = float(written.group(1)) if written else 0.0
-    return int(seconds * 1000) + 1000 if seconds > 0 else None
+    return None if seconds is None else int(seconds * 1000) + 1000
 
 
 async def _data_lines(response: Any):

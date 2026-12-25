@@ -80,6 +80,8 @@ export interface Turn {
   streaming?: boolean;
   /** One muted line under a finished reply: which model answered, and why. */
   footnote?: string;
+  /** Why the reply failed, in one sentence, and the raw text of the failure. */
+  failure?: { said: string; detail?: string };
 }
 
 const UserRow: React.FC<{ turn: Turn }> = ({ turn }) => {
@@ -351,6 +353,12 @@ const AssistantRow: React.FC<{ turn: Turn }> = ({ turn }) => {
           />
         );
       })}
+      {turn.failure ? (
+        <Box paddingLeft={2} flexDirection="column">
+          <Text color={colors.error}>{`${tr('error:', '错误：')} ${turn.failure.said}`}</Text>
+          {turn.failure.detail && !simple ? <Text color={colors.muted}>{turn.failure.detail}</Text> : null}
+        </Box>
+      ) : null}
       {turn.footnote && !simple ? (
         <Box paddingLeft={2}>
           <Text color={colors.muted}>{turn.footnote}</Text>

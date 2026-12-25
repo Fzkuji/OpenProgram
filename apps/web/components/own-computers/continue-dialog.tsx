@@ -24,7 +24,7 @@ import { formatBytes } from "@/lib/files/archive";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import {
-  cancelMove, errorWords, failureWords, isOver, loadOwnComputers, moveAgain, moveOf, planMove, startMove, useOwnComputers,
+  cancelMove, failureWords, isOver, loadOwnComputers, moveAgain, moveOf, planMove, said, startMove, useOwnComputers,
   type Move, type MovePlan, type ProjectChoice, type Text,
 } from "@/lib/own-computers/own-computers";
 import { useSessionStore } from "@/lib/session-store";
@@ -64,7 +64,7 @@ function MoveNotice({ id }: { id: string }) {
       showToast(move.way === "there" ? text(`${title} is on ${move.name}`, `${title} 已在 ${move.name} 上`) : text(`${title} is on this computer`, `${title} 已在这台电脑上`),
         { duration: 10_000, action: { label: text("Open it", "打开"), run: () => openSession(to) } });
     } else {
-      showToast(text(`${title} was not moved. ${errorWords(move.error, move.message, move.name, text)}`, `${title} 未移动。${errorWords(move.error, move.message, move.name, text)}`),
+      showToast(text(`${title} was not moved. ${said(move, text)}`, `${title} 未移动。${said(move, text)}`),
         { tone: "error", duration: 10_000, action: { label: text("Show", "查看"), run: () => navigate("/settings/machines") } });
     }
     // The end of this one move is said once, whatever else changes.
@@ -135,7 +135,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
         setHow(answer.choices[0]?.how ?? "none");
         setPath(answer.choices.find((choice) => choice.how === "new")?.path ?? "");
       })
-      .catch((error: unknown) => { if (current) setFailure(failureWords(error, name, text)); });
+      .catch((error: unknown) => { if (current) setFailure(failureWords(error)); });
     return () => { current = false; };
     // Asked again for another computer or by Try again, not when a name or the language changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,7 +151,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
       await loadOwnComputers();
       return true;
     } catch (error) {
-      setFailure(failureWords(error, name, text));
+      setFailure(failureWords(error));
       void loadOwnComputers();
       return false;
     } finally {
@@ -211,7 +211,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
           {move ? (move.state === "running" ? <MoveProgress move={move} /> : <MoveOutcome move={move} />) : null}
           {!move && target && !plan && !failure && !(state === null && stateFailure) ? <DelayedLoading delayMs={180} rows={3} /> : null}
 
-          {!move && plan?.refused ? <p role="alert" className="text-fs-base text-text-primary">{errorWords(plan.refused.code, plan.refused.message, name, text)}</p> : null}
+          {!move && plan?.refused ? <p role="alert" className="text-fs-base text-text-primary">{said(plan.refused, text)}</p> : null}
           {!move && plan && !plan.refused ? (
             <>
               {plan.choices.length > 1 ? (

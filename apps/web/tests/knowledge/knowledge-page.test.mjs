@@ -40,7 +40,7 @@ const view = (changes) => ({
   id: "c1", name: "Manuals", description: "", everywhere: true, projects: [], agents: [], status: "empty", running: null, error: null,
   documents: 0, not_read: 0, size: 0, checked_at: 0, sources: [], ...changes,
 });
-const source = (changes) => ({ id: "s1", kind: "folder", target: "/docs", title: "docs", state: "ready", reason: "", checked_at: 1, left_out: 0,
+const source = (changes) => ({ id: "s1", kind: "folder", target: "/docs", title: "docs", state: "ready", reason: "", reason_zh: "", checked_at: 1, left_out: 0,
   documents: 2, not_read: 0, size: 10, kept: false, ...changes });
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 globalThis.fetch = async (url, init = {}) => {
@@ -65,8 +65,8 @@ globalThis.fetch = async (url, init = {}) => {
   if (path.startsWith("/api/knowledge/c1/documents?")) {
     const problems = path.includes("problems=true");
     return reply({ total: 1, documents: [problems
-      ? { id: 2, source: "s1", path: "/docs/scan.pdf", title: "scan.pdf", state: "damaged", reason: "it holds no text", size: 3, passages: 0 }
-      : { id: 1, source: "s1", path: "/docs/a.pdf", title: "a.pdf", state: "ready", reason: "", size: 3, passages: 1 }] });
+      ? { id: 2, source: "s1", path: "/docs/scan.pdf", title: "scan.pdf", state: "damaged", reason: "it holds no text", reason_zh: "没有文字内容", size: 3, passages: 0 }
+      : { id: 1, source: "s1", path: "/docs/a.pdf", title: "a.pdf", state: "ready", reason: "", reason_zh: "", size: 3, passages: 1 }] });
   }
   if (path === "/api/knowledge/c1/notes/n1" && method === "GET") return globalThis.__note ? reply(globalThis.__note) : reply({ error: "x", code: "source_not_found" }, 404);
   if (path === "/api/knowledge/c1/notes/n1" && method === "PUT") {

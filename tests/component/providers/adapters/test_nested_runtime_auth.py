@@ -55,7 +55,7 @@ def test_runtime_preserves_nonretryable_provider_verdict(monkeypatch, asynchrono
 
     monkeypatch.setattr(execution, "_retry_sleep_seconds", lambda *_: 0)
     calls = []
-    failure = ProviderStreamError("token_revoked" if status else "opaque terminal failure",
+    failure = ProviderStreamError({401: "token_revoked", 403: "forbidden"}.get(status, "opaque terminal failure"),
                                   retryable=False, http_status=status, retry_after_s=30)
     def stream(*_args, **_kwargs):
         calls.append(True)

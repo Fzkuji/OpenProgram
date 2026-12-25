@@ -519,7 +519,7 @@
 <tr><th scope="row"><code translate="no">request_id</code></th><td>每个浏览、读取、写入、重命名、复制、删除、显示和 Review 请求都带客户端 UUID；每个结果原样返回</td><td>按类型、路径或到达顺序匹配</td></tr>
 <tr><th scope="row">响应校验</th><td>唯一的待处理键，另校验动作、项目、会话、快照、目标。卸载或新查询丢弃旧键。</td><td>全局队列</td></tr>
 <tr><th scope="row"><code translate="no">idempotency_key</code></th><td>副作用操作的单独键，带乐观锁条件</td><td>把新的 <code translate="no">request_id</code> 当作新写入</td></tr>
-<tr><th scope="row">错误</th><td><code translate="no">error_code</code>：<code translate="no">STALE_SNAPSHOT</code>、<code translate="no">NOT_FOUND</code>、<code translate="no">CONFLICT</code>、<code translate="no">INVALID_REQUEST</code>、<code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>、<code translate="no">OUTSIDE_PROJECT</code>、<code translate="no">TOO_LARGE</code>、<code translate="no">RECOVERY_REQUIRED</code></td><td>应用身份不明的帧</td></tr>
+<tr><th scope="row">错误</th><td><code translate="no">error_code</code>：<code translate="no">STALE_SNAPSHOT</code>、<code translate="no">NOT_FOUND</code>、<code translate="no">CONFLICT</code>、<code translate="no">INVALID_REQUEST</code>、<code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>、<code translate="no">OUTSIDE_PROJECT</code>、<code translate="no">TOO_LARGE</code>、<code translate="no">PAYLOAD_TOO_LARGE</code>、<code translate="no">PERMISSION</code>、<code translate="no">IO_ERROR</code>、<code translate="no">UNREACHABLE</code>、<code translate="no">PROJECT_LOCATION_UNAVAILABLE</code>、<code translate="no">RECOVERY_REQUIRED</code>。文件操作在拒绝处给出代码；系统错误的代码由其异常类决定。收到 <code translate="no">PROJECT_LOCATION_UNAVAILABLE</code> 时，文件树提供<a href="../../ui/workspace/project-location.zh.html">修复项目文件夹</a>的操作</td><td>应用身份不明的帧；按 <code translate="no">error</code> 的文字做判断</td></tr>
 </tbody>
 </table>
 <details>

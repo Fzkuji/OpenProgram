@@ -33,7 +33,7 @@ export function ContinuedBanner({ sessionId: given }: { sessionId?: string | nul
       await stayHere(id);
       setConversationDetails(id, { continued: { ...conversationDetails(id).continued, on: null } });
     } catch (error) {
-      showToast(failureWords(error, on?.computer ?? "", text), { tone: "error" });
+      showToast(failureWords(error), { tone: "error" });
     } finally {
       setBusy(false);
     }

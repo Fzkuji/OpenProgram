@@ -15,14 +15,13 @@ await build({
   absWorkingDir: web, entryPoints: ['components/chat/messages/bubbles/assistant-bubble.tsx'],
   external: ['react'], bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic', outfile: file,
   plugins: [{ name: 'bubble-services', setup(b) {
-    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/agent-failure','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
+    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
-      a.path.includes('models/auto-model') ? 'export const autoRefusal=()=>null;' :
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
       a.path.includes('pending-steers') ? 'export const PendingSteers=()=>null;' :
-      a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null; export const useRewindOffered=()=>false;' :
+      a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null;' :
       a.path.includes('agent-style') ? 'export const agentColor=()=>"", agentInitial=()=>"", agentDisplayName=()=>"Agent", useAgentProfile=()=>({name:"Agent"});' :
-      a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en)=>en});' :
+      a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en,zh)=>globalThis.approvalState?.chinese?zh:en});' :
       a.path.includes('saved-routines') ? 'export const savedRoutines=()=>[];' :
       a.path.includes('interface-view/') ? 'export const useSimpleView=()=>false, ShowAllDetails=()=>null;' :
       a.path.includes('machines/store') ? 'export const useMachineNames=()=>{};' :
@@ -197,14 +196,16 @@ test('a split pane keeps its own sub-agent cards in its timeline, whatever sessi
 
 test('a failed reply stops showing its error once a newer message follows it', () => {
   const failed = { id:'failed', role:'assistant', rowKind:'assistant', status:'error', content:'', errorDetail:'[error] refused' };
-  const draw = (messageOrder, rows, msg = failed) => {
-    globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{},messageOrder:{s1:messageOrder},rows};
+  const draw = (messageOrder, rows, msg = failed, chinese = false) => {
+    globalThis.approvalState={chinese,currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{},messageOrder:{s1:messageOrder},rows};
     return renderToStaticMarkup(createElement(AssistantBubble,{msg,sessionIdOverride:'s1'}));
   };
   const rows = { u1:{id:'u1',role:'user'}, failed, u2:{id:'u2',role:'user'} };
   assert.match(draw(['u1','failed'], rows), /could not be completed/);
-  const full = { ...failed, errorDetail:'[error] DiskFull: The disk is full, so the reply stopped here. What it had done' };
-  assert.match(draw(['u1','failed'], { ...rows, failed: full }, full), /The disk is full, so the reply stopped here\. What it had done is saved\./);
+  // The headline is the Worker's sentence, whatever the reason or the raw text says.
+  const told = { ...failed, errorReason:'auth', errorHeadline:'Cursor is not signed in.', errorHeadlineZh:'Cursor 没有登录。' };
+  const title = (chinese) => /turn-error-title">([^<]*)</.exec(draw(['u1','failed'], { ...rows, failed: told }, told, chinese))[1];
+  assert.deepEqual([title(false), title(true)], ['Cursor is not signed in.', 'Cursor 没有登录。']);
   // Nothing but the error: no row at all.
   assert.equal(draw(['u1','failed','u2'], rows), '');
   // What it wrote before failing stays, without the notice.

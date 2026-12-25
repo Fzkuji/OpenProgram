@@ -78,7 +78,7 @@ export function CollectionView({ collection, keptDays, onChanged, onBack }: {
         ) : collection.error ? (
           <p role="alert" className="text-fs-xs text-destructive">{collection.error.code === "disk_full"
             ? text("The disk is full. Free some space and update again.", "磁盘已满，请清理空间后重新更新。")
-            : text(`The update ended before everything was read: ${collection.error.message}`, `更新未读完全部内容就结束了：${collection.error.message}`)}</p>
+            : text(`The update ended before everything was read: ${collection.error.message}`, `更新未读完全部内容就结束了：${collection.error.message_zh}`)}</p>
         ) : collection.status === "interrupted" ? (
           <p role="status" className="text-fs-xs text-text-muted">{collection.stopped ? text(
             "The last update was stopped. What was read can be searched; Update reads the rest.",

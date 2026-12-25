@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent, turn_files
+from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent, failure, turn_files
 from .capabilities import ENGINES, EngineCapabilities, acp_engine
 
 
@@ -37,13 +37,13 @@ class ExternalTurn:
     capabilities: EngineCapabilities
 
     def _refuse(self, requirement: str) -> NoReturn:
+        self._refuse_as(f"{self.provider} cannot enforce {requirement}. "
+                        "Select OpenProgram to run this task with these requirements.")
+
+    def _refuse_as(self, message: str, zh: str = "") -> NoReturn:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
-        raise LLMError(
-            message=(f"{self.provider} cannot enforce {requirement}. "
-                     "Select OpenProgram to run this task with these requirements."),
-            provider=self.provider, reason=ErrorReason.INVALID_REQUEST,
-        )
+        raise LLMError(message=message, zh=zh, provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
 
     def _check(self, req, history: list[dict], continuation, execution_context) -> None:
         from openprogram.host.sandbox import resolve_policy
@@ -68,7 +68,10 @@ class ExternalTurn:
         # enforce host policy over every action the engine takes.
         enabled = getattr(req, "sandbox_enabled", None)
         if enabled is True or resolve_policy(session_enabled=enabled) is not None:
-            self._refuse("the host sandbox")
+            self._refuse_as(
+                "This agent does not run while OpenProgram's Sandbox is on. Turn Sandbox off for this conversation, "
+                "or choose OpenProgram in the Harness menu.",
+                "OpenProgram 的沙箱开启时，这个 Agent 不能运行。请为这个对话关闭沙箱，或在 Harness 菜单里选择 OpenProgram。")
         requests = [req]
         if getattr(req, "authority_tier", None) == "owner":
             from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
@@ -81,7 +84,11 @@ class ExternalTurn:
             rules = getattr(request, "permission_rules", None)
             for kind in ("deny", "ask"):
                 if _field(rules, kind):
-                    self._refuse(f"host {kind} rules for all tool calls")
+                    self._refuse_as(
+                        "This agent does not run while OpenProgram's permission rules forbid or ask about tools, "
+                        "because it cannot apply them. Choose OpenProgram in the Harness menu.",
+                        "OpenProgram 的权限规则里有禁止或询问的工具时，这个 Agent 不能运行，因为它无法执行这些规则。"
+                        "请在 Harness 菜单里选择 OpenProgram。")
         tracker = current_subagent_envelope()
         if tracker and (restrictions := tracker.envelope.restricted_fields()):
             self._refuse("subagent restrictions " + ", ".join(restrictions))
@@ -124,11 +131,7 @@ class ExternalTurn:
             return not stopped()
 
         if is_removed_agent(self.provider):
-            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-            raise LLMError(
-                message="The agent this conversation runs in was removed from OpenProgram. "
-                        "Choose another one in the Harness menu.",
-                provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+            self._refuse_as(**failure.REMOVED)
         if stopped():
             return "", external_usage(self.provider, {}, cancellation="not_started"), []
         self._check(req, history, continuation, execution_context)
@@ -147,11 +150,7 @@ class ExternalTurn:
         harness = HARNESS_IDS.get(self.provider, self.provider)
         there = of_turn(req, self.provider)
         if there is not None and not runs_there(harness):
-            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-            raise LLMError(
-                message=f"{engine.label} runs on this computer only, and this conversation's folder is on {there.name}. "
-                        "Choose another agent in the Harness menu.",
-                provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+            self._refuse_as(**failure.runs_here_only(engine.label, there))
         self._check_folder(req, engine.label, there)
         # The tools given act on a project folder of this computer.
         tools_given = host_tools.turn(

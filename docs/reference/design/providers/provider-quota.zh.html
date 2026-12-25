@@ -120,10 +120,10 @@
 <tr><th scope="row"><code translate="no">quota_exhausted</code></th><td>402、<code translate="no">usage_limit_reached</code>，或任何状态码下的计费正文（<code translate="no">insufficient_quota</code>、401 <code translate="no">CreditsError</code> "Insufficient balance"）；已知时写明用尽的限制、重置时间、所用密钥（<code translate="no">account</code>）和这个密钥的其他窗口（<code translate="no">other_limits</code>）</td></tr>
 <tr><th scope="row"><code translate="no">invalid_key</code></th><td>401 或密钥被拒的消息</td></tr>
 <tr><th scope="row"><code translate="no">not_available</code></th><td>地区或套餐拒绝（403 JSON、套餐不含该模型）</td></tr>
-<tr><th scope="row"><code translate="no">unreachable</code></th><td>异常链中任何一处的 DNS 或连接失败</td></tr>
+<tr><th scope="row"><code translate="no">unreachable</code></th><td>无法连接到的主机：DNS 失败、连接被拒绝，或未能及时建立连接。中途断开的连接没有 cause</td></tr>
 </tbody>
 </table>
-<p class="note">普通 429、5xx、超时和网络边缘返回的 403 网页不带原因；错误卡片照旧绘制。</p>
+<p class="note">普通 429、5xx、超时和网络边缘返回的 403 网页不带原因；回复显示其 <a href="reliability/error-taxonomy-propagation.zh.html#headline">reason</a> 的说明。</p>
 
 <h2 id="decisions">决定</h2>
 <table class="stack fixed">

@@ -94,6 +94,8 @@ from builtins import open
 
 from openprogram.host._platform.filesystem import filesystem_path, renamed_by_windows, resolved_path
 
+from .reasons import OUTSIDE, Refusal
+
 _FILE_OPENER = open
 
 
@@ -122,33 +124,43 @@ _QUERY_SNAPSHOT_TTL = 300.0
 _SEARCH_MAX_ENTRIES = 200_000
 
 
-def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:
-    """Resolve a project-relative path without importing an action module."""
-    path = path or ""
-    if os.path.isabs(path):
-        return None, "path escapes project root"
+def _project_info(project_id: str) -> tuple[str | None, str | None, Refusal | None]:
+    """The project's folder and name, or why there is none on this computer."""
     from openprogram.state.store.project import project_store as _projects
-    proj = _projects.get_project(project_id)
-    if proj is None or not proj.path:
-        return None, f"unknown project {project_id!r}"
-    if not _projects.folder_is_here(proj):
+
+    project = _projects.get_project(project_id)
+    if project is None or not getattr(project, "path", None):
+        return None, None, Refusal(f"unknown project {project_id!r}", "NOT_FOUND")
+    if not _projects.folder_is_here(project):
         # A path of the machine that keeps the folder names another file here (``remote`` reads it there).
-        return None, "project location unavailable: the folder is on another machine"
-    if not getattr(proj, "is_default", False):
+        return None, None, Refusal("project location unavailable: the folder is on another machine",
+                                   "PROJECT_LOCATION_UNAVAILABLE")
+    if not getattr(project, "is_default", False):
         from openprogram.state.store.project.location import (
             bound_execution_state, refresh_project_location,
         )
         refresh_project_location(project_id)
-        proj = _projects.get_project(project_id) or proj
-        state = bound_execution_state(proj)
+        project = _projects.get_project(project_id) or project
+        state = bound_execution_state(project)
         if state is not None:
-            return None, f"project location unavailable: {state}"
+            return None, None, Refusal(f"project location unavailable: {state}", "PROJECT_LOCATION_UNAVAILABLE")
+    root = os.path.realpath(os.path.expanduser(project.path))
+    return root, getattr(project, "name", None) or project_id, None
+
+
+def _resolve(project_id: str, path: str) -> tuple[str | None, Refusal | None]:
+    """Resolve a project-relative path without importing an action module."""
+    path = path or ""
+    if os.path.isabs(path):
+        return None, OUTSIDE
+    root, _name, error = _project_info(project_id)
+    if error:
+        return None, error
     if renamed := renamed_by_windows(path):
-        return None, renamed
-    root = os.path.realpath(os.path.expanduser(proj.path))
+        return None, Refusal(renamed, "INVALID_REQUEST")
     target = resolved_path(os.path.join(root, path))
     if not _inside(target, root):
-        return None, "path escapes project root"
+        return None, OUTSIDE
     return target, None
 
 
@@ -157,22 +169,22 @@ def _inside(target: str, root: str) -> bool:
     return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _resolve_entry(project_id: str, path: str) -> tuple[str | None, str | None]:
+def _resolve_entry(project_id: str, path: str) -> tuple[str | None, Refusal | None]:
     """Resolve the parent while retaining the selected final directory entry."""
     if not isinstance(path, str) or os.path.isabs(path) or "\x00" in path:
-        return None, "path escapes project root"
+        return None, OUTSIDE
     root, error = _resolve(project_id, "")
     if error or root is None:
         return None, error
     # Decided on the name as it was asked for: ``abspath`` drops a dot or space at its end.
     if renamed := renamed_by_windows(path):
-        return None, renamed
+        return None, Refusal(renamed, "INVALID_REQUEST")
     lexical = os.path.abspath(os.path.join(root, path))
     if lexical == root:
         return root, None
     parent = resolved_path(os.path.dirname(lexical))
     if not _inside(parent, root):
-        return None, "path escapes project root"
+        return None, OUTSIDE
     return os.path.join(parent, os.path.basename(lexical)), None
 
 
@@ -357,55 +369,13 @@ def _same_entry_in_another_case(path: str, destination: str, source: dict, targe
             and _identity_matches(target, source))
 
 
-def _normalise_mutation_result(result: dict) -> dict:
+def _normalise_result(result: dict) -> dict:
+    """The answer of a file action with its ``status``, and the ``error_code`` its refusal carries."""
     result = dict(result)
-    if result.get("status") == "recovery_required":
-        return result
-    if result.get("ok"):
-        result.setdefault("status", "ready")
-        return result
-    if result.get("conflict"):
-        result.setdefault("status", "conflict")
-        result.setdefault("error_code", "CONFLICT")
-        return result
-    if result.get("error"):
-        result.setdefault("status", "error")
-        message = str(result["error"]).lower()
-        if ("must be" in message or "required" in message
-                or "escapes" in message or "invalid" in message):
-            code = "INVALID_REQUEST"
-        elif "permission" in message:
-            code = "PERMISSION"
-        elif ("does not exist" in message or "unknown project" in message
-              or "not a " in message):
-            code = "NOT_FOUND"
-        elif "already exists" in message or "changed on disk" in message:
-            code = "CONFLICT"
-        else:
-            code = "IO_ERROR"
-        result.setdefault("error_code", code)
-        if code == "CONFLICT":
-            result["status"] = "conflict"
-    return result
-
-
-def _normalise_file_result(result: dict) -> dict:
-    """Give non-mutating file replies one stable terminal shape."""
-    result = dict(result)
-    if result.get("error"):
-        result.setdefault("status", "error")
-        message = str(result["error"]).lower()
-        if ("must be" in message or "required" in message
-                or "escapes" in message or "invalid" in message):
-            code = "INVALID_REQUEST"
-        elif "permission" in message:
-            code = "PERMISSION"
-        elif ("not found" in message or "does not exist" in message
-              or "unknown project" in message or "not a " in message):
-            code = "NOT_FOUND"
-        else:
-            code = "IO_ERROR"
-        result.setdefault("error_code", code)
+    error = result.get("error")
+    if error or result.get("conflict"):
+        code = result.setdefault("error_code", getattr(error, "code", "IO_ERROR") if error else "CONFLICT")
+        result.setdefault("status", "conflict" if code == "CONFLICT" else "error")
     else:
         result.setdefault("status", "ready")
     return result
@@ -534,10 +504,10 @@ def _durable_file_action(project_id: str, action: str, key: object,
                               "error": "file operation state cannot be reconciled safely"}
                     terminal = "recovery_required"
                 store.finish(operation_id, result, status=terminal, phase=terminal)
-                result = _normalise_mutation_result(result)
+                result = _normalise_result(result)
                 result["operation_id"] = operation_id
                 return result
-            result = _normalise_mutation_result(result)
+            result = _normalise_result(result)
             _invalidate_size_samples(project_id, payload, result)
             store.complete(operation_id, result)
             result = dict(result)

@@ -244,7 +244,7 @@ def register(app) -> None:
             resolved, error = _resolve(project_id, path)
             if resolved is None:
                 raise HTTPException(
-                    status_code=403 if error == "path escapes project root" else 404,
+                    status_code=403 if error.code == "INVALID_REQUEST" else 404,
                     detail=error or "not found",
                 )
             target = Path(filesystem_path(resolved))

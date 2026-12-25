@@ -20,6 +20,7 @@ import logging
 import time
 from typing import Optional, TYPE_CHECKING
 
+from openprogram.models.providers.failures.failure_text import headline_fields
 from openprogram.runtime.conversation.turn_runtime.completion import attach_close, deferred_close
 from openprogram.runtime.conversation.turn_runtime.types import TurnResult
 from openprogram.runtime.conversation.turn_runtime.finalize import finalize_error_turn
@@ -115,14 +116,14 @@ def handle_turn_error(
     except Exception:
         _log.debug("error taxonomy classification failed", exc_info=True)
         _e_reason = _e_retryable = _e_retry_after = _e_kind = _e_cause = None
+    failure = {"error_reason": _e_reason, "error_retryable": _e_retryable,
+               "error_retry_after_s": _e_retry_after, "error_cause": _e_cause}
     head_for_next: Optional[str] = None
     err_text: Optional[str] = None
     if placeholder_inserted:
         err_text = _fold_error_into_placeholder(
             req.session_id, assistant_msg_id, e,
-            error_metadata={"error_reason": _e_reason, "error_retryable": _e_retryable,
-                            "error_retry_after_s": _e_retry_after, "error_cause": _e_cause,
-                            **_models_tried(req, e)},
+            error_metadata={**failure, **_models_tried(req, e)},
         )
         if err_text is not None:
             head_for_next = assistant_msg_id
@@ -167,6 +168,7 @@ def handle_turn_error(
                   "data": {"type": "error", "session_id": req.session_id,
                            "msg_id": user_msg_id,
                            "content": err_text, "error_detail": err_text, "reason": _e_reason,
+                           **headline_fields(failure),
                            "retryable": _e_retryable,
                            "retry_after_s": _e_retry_after, "kind": _e_kind, "cause": _e_cause,
                            **structured_fields}})
@@ -180,11 +182,8 @@ def handle_turn_error(
             assistant_msg_id if placeholder_inserted else ""),
         failed=True,
         error=str(e),
-        error_reason=_e_reason,
-        error_retryable=_e_retryable,
-        error_retry_after_s=_e_retry_after,
         error_kind=_e_kind,
-        error_cause=_e_cause,
+        **failure,
         duration_ms=int((time.time() - started_at) * 1000),
         structured_error_code=(structured_error.code if structured_error else None),
         structured_output_attempts=structured_attempts,

@@ -299,6 +299,8 @@ export interface TurnError {
   msg_id?: string;
   content: string;
   error_detail?: string;
+  error_headline?: string;
+  error_headline_zh?: string;
   row_id?: string;
   reason?: string | null;
   reason_code?: string;
@@ -481,10 +483,10 @@ export interface HistoryFragmentFrame {
 
 /** Codes that prove a send ran nothing (interfaces/send_refusal.py). Any other code leaves it unknown. */
 export const SEND_REFUSALS = {
-  forbidden: { message: "The message was not sent: your access does not allow sending in this conversation.", retryable: false },
-  invalid_request: { message: "The message was not sent: the Worker could not read the request.", retryable: false },
-  machine_unreachable: { message: "The message was not sent: the computer that holds this conversation is not connected.", retryable: true },
-  ui_verification_active: { message: "The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.", retryable: true },
-  unknown_action: { message: "The message was not sent: this Worker does not take messages.", retryable: false },
-  worker_stopping: { message: "The message was not sent: OpenProgram is restarting. Send it again once it is connected.", retryable: true },
+  forbidden: { message: "The message was not sent: your access does not allow sending in this conversation.", message_zh: "消息未发送：你的访问权限不允许在这个对话中发送消息。", retryable: false },
+  invalid_request: { message: "The message was not sent: the Worker could not read the request.", message_zh: "消息未发送：Worker 无法读取这次请求。", retryable: false },
+  machine_unreachable: { message: "The message was not sent: the computer that holds this conversation is not connected.", message_zh: "消息未发送：保存这个对话的电脑没有连接。", retryable: true },
+  ui_verification_active: { message: "The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.", message_zh: "消息未发送：OpenProgram 正在检查更新，检查结束后可以重新发送。", retryable: true },
+  unknown_action: { message: "The message was not sent: this Worker does not take messages.", message_zh: "消息未发送：这个 Worker 不接收消息。", retryable: false },
+  worker_stopping: { message: "The message was not sent: OpenProgram is restarting. Send it again once it is connected.", message_zh: "消息未发送：OpenProgram 正在重启，重新连接后可以重新发送。", retryable: true },
 } as const;

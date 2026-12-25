@@ -36,6 +36,8 @@ from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTRO
 
 from . import remote as _remote
 from . import shared as _shared
+from .reasons import Refusal, system_code
+from .shared import _project_info
 
 def _setting(name: str):
     """Read limits from the dependency-free shared configuration layer."""
@@ -233,25 +235,6 @@ def _snapshot_for_cursor(cursor: object) -> tuple[_QuerySnapshot | None, int]:
         return snapshot, offset
 
 
-def _project_info(project_id: str) -> tuple[str | None, str | None, str | None]:
-    from openprogram.state.store.project import project_store as _projects
-
-    project = _projects.get_project(project_id)
-    if project is None or not getattr(project, "path", None):
-        return None, None, f"unknown project {project_id!r}"
-    if not getattr(project, "is_default", False):
-        from openprogram.state.store.project.location import (
-            bound_execution_state, refresh_project_location,
-        )
-        refresh_project_location(project_id)
-        project = _projects.get_project(project_id) or project
-        state = bound_execution_state(project)
-        if state is not None:
-            return None, None, f"project location unavailable: {state}"
-    root = os.path.realpath(os.path.expanduser(project.path))
-    return root, getattr(project, "name", None) or project_id, None
-
-
 def _query_ignored_path(path: str) -> bool:
     """Whether ``path`` leads into the data of version control, which no query shows."""
     return not VERSION_CONTROL.isdisjoint(path.split("/"))
@@ -363,13 +346,14 @@ def _directory_basis_fd(fd: int) -> tuple:
 def _fs_query_failure(exc: OSError) -> tuple[str, str]:
     if isinstance(exc, _QueryLimitError):
         return "LIMIT_EXCEEDED", "snapshot is too large"
-    if str(exc).startswith("unknown project"):
-        return "NOT_FOUND", str(exc)
-    if isinstance(exc, PermissionError):
-        return "PERMISSION", "permission denied while reading project files"
-    if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
-        return "NOT_FOUND", "project path not found or is not a directory"
-    return "IO_ERROR", "unable to read project files"
+    if exc.args and isinstance(exc.args[0], Refusal):
+        return exc.args[0].code, exc.args[0]
+    code = system_code(exc)
+    return code, {
+        "PERMISSION": "permission denied while reading project files",
+        "NOT_FOUND": "project path not found or is not a directory",
+        "UNREACHABLE": str(exc) or "the machine cannot be reached",
+    }.get(code, "unable to read project files")
 
 
 def _search_match(value: str, query: str, mode: str) -> tuple[bool, int]:
@@ -417,8 +401,6 @@ def _remote_search_rows(remote, project_id: str, path: str, query: str, mode: st
     try:
         found, basis = _remote.search(
             remote, path, _setting("_SEARCH_MAX_ENTRIES"), include_ignored=include_ignored)
-    except ConnectionError as exc:
-        return [], (), ("UNREACHABLE", str(exc) or "the machine cannot be reached")
     except OSError as exc:
         return [], (), _fs_query_failure(exc)
     rows: list[tuple[int, dict]] = []
@@ -466,7 +448,7 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
         return _remote_search_rows(remote, project_id, path, query, mode, entry_type, include_ignored, sort)
     root, project_name, error = _project_info(project_id)
     if error:
-        return [], (), ("NOT_FOUND", error)
+        return [], (), (error.code, error)
 
     rows: list[tuple[int, dict]] = []
     basis: list[tuple] = []

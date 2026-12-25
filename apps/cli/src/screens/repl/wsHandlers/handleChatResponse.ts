@@ -111,9 +111,13 @@ export function handleChatResponse(
     return;
   }
   if (d.type === 'error' && typeof d.content === 'string') {
-    c.transcript.hide(c.turn.replyId ?? replyIdOf(c.turn.messageId));
     c.transcript.close();
-    c.pushSystem(`${tr('error:', '错误：')} ${d.content}`);
+    // A failed reply says so in its own row, now and when the conversation is opened again.
+    const failed = 'error_detail' in d ? d : undefined;
+    if (!failed || !c.transcript.holds(c.turn.replyId ?? replyIdOf(c.turn.messageId))) {
+      const { error_headline: said, error_headline_zh: zh } = failed ?? {};
+      c.pushSystem(`${tr('error:', '错误：')} ${said ? tr(said, zh || said) : d.content}`);
+    }
     c.finishTurn();
     return;
   }
