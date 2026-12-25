@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.user import config as state_config
 from openprogram.state.paths import get_config_path, get_state_dir
 from openprogram.state.store.project import project_store

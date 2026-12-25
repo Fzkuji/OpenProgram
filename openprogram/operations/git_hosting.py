@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from openprogram.state.worktree import git_hosts, gitlab_api
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.worktree.folder_git import FolderGitError
 from openprogram.state.worktree.git_hosts import GitHost, GitLabServer
 

@@ -1,4 +1,4 @@
-import { noteResearch, type Research } from "@/lib/research/research-state";
+import { noteResearch, type Research } from "@/lib/research/session-research";
 import { useSessionStore } from "@/lib/session-store";
 import type { FrameHandlers } from "./frame";
 

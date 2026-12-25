@@ -294,8 +294,9 @@ def usage() -> list[dict]:
     """The projects with snapshots, largest first, and those refused since the Worker started.
 
     Each has ``id``, ``folder``, the ``bytes`` used, the number of ``turns``
-    with recorded changes, when the ``last`` snapshot was taken and why there
-    are none for now (``refused``, a ``NoSnapshot.reason``).
+    with recorded changes, when the ``last`` snapshot was taken, the large
+    ignored folders that are ``left_out`` and why there are no snapshots for
+    now (``refused``, a ``NoSnapshot.reason``).
     """
     rows = {}
     for store in retention.stores(stores_folder()):
@@ -303,11 +304,12 @@ def usage() -> list[dict]:
             "id": store.name, "folder": store.root, "bytes": store.stored.size(),
             "turns": len({(row.get("session"), row.get("turn")) for row in read_changes(store.folder)}),
             "last": max(store.taken().values(), default=None), "refused": store.refused,
+            "left_out": sorted(store.left_out()),
         }
     for store in known_stores():
         if store.refused and store.name not in rows:
             rows[store.name] = {"id": store.name, "folder": store.root, "bytes": 0, "turns": 0, "last": None,
-                                "refused": store.refused}
+                                "refused": store.refused, "left_out": []}
     return sorted(rows.values(), key=lambda row: (-row["bytes"], row["folder"]))
 
 

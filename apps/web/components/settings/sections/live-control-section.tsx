@@ -66,7 +66,7 @@ export function LiveControlSection() {
       title={text("Live Control", "实时控制")}
       description={text(
         "Speak or type while the agent looks at the screen and operates it. Start it from the + menu of the input box or the tray icon. Pressing Esc twice stops it in any program.",
-        "一边说话或输入，一边让智能体查看并操作屏幕。从输入框的 + 菜单或托盘图标开始。在任何程序中连按两次 Esc 即可停止。",
+        "一边说话或输入，一边让 Agent 查看并操作屏幕。从输入框的 + 菜单或托盘图标开始。在任何程序中连按两次 Esc 即可停止。",
       )}
     >
       {desktopBridge()?.liveControl ? (

@@ -38,7 +38,7 @@ export function forgetKept(): void {
  *  kept. Forgotten while it is under way, it is asked for once more: what it
  *  was reading has changed. */
 export function readKept<T>(key: string, read: () => Promise<T>): Promise<T> {
-  return getQueryClient().fetchQuery({ queryKey: [KEPT_READ, key], queryFn: read, staleTime: 0, retry: false })
+  return getQueryClient().fetchQuery({ queryKey: [KEPT_READ, key], queryFn: () => read(), staleTime: 0, retry: false })
     .catch((cause: unknown) => {
       if (cause instanceof CancelledError) return readKept(key, read);
       throw cause;

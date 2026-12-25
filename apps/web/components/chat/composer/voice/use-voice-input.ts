@@ -25,7 +25,6 @@ import { useTranslation } from "@/lib/i18n";
 import { eventFires, releasesHold } from "../../../../lib/keybindings/registry.ts";
 import { VoiceRecorder } from "@/lib/voice/recorder";
 import { joinPhrase } from "@/lib/voice/segmenter";
-import { microphoneErrorText } from "../../../../lib/voice/microphone-error.ts";
 import {
   FEATURE_SETTINGS, recognizerOf, recognizerProblem, transcribePhrase, waitsForModel, type VoiceStatus,
 } from "../../../../lib/voice/speech-service.ts";
@@ -303,6 +302,7 @@ export function useVoiceInput({ textareaRef, input, setInput, wrapperRef, disabl
       if (attempt.current !== mine) return;
       stateRef.current = "idle";
       setState("idle");
+      const { microphoneErrorText } = await import("../../../../lib/voice/microphone-error.ts");
       showToast(microphoneErrorText(error, text), { tone: "error" });
       return;
     }

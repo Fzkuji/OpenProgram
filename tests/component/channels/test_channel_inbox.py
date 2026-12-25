@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.channels import accounts, base
 from openprogram.interfaces.channels.delivery._transport import SendResult
 from openprogram.interfaces.channels.implementations import wechat as wechat_module

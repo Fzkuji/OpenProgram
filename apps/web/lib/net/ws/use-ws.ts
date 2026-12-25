@@ -21,6 +21,7 @@ import { isLoopbackHost } from "@/lib/net/loopback-host";
 import { clearSessionByMsgId } from "@/lib/net/ws/chat-stream";
 import { createSocketFrameReader, type WsFrame } from "@/lib/net/ws/history-fragments";
 import { socketClosed, socketOpened } from "@/lib/net/ws/missed-since-load";
+import { SESSION_LIST_FIELDS } from "@/lib/net/ws/session-list-requests";
 import { showing } from "@/lib/net/ws/shown-conversations";
 import { flushTextFrames } from "@/lib/net/ws/text-frames";
 import { returnSendsOnPageHide, settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
@@ -342,6 +343,7 @@ export function useWS(): void {
         socket?.send(JSON.stringify({
           action: "list_sessions",
           history_version: HISTORY_PROTOCOL,
+          fields: SESSION_LIST_FIELDS,
           include_archived: false,
           limit: 150,
         }));

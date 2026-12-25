@@ -132,6 +132,19 @@ describe('Worker REST commands', () => {
     expect((await run('/remote-access lan off', Response.json(access))).text).toMatch(/unconfirmed/i);
   });
 
+  it('names own addresses and says when Anywhere stops, without the sign-in link', async () => {
+    const at = (days: number) => Math.floor(Date.now() / 1000) + days * 86400 - 60;
+    const status = async (anywhere: object, own: unknown = ['https://agent.example.com']) => (await run('/remote-access status',
+      Response.json({ ...access, own, anywhere: { on: true, address: 'https://device.invalid', login_url: secret, ...anywhere } }))).text;
+    const soon = await status({ state: 'running', expires: at(12) });
+    expect(soon).toContain('Own address: https://agent.example.com');
+    expect(soon).toMatch(/stops in 12 days\. Sign in again/);
+    expect(await status({ state: 'running', expires: at(100) })).not.toMatch(/stops/);
+    expect(await status({ state: 'running', expires: null }, [])).not.toMatch(/stops|Own address/);
+    expect(await status({ state: 'needs_login', address: null, expires: at(-1) })).toMatch(/Anywhere has stopped/);
+    expect(await status({ state: 'running' }, ['https://agent.example.com/#token=' + secret])).not.toContain('Own address');
+  });
+
   it('keeps filtered model lists and unresolved voice configuration distinct from malformed responses', async () => {
     const body = { models: [model, { ...model, provider: 'other' }], providers: { acme: { key: secret } } };
     const models = await run('/models acme', Response.json(body));

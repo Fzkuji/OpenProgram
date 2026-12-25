@@ -330,6 +330,12 @@ def rule_aliases(call: Any) -> tuple[str, ...]:
     return asked.also if asked is not None else ()
 
 
+def earlier_rule_keys(call: Any) -> tuple[str, ...]:
+    """``rule_key`` as it was before the device's entries were merged; every rule holds for it too."""
+    asked = approval(call)
+    return asked.earlier if asked is not None else ()
+
+
 def requires_approval(**call: Any) -> bool | str:
     asked = approval(call)
     return asked.shown if asked is not None and asked.shown else False
@@ -600,6 +606,11 @@ def _has_active_conversation_turn(session: str, ending_execution: str, store: An
     return False
 
 
+def _loaded(name: str) -> Any:
+    """The module of this package if a call has used it, else None: a turn that used no computer loads nothing."""
+    return sys.modules.get(f"{__package__}.{name}")
+
+
 def run_ended(session: str, execution: str) -> None:
     """A run of a conversation ended: its code interpreter stops, and when it ran as an agent of its own
     (a job), what the providers kept for that agent is closed. The conversation's own turns share one
@@ -616,13 +627,13 @@ def run_ended(session: str, execution: str) -> None:
             and not registry.agent_running(session, session)
             and not _has_active_conversation_turn(session, execution, store)
         ):
-            from .desktop.macos import computer as macos_computer
-            active = getattr(macos_computer, "_BACKEND", None)
+            active = getattr(_loaded("desktop.macos.computer"), "_BACKEND", None)
             if active is not None:
                 active.release_turn(session)
         # A Mac OpenProgram unlocked for this conversation's turn locks again.
-        from .desktop.macos import locked_use
-        locked_use.release(execution)
+        if _loaded("desktop.macos.locked_use") is not None:
+            from .desktop.macos import locked_use
+            locked_use.release(execution)
 
 
 def _released(*, machine: str | None = None, conversation: str | None = None) -> None:
@@ -682,10 +693,11 @@ tool_profiles.register(NAME, tool_profiles.ToolProfile(
     approval=lambda call: approval(call),
     rule_key=lambda call: rule_key(call),
     rule_aliases=lambda call: rule_aliases(call),
+    earlier_rule_keys=lambda call: earlier_rule_keys(call),
     page_surface=lambda call: page_surface(call),
     resolves=lambda call: facts(call) is not None,
     sites=lambda call: sites(call),
 ))
 
 
-__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "sites", "system_access"]
+__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "earlier_rule_keys", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "sites", "system_access"]

@@ -3,7 +3,7 @@
 /** The mailboxes, calendar addresses and repository tokens that event tasks read:
  *  the list, and the form that adds or changes one. The server checks an account
  *  before it keeps it, and never gives a secret back. */
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { CalendarDays, GitBranch, Mail, Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -50,7 +50,11 @@ export function EventAccountsDialog({ open, onOpenChange, sources, onChanged, ad
     setFields(account ? { name: account.name, user: account.user ?? "", host: account.host ?? "", port: String(account.port ?? ""), secret: "" } : EMPTY);
     setError("");
   }
-  useEffect(() => { if (open) begin(addKind); }, [open, addKind]);
+  const [begun, setBegun] = useState<{ addKind: AccountKind | null } | null>(null);
+  if (open ? begun?.addKind !== addKind : begun) {
+    setBegun(open ? { addKind } : null);
+    if (open) begin(addKind);
+  }
 
   const accounts = sources?.accounts ?? [];
   const provider = kind === "mail" ? sources?.mail_providers[fields.user.split("@")[1]?.trim().toLowerCase() ?? ""] : undefined;

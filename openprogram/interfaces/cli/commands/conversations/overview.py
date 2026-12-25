@@ -14,7 +14,7 @@ import time
 from typing import Any
 from urllib.parse import urlencode
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.terminal import ago, cells

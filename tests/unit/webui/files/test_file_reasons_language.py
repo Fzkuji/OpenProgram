@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.server.websocket_actions.files import websocket
 from openprogram.interfaces.server.websocket_actions.files.query import _query_error
 from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language, reply

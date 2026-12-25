@@ -116,7 +116,7 @@ export function SiteRulesSection() {
       title={<span id="websites">{text("Websites", "网站")}</span>}
       description={text(
         "What the Agent may do on a website and its subdomains, in the built-in browser, your own browsers and when it reads a page as text. Websites not listed work as before.",
-        "智能体在某个网站及其子域名上可以做什么，适用于内置浏览器、你自己的浏览器，以及它把网页读成文字时。没有列出的网站不受影响。",
+        "Agent 在某个网站及其子域名上可以做什么，适用于内置浏览器、你自己的浏览器，以及它把网页读成文字时。没有列出的网站不受影响。",
       )}
     >
       <SettingsRow
@@ -124,7 +124,7 @@ export function SiteRulesSection() {
         label={text("Ask on sign-in and payment pages", "登录页和付款页先询问")}
         description={text(
           "The Agent asks before it opens, reads or acts on such a page in a browser, in every permission mode. Websites set to Allow are not asked about.",
-          "智能体在浏览器里打开、读取或操作这类页面之前先询问，在每种权限模式下都是如此。设为“允许”的网站不询问。",
+          "Agent 在浏览器里打开、读取或操作这类页面之前先询问，在每种权限模式下都是如此。设为“允许”的网站不询问。",
         )}
       >
         <Switch

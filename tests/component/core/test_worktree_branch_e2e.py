@@ -285,6 +285,24 @@ def test_branch_worktree_actions(state, repo, monkeypatch):
     rows = actions.session_worktrees_payload("s1")["worktrees"]
     assert [(row["parent_branch"], row["summary"]["files"]) for row in rows] == [("b1", [])]
 
+    from tests.support.owner_client import OWNER_SCOPE
+
+    ran = []
+    monkeypatch.setattr("openprogram.interfaces.server.routes.project_folder.prepare_worktree",
+                        lambda *args, **_kw: ran.append(args[0]))
+
+    class Socket:
+        async def send_text(self, _text):
+            pass
+
+    # The project's command for new worktrees runs for the owner alone.
+    for branch, scope in (("b3", {}), ("b4", OWNER_SCOPE)):
+        ws = Socket()
+        ws.scope = scope
+        asyncio.run(actions.handle_create_branch_worktree(ws, {"session_id": branch, "branch_id": branch}))
+        assert actions.session_worktrees_payload(branch)["worktrees"]
+    assert ran == ["b4"]
+
     monkeypatch.setattr("openprogram.runtime.conversation.session_settings.workdir.project_workdir_for",
                         lambda _sid: Path("/"))
     assert actions.create_branch_worktree("s2", "b9")["error"].startswith("not_a_git_repo")

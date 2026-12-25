@@ -52,7 +52,7 @@
 </table>
 
 <h2 id="hint">会留下副本的 agent</h2>
-<p><code translate="no">GET /api/harnesses</code> 用 <code translate="no">keepsPrivateCopy</code> 标出已安装、但会话无法删除的 agent。按钮、标记和手机开关的提示会写出对话所用的 agent；还没有选择时，列出全部已安装的这类 agent。</p>
+<p><code translate="no">GET /api/harnesses</code> 用 <code translate="no">keepsPrivateCopy</code> 标出已安装、但会话无法删除的 agent。按钮、标记和手机开关的提示会写出对话所用的 agent；还没有选择时，列出 Harness 菜单此前读到的全部已安装的这类 agent；这个按钮不会为此启动任何 agent。</p>
 <p>agent 是否提供 <code translate="no">session/delete</code>，要等它的服务启动过一次才知道；在此之前按会留下副本处理。</p>
 
 <h2 id="status">实现状态</h2>

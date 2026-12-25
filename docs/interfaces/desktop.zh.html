@@ -165,7 +165,7 @@
 <tbody>
 <tr><th scope="row">历史</th><td>HTTP 和 HTTPS 访问，不超过支持的上限，合并</td></tr>
 <tr><th scope="row">书签</th><td>书签栏、其他、移动设备和嵌套文件夹；过滤无效 URL 和重复项</td></tr>
-<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。Windows 上的 Google Chrome 不允许读取它的 Cookie，所以不会导入它的登录状态：在这里重新登录，或让智能体使用<a href="../capabilities/computer-use.zh.html#your-own-browser">你自己的浏览器</a>。部分网站仍需重新登录。</td></tr>
+<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。Windows 上的 Google Chrome 不允许读取它的 Cookie，所以不会导入它的登录状态：在这里重新登录，或让 Agent 使用<a href="../capabilities/computer-use.zh.html#your-own-browser">你自己的浏览器</a>。部分网站仍需重新登录。</td></tr>
 </tbody>
 </table>
 <p class="note">绝不导入：密码、支付或地址自动填充、下载、缓存、localStorage、Service Worker、扩展及其存储。不修改源资料。</p>
@@ -217,11 +217,11 @@
 <tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在<strong>运行记录</strong>里，带输出，可以在那里显示页面或停止。</td></tr>
 <tr><th scope="row">新对话</th><td>选定项目后，发送第一条消息之前就能使用。发送后服务器继续运行；没有发送就关闭该对话时停止。</td></tr>
 <tr><th scope="row">自行退出时</th><td>显示它输出的最后一行；依赖没有安装时，一并给出安装命令</td></tr>
-<tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时（包括它的子智能体启动的预览）、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
+<tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时（包括它的子 Agent 启动的预览）、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
 <tr><th scope="row">Agent</th><td>你要求时，用 <code translate="no">project_preview</code> 启动同一个预览，按 <code translate="no">bash</code> 的权限规则执行。预览运行期间会提示它检查：重新加载页面，读取截图、控制台错误和失败的请求。</td></tr>
 </tbody>
 </table>
-<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。终端界面使用 <code translate="no">/preview</code>。项目在另一台机器上时没有预览。Claude Code、Codex 和通过 ACP 运行的智能体也有 <code translate="no">project_preview</code>。Cursor、Antigravity、Pi 以及另一台机器上的智能体没有；在它们位于这台电脑的会话里可以用这个按钮。</p>
+<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。终端界面使用 <code translate="no">/preview</code>。项目在另一台机器上时没有预览。Claude Code、Codex 和通过 ACP 运行的 Agent 也有 <code translate="no">project_preview</code>。Cursor、Antigravity、Pi 以及另一台机器上的 Agent 没有；在它们位于这台电脑的会话里可以用这个按钮。</p>
 <h2 id="app-windows">其他应用的窗口</h2>
 <p>标签页里可以放另一个应用的窗口，比如备忘录、Excel 或终端。在新标签页里选 <strong>应用窗口</strong>，再选那个窗口。</p>
 <figure>
@@ -293,7 +293,7 @@
 <tr><th scope="row">窗口的图片</th><td>在 Windows 上，按下图片按钮后附上。发送时截取，被其他窗口遮住的部分也包含。</td></tr>
 </tbody>
 </table>
-<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。翻译或解释选中的文字，见<a href="selection-toolbar.zh.html">选中文字工具栏</a>。从其他程序打开准备好的对话，见<a href="links.zh.html">链接</a>。一边说话或输入，一边让智能体操作屏幕，见<a href="../capabilities/live-control.zh.html">实时控制</a>。</p>
+<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。翻译或解释选中的文字，见<a href="selection-toolbar.zh.html">选中文字工具栏</a>。从其他程序打开准备好的对话，见<a href="links.zh.html">链接</a>。一边说话或输入，一边让 Agent 操作屏幕，见<a href="../capabilities/live-control.zh.html">实时控制</a>。</p>
 <h2>会话资源</h2>
 <p>右侧栏的 <strong>资源</strong> 列出所选会话拥有的内容。分屏中点聊天，Files、Activity 和资源都切到它；点网页则保留上次的聊天。</p>
 <table class="stack fixed">
@@ -312,7 +312,7 @@
 <p>Windows 上列出已安装的 PowerShell 7、Windows PowerShell、命令提示符、Git Bash 和每个 WSL 发行版；macOS 和 Linux 上列出已安装的 shell。</p>
 <p>App 重启后，或回到 shell 已结束、窗口曾被关闭的终端时，输入过内容的终端会显示之前的文本和一行说明原程序已结束的提示，然后在原 shell 最后所在的文件夹启动新的 shell。Windows 上向上滚动即可看到文本。</p>
 <p>该文件夹已不存在，或 shell 没有报告文件夹时，新 shell 在项目文件夹启动。关闭标签页、<strong>清屏</strong>和<strong>重启进程</strong>会删除这些文本。</p>
-<p>Windows 上文本按你的 Windows 用户加密；macOS 和 Linux 上只有你的用户能读取这些文件。不想保留时，关闭<strong>设置 → 通用 → 终端 → 重启后保留终端文本</strong>，已保留的文本也会删除。重新打开该设置之前终端显示的文本，之后也不会保留。</p>
+<p>文本存储在这台电脑上，程序输出过的密码或密钥也包括在内。Windows 上文本按你的 Windows 用户加密；macOS 和 Linux 上不加密，只有你的用户能读取这些文件。不想保留时，关闭<strong>设置 → 通用 → 终端 → 重启后保留终端文本</strong>，已保留的文本也会删除。重新打开该设置之前终端显示的文本，之后也不会保留。</p>
 <h3>共享 Terminal</h3>
 <p>选 Terminal 资源附加其视图。Agent 和用户共享 shell、目录、环境和输出；隐藏视图不终止 shell。</p>
 <table class="stack fixed">

@@ -28,7 +28,6 @@
  * the server's echo lands.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LayoutGroup } from "framer-motion";
 import { ActivePillLayout } from "@/components/ui/active-pill";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { copyText } from "@/lib/clipboard";
@@ -856,11 +855,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents" data-carrying={carrying || undefined}>
         <ListContext.Provider value={listState}>
-          <LayoutGroup id="sidebar-sessions">
-            <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
-              {body}
-            </ActivePillLayout.Provider>
-          </LayoutGroup>
+          {/* No LayoutGroup: it draws every row's mark again each time one has faded. */}
+          <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
+            {body}
+          </ActivePillLayout.Provider>
         </ListContext.Provider>
       </div>
 

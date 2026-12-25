@@ -7,15 +7,30 @@ credentials or the checkout's location.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from xml.etree import ElementTree
 
+from scripts.testing import memory_disk, processors
+
 ROOT = Path(__file__).resolve().parents[2]
+#: Each client's test processes, which run beside the Python tests.
+CLIENT_PROCESSES = 3
+
+#: These take longest and are handed out first: begun last, one of them keeps
+#: the whole run waiting for a single process.
+LONGEST = (
+    "tests/integration/execution/test_harness_scenarios.py",
+    "tests/unit/context/render/test_turn_prefix_cache.py",
+    "tests/component/webui/transcript/test_transcript_reads.py",
+    "tests/component/store/session/test_search_recovery.py",
+)
 
 # Explicit files make removing the last test of an adapter visible.
 GROUPS = {
@@ -321,6 +336,7 @@ def _client_suite(
     report = directory / f"{name}.xml"
     keep = ("PATH", "SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "SHELL")
     env = {key: os.environ[key] for key in keep if key in os.environ}
+    env.update({key: value for key, value in memory_disk.environment().items() if key in keep})
     env.update(HOME=str(home), USERPROFILE=str(home), CI="1", OPENPROGRAM_STATE_DIR=str(home / "state"))
     if name == "web":
         # The cross-language Stop test writes an envelope only for this
@@ -331,7 +347,7 @@ def _client_suite(
             "execution_id": "frontend-cancel", "status_version": 3,
         })
         command = [
-            "node", "--no-warnings", "--experimental-strip-types", "--test", "--test-concurrency=2",
+            "node", "--no-warnings", "--experimental-strip-types", "--test", f"--test-concurrency={CLIENT_PROCESSES}",
             f"--test-reporter={Path(__file__).with_name('harness_node.mjs').resolve().as_uri()}",
             f"--test-reporter-destination={report}", *paths,
         ]
@@ -341,7 +357,7 @@ def _client_suite(
         if not binary.is_file():
             binary = ROOT / runner
         command = [
-            "node", str(binary), "run", "--maxWorkers=1", "--no-cache",
+            "node", str(binary), "run", f"--maxWorkers={CLIENT_PROCESSES}", "--no-cache",
             "--reporter=junit", f"--outputFile={report}", *paths,
         ]
     completed = subprocess.run(command, cwd=workspace, env=env, timeout=300)
@@ -349,28 +365,54 @@ def _client_suite(
     return completed.returncode == 0
 
 
+def _client(name: str, files: dict[str, str], directory: Path) -> tuple[bool, ElementTree.Element]:
+    """Whether a client's tests passed, and their cases."""
+    cases = ElementTree.Element("testsuites")
+    try:
+        passed = _client_suite(name, files, directory, cases)
+        if not passed:
+            print(f"Harness {name} checks failed", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired, ElementTree.ParseError) as exc:
+        print(f"Harness {name} check could not finish ({type(exc).__name__})", file=sys.stderr)
+        passed = False
+    return passed, cases
+
+
+def _workers() -> int:
+    """The Python test processes the computer has room for beside its owner's work."""
+    before = processors.ticks()
+    time.sleep(1)
+    idle = processors.idle_between(before, processors.ticks())
+    return processors.fitting(0, idle, (processors.LEAST, processors.MOST))
+
+
 def main() -> int:
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     files = required_files()
-    python_files = [path for path in files if path.startswith("tests/")]
+    python_files = sorted((path for path in files if path.startswith("tests/")), key=lambda path: path not in LONGEST)
     env = os.environ.copy()
     for key in tuple(env):
         if key.startswith(("PYTEST_", "OPENPROGRAM_", "NODE_", "VITEST_")):
             del env[key]
-    # The managed build checkout can live inside the Dev profile. Keep test
-    # isolation active and do not leave bytecode or test caches in the tree.
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OPENPROGRAM_REQUIRE_CLIENT_PARITY"] = "1"
-    # Keep clients which consume the same trace on the same worker. Bound
-    # parallelism so the foreground application remains usable during a build.
-    workers = min(3, os.cpu_count() or 1)
-    with tempfile.TemporaryDirectory(prefix="harness-check-") as temp:
+    # On the computer's own disk the test processes mostly wait for each other's flushes.
+    with memory_disk.attached(), tempfile.TemporaryDirectory(
+        prefix="harness-check-", dir=memory_disk.environment().get("TMPDIR"),
+    ) as temp, ThreadPoolExecutor(2) as beside:
+        env.update(memory_disk.environment())
         directory = Path(temp)
         report = directory / "cases.xml"
+        # The managed build checkout can live inside the Dev profile, so no test
+        # caches are left in the tree. The bytecode is kept outside it for this
+        # run: without any, every process a test starts compiles the program again.
+        env["PYTHONPYCACHEPREFIX"] = str(directory / "bytecode")
+        workers = _workers()
+        clients = {name: beside.submit(_client, name, files, directory) for name in ("cli", "web")}
         run = subprocess.run(
             [
-                sys.executable, "-B", "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider",
-                "-n", str(workers), "--dist=loadfile", "--max-worker-restart=0", "--timeout=300",
+                sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider",
+                # Clients which consume the same trace stay in one process.
+                "-n", str(workers), "--dist=loadfile", "--no-loadscope-reorder", "--max-worker-restart=0", "--timeout=300",
                 "-o", "junit_family=legacy", "--junitxml", str(report), *python_files,
             ],
             cwd=ROOT, env=env,
@@ -381,14 +423,10 @@ def main() -> int:
             print(f"Harness Python report unavailable ({type(exc).__name__})", file=sys.stderr)
             return run.returncode or 1
         passed = run.returncode == 0
-        for name in ("cli", "web"):
-            try:
-                if not _client_suite(name, files, directory, cases):
-                    print(f"Harness {name} checks failed", file=sys.stderr)
-                    passed = False
-            except (OSError, subprocess.TimeoutExpired, ElementTree.ParseError) as exc:
-                print(f"Harness {name} check could not finish ({type(exc).__name__})", file=sys.stderr)
-                passed = False
+        for client in clients.values():
+            client_passed, found = client.result()
+            cases.extend(found)
+            passed = passed and client_passed
         results = summarize(cases, files)
         if not results["passed"]:
             for line in blocked_cases(cases, files):

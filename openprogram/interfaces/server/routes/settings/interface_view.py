@@ -1,6 +1,6 @@
 """What every open window draws by: the view offered at the first start, and the names it covers.
 
-  GET /api/settings?scope=interface   the ``interface.*`` settings and ``offer`` (config.py)
+  GET /api/settings?scope=interface   the ``interface.*`` and ``editor.*`` settings and ``offer`` (config.py)
   GET /api/personal-info              the names of this person and their computers, for windows that
                                       cover them on screen (``interface.hide_personal``)
 

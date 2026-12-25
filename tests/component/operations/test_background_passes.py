@@ -20,7 +20,23 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(autouse=True)
-def _counts():
+def _counts(monkeypatch):
+    """Only what the threads of the test do is counted: a loop that an earlier test left goes on in this process."""
+    others = {thread.native_id for thread in threading.enumerate() if thread is not threading.current_thread()}
+    end, passed = background_passes._end, background_passes._Steps._passed
+
+    def end_here(owner, **how):
+        if threading.get_native_id() in others:
+            background_passes._nested.open.pop()
+        else:
+            end(owner, **how)
+
+    def passed_here(steps, wall):
+        if threading.get_native_id() not in others:
+            passed(steps, wall)
+
+    monkeypatch.setattr(background_passes, "_end", end_here)
+    monkeypatch.setattr(background_passes._Steps, "_passed", passed_here)
     background_passes.take()
     yield
     background_passes.take()

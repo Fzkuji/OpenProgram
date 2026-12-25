@@ -54,12 +54,12 @@ CATEGORIES: tuple[Category, ...] = (
         paths=("project-snapshots",), page="/settings/backup",
         loses="The files of your projects stay. Rewind can no longer restore what commands and agents changed or "
               "deleted in them until now.",
-        loses_zh="项目里的文件不受影响，但回退将无法恢复命令和智能体到目前为止改动或删除的内容。"),
+        loses_zh="项目里的文件不受影响，但回退将无法恢复命令和 Agent 到目前为止改动或删除的内容。"),
     Category(
         "history", "Earlier versions of files", "文件的历史版本",
         "Earlier versions of project documents and of files that agents edited. They go with their conversation "
         "or project.",
-        "项目文档和智能体编辑过的文件的历史版本，会随所属的会话或项目一起删除。",
+        "项目文档和 Agent 编辑过的文件的历史版本，会随所属的会话或项目一起删除。",
         paths=("shadow-git", "project-file-history")),
     Category(
         "backups", "Backups", "备份",
@@ -73,7 +73,7 @@ CATEGORIES: tuple[Category, ...] = (
         "trash", "Trash", "回收站",
         "Files that agents and the Files page deleted, and sessions of other agents you deleted. Files go after "
         "30 days or above 5 GB; two settings change that.",
-        "智能体和文件页删除的文件，以及你删除的其他智能体的会话。文件在 30 天后或总量超过 5 GB 时清除，这两个限制可以在设置里修改。",
+        "Agent 和文件页删除的文件，以及你删除的其他 Agent 的会话。文件在 30 天后或总量超过 5 GB 时清除，这两个限制可以在设置里修改。",
         paths=("trash",),
         loses="The deleted files and sessions can no longer be restored. What was deleted in the last ten minutes stays.",
         loses_zh="已删除的文件和会话将无法再恢复。最近十分钟内删除的内容会保留。"),
@@ -98,11 +98,11 @@ CATEGORIES: tuple[Category, ...] = (
         "browser", "Browser data and recordings", "浏览器数据与录制",
         "Sign-ins, history and cached files of the App's browser tabs, unsaved drafts, and the screen and sound "
         "recordings of agents.",
-        "App 浏览器标签页的登录信息、历史记录和缓存文件，未保存的草稿，以及智能体的屏幕和声音录制。",
+        "App 浏览器标签页的登录信息、历史记录和缓存文件，未保存的草稿，以及 Agent 的屏幕和声音录制。",
         paths=("browser-states", "chrome-profile", "computer-use"), page="/settings/browser",
         loses="The screen and sound recordings of agents are deleted. Sign-ins, history and drafts stay; the App "
               "clears those in Settings, Browser.",
-        loses_zh="智能体的屏幕和声音录制会被删除。登录信息、历史记录和草稿不受影响，可以在 App 的“浏览器”设置里清除。"),
+        loses_zh="Agent 的屏幕和声音录制会被删除。登录信息、历史记录和草稿不受影响，可以在 App 的“浏览器”设置里清除。"),
     Category(
         "features", "Optional features", "可选功能",
         "The background browser, speech and search models, and packages downloaded for them. Uninstall them on the "
@@ -115,7 +115,7 @@ CATEGORIES: tuple[Category, ...] = (
         "正在使用的版本和最近的五个版本，用于撤销更新。更早的版本会自动移除。",
         paths=("runtime", "self-updates", "source-repo", "release-source", "desktop-shell"), page="/settings/versions"),
     Category(
-        "programs", "Programs, skills and plugins", "程序、Skill 与插件",
+        "programs", "Programs, skills and plugins", "程序、技能与插件",
         "What you installed or wrote, with its data. Remove single ones on their pages.",
         "你安装或编写的内容及其数据。可以在各自的页面里逐个移除。",
         paths=("programs", "programs-cache", "workflows", "applications", "workflow_archives", "plugins",
@@ -135,12 +135,12 @@ CATEGORIES: tuple[Category, ...] = (
         "worktrees", "Work copies and sandboxes", "工作副本与沙箱",
         "Git worktrees and sandboxes in which agents work, with changes that may be nowhere else. `openprogram "
         "worktrees` lists and removes them.",
-        "智能体工作所在的 Git worktree 和沙箱，其中的改动可能没有保存在别处。用 `openprogram worktrees` 查看和移除。",
+        "Agent 工作所在的 Git worktree 和沙箱，其中的改动可能没有保存在别处。用 `openprogram worktrees` 查看和移除。",
         paths=("worktrees", "sandboxes", "sandbox_snapshots.sqlite", "object_store")),
     Category(
         OTHER, "Memory, settings and records", "记忆、设置与记录",
         "Memory, agents, settings, projects, scheduled tasks, usage history and sign-ins.",
-        "记忆、智能体、设置、项目、定时任务、用量记录和登录信息。"),
+        "记忆、Agent、设置、项目、定时任务、用量记录和登录信息。"),
 )
 
 BY_ID: dict[str, Category] = {category.id: category for category in CATEGORIES}

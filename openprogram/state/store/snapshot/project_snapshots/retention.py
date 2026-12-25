@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Collection
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import read_json_or_none, replace_file
+from openprogram.host._platform.filesystem import filesystem_path, read_json_or_none, replace_file, resolved_path, under
 
 from .repository import GitFailed
 from .store import LOCK_SECONDS_AFTER, NoSnapshot, ProjectSnapshots, _write_json, stores_folder
@@ -26,6 +26,8 @@ _log = logging.getLogger(__name__)
 
 MAX_AGE_DAYS = 30
 MAX_TOTAL_BYTES = 5 * 1024 ** 3
+#: Above it a store whose folder is gone goes before the others, once nobody rewound in it for this long.
+_GONE_DAYS = 7
 INTERVAL_SECONDS = 24 * 3600.0
 #: After so many bytes of new and changed files the stores are gone over before the day is over.
 GROWTH_BYTES = 512 * 1024 ** 2
@@ -233,11 +235,26 @@ def stores(base: Path) -> list[ProjectSnapshots]:
     return found
 
 
+def _folder_is_gone(store: ProjectSnapshots) -> bool:
+    """Whether the folder was deleted or moved. On a drive that is not connected the folder above it is not there either."""
+    return not os.path.lexists(filesystem_path(store.root)) and os.path.isdir(filesystem_path(os.path.dirname(store.root)))
+
+
+def _is_of_a_removed_worktree(store: ProjectSnapshots, base: Path) -> bool:
+    worktrees = resolved_path(base.parent / "worktrees")
+    return under(os.path.normcase(store.root), os.path.normcase(worktrees)) and _folder_is_gone(store)
+
+
 def bound_total(base: Path, max_bytes: int | None = None) -> None:
     """Drop the oldest changes of the largest store until all together are small enough."""
     limit = MAX_TOTAL_BYTES if max_bytes is None else max_bytes
     sizes = {store: store.stored.size() for store in stores(base) if store.complete()}
     packed: set[ProjectSnapshots] = set()
+    unused = time.time() - _GONE_DAYS * 86400
+    for store in sorted(filter(_folder_is_gone, sizes), key=sizes.get, reverse=True):
+        # What is left of it is of less use than the history of a project that is there.
+        if sum(sizes.values()) > limit and max(store.taken().values(), default=0) < unused and _remove(store):
+            del sizes[store]
     while sizes and sum(sizes.values()) > limit:
         largest = max(sizes, key=sizes.get)
         if largest not in packed:
@@ -297,6 +314,9 @@ def expire_all(base: Path) -> None:
         try:
             if store.was_cut_off():
                 _remove_cut_off(store)
+                continue
+            if _is_of_a_removed_worktree(store, base) and _remove(store):
+                (store.folder / "changes.jsonl").unlink(missing_ok=True)
                 continue
             for due in (store.folder / "forget").glob("*"):
                 forget(store, due.name)

@@ -189,7 +189,7 @@
 </table>
 <p>选测脚本和分层契约都从 <code translate="no">scripts/testing/source_facts.py</code> 取得导入和路径，每个文件只解析一次，各项检查和各个 worktree 共用。选测一次用不到一秒的处理器时间。新增的全包规则应从这里取数据，或在解析前先跳过不可能适用的文件。</p>
 <p>本机运行受影响测试时，pytest 最多使用三个工作进程，旁边同时运行一两个其他命令；Node 最多同时运行两个网页端测试文件。用例选择不变。</p>
-<p>交互式 CLI 的源码、测试、构建配置、共享键盘处理或工作区软件包配置发生变化时，选测脚本会运行全部终端测试。脚本使用本地依赖，以两个工作进程运行 Vitest，并检查 TypeScript 类型。</p>
+<p>交互式 CLI 的源码、测试、构建配置、工作区软件包配置，或它直接、间接导入的 Web 文件发生变化时，选测脚本会运行全部终端测试。脚本使用本地依赖，以两个工作进程运行 Vitest，并检查 TypeScript 类型。</p>
 <p>两条命令都使用临时主目录。缺少 CLI 依赖时，脚本返回状态码 2。网页端独立选择测试。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">任务</th><th scope="col">运行</th></tr></thead>

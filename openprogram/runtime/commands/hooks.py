@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.runtime.events.claude_hooks import CLAUDE_EVENTS
 
 _USAGE = "Usage: /hooks [on N | off N | remove N], N a number of the list."

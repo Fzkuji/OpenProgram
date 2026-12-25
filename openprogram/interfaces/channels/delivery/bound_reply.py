@@ -70,7 +70,7 @@ class ReplyDelivery:
         stream are not sent as text: the attempt that ends the turn settles
         every marker from ``reply_text``, when the recorded files are known.
         """
-        from openprogram.host.language import speaking
+        from openprogram.host._platform.language import speaking
         from openprogram.interfaces.channels.inbound import _language
         from openprogram.interfaces.channels.inbound._conversation import (
             _deliver_outbound_files,

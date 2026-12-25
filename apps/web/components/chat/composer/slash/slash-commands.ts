@@ -14,10 +14,10 @@ import { openRewindPicker } from "@/lib/chat/rewind/rewind-actions";
 import { openProjectCommands } from "@/components/project-commands/open-commands";
 import { openFolderReview } from "@/lib/projects/open-folder-review";
 import { navigate } from "@/lib/nav/navigate";
-import { askToContinue } from "@/lib/own-computers/own-computers";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { askToContinue } from "@/lib/own-computers/own-computers-state";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { exportConversation, type ExportFormat } from "@/lib/chat/export-conversation";
-import { askSideQuestion, setSideQuestionsOpen } from "@/lib/chat/side-question";
+import { setSideQuestionsOpen } from "@/lib/chat/side-question-state";
 
 export interface SlashContext {
   sessionId: string | null;
@@ -243,7 +243,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     description: "Run a registered skill by name",
     run(rest, { sendChat }) {
       const name = rest.trim();
-      if (!name) return refuse("Name a skill: /skill <name>", "请写上 Skill 名称：/skill <名称>");
+      if (!name) return refuse("Name a skill: /skill <name>", "请写上技能名称：/skill <名称>");
       return sendChat(`/skill ${name}`);
     },
   },
@@ -290,7 +290,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     description: "Ask a side question: answered beside the running task and kept out of the conversation",
     run(rest, { sessionId }) {
       if (!sessionId) return startFirst();
-      if (!askSideQuestion(sessionId, rest)) setSideQuestionsOpen(sessionId, true);
+      setSideQuestionsOpen(sessionId, true);
+      if (rest.trim()) void import("@/lib/chat/side-question").then((m) => m.askSideQuestion(sessionId, rest));
       return true;
     },
   },

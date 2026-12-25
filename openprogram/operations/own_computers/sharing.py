@@ -18,7 +18,7 @@ from typing import Any, Optional
 from openprogram.host.machines import get_machine, here
 
 from . import answers, items, kept
-from .computer import Away, Computer, paired
+from .computer import Away, Computer, own
 from .words import in_chinese
 
 _log = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ class _Comparison:
         theirs = self._ask("/catalog", {"kinds": wanted, "keys": keys, "installation": kept.installation()}, keys)
         if keys and not theirs.get("keys"):
             keys = False
-            self.notices.append("keys_off")
+            self.notices.append("not_mine_there" if theirs.get("yours") is False else "keys_off")
         self.keys, self.installation = keys, str(theirs.get("installation") or "")
         self.shares_with_us = bool(theirs.get("shares_with_you"))
         unreadable: list[str] = []
@@ -307,7 +307,8 @@ def _same_now(machine_id: str, kinds: Optional[Iterable[str]], choices: Optional
                 break
             for row in batch:
                 note(by_id[row["id"]], SEND, results.get(row["id"], {}))
-    outcome: dict[str, Any] = {"at": time.time(), "worked_at": time.time(), "sent": done[SEND], "fetched": done[FETCH],
+    now = time.time()       # one reading: that both are the same says that this run changed something
+    outcome: dict[str, Any] = {"at": now, "worked_at": now, "sent": done[SEND], "fetched": done[FETCH],
                                "waiting": waiting, "removals": len(removals), "refused": refused, "notices": found.notices,
                                "same": len(found.same) + len(written)}
     if error is not None:
@@ -391,10 +392,10 @@ def undo(run_id: str) -> dict[str, Any]:
 
 
 def overview() -> list[dict[str, Any]]:
-    """Every paired computer with what is shared with it and how the last run ended."""
+    """Every computer of the person with what is shared with it and how the last run ended."""
     states = kept.computers()
     found = []
-    for machine in paired():
+    for machine in own():
         state = states.get(machine.id) or {}
         last = dict(state.get("last") or {})
         if last and not last.get("error"):

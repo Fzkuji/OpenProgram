@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.rbac import caller_tenant
 from openprogram.operations.pr_watchdog import get_pr_watchdog_service
 from openprogram.operations.sandbox_manager import get_sandbox_manager
 
@@ -32,23 +33,6 @@ def _authorize_any(
             return None, JSONResponse({"error": "unauthorized"}, status_code=401)
         last_code = err_code
     return None, JSONResponse({"error": "forbidden"}, status_code=last_code)
-
-
-def _caller_tenant(actor: dict[str, Any] | None) -> tuple[str, str | None, bool]:
-    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
-
-    if not isinstance(actor, dict) or not actor:
-        return "default", None, True
-    org = actor.get("org_id")
-    clean_org = str(org).strip() if isinstance(org, str) and org.strip() else None
-    ws = actor.get("workspace_id")
-    clean_ws = str(ws).strip() if isinstance(ws, str) and ws.strip() else "default"
-    scopes = set(actor.get("scopes") or ())
-    unrestricted = (
-        actor.get("authority_tier") == "owner"
-        and actor.get("speaker_kind") not in SCOPED_SPEAKER_KINDS
-    ) or ("*" in scopes)
-    return clean_ws, clean_org, unrestricted
 
 
 _MAX_FILE_SYNC_REQUEST_BYTES = 24 * 1024 * 1024
@@ -186,7 +170,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -294,7 +278,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rows = await asyncio.to_thread(
             get_sandbox_manager().list_sandboxes,
             workspace_id=None if unrestricted else ws,
@@ -308,7 +292,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage")
         if err is not None:
             return err
-        _ws, _org, unrestricted = _caller_tenant(actor)
+        _ws, _org, unrestricted, _principal = caller_tenant(actor)
         if not unrestricted and "sandboxes:manage" not in (actor.get("scopes") or ()):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         status = await asyncio.to_thread(get_sandbox_manager().get_warm_pool_status)
@@ -319,7 +303,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write")
         if err is not None:
             return err
-        _ws, _org, unrestricted = _caller_tenant(actor)
+        _ws, _org, unrestricted, _principal = caller_tenant(actor)
         if not unrestricted:
             return JSONResponse({"error": "warm pool configuration requires unrestricted owner scope"}, status_code=403)
         try:
@@ -346,7 +330,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request, max_bytes=_MAX_FILE_SYNC_REQUEST_BYTES)
         except _PayloadTooLargeError as exc:
@@ -397,7 +381,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         if not str(path or "").strip():
             return JSONResponse({"error": "path query parameter is required"}, status_code=400)
         abac_err = await _enforce_sandbox_abac(
@@ -431,7 +415,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             entries = await asyncio.to_thread(
                 get_sandbox_manager().list_files,
@@ -455,7 +439,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rec = await asyncio.to_thread(
             get_sandbox_manager().get_sandbox,
             sandbox_id,
@@ -470,7 +454,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         deleted = await asyncio.to_thread(
             get_sandbox_manager().delete_sandbox,
             sandbox_id,
@@ -485,7 +469,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -519,7 +503,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -542,7 +526,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -574,7 +558,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             snaps = await asyncio.to_thread(
                 get_sandbox_manager().list_snapshots,
@@ -590,7 +574,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -621,7 +605,7 @@ def register(app) -> None:
         if not authority_has_scope(authority, "sandboxes:manage"):
             await websocket.close(code=4403)
             return
-        ws, _org, unrestricted = _caller_tenant(authority)
+        ws, _org, unrestricted, _principal = caller_tenant(authority)
         try:
             cols = int(websocket.query_params.get("cols") or 120)
             rows = int(websocket.query_params.get("rows") or 36)
@@ -695,7 +679,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -728,7 +712,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:read")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             events = await asyncio.to_thread(
                 get_sandbox_manager().get_credential_audit,
@@ -748,7 +732,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "executions:write", "workflows:run")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -783,7 +767,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rows = await asyncio.to_thread(
             get_pr_watchdog_service().list_runs,
             workspace_id=None if unrestricted else ws,
@@ -796,7 +780,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         run = await asyncio.to_thread(
             get_pr_watchdog_service().get_run,
             run_id,
@@ -811,7 +795,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "executions:write", "workflows:run")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             run = await asyncio.to_thread(
                 get_pr_watchdog_service().evaluate_and_heal,
@@ -829,7 +813,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -867,7 +851,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -899,7 +883,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -931,7 +915,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             ckpts = await asyncio.to_thread(
                 get_sandbox_manager().list_memory_checkpoints,
@@ -947,7 +931,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -979,7 +963,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         from openprogram.state.sandbox.images import get_sandbox_image_store
 
         images = await asyncio.to_thread(
@@ -994,7 +978,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         from openprogram.state.sandbox.images import get_sandbox_image_store
 
         img = await asyncio.to_thread(
@@ -1011,7 +995,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         from openprogram.host.backend.env_image_builder import get_env_image_builder
         from openprogram.state.sandbox.images import get_sandbox_image_store
 
@@ -1045,7 +1029,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         from openprogram.state.sandbox.images import get_sandbox_image_store
 
         deleted = await asyncio.to_thread(

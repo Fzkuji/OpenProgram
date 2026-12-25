@@ -18,8 +18,10 @@ breaks closes it. The end of the client does not end the program by itself, and
 an agent's own commands can outlive the agent. So each program carries
 ``OPENPROGRAM_AGENT=<conversation>.<number>.`` in its environment, which its
 descendants inherit: :meth:`Program.end` ends every process with that value
-(Linux: ``/proc/<pid>/environ``; elsewhere the program and its descendants, by
-the process id noted in ``~/.cache/openprogram/agents/<conversation>``). A
+(Linux: ``/proc/<pid>/environ``; elsewhere, as on macOS, the program, its
+process group and their descendants, by the process id noted in
+``~/.cache/openprogram/agents/<conversation>``; the program leads a group of
+its own there, so a command is found after the program itself ended). A
 conversation whose last program was left behind, by a Worker that was killed or
 a connection that broke, has it ended before the next one starts, since an
 agent does not open a session that another process holds.
@@ -62,11 +64,12 @@ op_find() {
   [ -r "$op_agents/$1" ] || return
   while read -r op_m op_p op_s; do
     case "$op_m" in "$2"*) ;; *) continue;; esac
-    [ -n "$op_s" ] && [ "$(echo $(LC_ALL=C ps -o lstart= -p "$op_p" 2>/dev/null))" = "$op_s" ] || continue
-    ps -axo pid=,ppid= | awk -v root="$op_p" '{ kids[$2] = kids[$2] " " $1 }
-      END { queue[1] = root; count = 1
-            for (i = 1; i <= count; i++) { print queue[i]; n = split(kids[queue[i]], found, " ")
-              for (j = 1; j <= n; j++) queue[++count] = found[j] } }'
+    op_now=$(echo $(LC_ALL=C ps -o lstart= -p "$op_p" 2>/dev/null))
+    [ -n "$op_s" ] && [ "${op_now:-$op_s}" = "$op_s" ] || continue
+    ps -axo pid=,ppid=,pgid= | awk -v root="$op_p" '{ kids[$2] = kids[$2] " " $1 }
+      $1 == root || $3 == root { queue[++count] = $1; seen[$1] = 1 }
+      END { for (i = 1; i <= count; i++) { print queue[i]; n = split(kids[queue[i]], found, " ")
+              for (j = 1; j <= n; j++) if (!seen[found[j]]++) queue[++count] = found[j] } }'
   done < "$op_agents/$1"
 }
 op_alive() { for op_a in $1; do kill -0 "$op_a" 2>/dev/null && return 0; done; return 1; }
@@ -151,6 +154,9 @@ class Program:
         # A line that the profile left open ends here, so the program's first line is whole.
         body.append(f"echo; exec {shlex.join(self.argv)}")
         quoted = shlex.quote("\n".join(body))
+        # Its process keeps its id and becomes the first of a group, by which ``op_find`` knows what it started.
+        lines.append("if ! [ -r /proc/self/environ ] && command -v perl >/dev/null 2>&1; then "
+                     f"exec perl -e 'setpgrp(0, 0); exec @ARGV' \"$(command -v bash || command -v sh)\" -lc {quoted}; fi")
         lines.append(f"if command -v bash >/dev/null 2>&1; then exec bash -lc {quoted}; fi\nexec sh -lc {quoted}")
         return "\n".join(lines)
 

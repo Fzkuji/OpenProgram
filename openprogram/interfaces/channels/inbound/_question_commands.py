@@ -32,7 +32,7 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Optional
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 _log = logging.getLogger(__name__)
 

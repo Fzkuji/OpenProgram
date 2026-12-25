@@ -12,7 +12,8 @@ installLoader({
   },
 });
 const { speakableText, splitForSpeech, speechLanguage } = await import("../../lib/voice/speakable-text.ts");
-const { stopReading, toggleReading, useReadAloud } = await import("../../lib/voice/read-aloud.ts");
+const { stopReading, toggleReading } = await import("../../lib/voice/read-aloud.ts");
+const { useReadAloud } = await import("../../lib/voice/on-demand.ts");
 const settle = async () => { for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 
 test("code, marks and addresses are not said", () => {

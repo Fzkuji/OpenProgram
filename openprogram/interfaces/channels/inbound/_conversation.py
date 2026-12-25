@@ -30,7 +30,7 @@ import time
 import uuid
 from typing import Callable, Iterator, Optional, Sequence
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
 from openprogram.state import disk_room
 from openprogram.runtime.agent_registry import manager as _agents

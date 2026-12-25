@@ -6,6 +6,7 @@
  */
 import type { DesktopBridge } from "./bridge/bridge-api";
 import { sessionDraftStorageKey } from "@/lib/chat/send/session-draft-persistence";
+import { removeLocal } from "@/lib/storage/local-storage";
 import { centerTabsStorageKey } from "@/lib/tabs/center-tabs-persistence";
 import { readTransferJournal, transferJournalStorageKey } from "@/lib/tabs/transfer/tab-transfer-journal";
 
@@ -22,7 +23,7 @@ export async function forgetLostWindows(bridge: DesktopBridge): Promise<void> {
     // An unfinished move still reads what its window kept.
     if (known.includes(id) || Object.keys(readTransferJournal(id).entries).length) continue;
     for (const key of [centerTabsStorageKey(id), sessionDraftStorageKey(id), transferJournalStorageKey(id)]) {
-      localStorage.removeItem(key);
+      removeLocal(key);
     }
   }
 }

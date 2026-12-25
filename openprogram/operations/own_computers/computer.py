@@ -1,7 +1,13 @@
 """Asking another computer of the person, over the credential it gave this one when they were paired.
 
-Every address of it is tried, the one that answered last first. ``Away``
-says why there is no answer, with a code the clients put in words.
+Which computers are the person's own is what they said of each pairing
+(``Machine.mine``, ``host/my_devices``): one that is connected with this
+computer only, or of which nobody has said yet whose it is, is none.
+
+Every address of it is tried, the one that answered last first. An address
+gets the credential only once the computer there has proved that it gave it
+(``host/machines/proof.py``). ``Away`` says why there is no answer, with a
+code the clients put in words.
 """
 from __future__ import annotations
 
@@ -25,7 +31,8 @@ _answered: dict[str, str] = {}
 class Away(Exception):
     """The other computer did not do what was asked.
 
-    ``code``: ``unpaired`` (no such paired computer), ``switched_off``, ``offline``,
+    ``code``: ``unpaired`` (no such paired computer), ``not_mine`` (connected with this
+    computer only), ``not_asked`` (nobody has said yet whose it is), ``switched_off``, ``offline``,
     ``revoked``, ``old`` (its version cannot do this), ``not_encrypted``,
     ``no_answer`` (it may have done it), ``refused`` (it said why).
     """
@@ -35,8 +42,37 @@ class Away(Exception):
         self.code, self.message, self.name, self.reason = code, message, name, reason
 
 
-def paired() -> list[Machine]:
-    return [machine for machine in list_machines() if peer.is_paired(machine)]
+def own() -> list[Machine]:
+    """The paired computers that are the person's own."""
+    return [machine for machine in list_machines() if peer.is_paired(machine) and machine.mine]
+
+
+def not_asked() -> list[dict[str, str]]:
+    """The paired computers of which nobody has said yet whether they are the person's own.
+
+    None for the development version: it is in nobody's list and never asks.
+    """
+    from openprogram.state.paths import get_active_profile
+
+    if (get_active_profile() or "").lower() == "dev":
+        return []
+    return [{"id": machine.id, "name": machine.name} for machine in list_machines()
+            if peer.is_paired(machine) and machine.mine is None and machine.enabled]
+
+
+def _own(machine_id: str) -> Machine:
+    machine = get_machine(machine_id)
+    if machine is None or not peer.is_paired(machine):
+        raise Away("unpaired", "This computer is no longer paired. Pair it again in Settings > Devices.")
+    if machine.mine is None:
+        raise Away("not_asked", f"Is {machine.name} yours? Answer that in Settings > Devices first. "
+                   "If nothing is asked there, pair the two again.", name=machine.name)
+    if not machine.mine:
+        raise Away("not_mine", f"{machine.name} is connected with this computer only and is not one of your devices. "
+                   "If it is yours, add it to them in Settings > Devices, or pair the two again.", name=machine.name)
+    if not machine.enabled:
+        raise Away("switched_off", f"{machine.name} is switched off in Settings > Devices.", name=machine.name)
+    return machine
 
 
 def is_encrypted(route: str) -> bool:
@@ -50,12 +86,15 @@ def is_encrypted(route: str) -> bool:
 
 class Computer:
     def __init__(self, machine_id: str) -> None:
-        machine = get_machine(machine_id)
-        if machine is None or not peer.is_paired(machine):
-            raise Away("unpaired", "This computer is no longer paired. Pair it again in Settings > Devices.")
+        self.id = machine_id
+        self._look_up()
+        #: The address that answered last, at first the one that is tried first.
+        self.route = self.routes[0] if self.routes else ""
+
+    def _look_up(self) -> None:
+        """What is known of it now: a move takes a while, and the computer can be removed or switched off meanwhile."""
+        machine = _own(self.id)
         self.machine, self.id, self.name = machine, machine.id, machine.name
-        if not machine.enabled:
-            raise Away("switched_off", f"{self.name} is switched off in Settings > Devices.", name=self.name)
         self.routes, self._token = peer.credential(machine)
         if not self._token:
             raise Away("revoked", f"{self.name} is not paired any more. Pair it again in Settings > Devices.", name=self.name)
@@ -63,8 +102,6 @@ class Computer:
             last = _answered.get(self.id)
         if last in self.routes:
             self.routes = [last, *(route for route in self.routes if route != last)]
-        #: The address that answered last, at first the one that is tried first.
-        self.route = self.routes[0] if self.routes else ""
 
     @property
     def can_encrypt(self) -> bool:
@@ -75,8 +112,9 @@ class Computer:
         """The answer's JSON, or its bytes when it is no JSON. ``encrypted`` leaves out addresses anybody can read."""
         import httpx
 
-        from openprogram.host.machines import status
+        from openprogram.host.machines import proof, status
 
+        self._look_up()
         routes = [route for route in self.routes if not encrypted or is_encrypted(route)]
         if not routes:
             raise Away("not_encrypted", f"{self.name} is reached only over the open connection of this network. "
@@ -88,6 +126,13 @@ class Computer:
             data, headers["Content-Type"] = json.dumps(body).encode("utf-8"), "application/json"
         why = []
         for route in routes:
+            try:
+                if not proof.trusted(route, self._token):
+                    why.append(f"{route}: another computer")
+                    continue
+            except httpx.HTTPError as exc:
+                why.append(f"{route}: {exc.__class__.__name__}")
+                continue
             try:
                 answer = httpx.request(method, f"{route}{PATH}{path}", content=data, headers=headers,
                                        timeout=httpx.Timeout(seconds, connect=peer.TIMEOUT_SECONDS),
@@ -123,4 +168,4 @@ class Computer:
         raise Away("refused", message or f"{self.name} answered {answer.status_code}.", name=self.name, reason=code)
 
 
-__all__ = ["ANSWER_SECONDS", "Away", "Computer", "PATH", "is_encrypted", "paired"]
+__all__ = ["ANSWER_SECONDS", "Away", "Computer", "PATH", "is_encrypted", "not_asked", "own"]

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from openprogram.host import language
+from openprogram.host._platform import language
 from openprogram.interfaces.cli import help_language, terminal
 from openprogram.interfaces.cli import language as cli_language
 from openprogram.interfaces.cli.parser import build_parser

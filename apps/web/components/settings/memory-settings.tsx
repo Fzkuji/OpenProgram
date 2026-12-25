@@ -206,9 +206,9 @@ export function MemorySettings() {
         </SettingsSection>
 
         <SettingsSection title={text("Retrieval", "检索")}>
-          <SettingsRow label={text("Recall method", "检索方法")} description={text("Use ranked automatic recall, or let the Agent inspect Memory only when needed.", "使用自动排序检索，或仅由智能体在需要时查看记忆。") }>
+          <SettingsRow label={text("Recall method", "检索方法")} description={text("Use ranked automatic recall, or let the Agent inspect Memory only when needed.", "使用自动排序检索，或仅由 Agent 在需要时查看记忆。") }>
             <SimpleSelect aria-label={text("Recall method", "检索方法")} disabled={controlsDisabled} value={retrieval} onValueChange={(value) => update("memory.retrieval.method", value)} options={[
-              { value: "agent", label: text("Agent · On demand", "智能体 · 按需查看") },
+              { value: "agent", label: text("Agent · On demand", "Agent · 按需查看") },
               { value: "bm25", label: text("Keyword · BM25", "关键词 · BM25") },
               { value: "embedding", disabled: !embeddingAvailable, label: text("Semantic · Embeddings", "语义 · 向量") + (embeddingMissing ? text(" (unavailable)", "（不可用）") : "") },
               { value: "hybrid", disabled: !embeddingAvailable, label: text("Hybrid", "混合") + (embeddingMissing ? text(" (unavailable)", "（不可用）") : "") },

@@ -91,7 +91,8 @@ def _split(scope: dict) -> tuple[str, bytes]:
     found = _PATH.match(raw.split(b"?", 1)[0])
     if found is None:
         raise _Refused(404, "machine_unknown")
-    return unquote(found.group(1).decode("latin-1")), found.group(2) or b"/"
+    # An address kept from before two entries of that computer became one.
+    return links.current_id(unquote(found.group(1).decode("latin-1"))), found.group(2) or b"/"
 
 
 def _admit(scope: dict) -> tuple[str, bytes]:
@@ -198,6 +199,11 @@ def _sent_on(scope: dict, token: str) -> list[tuple[bytes, bytes]]:
             (REMOTE_HOP_HEADER.encode("latin-1"), b"1")]
 
 
+def _trusted(route: str, token: str) -> bool:
+    from openprogram.host.machines import proof  # Not before a passage is used: every process loads this module.
+    return proof.trusted(route, token)
+
+
 async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> None:
     machine_id, path = _admit(scope)
     routes, token = await asyncio.to_thread(_paired, machine_id)
@@ -222,6 +228,11 @@ async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> No
 
     async def exchange() -> None:
         for route in routes:
+            try:
+                if not await asyncio.to_thread(_trusted, route, token):
+                    continue
+            except httpx.HTTPError:
+                continue
             async with _client(httpx, route) as client:
                 request = httpx.Request(
                     scope["method"], httpx.URL(route).copy_with(raw_path=path + (b"?" + query if query else b"")),

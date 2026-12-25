@@ -332,3 +332,9 @@ export function adoptOwnerAuthToken(next: string): Promise<void> {
   if (!browserCoordinator) return Promise.resolve();
   return browserCoordinator.adoptToken(next);
 }
+
+/** Sign in anew when an answer brings a new owner token: this computer has left its list of devices, and what was
+ *  open with the old one ends in a moment. */
+export function adoptRenewedToken(answer: { token?: string } | null | undefined): void {
+  if (answer?.token) void adoptOwnerAuthToken(answer.token).catch(() => {});
+}

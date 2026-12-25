@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.computers import computers, pair
+from tests.support.own_computers import computers, pair
 
 
 def _state() -> Path:

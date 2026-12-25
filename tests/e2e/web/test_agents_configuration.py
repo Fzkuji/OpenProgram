@@ -341,7 +341,7 @@ def test_agents_keyboard_memory_and_responsive_layout(agents_browser, width):
     page = agents_browser(width)
     open_editor(page)
     tabs = page.get_by_role('tablist', name='Agent configuration')
-    expect(tabs.get_by_role('tab')).to_have_count(8)
+    expect(tabs.get_by_role('tab')).to_have_count(9)
     overview = tabs.get_by_role('tab', name='General', exact=True)
     overview.focus()
     page.keyboard.press('End')
@@ -756,7 +756,7 @@ def test_agent_empty_list_can_create_first_configuration(agents_browser):
     expect(_quick_panel(page).get_by_role('textbox', name='Display name', exact=True)).to_have_value('First Agent')
     _quick_panel(page).get_by_role('button', name='Manage', exact=True).click()
     _wait_for_editor_frame(page)
-    expect(page.get_by_role('tab')).to_have_count(8)
+    expect(page.get_by_role('tab')).to_have_count(9)
     _tab(page, 'Memory')
     expect(page.get_by_role('radio', name=re.compile('^Off'))).to_be_checked()
     assert page.evaluate("window.httpCalls.filter(call=>call.method==='POST').map(call=>call.body)") == [{'name': 'First Agent', 'model': {'provider': '', 'id': ''}, 'thinking_effort': ''}]

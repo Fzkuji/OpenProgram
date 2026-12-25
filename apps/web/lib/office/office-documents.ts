@@ -8,7 +8,7 @@
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { fileResponseMatchesOwner } from "@/lib/files/drafts/file-state-shared";
 import type { SearchProblem } from "@/lib/files/search-problem";
-import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
+import { FILE_SEARCH_WAIT_MS } from "@/lib/files/search-problem";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
 export type OfficeKind = "docx" | "xlsx" | "pptx";

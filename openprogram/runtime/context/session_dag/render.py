@@ -258,7 +258,9 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             # ROOT is structural, not a user turn. Historical empty rows must
             # not become empty user messages (or authority-only messages).
             # A message of pictures alone is a turn too.
-            user_media = None if refused_text(node.metadata or {}) else (node.metadata or {}).get("media")
+            user_media = (node.metadata or {}).get("media")
+            if user_media and refused_text(node.metadata):
+                user_media = None
             model_input = (node.metadata or {}).get("model_input")
             if node.id == "ROOT" or (
                 not _text(node.output).strip()

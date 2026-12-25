@@ -53,7 +53,7 @@
   {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}</code></pre>
 <p>两种形式的事件、<code translate="no">matcher</code>、<code translate="no">if</code>、应答和类型见<a href="hooks.zh.html">Hook</a>。插件的 hook 还有以下不同：</p>
 <ul>
-<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录，<code translate="no">${CLAUDE_PLUGIN_DATA}</code> 替换为插件更新后仍保留的数据文件夹；在 MCP 服务器、命令、agent 和 skill 里同样有效。</li>
+<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录，<code translate="no">${CLAUDE_PLUGIN_DATA}</code> 替换为插件更新后仍保留的数据文件夹；在 MCP 服务器、命令、Agent 和 skill 里同样有效。</li>
 <li>命令的环境变量里不含凭据，启动文件夹是插件目录；<code translate="no">community</code> 插件的命令从一个空文件夹启动。</li>
 </ul>
 <h3 id="what-is-refused">拒绝的内容</h3>

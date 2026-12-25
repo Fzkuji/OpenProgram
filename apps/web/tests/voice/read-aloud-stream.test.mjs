@@ -31,7 +31,8 @@ globalThis.window = { speechSynthesis: {
   getVoices: () => [{}],
 } };
 const { reportDictating, reportDictationEnded } = await import('../../lib/voice/microphone-use.ts');
-const { openReading, pauseReading, resumeReading, stopReading, toggleReading, useReadAloud } = await import('../../lib/voice/read-aloud.ts');
+const { openReading, pauseReading, resumeReading, stopReading, toggleReading } = await import('../../lib/voice/read-aloud.ts');
+const { useReadAloud } = await import('../../lib/voice/on-demand.ts');
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 const finish = async () => { const said = voices.now; voices.now = null; said.onend(); await settle(); };
 const reset = () => { stopReading(); voices.spoken.length = 0; voices.toasts.length = 0; };

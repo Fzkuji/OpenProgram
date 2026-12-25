@@ -95,10 +95,10 @@ test("a page in Chinese shows the catalog's Chinese description, tier and steps"
   try {
     const { view } = await renderDetail({
       ...TAVILY, tier: "Free 1000 q/mo", tier_zh: "每月免费 1000 次",
-      description_zh: "为智能体做的搜索。", setup_steps_zh: ["注册账号", "复制 key"],
+      description_zh: "为 Agent 做的搜索。", setup_steps_zh: ["注册账号", "复制 key"],
     });
     const { container } = view;
-    assert.match(container.textContent, /为智能体做的搜索。/);
+    assert.match(container.textContent, /为 Agent 做的搜索。/);
     assert.match(container.textContent, /每月免费 1000 次/);
     assert.doesNotMatch(container.textContent, /Search built for agents|Free 1000/);
     assert.deepEqual([...container.querySelectorAll("ol li")].map((li) => li.textContent), ["注册账号", "复制 key"]);

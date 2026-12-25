@@ -501,7 +501,7 @@ export function CredentialsSection({
             aria-hidden="true"
             className={cn("op-disclosure-chev", accountsOpen && "rotate-90")}
           />
-          {text("Advanced · Agent accounts", "高级 · 智能体账号")}
+          {text("Advanced · Agent accounts", "高级 · Agent 账号")}
         </Button>
         <MotionDrawer open={accountsOpen}>
           <Suspense fallback={null}><AccountEditor provider={provider.id} rows={rows} /></Suspense>

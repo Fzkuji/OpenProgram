@@ -28,7 +28,7 @@ installLoader({
     "/components/chat/composer/environment-row/chips/environment-chip.tsx": "export const EnvironmentChip = () => null;",
     "/components/chat/composer/environment-row/chips/worktree-chip.tsx": "export const WorktreeChip = () => null;",
     "/components/chat/composer/environment-row/chips/private-chip.tsx": "export const PrivateChip = () => null;",
-    "/components/chat/composer/environment-row/chips/preview-chip.tsx": "export const PreviewChip = () => null;",
+    "/components/chat/composer/environment-row/folder-chips.tsx": "export const FolderChips = () => null;",
     "/components/chat/composer/environment-row/chips/web-surface-chip.tsx": "export const WebSurfaceChip = () => null;",
     "/components/chat/top-bar/index.tsx": [
       'export { ProjectBadge } from "@/components/chat/top-bar/menus/project-menu";',

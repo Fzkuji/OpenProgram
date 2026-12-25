@@ -51,7 +51,7 @@ import threading
 import time
 from urllib.parse import quote
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -77,6 +77,7 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
     if same_as is None:  # one project's row; a listing asks once for all
         from openprogram.state.store.project import project_store as _projects
         same_as = _projects.same_as_by_project()
+    from openprogram.host.machines import canonical_id
     logo_file = getattr(p, "logo_file", "") or ""
     logo_version = getattr(p, "logo_version", "") or ""
     logo_url = (
@@ -90,7 +91,7 @@ def _project_dict(p, alive: set[str] | None = None, unarchived: set[str] | None 
         "path": p.path,
         "is_default": p.is_default,
         # The machine the folder is on and the project's conversations run on.
-        "machine_id": "local" if p.is_default else (getattr(p, "machine_id", "") or "local"),
+        "machine_id": "local" if p.is_default else canonical_id(getattr(p, "machine_id", "") or "local"),
         # The composer chip warns on a project whose folder is gone and
         # offers the relocate repair. Sent from here so the frontend never
         # guesses from the path string.

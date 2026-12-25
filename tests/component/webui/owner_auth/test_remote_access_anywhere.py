@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openprogram.host.security import remote_access as ways
+from openprogram.host.security import ways_in
 from openprogram.interfaces.server import share_app
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.routes.identity import remote_access as routes
@@ -101,10 +102,13 @@ def _until(check, seconds: float = 3.0):
 def test_state_lines_are_read_and_anything_else_is_ignored():
     assert ways.parse_line('{"state":"needs_login","login_url":"https://login.tailscale.com/a/x"}') == {
         "state": "needs_login", "url": None, "login_url": "https://login.tailscale.com/a/x",
-        "enable_url": None, "message": None}
+        "enable_url": None, "message": None, "expires": None}
     assert ways.parse_line('{"state":"running","url":"%s"}' % PUBLIC)["url"] == PUBLIC
     assert ways.parse_line('{"state":"needs_funnel","enable_url":"","message":"m"}') == {
-        "state": "needs_funnel", "url": None, "login_url": None, "enable_url": None, "message": "m"}
+        "state": "needs_funnel", "url": None, "login_url": None, "enable_url": None, "message": "m", "expires": None}
+    assert ways.parse_line('{"state":"running","expires":"1798989856"}')["expires"] == 1798989856
+    for odd in ('"soon"', "true", "[1]", "-1", '""', "1e99"):
+        assert ways.parse_line('{"state":"running","expires":%s}' % odd)["expires"] is None
     for line in ("tsnet: log noise", "[]", '{"state":"off"}', '{"state":"bogus"}', '{"url":"x"}', ""):
         assert ways.parse_line(line) is None
     assert ways.parse_line('{"state":"error","message":7}')["message"] is None
@@ -162,7 +166,8 @@ def test_the_address_is_answered_while_running_and_dropped_when_stopped(sidecar)
     process.say(state="needs_login", login_url="https://login.tailscale.com/a/abc")
     status = _until(lambda: manager.status() if manager.status()["state"] == "needs_login" else None)
     assert status == {"on": True, "state": "needs_login", "address": None,
-                      "login_url": "https://login.tailscale.com/a/abc", "enable_url": None, "message": None}
+                      "login_url": "https://login.tailscale.com/a/abc", "enable_url": None, "message": None,
+                      "expires": None}
 
     process.say(state="needs_funnel", enable_url="https://login.tailscale.com/f/funnel?node=n", message="m")
     status = _until(lambda: manager.status() if manager.status()["state"] == "needs_funnel" else None)
@@ -181,7 +186,7 @@ def test_the_address_is_answered_while_running_and_dropped_when_stopped(sidecar)
     assert process.returncode is not None and process.stdin.closed
     assert PUBLIC not in auth.effective_origins
     assert manager.status() == {"on": False, "state": "off", "address": None, "login_url": None,
-                                "enable_url": None, "message": None}
+                                "enable_url": None, "message": None, "expires": None}
 
 
 def test_a_sidecar_that_exits_reports_an_error_and_stops_answering(sidecar):
@@ -287,6 +292,27 @@ def test_a_sidecar_that_never_gets_past_starting_says_it_cannot_reach_tailscale(
     manager.stop()
 
 
+def test_a_sign_in_that_runs_out_is_reported_with_the_link_that_renews_it(monkeypatch, sidecar):
+    manager, spawned = sidecar
+    ways.set_anywhere_configured(True)
+    manager.start(18100, _auth().allow_origins)
+    link = "https://login.tailscale.com/a/again"
+    spawned[0].say(state="running", url=PUBLIC, expires="1798989856", login_url=link)
+    _until(lambda: manager.address())
+    status = manager.status()
+    assert (status["address"], status["expires"], status["login_url"]) == (PUBLIC, 1798989856, link)
+    spawned[0].say(state="needs_login", expires="1798989856")
+    _until(lambda: manager.status()["state"] == "needs_login")
+    status = manager.status()
+    assert (status["address"], status["expires"], status["login_url"]) == (None, 1798989856, None)
+    # At "starting" again, it is told again when Tailscale stays out of reach.
+    spawned[0].say(state="starting")
+    _until(lambda: manager.status()["state"] == "starting")
+    monkeypatch.setattr(ways, "_REACH_SECONDS", 0.0)
+    assert manager.status()["state"] == "error"
+    manager.stop()
+
+
 def test_a_missing_binary_is_reported(monkeypatch, sidecar):
     manager, spawned = sidecar
     monkeypatch.setattr(ways, "binary_path", lambda: None)
@@ -312,10 +338,10 @@ def test_the_http_contract(sidecar):
     client = _client(auth)
 
     body = client.get("/api/auth/remote-access").json()
-    assert set(body) == {"lan", "anywhere"}
+    assert set(body) == {"lan", "anywhere", "own"}
     assert set(body["lan"]) == {"on", "address"}
     assert body["anywhere"] == {"on": False, "state": "off", "address": None, "login_url": None,
-                                "enable_url": None, "message": None}
+                                "enable_url": None, "message": None, "expires": None}
 
     body = client.put("/api/auth/remote-access", json={"anywhere": True}).json()
     assert body["anywhere"]["on"] is True and body["anywhere"]["state"] == "starting"
@@ -328,7 +354,7 @@ def test_the_http_contract(sidecar):
 
     body = client.put("/api/auth/remote-access", json={"anywhere": False}).json()
     assert body["anywhere"] == {"on": False, "state": "off", "address": None, "login_url": None,
-                                "enable_url": None, "message": None}
+                                "enable_url": None, "message": None, "expires": None}
     assert ways.anywhere_configured() is False
     assert PUBLIC not in auth.effective_origins
     assert routes.routes_for_pairing(type("R", (), {"app": client.app})()) == []
@@ -357,6 +383,154 @@ def test_pairing_opens_anywhere_first_in_a_browser_and_keeps_lan(monkeypatch, si
     assert parse_link(link).routes == (PUBLIC, lan)
     assert parse_link(result["links"][lan]).routes == (lan, PUBLIC)
     manager.stop()
+
+
+# -- every way in, and an own address ---------------------------------------------
+
+def _origins(*entries, host: str = "127.0.0.1") -> None:
+    from openprogram.state.user.config import update_config
+
+    update_config(lambda config: config.update(web={"host": host, "allowed_origins": list(entries)}))
+
+
+def test_ways_in_are_the_addresses_for_other_devices_and_no_others(monkeypatch):
+    monkeypatch.setattr(ways.anywhere, "address", lambda: PUBLIC)
+    lan = "http://192.168.1.20:18100"
+    found = ways_in.current(lan, ["https://B.example.com", "http://localhost:18100", "not an address", lan,
+                                  "https://a.example.com:8443", "http://[::1]:18100"])
+    assert found == [ways_in.Way("tailscale", PUBLIC), ways_in.Way("wifi", lan),
+                     ways_in.Way("own", "https://a.example.com:8443"), ways_in.Way("own", "https://b.example.com")]
+    assert ways_in.names("https://b.example.com:443", found) and ways_in.names(lan, found)
+    for url in ("https://b.example.com:444", "http://127.0.0.1:18100", "https://b.example.com/x", "", None):
+        assert not ways_in.names(url, found)
+    monkeypatch.setattr(ways.anywhere, "address", lambda: "")
+    assert ways_in.current("", []) == []
+
+
+def test_the_address_for_wsl_is_answered_but_never_named(sidecar):
+    auth = _auth()
+    auth.allow_origins(added=["http://172.17.32.1:18100"])
+    assert routes.ways_now(auth) == []
+
+
+def test_an_own_address_applies_at_once_and_is_kept(sidecar):
+    _origins("http://localhost:3000", "http://10.0.0.5:18100")
+    auth = _auth()
+    client = _client(auth)
+    own, old = "https://agent.example.com", "http://10.0.0.5:18100"
+
+    body = client.put("/api/auth/remote-access", json={"own": [f" {own}/ ", old, own]}).json()
+    assert body["own"] == sorted([own, old]) and {own, old} <= auth.effective_origins
+    assert ways_in.own_configured() == body["own"]
+    assert routes.ways_now(auth) == [ways_in.Way("own", old), ways_in.Way("own", own)]
+
+    # A new address is an https one; a refusal changes nothing.
+    for bad in ("http://10.0.0.6:18100", "https://localhost", "https://a.example.com/path", "agent"):
+        refused = client.put("/api/auth/remote-access", json={"own": [bad]})
+        assert (refused.status_code, refused.json()["detail"]) == (409, "own_address_invalid")
+    assert ways_in.own_configured() == sorted([own, old])
+
+    assert client.put("/api/auth/remote-access", json={"own": []}).json()["own"] == []
+    assert not {own, old} & auth.effective_origins
+    from openprogram.state.user.config import read_config
+    assert read_config()["web"]["allowed_origins"] == ["http://localhost:3000"]
+
+
+def test_the_last_address_of_a_server_on_every_interface_stays(sidecar):
+    only = "http://192.168.1.20:18100"
+    _origins(only, host="0.0.0.0")
+    auth = OwnerAuthState.from_raw_token(bytes(range(32)), owner_principal_id="owner/install/0123456789abcdef",
+                                         bind_host="0.0.0.0", port=18100, allowed_origins=[only])
+    refused = _client(auth).put("/api/auth/remote-access", json={"own": []})
+    assert (refused.status_code, refused.json()["detail"]) == (409, "own_address_needed")
+    assert auth.effective_origins == {only} == set(ways_in.own_configured())
+
+
+def test_an_own_address_that_is_also_anywhere_stays_answered_when_taken_out(sidecar):
+    manager, spawned = sidecar
+    auth = _auth()
+    client = _client(auth)
+    ways.set_anywhere_configured(True)
+    manager.start(18100, auth.allow_origins)
+    spawned[0].say(state="running", url=PUBLIC)
+    _until(lambda: PUBLIC in auth.effective_origins)
+    client.put("/api/auth/remote-access", json={"own": [PUBLIC]})
+    assert routes.ways_now(auth) == [ways_in.Way("tailscale", PUBLIC)]
+    client.put("/api/auth/remote-access", json={"own": []})
+    assert PUBLIC in auth.effective_origins
+    manager.stop()
+
+
+def test_each_change_of_the_addresses_is_told_once(sidecar):
+    manager, spawned = sidecar
+    auth = _auth()
+    client = _client(auth)
+    own = "https://agent.example.com"
+    told: list[list[str]] = []
+
+    client.put("/api/auth/remote-access", json={"own": [own]})  # nobody to tell yet
+    client.app.state.ways_changed = lambda now: told.append([way.url for way in now])
+    client.get("/api/auth/remote-access")
+    client.get("/api/auth/remote-access")
+    assert told == [[own]]
+
+    # Nothing is told while Anywhere is starting; then its address is.
+    client.put("/api/auth/remote-access", json={"anywhere": True})
+    assert told == [[own]]
+    spawned[0].say(state="running", url=PUBLIC)
+    _until(lambda: PUBLIC in auth.effective_origins)
+    client.get("/api/auth/remote-access")
+    assert told == [[own], [PUBLIC, own]]
+    client.put("/api/auth/remote-access", json={"anywhere": False})
+    assert told[2:] == [[own]]
+
+    # What could not be told is told again.
+    def fails(now):
+        raise OSError("disk full")
+
+    client.app.state.ways_changed = fails
+    assert client.put("/api/auth/remote-access", json={"own": []}).json()["own"] == []
+    client.app.state.ways_changed = lambda now: told.append([way.url for way in now])
+    client.get("/api/auth/remote-access")
+    assert told[3:] == [[]]
+
+
+def test_the_command_line_says_when_anywhere_stops(monkeypatch, capsys):
+    from openprogram.interfaces.cli.commands.background_processes import remote_access as command
+
+    monkeypatch.setattr(command.time, "time", lambda: 1_000_000.0)
+
+    def printed(state: str, days: float | None) -> str:
+        command._print_status({"lan": {"on": False}, "own": ["https://agent.example.com"], "anywhere": {
+            "on": True, "state": state, "login_url": "https://login.tailscale.com/a/x",
+            "expires": None if days is None else int(1_000_000 + days * 86400)}}, as_json=False)
+        return capsys.readouterr().out
+
+    said = printed("running", 12)
+    assert "Anywhere stops in 12 days. Sign in again." in said and "https://login.tailscale.com/a/x" in said
+    assert "Own address:      https://agent.example.com" in said and "set --lan on" in said
+    assert "stops in 1 day." in printed("running", 0.5)
+    assert "Anywhere has stopped" in printed("needs_login", -1)
+    assert "stop" not in printed("running", 100) and "stop" not in printed("running", None)
+
+
+def test_a_starting_server_starts_the_exchange_and_tells_it_the_addresses(monkeypatch, sidecar):
+    from types import SimpleNamespace
+
+    from openprogram.interfaces import server as package
+    from openprogram.interfaces.server.server import create_app
+    from openprogram.interfaces.server.server_runtime import first_page
+
+    said: queue.Queue = queue.Queue()
+    monkeypatch.setattr(package, "my_devices_exchange", SimpleNamespace(
+        start=lambda app: said.put("started"), ways_changed=said.put), raising=False)
+    monkeypatch.setattr(first_page, "UNOPENED_SECONDS", 0.0)
+    _origins("https://agent.example.com")
+    app = create_app(owner_auth=_auth())  # The entry came into the config after this server had read it.
+    with TestClient(app, base_url="http://127.0.0.1:18100"):
+        assert said.get(timeout=60) == "started"
+        assert said.get(timeout=60) == [ways_in.Way("own", "https://agent.example.com")]
+        assert "https://agent.example.com" in app.state.owner_auth.effective_origins
 
 
 # -- shared links ---------------------------------------------------------------

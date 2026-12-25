@@ -19,7 +19,8 @@ def register(app):
 
     @app.post("/api/sessions/{session_id}/limit-continuation")
     def change_limit_continuation(session_id: str, request: Request, body: dict = None):
-        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        # The turn goes on as whoever began it, with that one's tools and at the owner's cost.
+        _, auth_err = authorize_session_request(request, session_id, "chat:write", owner_only=True)
         if auth_err is not None:
             return auth_err
         from openprogram.runtime.conversation import limit_continuation

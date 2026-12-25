@@ -51,7 +51,7 @@ export function KnowledgeUseSection({ kind, member }: { kind: "projects" | "agen
       title={text("Knowledge", "知识库")}
       description={kind === "projects"
         ? text("Collections the conversations of this project search. A switch applies at once.", "此项目的会话搜索的知识库。开关立即生效。")
-        : text("Collections the conversations of this Agent search. A switch applies at once.", "此智能体的会话搜索的知识库。开关立即生效。")}
+        : text("Collections the conversations of this Agent search. A switch applies at once.", "此 Agent 的会话搜索的知识库。开关立即生效。")}
       action={<Button type="button" variant="elevated" onClick={() => navigate("/knowledge")}>{text("Manage", "管理")}</Button>}
     >
       {!list ? (refused ? <p role="alert" className="pt-4 text-fs-sm text-destructive">{refused}</p>

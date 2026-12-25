@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from openprogram.host import language
+from openprogram.host._platform import language
 from openprogram.runtime.commands import registry
 from openprogram.runtime.conversation.turn_admission import local_commands
 
@@ -20,7 +20,6 @@ ASKED = ["/knowledge", "/knowledge list", "/knowledge show nothing", "/knowledge
 
 @pytest.fixture(autouse=True)
 def own_state(monkeypatch, tmp_path):
-    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
 

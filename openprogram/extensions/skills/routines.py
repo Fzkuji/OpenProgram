@@ -38,7 +38,7 @@ from typing import Any, Iterable, Mapping
 
 from openprogram.host._platform.filesystem import deep_directory, remove_tree, replace_file
 from openprogram.host._platform.locking import advisory_lock
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.files.frontmatter import dump_frontmatter, parse_frontmatter
 
 from . import loader
@@ -569,7 +569,7 @@ def run_message(name: str, values: Mapping[str, str] | None = None) -> str:
 def _switched_on(saved: Saved) -> None:
     if saved.name in loader.disabled_names():
         raise RoutineError(f"{saved.routine.title} is switched off on the Skills page; switch it on first.", "off",
-                           zh=f"{saved.routine.title} 已在 Skills 页关闭，请先开启。")
+                           zh=f"{saved.routine.title} 已在技能页关闭，请先开启。")
 
 
 def run_request(saved: Saved, given: Mapping[str, Any] | None = None) -> str:

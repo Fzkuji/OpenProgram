@@ -137,7 +137,8 @@ export function OpenInEditorButton({ disabled, ...target }: EditorTarget & { dis
  *  absent where the folder is not on this computer (`path` null). */
 export function FolderEditorMenu({ path, children }: { path: string | null | undefined; children: ReactElement }) {
   const { editors } = useCodeEditors();
-  const offered = Boolean(path) && editors.some((editor) => editor.folders);
+  if (!editors.some((editor) => editor.folders)) return children;
+  const offered = Boolean(path);
   return (
     <ContextMenu modal={false}>
       <ContextMenuTrigger asChild disabled={!offered} onContextMenu={(event) => {

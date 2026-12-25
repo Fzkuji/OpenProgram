@@ -6,7 +6,7 @@ the terminal interface, the command line) sends ``Accept-Language``. A
 WebSocket says it when it connects, the same way, and again with ``language``
 on any command, which holds for the connection from then on.
 
-What answers the request runs under :func:`openprogram.host.language.speaking`,
+What answers the request runs under :func:`openprogram.host._platform.language.speaking`,
 so ``tr(en, zh)`` picks the client's language there. A client that says nothing
 is answered in English.
 """
@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from openprogram.host import language
+from openprogram.host._platform import language
 
 COOKIE = "agentic_locale"
 

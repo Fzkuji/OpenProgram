@@ -56,6 +56,7 @@ const covered = () => [...(highlights.get("personal") ?? [])]
 const { createElement: h } = await import("react");
 const store = await import("../../lib/interface-view/store.ts");
 const save = await import("../../lib/interface-view/save.ts");
+const { INTERFACE_URL } = await import("../../lib/interface-view/keys.ts");
 const cover = await import("../../lib/interface-view/personal-cover.ts");
 const { useInterfaceSync } = await import("../../lib/interface-view/use-interface-sync.ts");
 const { ViewQuestion } = await import("../../components/interface-view/view-question.tsx");
@@ -190,7 +191,7 @@ const Sync = () => { useInterfaceSync(); return null; };
 
 test("the shell reads the settings and the names, and the App menus switch them", async () => {
   worker.rows = { "interface.view": "simple", "interface.hide_personal": true };
-  cache.invalidate(save.INTERFACE_URL);
+  cache.invalidate(INTERFACE_URL);
   const seen = [];
   let toggle = null;
   window.openprogramDesktop = { interfaceView: { set: (state) => seen.push(state), onToggle: (listener) => { toggle = listener; return () => { toggle = null; }; } } };
@@ -211,7 +212,7 @@ const button = (name) => [...document.querySelectorAll("button")].find((node) =>
 
 test("the first start asks once; an answer that is not saved stays open with the reason", async () => {
   worker.offer = true;
-  cache.invalidate(save.INTERFACE_URL);
+  cache.invalidate(INTERFACE_URL);
   const view = await render(h(ViewQuestion));
   await view.act(later);
   assert.ok(document.querySelector("[data-view-question]"), "the question is open");
@@ -228,7 +229,7 @@ test("the first start asks once; an answer that is not saved stays open with the
 
 test("closing the question stores the full view, and nobody else is asked", async () => {
   worker.offer = true;
-  cache.invalidate(save.INTERFACE_URL);
+  cache.invalidate(INTERFACE_URL);
   const view = await render(h(ViewQuestion));
   await view.act(later);
   await view.act(async () => { button("Not now").click(); await later(); });
@@ -237,7 +238,7 @@ test("closing the question stores the full view, and nobody else is asked", asyn
   await view.unmount();
 
   worker.offer = false;
-  cache.invalidate(save.INTERFACE_URL);
+  cache.invalidate(INTERFACE_URL);
   const again = await render(h(ViewQuestion));
   await again.act(later);
   assert.equal(document.querySelector("[data-view-question]"), null);

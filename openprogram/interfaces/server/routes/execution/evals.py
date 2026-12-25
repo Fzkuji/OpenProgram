@@ -15,13 +15,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from openprogram.runtime.evals import (
-    EvalAssertion,
-    EvalCase,
-    EvalRunner,
-    diff_eval_runs,
-    get_eval_store,
-)
+from openprogram.host._platform.lean_imports import on_use
+
+evals = on_use("openprogram.runtime.evals")
 
 
 def _require_owner(
@@ -163,10 +159,10 @@ def _openapi_body(model_cls: type[BaseModel]) -> dict[str, Any]:
     }
 
 
-def _parse_eval_cases(raw_cases: Any) -> list[EvalCase]:
+def _parse_eval_cases(raw_cases: Any) -> list[evals.EvalCase]:
     if not isinstance(raw_cases, list):
         raise ValueError("cases must be a list")
-    parsed_cases: list[EvalCase] = []
+    parsed_cases: list[evals.EvalCase] = []
     for idx, item in enumerate(raw_cases):
         if not isinstance(item, dict):
             raise ValueError("each eval case must be a JSON object")
@@ -176,7 +172,7 @@ def _parse_eval_cases(raw_cases: Any) -> list[EvalCase]:
         raw_assertions = item.get("assertions")
         if raw_assertions is not None and not isinstance(raw_assertions, list):
             raise ValueError(f"case {idx} assertions must be a list")
-        parsed_assertions: list[EvalAssertion] = []
+        parsed_assertions: list[evals.EvalAssertion] = []
         for a_idx, a in enumerate(raw_assertions or ()):
             if not isinstance(a, dict):
                 raise ValueError(f"case {idx} assertion {a_idx} must be a JSON object")
@@ -189,7 +185,7 @@ def _parse_eval_cases(raw_cases: Any) -> list[EvalCase]:
             ):
                 raise ValueError(f"case {idx} assertion {a_idx} weight must be a finite number >= 0")
             parsed_assertions.append(
-                EvalAssertion(
+                evals.EvalAssertion(
                     kind=str(a.get("kind") or ""),
                     value=a.get("value"),
                     weight=float(raw_w),
@@ -202,7 +198,7 @@ def _parse_eval_cases(raw_cases: Any) -> list[EvalCase]:
             fork_step = cf.get("fork_at_step", 0)
             if isinstance(fork_step, bool) or not isinstance(fork_step, int) or fork_step < 0:
                 raise ValueError(f"case {idx} counterfactual.fork_at_step must be an integer >= 0")
-        parsed_cases.append(EvalCase(
+        parsed_cases.append(evals.EvalCase(
             case_id=str(item.get("case_id") or f"case_{idx + 1}"),
             execution_id=exec_id,
             assertions=tuple(parsed_assertions),
@@ -259,7 +255,7 @@ def register(app) -> None:
 
         try:
             suite = await asyncio.to_thread(
-                get_eval_store().create_suite,
+                evals.get_eval_store().create_suite,
                 name,
                 parsed_cases,
                 description=str(body.get("description") or ""),
@@ -292,14 +288,14 @@ def register(app) -> None:
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        existing = await asyncio.to_thread(get_eval_store().get_suite, suite_id)
+        existing = await asyncio.to_thread(evals.get_eval_store().get_suite, suite_id)
         if existing is None:
             return JSONResponse({"error": f"unknown eval suite: {suite_id}"}, status_code=404)
         if not _check_suite_access(existing, bound_session):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
             updated = await asyncio.to_thread(
-                get_eval_store().update_suite,
+                evals.get_eval_store().update_suite,
                 suite_id,
                 parsed_cases,
                 name=body.get("name"),
@@ -317,7 +313,7 @@ def register(app) -> None:
         if err_code:
             return _auth_err(err_code)
         bounded = max(1, min(int(limit), 500))
-        suites = await asyncio.to_thread(get_eval_store().list_suites, limit=bounded)
+        suites = await asyncio.to_thread(evals.get_eval_store().list_suites, limit=bounded)
         return JSONResponse({"suites": [asdict(s) for s in suites]})
 
     @router.post("/api/evals/run", openapi_extra=_openapi_body(EvalRunRequest))
@@ -335,7 +331,7 @@ def register(app) -> None:
             return JSONResponse({"error": "suite_id is required"}, status_code=400)
         if bound_session is not None:
             suite = await asyncio.to_thread(
-                get_eval_store().get_suite_version if version is not None else get_eval_store().get_suite,
+                evals.get_eval_store().get_suite_version if version is not None else evals.get_eval_store().get_suite,
                 *((suite_id, version) if version is not None else (suite_id,)),
             )
             if suite is None:
@@ -343,7 +339,7 @@ def register(app) -> None:
             if not _check_suite_access(suite, bound_session):
                 return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
-            report = await EvalRunner().evaluate_suite(suite_id, version=version)
+            report = await evals.EvalRunner().evaluate_suite(suite_id, version=version)
         except KeyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except (ValueError, TypeError) as exc:
@@ -370,7 +366,7 @@ def register(app) -> None:
             return JSONResponse({"error": "variants must be a non-empty list"}, status_code=400)
         if bound_session is not None:
             suite = await asyncio.to_thread(
-                get_eval_store().get_suite_version if version is not None else get_eval_store().get_suite,
+                evals.get_eval_store().get_suite_version if version is not None else evals.get_eval_store().get_suite,
                 *((suite_id, version) if version is not None else (suite_id,)),
             )
             if suite is None:
@@ -378,7 +374,7 @@ def register(app) -> None:
             if not _check_suite_access(suite, bound_session):
                 return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
-            matrix = await EvalRunner().run_ab_matrix(
+            matrix = await evals.EvalRunner().run_ab_matrix(
                 suite_id,
                 variants,
                 version=version,
@@ -412,7 +408,7 @@ def register(app) -> None:
             return JSONResponse({"error": str(exc)}, status_code=400)
         if bound_session is not None:
             suite = await asyncio.to_thread(
-                get_eval_store().get_suite_version if version is not None else get_eval_store().get_suite,
+                evals.get_eval_store().get_suite_version if version is not None else evals.get_eval_store().get_suite,
                 *((suite_id, version) if version is not None else (suite_id,)),
             )
             if suite is None:
@@ -420,13 +416,13 @@ def register(app) -> None:
             if not _check_suite_access(suite, bound_session):
                 return JSONResponse({"error": "forbidden"}, status_code=403)
             if req_model.baseline_run_id is not None:
-                baseline_run = await asyncio.to_thread(get_eval_store().get_run, req_model.baseline_run_id)
+                baseline_run = await asyncio.to_thread(evals.get_eval_store().get_run, req_model.baseline_run_id)
                 if baseline_run is None:
                     return JSONResponse({"error": f"unknown baseline run: {req_model.baseline_run_id}"}, status_code=404)
                 if not _check_report_access(baseline_run, bound_session):
                     return JSONResponse({"error": "forbidden"}, status_code=403)
         try:
-            gate = await EvalRunner().evaluate_pr_gate(
+            gate = await evals.EvalRunner().evaluate_pr_gate(
                 suite_id,
                 baseline_run_id=req_model.baseline_run_id,
                 min_pass_rate=req_model.min_pass_rate,
@@ -447,7 +443,7 @@ def register(app) -> None:
         _, bound_session, err_code = _require_owner(request)
         if err_code:
             return _auth_err(err_code)
-        report = await asyncio.to_thread(get_eval_store().get_run, run_id)
+        report = await asyncio.to_thread(evals.get_eval_store().get_run, run_id)
         if report is None:
             return JSONResponse({"error": "not_found", "run_id": run_id}, status_code=404)
         if not _check_report_access(report, bound_session):
@@ -459,7 +455,7 @@ def register(app) -> None:
         _, bound_session, err_code = _require_owner(request)
         if err_code:
             return _auth_err(err_code)
-        store = get_eval_store()
+        store = evals.get_eval_store()
         baseline = await asyncio.to_thread(store.get_run, baseline_id)
         if baseline is None:
             return JSONResponse({"error": "not_found", "run_id": baseline_id}, status_code=404)
@@ -468,7 +464,7 @@ def register(app) -> None:
             return JSONResponse({"error": "not_found", "run_id": candidate_id}, status_code=404)
         if not (_check_report_access(baseline, bound_session) and _check_report_access(candidate, bound_session)):
             return JSONResponse({"error": "forbidden"}, status_code=403)
-        diff = diff_eval_runs(baseline, candidate)
+        diff = evals.diff_eval_runs(baseline, candidate)
         return JSONResponse({"diff": asdict(diff)})
 
     def _guardrail_auth_and_workspace(

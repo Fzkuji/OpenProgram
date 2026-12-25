@@ -209,10 +209,15 @@ export function ScheduledTasks({ header, onCountChange }: {
     return () => controller.abort();
   }, [open]);
   const sourcesWanted = accountsOpen || (open && form.type === "event");
+  const sourcesQuestion = sourcesWanted ? `${sourcesRead} ${locale}` : null;
+  const [sourcesAsked, setSourcesAsked] = useState(sourcesQuestion);
+  if (sourcesAsked !== sourcesQuestion) {
+    setSourcesAsked(sourcesQuestion);
+    if (sourcesQuestion !== null) setSourcesFailed(false);
+  }
   useEffect(() => {
     if (!sourcesWanted) return;
     const controller = new AbortController();
-    setSourcesFailed(false);
     readSources(locale === "zh", controller.signal).then((found) => {
       setSources(found);
       // The first look at them fills in what the form left open.
@@ -560,7 +565,7 @@ export function ScheduledTasks({ header, onCountChange }: {
                 )}
               </dl>
               {detailTask.type === "event" && (
-                <EventTaskActivity taskId={detailTask.id} enabled={detailTask.enabled} checked={detailTask.event?.kind !== "chat"} />
+                <EventTaskActivity key={`${detailTask.id} ${locale}`} taskId={detailTask.id} enabled={detailTask.enabled} checked={detailTask.event?.kind !== "chat"} />
               )}
               <DialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:justify-end">
                 <Button

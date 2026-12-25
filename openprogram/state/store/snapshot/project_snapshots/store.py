@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import batched
@@ -40,7 +40,7 @@ from openprogram.host._platform.filesystem import (
 from openprogram.state.store.snapshot.checkpoint import workspace_scan
 from openprogram.state.store.snapshot.checkpoint.store import pair_moves
 
-from .listing import Listing, Notes, TooLarge, kind_of, list_folder
+from .listing import MAX_BYTES, MAX_FILES, Listing, Notes, TooLarge, kind_of, list_folder, with_folders
 from .repository import COMMAND_SECONDS, GitFailed, GitMissing, Repository
 
 _log = logging.getLogger(__name__)
@@ -51,8 +51,12 @@ LOCK_SECONDS = 20.0
 #: The same after a command, whose changes would else be lost to the record: old snapshots may be being removed.
 LOCK_SECONDS_AFTER = 120.0
 _FIRST_COPY_SECONDS = 3600.0
-#: How long a folder that is too large is left to the scan before it is listed again.
+#: How long a folder that is too large is left to the scan before it is listed again, and for how
+#: long the folders left out of one count as ignored before Git is asked again.
 _REFUSED_SECONDS = 600.0
+#: Once a folder is left out, the others are covered up to this part of the limits, so that the project does not
+#: reach them again soon. A folder that takes less than ``_SMALL`` of them is covered as long as there is room.
+_FILLED, _FULL, _SMALL = 0.8, 0.95, 0.01
 #: Files larger than this have no line counts, as in the records of the edit tools.
 _COUNTED_BYTES = 1024 * 1024
 _KNOWN_DIGESTS = 100_000
@@ -181,6 +185,9 @@ class ProjectSnapshots:
         #: Whether something waited for the first copy: what comes next, while it goes on, does not.
         self.waited = False
         self._refused: tuple[float, str] | None = None
+        #: The large folders that are left out because Git ignores them, and when Git was asked last.
+        self._left_out: frozenset[str] | None = None
+        self._left_out_asked = float("-inf")
         #: The index file as it was when its paths and its tree were read.
         self._index_state: tuple | None = None
         self._names: frozenset[str] = frozenset()
@@ -265,6 +272,8 @@ class ProjectSnapshots:
             if not self.complete():
                 raise NoSnapshot("first_copy")
         with self.locked(LOCK_SECONDS_AFTER if after else LOCK_SECONDS):
+            if not after:
+                self._check_left_out()  # Not between two snapshots, which would then cover different folders.
             for attempt in range(3):
                 try:
                     return self._take()
@@ -367,11 +376,12 @@ class ProjectSnapshots:
         (self.folder / "folder.json").unlink(missing_ok=True)
         (self.folder / "snapshots.json").unlink(missing_ok=True)
         remove_tree(self.repository.folder, ignore_errors=True)
-        self._last = self._index_state = self._copied = None
+        self._last = self._index_state = self._copied = self._left_out = None
         self.waited = False
 
     def _write_folder(self, complete: bool = True) -> None:
-        _write_json(self.folder / "folder.json", {"root": self.root, "complete": complete, "created": time.time()})
+        _write_json(self.folder / "folder.json", {"root": self.root, "complete": complete, "created": time.time(),
+                                                  "left_out": sorted(self.left_out())})
 
     def was_cut_off(self) -> bool:
         """Whether what is here is a part of a first copy, which the next one starts anew."""
@@ -410,10 +420,18 @@ class ProjectSnapshots:
         state = resolved_path(get_state_dir())
         own = os.path.relpath(state, self.root).replace(os.sep, "/") if under(
             os.path.normcase(state), os.path.normcase(self.root)) else None
+
+        def listed(ignored: frozenset[str]) -> Listing:
+            below = tuple(f"{folder}/" for folder in ignored)
+            return list_folder(
+                self.root, tracked=lambda: self._tracked, own=own, ignored=ignored,
+                apart=[path for path in self._tracked if not workspace_scan.SKIP_DIRS.isdisjoint(path.split("/")[:-1])
+                       or below and path.startswith(below)])
         try:
-            listing = list_folder(
-                self.root, tracked=lambda: self._tracked, own=own,
-                apart=[path for path in self._tracked if not workspace_scan.SKIP_DIRS.isdisjoint(path.split("/")[:-1])])
+            try:
+                listing = listed(self.left_out())
+            except TooLarge:
+                listing = self._listed_without_ignored(listed)
         except TooLarge:
             refusal = NoSnapshot("too_large")
             self._refuse(refusal)
@@ -426,6 +444,71 @@ class ProjectSnapshots:
         if shutil.disk_usage(self.folder).free < 2 * listing.bytes:
             raise NoSnapshot("disk_full")
         return listing
+
+    def left_out(self) -> frozenset[str]:
+        """The large folders the snapshots leave out because the project's Git ignores them, relative with ``/``."""
+        if self._left_out is None:
+            known = (read_json_or_none(self.folder / "folder.json") or {}).get("left_out")
+            self._left_out = frozenset(known if isinstance(known, list) else ())
+        return self._left_out
+
+    def _leave_out(self, folders: frozenset[str]) -> None:
+        if folders != self.left_out():
+            self._left_out = folders
+            if self.complete():  # Else the first copy, which goes on, writes it.
+                self._write_folder()
+
+    def _listed_without_ignored(self, listed: Callable[[frozenset[str]], Listing]) -> Listing:
+        """The project without the largest folders its Git ignores; raises :class:`TooLarge` when it is too large also so.
+
+        They stay left out from then on, so that the next snapshot covers the same folders.
+        """
+        folders = self.left_out() | self._ignored_folders()
+        rest = listed(folders)
+        sizes = []
+        for folder in folders:
+            try:
+                inside = list_folder(os.path.join(self.root, *folder.split("/")), tracked=frozenset)
+            except (TooLarge, OSError):
+                continue
+            sizes.append((max(len(inside.files) / MAX_FILES, inside.bytes / MAX_BYTES), folder, len(inside.files), inside.bytes))
+        files, size = len(rest.files), rest.bytes
+        back = set()
+        for share, folder, more, bytes_more in sorted(sizes):
+            files, size = files + more, size + bytes_more
+            if max(files / MAX_FILES, size / MAX_BYTES) > (_FULL if share < _SMALL else _FILLED):
+                break
+            back.add(folder)
+        if back:
+            folders -= back
+            rest = listed(folders)
+        self._leave_out(folders)
+        self._left_out_asked = time.monotonic()
+        _log.info("the snapshots of %s leave out what Git ignores in %s", self.root, ", ".join(sorted(folders)))
+        return rest
+
+    def _ignored_folders(self) -> frozenset[str]:
+        """The topmost folders the project's Git ignores, except those no snapshot covers."""
+        said = workspace_scan._git(
+            self.root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+        named = {name[:-1] for name in os.fsdecode(said or b"").split("\0") if name.endswith("/")} - {"", "."}
+        # Git also names a folder in which each file is ignored for itself.
+        ignored = self._still_ignored({name for name in named if workspace_scan.SKIP_DIRS.isdisjoint(name.split("/"))}) or set()
+        return frozenset(name for name in ignored if ignored.isdisjoint(with_folders(name)[:-1]))
+
+    def _still_ignored(self, folders: Iterable[str]) -> set[str] | None:
+        """Those of ``folders`` that Git ignores; ``None`` when it does not say."""
+        said = workspace_scan._git(self.root, "check-ignore", "-z", "--stdin", input=_listed_z(folders))
+        return None if said is None else set(filter(None, os.fsdecode(said).split("\0")))
+
+    def _check_left_out(self) -> None:
+        """Cover a folder again that Git no longer ignores, or that is gone. Asked every ten minutes, where there are any."""
+        if not self.left_out() or time.monotonic() < self._left_out_asked + _REFUSED_SECONDS:
+            return
+        self._left_out_asked = time.monotonic()
+        ignored = self._still_ignored(self.left_out())
+        if ignored is not None:
+            self._leave_out(self.left_out() & ignored)
 
     def _read_project_index(self) -> None:
         """Take up which files the project's own Git tracks, when that changed."""
@@ -702,6 +785,10 @@ class ProjectSnapshots:
             return Changes([], [], [])
         rows, counts = self._differences(before.tree, after.tree)
         path_of = lambda name: os.path.join(self.root, *name.split("/"))
+        # A folder that is left out from now on holds thousands of files; those that are as they were are not read.
+        for name in [name for name, (_old, new) in rows.items() if new is None and after.notes.why_left_out(name) == "ignored"]:
+            if _is_as_listed(path_of(name), (before.listed or {}).get(name)):
+                del rows[name]
         removed = [name for name, (_old, new) in rows.items() if new is None]
         created = [name for name, (old, _new) in rows.items() if old is None]
         same = self._same_files(removed, created) if removed and created else {}
@@ -735,7 +822,7 @@ class ProjectSnapshots:
                     unsaved.append(path_of(name))
                 continue
             then, now = state(before, old_modes, earlier, old), state(after, new_modes, name, new)
-            if after.notes.left_out.get(name) == "away":
+            if new is None and after.notes.why_left_out(name) == "away":
                 continue  # Its content was moved off this computer, and reading it would bring it back.
             if name in after.notes.unread or (new is None and not after.notes.knows(name)):
                 now = self._present(path_of(name))
@@ -913,6 +1000,16 @@ _INDEX_ENTRY = re.compile(
 def _same_reason(first: str | list | None, second: str | list | None) -> bool:
     """Whether what two snapshots left out at a path is the same. Not every note of a link names its target."""
     return first == second or "link" in (first, second) and kind_of(first) == kind_of(second)
+
+
+def _is_as_listed(path: str, listed: tuple[int, int, int, int] | None) -> bool:
+    """Whether a file still has the size and the times of :attr:`Listing.files`."""
+    try:
+        info = os.lstat(filesystem_path(path))
+    except OSError:
+        return False
+    return listed is not None and listed[:3] == (info.st_size, info.st_mtime_ns, info.st_ctime_ns) and listed[3] in (
+        0, info.st_ino)
 
 
 def _listed_z(paths: Iterable[str]) -> bytes:

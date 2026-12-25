@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { installLoader, STUBS } from "../_support/load.mjs";
-import { installDom, render } from "../_support/dom.mjs";
+import { installDom } from "../_support/dom.mjs";
 
 const api = globalThis.api = { chat: "chat", settings: {}, changed: {} };
 installLoader({
@@ -21,7 +21,10 @@ installLoader({
 });
 installDom({ pathname: "/chat" });
 const { createElement: h } = await import("react");
-const { FolderTrustNotice } = await import("../../components/folder-trust/folder-trust-notice.tsx");
+const { FolderNotice } = await import("../../components/folder-trust/folder-notice.tsx");
+await import("../../components/folder-trust/folder-trust-notice.tsx"); // the notice itself, which is loaded when it is needed
+const { folderFacts, renderFolder } = await import("../_support/chat-folder.mjs");
+const { dispatchChanged } = await import("../../lib/net/ws/change-bus.ts");
 const { FolderTrustRow } = await import("../../components/folder-trust/folder-trust-row.tsx");
 const { CommandsSection } = await import("../../components/projects/commands-section.tsx");
 const { openFolderReview } = await import("../../lib/projects/open-folder-review.ts");
@@ -37,14 +40,13 @@ globalThis.fetch = async (url, init) => {
     return new Response(JSON.stringify(api.after ?? api.shown), { status: 200 });
   }
   api.asked = path;
+  if (path.startsWith("/api/chat-folder")) return folderFacts({ trust: api.fails ? null : api.shown });
   if (api.fails) return new Response(JSON.stringify({ error: "no disk" }), { status: 503 });
   return new Response(JSON.stringify(path.startsWith("/api/project-commands") ? api.commands : api.shown), { status: 200 });
 };
 const open = async (element) => {
   Object.assign(api, { posts: [], after: null });
-  const view = await render(element);
-  await view.act(wait);
-  return view;
+  return renderFolder(element);
 };
 const press = (view, words) => view.act(async () => {
   [...view.container.querySelectorAll("button")].find((item) => (item.getAttribute("aria-label") ?? item.textContent).includes(words)).click();
@@ -53,13 +55,13 @@ const press = (view, words) => view.act(async () => {
 
 test("a folder with nothing to run asks nothing", async () => {
   api.shown = review();
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try { assert.equal(view.container.textContent, ""); } finally { await view.unmount(); }
 });
 
 test("the files are seen first, and only the chosen ones are agreed to as they were shown", async () => {
   api.shown = review({ pending: [file("AGENTS.md"), file(".mcp.json", { kind: "servers" })] });
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     assert.match(view.container.textContent, /brings 2 files .* not used until you agree/);
     await press(view, "Review Files");
@@ -75,12 +77,12 @@ test("the files are seen first, and only the chosen ones are agreed to as they w
 
 test("put aside, the notice comes back for another file", async () => {
   api.shown = review({ folder: "/aside", pending: [file("AGENTS.md")] });
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     await press(view, "Not Now");
     assert.equal(view.container.textContent, "");
     api.shown = review({ folder: "/aside", pending: [file("AGENTS.md", { sha256: "new", changed: true })] });
-    await view.act(async () => { await api.changed.folder_trust(); });
+    await view.act(async () => { dispatchChanged("folder_trust", null); await wait(); });
     assert.match(view.container.textContent, /AGENTS\.md has changed since you agreed/);
     assert.deepEqual(api.posts, [], "putting it aside is no answer");
   } finally { await view.unmount(); }
@@ -89,7 +91,7 @@ test("put aside, the notice comes back for another file", async () => {
 test("the outside agent of the chat is asked about, and that it does not start is said", async () => {
   api.settings = { harness: "opencode", provider: "opencode-harness" };
   api.shown = review({ folder: "/engine", starts: false, pending: [file("opencode.json", { kind: "settings" })] });
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     assert.match(api.asked, /engine=opencode-harness/);
     assert.match(view.container.textContent, /OpenCode does not start in this folder before that/);
@@ -99,7 +101,7 @@ test("the outside agent of the chat is asked about, and that it does not start i
 test("/trust shows what holds and changes it, also with nothing waiting", async () => {
   assert.equal(openFolderReview("chat"), false, "no composer answers");
   api.shown = review({ state: "all", by: "update" });
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     await view.act(async () => { assert.equal(openFolderReview("chat"), true); await wait(); });
     assert.match(view.container.textContent, /in use before files were reviewed/);
@@ -168,7 +170,7 @@ test("a command of a folder below the project keeps its folder and its lines whe
 
 test("a long file is shown as a whole, and hidden characters are pointed out", async () => {
   api.shown = review({ pending: [file("AGENTS.md", { cut: true, marked: true })] });
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     await press(view, "Review Files");
     assert.match(view.container.textContent, /not visible to you/);
@@ -181,7 +183,7 @@ test("a long file is shown as a whole, and hidden characters are pointed out", a
 
 test("/trust says why the files cannot be read, and reads them again", async () => {
   api.fails = true;
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     await view.act(async () => { openFolderReview("chat"); await wait(); });
     assert.match(view.container.textContent, /could not be read: .*no disk|could not be read/);
@@ -197,7 +199,7 @@ test("a script says what names it, and a folder on another computer where it is"
   api.settings = { harness: "claude-code", provider: "claude-code-harness" };
   api.shown = review({ folder: "/srv/app", computer: "The box", engine: "claude-code-harness", partial: true, starts: true,
     pending: [file("hooks/a.sh", { kind: "script", named_by: [".claude/settings.json"] })] });
-  const view = await open(h(FolderTrustNotice));
+  const view = await open(h(FolderNotice));
   try {
     assert.doesNotMatch(view.container.textContent, /does not start/);
     await press(view, "Review Files");

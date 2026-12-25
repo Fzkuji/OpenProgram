@@ -28,10 +28,20 @@ export function subAgentKey(card: ChatMsg): string {
   return attach.job_id || attach.head_id || card.id;
 }
 
+/** How long until a branch is read again whose reply is on its way: the server
+ *  has nothing to keep up to date before its first row. */
+const AWAITED_MS = 1000;
+
 /** Keep the rows of another branch, `key`, read and up to date while the
  *  caller is mounted. True once the server has answered: its rows, or that
- *  there are none. Until then an empty body says nothing. */
-export function useBranchRows(sessionId: string, key: string, { jobId, headId }: { jobId?: string; headId?: string }, onTip?: (tip: string) => void): boolean {
+ *  there are none. Until then an empty body says nothing. While a reply is
+ *  `awaited` an empty branch is no answer yet. */
+export function useBranchRows(
+  sessionId: string,
+  key: string,
+  { jobId, headId, awaited = false }: { jobId?: string; headId?: string; awaited?: boolean },
+  onTip?: (tip: string) => void,
+): boolean {
   // The server holds this view for the socket it was read on. A socket that
   // came back holds none, so the rows are read again then: without it an
   // agent that finished while the socket was down stays drawn as running.
@@ -39,6 +49,8 @@ export function useBranchRows(sessionId: string, key: string, { jobId, headId }:
   const [read, setRead] = useState(false);
   const tipRef = useRef(onTip);
   tipRef.current = onTip;
+  const awaitedRef = useRef(awaited);
+  useEffect(() => { awaitedRef.current = awaited; }, [awaited]);
   useEffect(() => {
     if (!online) return;
     const release = retainSubAgentView(sessionId, key);
@@ -51,6 +63,8 @@ export function useBranchRows(sessionId: string, key: string, { jobId, headId }:
       void readSubAgentTranscript(sessionId, key, { jobId, headId }).then((result) => {
         if (!live) return;
         if (result.tip) tipRef.current?.(result.tip);
+        // Read once more after it ended, too: its row may have come with its end.
+        else if (result.read && awaitedRef.current) { timer = setTimeout(() => load(0), AWAITED_MS); return; }
         if (result.read || !result.retry) { setRead(true); return; }
         console.warn("sub-agent transcript read failed; retrying", { sessionId, key, attempt });
         timer = setTimeout(() => load(attempt + 1), Math.min(30_000, 1000 * 2 ** attempt));

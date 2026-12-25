@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { installLoader } from "../../../_support/load.mjs";
-import { installDom, render } from "../../../_support/dom.mjs";
+import { installDom } from "../../../_support/dom.mjs";
 
 const api = globalThis.api = { chat: { sessionId: "chat", chatKey: "chat" }, shown: null, posts: [], drafts: [], toasts: [], changed: {} };
 installLoader({
@@ -10,6 +10,7 @@ installLoader({
   replace: {
     "/lib/format-utils/toast.ts": "export const showToast = (words, options) => { globalThis.api.toasts.push([words, options?.tone]); };",
     "/lib/chat/add-to-draft.ts": "export const addToDraft = (chat, words) => { globalThis.api.drafts.push([chat, words]); };",
+    "/composer/state/use-session-agent-settings.ts": "export const useSessionAgentSettings = () => ({});",
     "/components/chat/top-bar/bound-chat.tsx": "export const useBoundChat = () => globalThis.api.chat;",
     "/components/chat/top-bar/use-chat-project.ts": "export const useChatProject = () => ({ id: 'p1' });",
     "/lib/worktrees/session-worktrees.ts": "export const useBranchWorktree = () => null;",
@@ -28,7 +29,10 @@ installLoader({
 });
 installDom({ pathname: "/chat" });
 const { createElement: h } = await import("react");
-const { CommandsChip } = await import("../../../../components/chat/composer/environment-row/chips/commands-chip.tsx");
+const { FolderChips } = await import("../../../../components/chat/composer/environment-row/folder-chips.tsx");
+await import("../../../../components/chat/composer/environment-row/chips/commands-chip.tsx"); // the chip itself, which the row loads when it is needed
+const { folderFacts, renderFolder } = await import("../../../_support/chat-folder.mjs");
+const { dispatchChanged } = await import("../../../../lib/net/ws/change-bus.ts");
 const { openProjectCommands } = await import("../../../../components/project-commands/open-commands.ts");
 
 const command = (name, run = null) => ({ name, kind: "test", command: `npm run ${name}`, folder: "/work", source: "package.json", own: false, run });
@@ -42,16 +46,15 @@ globalThis.fetch = async (url, init) => {
   if (String(url).startsWith("/api/process/")) {
     return reply({ process: {}, from: 0, next: 4, end: 4, open: "", segments: [{ at: 0, end: 4, text: "bad\n" }] });
   }
-  if (init?.method !== "POST") { api.asked = String(url); await api.held; return reply(api.shown); }
+  if (String(url).startsWith("/api/chat-folder")) { api.asked = String(url); await api.held; return folderFacts({ commands: api.shown }); }
+  if (init?.method !== "POST") return reply(api.shown);
   const body = JSON.parse(init.body);
   api.posts.push(body);
   return api.answer(body);
 };
 const open = async (props = {}) => {
   Object.assign(api, { posts: [], drafts: [], toasts: [] });
-  const view = await render(h(CommandsChip, props));
-  await view.act(wait);
-  return view;
+  return renderFolder(h(FolderChips, props));
 };
 const chip = (view) => view.container.querySelector("[data-commands-chip]");
 const row = (view, name) => view.container.querySelector(`[data-command-row="${name}"]`);
@@ -148,7 +151,7 @@ test("on the phone only what runs, failed or waits has a chip, and the list is a
     await view.act(async () => { openProjectCommands(); await wait(); });
     assert.deepEqual(api.page, ["chat", "commands"]);
     api.shown = shown([command("test", run("test"))]);
-    await view.act(async () => { await api.changed.project_commands(); await wait(); });
+    await view.act(async () => { dispatchChanged("project_commands", null); await wait(); });
     assert.equal(chip(view).dataset.commandsChip, "running");
   } finally { await view.unmount(); }
 });

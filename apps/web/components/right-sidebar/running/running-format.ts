@@ -7,24 +7,14 @@ import { presentTool } from "@/components/chat/messages/execution/tool-presentat
 import { shortTime } from "../debugger/debugger-presentation";
 import { type ConversationWork, type Routine, type RoutineRun, type TaskRunOutcome, type TaskRunSummary } from "@/lib/chat/conversation-work";
 import { outcomeLabel } from "@/components/agents/always-on-labels";
-import { eventWords } from "@/components/scheduler/event-task-model";
+import { eventWords } from "@/components/scheduler/event-words";
+import { duration } from "./duration";
 import { seconds, type ProgressLook } from "./program-progress";
-import { whenChanges } from "@/lib/clock/use-now";
 import type { Text, Tone } from "./running-rows";
 
+export * from "./duration";
+
 export const LIVE = ["queued", "running", "pausing", "cancelling"];
-
-/** When `duration` of a running time next reads differently. */
-export const DURATION_CADENCE = whenChanges(elapsed => duration(elapsed / 1000, en => en));
-
-export function duration(seconds: number, text: Text): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return text(`${s} s`, `${s} 秒`);
-  const m = Math.round(s / 60);
-  if (m < 60) return text(`${m} min`, `${m} 分钟`);
-  const h = Math.floor(m / 60), rest = m % 60;
-  return rest ? text(`${h} h ${rest} min`, `${h} 小时 ${rest} 分`) : text(`${h} h`, `${h} 小时`);
-}
 
 function dayLabel(seconds: number, text: Text): string {
   const day = new Date(seconds * 1000); day.setHours(0, 0, 0, 0);

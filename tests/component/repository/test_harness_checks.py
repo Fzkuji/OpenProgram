@@ -27,6 +27,13 @@ def test_empty_file_in_a_nonempty_group_cannot_pass():
     assert not harness.summarize(root, {})["passed"]
 
 
+def test_no_required_check_is_for_one_system_only():
+    """A skipped case stops a deployment, so a test for Windows alone has a file of its own."""
+    for path in harness.required_files():
+        if path.endswith(".py") and not path.endswith("test_harness_checks.py"):
+            assert "skipif(sys.platform" not in (harness.ROOT / path).read_text(encoding="utf-8"), path
+
+
 def test_required_checks_cover_startup_and_provider_placement():
     files = harness.required_files()
     assert files["tests/component/runtime/test_standalone_embed.py"] == "clients"
@@ -129,6 +136,10 @@ def test_client_checks_run_after_dependency_staging_and_before_the_runtime_insta
     assert stage < contracts < switch
 
 
+def test_the_files_that_are_handed_out_first_are_among_the_checked_ones():
+    assert set(harness.LONGEST) <= harness.required_files().keys()
+
+
 @pytest.mark.parametrize("outcome", ["pass", "nonzero", "missing", "malformed", "skipped", "failure", "error"])
 def test_real_command_contract_includes_both_clients_and_cannot_ignore_a_runner(
     tmp_path, outcome, monkeypatch, capsys,
@@ -188,8 +199,10 @@ def test_real_command_contract_includes_both_clients_and_cannot_ignore_a_runner(
         return subprocess.CompletedProcess(command, int(outcome == "nonzero" and suite == "web"))
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(harness, "_workers", lambda: 3)
+    monkeypatch.setenv(harness.memory_disk.SWITCH, "off")
     assert harness.main() == int(outcome != "pass")
-    assert launched == ["worker", "cli", "web"]
+    assert sorted(launched) == ["cli", "web", "worker"]
     summary = json.loads(capsys.readouterr().out)
     assert summary["passed"] == (outcome == "pass")
     assert summary["revision"] == "revision"

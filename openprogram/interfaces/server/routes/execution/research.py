@@ -106,8 +106,8 @@ def register(app):
     @app.post("/api/sessions/{session_id}/research/{research_id}")
     def change_research(session_id: str, research_id: str, request: Request, body: dict = None):
         """``plan`` (title, questions, approach, revision), ``limits`` (minutes, cost_usd, sources), ``finish`` while it
-        searches, ``cancel`` or ``delete``."""
-        _, refused = authorize_session_request(request, session_id, "chat:write")
+        searches, ``cancel`` or ``delete``. For the owner alone: the agent works by the plan with their rights."""
+        _, refused = authorize_session_request(request, session_id, "chat:write", owner_only=True)
         if refused is not None:
             return refused
         control, _, state = _parts()

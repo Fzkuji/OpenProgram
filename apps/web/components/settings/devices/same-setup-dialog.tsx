@@ -34,10 +34,15 @@ export function SameSetupDialog({ computer, onClose }: { computer: OwnComputer; 
   const name = computer.name;
   const asked = kinds.join(" ");
 
-  useEffect(() => {
-    let current = true;
+  const question = [computer.id, asked, round].join("\n");
+  const [drawnQuestion, setDrawnQuestion] = useState(question);
+  if (drawnQuestion !== question) {
+    setDrawnQuestion(question);
     setFound(null);
     setFailure("");
+  }
+  useEffect(() => {
+    let current = true;
     if (!asked) return;
     compareSetup(computer.id, asked.split(" ") as ItemKind[])
       .then((answer) => { if (current) setFound(answer); })
@@ -45,7 +50,7 @@ export function SameSetupDialog({ computer, onClose }: { computer: OwnComputer; 
     return () => { current = false; };
     // Asked again when the kinds change or somebody presses Try again; a change of language needs no new answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [computer.id, asked, round]);
+  }, [question]);
 
   const rows = found?.rows ?? [];
   const goes = rows.filter((row) => row.action !== "stay");

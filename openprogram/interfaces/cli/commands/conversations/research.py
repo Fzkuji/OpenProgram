@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from openprogram.host.language import said, tr
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 

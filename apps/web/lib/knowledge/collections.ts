@@ -2,6 +2,9 @@
  *  (openprogram/interfaces/server/routes/catalog/knowledge.py), and the words for their states. */
 import { jsonFetch } from "@/lib/net/fetch-client";
 import type { Place } from "@/lib/files/file-place";
+import { KNOWLEDGE_KEY } from "./conversation-use";
+
+export * from "./conversation-use";
 
 export type Text = (en: string, zh: string) => string;
 export type SourceKind = "file" | "folder" | "page" | "note";
@@ -73,9 +76,6 @@ export interface Hit {
   collection: string; collection_name: string; kind: SourceKind; source: string; path: string; title: string;
   place: Place; heading: string; content: string; state: "same" | "changed" | "gone";
 }
-
-export const KNOWLEDGE_KEY = "/api/knowledge";
-export const KNOWLEDGE_TOPIC = "knowledge";
 
 const at = (id: string, rest = "") => `${KNOWLEDGE_KEY}/${encodeURIComponent(id)}${rest}`;
 const send = <T>(url: string, method: string, body?: unknown) =>
@@ -221,11 +221,3 @@ export function refusalText(error: unknown, text: Text): string {
   const known = code ? words[code] : undefined;
   return known ? text(...known) : message || text("Something went wrong. Try again.", "操作失败，请重试。");
 }
-
-export type CollectionChoice = Pick<Collection, "id" | "name" | "description" | "status" | "documents" | "everywhere">;
-/** What one conversation uses: its own choice, or null for the collections of its project and Agent (`default`). */
-export interface CollectionUse { choice: string[] | null; default: string[]; collections: CollectionChoice[] }
-export const readUse = (of: { session: string; branch: string; agent: string; project: string }) =>
-  jsonFetch<CollectionUse>(`${KNOWLEDGE_KEY}/use?${new URLSearchParams({ session_id: of.session, branch_id: of.branch, agent_id: of.agent, project_id: of.project })}`);
-export const chooseCollections = (session: string, branch: string, choice: string[] | null) =>
-  send<{ choice: string[] | null }>(`${KNOWLEDGE_KEY}/use`, "PUT", { session_id: session, branch_id: branch, choice });

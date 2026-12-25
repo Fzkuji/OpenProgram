@@ -19,6 +19,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.caller import authority_of
+
 _log = logging.getLogger(__name__)
 
 _OPENPROGRAM = "openprogram"
@@ -1137,12 +1139,11 @@ async def _watch_execution(db, target: str, timeout: float, until_asked: bool) -
     return JSONResponse(payload)
 
 
-def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+def _cross_send_sync(body: dict[str, Any], caller: dict[str, Any]) -> tuple[dict[str, Any], int]:
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.dispatch import DeliveryAdmission, deliver
     from openprogram.runtime.jobs import agent_result, get_runner, notices
     from openprogram.runtime.jobs.types import JobStatus, is_terminal
-    from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.state.authority import runtime_authority
 
     db = default_db()
@@ -1190,7 +1191,7 @@ def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
     target_row = _session_meta(db, run_session) or {}
     chosen_agent = str(target_row.get("agent_id") or parent_agent or "main")
-    authority = runtime_authority(local_owner_authority(), "cli")
+    authority = runtime_authority(caller, "cli")
     ancestors = [caller_sid] if from_raw and caller_sid != run_session else None
 
     admissions: list[DeliveryAdmission] = []
@@ -1607,7 +1608,7 @@ def register(app) -> None:
         if denied is not None:
             return denied
         data = body if isinstance(body, dict) else {}
-        payload, code = await asyncio.to_thread(_cross_send_sync, data)
+        payload, code = await asyncio.to_thread(_cross_send_sync, data, authority_of(request.scope))
         return JSONResponse(payload, status_code=code)
 
     @app.get("/api/sessions/cross/read")

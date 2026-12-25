@@ -40,6 +40,16 @@ def clean_links():
     links._route.clear()
 
 
+@pytest.fixture(autouse=True)
+def nothing_answers(monkeypatch):
+    """The addresses here are nobody's; a test that has a computer answer puts it in place."""
+    def off(url, **_sent):
+        raise httpx.ConnectError("off")
+
+    for method in ("get", "delete"):
+        monkeypatch.setattr(httpx, method, off)
+
+
 @pytest.fixture
 def quiet(monkeypatch):
     monkeypatch.setattr(links, "_lists_changed", lambda: None)

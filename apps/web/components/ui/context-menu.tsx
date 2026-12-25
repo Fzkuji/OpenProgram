@@ -16,6 +16,7 @@ import * as ContextMenuPrimitive from "@radix-ui/react-context-menu"
 import { ChevronRight } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useKeyboardCloseFocus } from "@/components/ui/menu/keyboard-close-focus"
 import {
   CHECK_SLOT_PAD,
   GROUP_LABEL,
@@ -61,9 +62,10 @@ const MENU_MOTION =
 const ContextMenuContent = React.forwardRef<
   React.ElementRef<typeof ContextMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof ContextMenuPrimitive.Content>
->(({ className, onCloseAutoFocus, ...props }, ref) => {
+>(({ className, onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
+  const closeFocus = useKeyboardCloseFocus({ onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside })
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
@@ -71,14 +73,7 @@ const ContextMenuContent = React.forwardRef<
         data-slot="context-menu-content"
         data-phone-sheet={sheet ? "" : undefined}
         {...swipe}
-        onCloseAutoFocus={(event) => {
-          if (onCloseAutoFocus) {
-            onCloseAutoFocus(event)
-          } else {
-            // Do not leave stray programmatic focus on the trigger after closing.
-            event.preventDefault()
-          }
-        }}
+        {...closeFocus}
         className={cn(MENU_PANEL, MENU_MOTION, "min-w-36 text-text-primary", className)}
         {...props}
       />

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.computers import computers, pair
+from tests.support.own_computers import computers, pair
 
 
 def _db():
@@ -212,6 +212,29 @@ def test_a_folder_that_is_not_there_is_made_there(two, tmp_path):
     assert not (here / ".git").exists()
 
 
+def schedule(session_id: str) -> None:
+    """A daily task, one that is switched off and a reminder, all set in this conversation; and one set nowhere."""
+    from openprogram.runtime.scheduler import service, store
+    here = store._origin_session
+    try:
+        store._origin_session = lambda: (session_id, "main")
+        service.create_task(title="Daily", task_type="recurring", prompt="Look at it", cron="0 9 * * *")
+        service.create_task(title="Off", task_type="recurring", prompt="Look at it", cron="0 9 * * *", enabled=False)
+        service.create_task(title="Later", task_type="once", reminder="Go on", wake=True, run_at="2099-01-01T09:00:00Z")
+    finally:
+        store._origin_session = here
+    service.create_task(title="Other", task_type="recurring", prompt="Look at it", cron="0 9 * * *")
+
+
+def test_the_scheduled_tasks_of_a_conversation_are_said_to_stay(two):
+    studio, _laptop, other = two
+    studio.call(make_conversation, "local_s", None, ["hello"])
+    studio.call(schedule, "local_s")
+    notes = {note["code"]: note for note in studio.ask("POST", "/moves/plan", {"session_id": "local_s", "machine_id": other})[1]["notes"]}
+    assert notes["scheduled"]["text"].startswith("2 scheduled") and "Laptop" in notes["scheduled"]["text"]
+    assert notes["scheduled"]["text_zh"]
+
+
 def _open_folder(folder: str) -> str:
     from openprogram.state.store.project import project_store
     return project_store.resolve_project(folder).id
@@ -272,6 +295,31 @@ def test_files_git_ignores_go_along_when_named_and_the_files_there_stay(two, tmp
     # What was agreed to there holds for the files that came along, and for no other one.
     laptop.call(write, there, {"CLAUDE.md": "x"})
     assert laptop.call(allowed, there + "/AGENTS.md") is True and laptop.call(allowed, there + "/CLAUDE.md") is False
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_project_does_not_go_forward_over_a_file_git_ignores_there(two, tmp_path, committed):
+    studio, laptop, other = two
+    here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
+    project = studio.call(make_repository, here)
+    laptop.call(make_repository, there, here)
+    laptop.call(write, there, {"local.env": "of the laptop\n"})
+    studio.call(write, here, {"local.env": "from the studio\n"})
+    if committed:
+        git(here, "add", "-f", "local.env")
+        git(here, "commit", "-qm", "with the file")
+    else:
+        studio.call(write, here, {".gitignore": ""})
+    studio.call(make_conversation, "local_f", project, ["hello"])
+    asked = {"session_id": "local_f", "machine_id": other}
+    choices = {choice["how"]: choice for choice in studio.ask("POST", "/moves/plan", asked)[1]["choices"]}
+    failed = moved(studio, {**asked, "choice": choices["forward"]}, state="failed")
+    assert failed["error"] == "in_the_way" and "local.env" in failed["message"] and failed["message_zh"]
+    assert Path(there, "local.env").read_text() == "of the laptop\n"
+    assert git(there, "log", "--format=%s") == "first" and git(there, "status", "--porcelain") == ""
+    move = moved(studio, {**asked, "choice": choices["worktree"]})
+    assert Path(move["project"]["folder"], "local.env").read_text() == "from the studio\n"
+    assert Path(there, "local.env").read_text() == "of the laptop\n"
 
 
 def agree(folder: str) -> None:

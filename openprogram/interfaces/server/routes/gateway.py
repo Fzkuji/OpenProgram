@@ -75,6 +75,14 @@ from typing import Any
 from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from openprogram.host._platform.lean_imports import on_use
+
+# Few agents ask for these, so the Worker does not load them to open its port.
+audio = on_use("openprogram.models.gateway.audio")
+media = on_use("openprogram.models.gateway.media")
+videos = on_use("openprogram.models.gateway.videos")
+openmausbot = on_use("openprogram.models.gateway.agents.openmausbot")
+
 _log = logging.getLogger(__name__)
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
@@ -156,13 +164,11 @@ def _anthropic_model(entry: dict[str, Any]) -> dict[str, Any]:
 def register(app) -> None:
     from openprogram.models.gateway import (
         agy_subagent,
-        audio,
         chat_completions,
         claude_subagent,
         compact,
         desktop,
         gemini,
-        media,
         messages,
         model_information,
         ollama,
@@ -171,12 +177,10 @@ def register(app) -> None:
         responses_ws,
         science,
         self_proof,
-        videos,
         web_search,
     )
     from openprogram.models.gateway.claude_plan import plan as claude_plan, warm as claude_plan_warm
     from openprogram.models.gateway.codex import app as codex_app, beside as codex_beside
-    from openprogram.models.gateway.agents import openmausbot
     from openprogram.models.gateway.attribution import with_clone
     from openprogram.models.gateway.conversion import GatewayError, level_in
     from openprogram.models.gateway.masking import decoded, masked

@@ -17,6 +17,7 @@
  * own name and avatar through `useUserProfile`.
  */
 import { DEFAULT_USER_PROFILE, getUserProfile, subscribeUserProfile } from "@/lib/prefs/user-profile";
+import { removeLocal, writeLocal } from "@/lib/storage/local-storage";
 import { interfaceView, subscribeInterfaceView } from "./store";
 import { personalMatcher, type PersonalMatcher } from "./personal-text.ts";
 
@@ -236,7 +237,7 @@ let cover: Cover | null = null;
 export function setPersonalNames(names: readonly string[]): void {
   const text = JSON.stringify([...new Set(names)]);
   if (text === JSON.stringify(storedNames())) return;
-  try { localStorage.setItem(NAMES_KEY, text); } catch { /* they still hold for this window */ }
+  writeLocal(NAMES_KEY, text); // Not stored, they still hold for this window.
   cover?.names(wantedNames());
 }
 
@@ -249,9 +250,7 @@ export function startPersonalCover(): () => void {
       cover.stop();
       cover = null;
     }
-    if (!interfaceView().hidePersonal) {
-      try { localStorage.removeItem(NAMES_KEY); } catch { /* nothing kept */ }
-    }
+    if (!interfaceView().hidePersonal) removeLocal(NAMES_KEY);
   };
   const onStorage = (event: StorageEvent) => {
     if (event.key === NAMES_KEY && event.newValue !== null) cover?.names(wantedNames());

@@ -40,6 +40,7 @@ from typing import Callable, Optional
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.models.auth.credentials import is_redacted_value as _is_redacted
 from openprogram.extensions.mcp.config import (
     MCPServerConfig,
@@ -1112,7 +1113,7 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         return JSONResponse(content=result)
 
     @app.post("/api/mcp/apps/call")
-    async def call_from_app_view(body: dict):
+    async def call_from_app_view(request: Request, body: dict):
         """A tool call an MCP App view in the chat made (``tools/call``).
 
         Body: ``{"session_id", "server", "tool", "arguments"}``. The chat
@@ -1128,7 +1129,8 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="session_id, server and tool required")
         await _require_conversation(session_id)
         try:
-            result = await call_from_app(session_id, server, tool, body.get("arguments"))
+            result = await call_from_app(session_id, server, tool, body.get("arguments"),
+                                         authority=authority_of(request.scope))
         except AppCallRefused as refused:
             return JSONResponse(content={
                 "result": {"content": [{"type": "text", "text": str(refused)}], "isError": True},

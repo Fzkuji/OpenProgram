@@ -25,6 +25,9 @@ final class TelegramServer {
     private var sinks: [ObjectIdentifier: [NetworkEngineUpdateSink]] = [:]
     /// Telegram has read the chat list in this run.
     var chatListRead = false
+    /// How far Telegram says it has read each row. It is not told a lower
+    /// number, as when the newest message went: it would correct that without end.
+    var readRows: [TelegramCatalogue.Row: Int32] = [:]
 
     private final class WeakFollower {
         weak var value: NetworkEngineSessionDelegate?

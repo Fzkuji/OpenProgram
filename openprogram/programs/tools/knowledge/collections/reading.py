@@ -18,6 +18,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.state.files.secret_names import is_secret_name
 from openprogram.state.knowledge.index import EMPTY, PARTIAL, READY, Passage
 from openprogram.state.store.catalog.words import CJK
 
@@ -41,9 +42,6 @@ _MEDIA = frozenset("""
 .lib .woff .woff2 .ttf .otf .eot .db .sqlite .sqlite3 .parquet .npy .npz .pt .onnx .safetensors .bin .dat .pkl .map .lock
 .glb .stl .step .svgz
 """.split())
-#: Files that hold keys and passwords; a folder's search never brings them up.
-_SECRET_NAME = re.compile(r"\.env(\.(?!example|sample|template).*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|keystore|jks|kdbx)"
-                          r"|\.netrc|_netrc|\.npmrc|\.pypirc|credentials", re.IGNORECASE)
 _GENERATED = re.compile(r".*\.min\.(js|css)|package-lock\.json|pnpm-lock\.yaml|\.ds_store|thumbs\.db|desktop\.ini", re.IGNORECASE)
 _CJK_CHARACTER = re.compile(f"[{CJK}]")
 _WORD = re.compile(r"\w")
@@ -69,7 +67,7 @@ class Reading(NamedTuple):
 
 def is_left_out(name: str) -> bool:
     """Whether a folder's file is not read: a picture, an archive, a program, a generated file or one with keys."""
-    return os.path.splitext(name)[1].lower() in _MEDIA or bool(_SECRET_NAME.fullmatch(name) or _GENERATED.fullmatch(name))
+    return os.path.splitext(name)[1].lower() in _MEDIA or is_secret_name(name) or bool(_GENERATED.fullmatch(name))
 
 
 # -- dividing --------------------------------------------------------------

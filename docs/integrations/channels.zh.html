@@ -213,7 +213,7 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <summary>投递细节</summary>
 <ul>
 <li>长回复填满占位后在新消息继续。占位无法编辑时改发新消息。</li>
-<li>Slack 帖子和 Telegram 论坛话题里，占位、回复、文件、智能体自己发的消息和提问都留在原处；Telegram 话题里的“正在输入”也显示在该话题。同时发到频道的 Slack 帖子回复也算一条消息。</li>
+<li>Slack 帖子和 Telegram 论坛话题里，占位、回复、文件、Agent 自己发的消息和提问都留在原处；Telegram 话题里的“正在输入”也显示在该话题。同时发到频道的 Slack 帖子回复也算一条消息。</li>
 <li>编辑服务启动前发的 Telegram 消息不起作用。</li>
 <li><code translate="no">ack_reaction on</code>（微信除外）收到时加 👀；Slack 需要 <code translate="no">reactions:write</code>。</li>
 <li>长代码块在每条消息里都完整闭合，下一条接着打开。Discord 回复不会提醒任何人，包括 <code translate="no">@everyone</code>。Telegram 拒收的图片改为按文件发送。</li>
@@ -240,7 +240,7 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <tr><th scope="row">Telegram 语音</th><td>用“设置 → 语音”里的引擎转成文字加进消息，配文保留。需要 <code translate="no">ffmpeg</code>；转写失败时这一轮会写明原因，音频文件仍在附件里。</td></tr>
 <tr><th scope="row">微信媒体</th><td>从腾讯 CDN 加密下载后解密。语音有微信转写就用转写，否则保存为模型听不了的 <code translate="no">.silk</code>。</td></tr>
 <tr><th scope="row">回复消息</th><td>被引用的文字以 <code translate="no">&gt; quoted</code> 块显示在上方（Telegram、Discord 回复；Slack 帖子）</td></tr>
-<tr><th scope="row">发送</th><td>Telegram：图片或文档。Discord：上传并带说明。Slack：外部上传，<code translate="no">files:write</code>。微信：加密、上传、按类型发送，100 MB，说明作单独消息。只上传智能体用 <code translate="no">send_file</code> 交出的文件；它写在回复里的标记不发送任何文件，并变成一句简短说明。</td></tr>
+<tr><th scope="row">发送</th><td>Telegram：图片或文档。Discord：上传并带说明。Slack：外部上传，<code translate="no">files:write</code>。微信：加密、上传、按类型发送，100 MB，说明作单独消息。只上传 Agent 用 <code translate="no">send_file</code> 交出的文件；它写在回复里的标记不发送任何文件，并变成一句简短说明。</td></tr>
 </tbody></table>
 <pre translate="no" tabindex="0"><code>from openprogram.interfaces.channels.outbound import send_file
 send_file("telegram", "default", "123456", "/path/to/report.pdf", caption="周报")</code></pre>

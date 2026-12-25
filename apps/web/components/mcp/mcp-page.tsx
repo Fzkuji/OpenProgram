@@ -109,6 +109,13 @@ export function McpPage({
     };
   }, [reload]);
 
+  // An action that connects a server lasts until the user has signed in: the
+  // page to do it on is shown meanwhile. Only such servers are taken over.
+  async function showSignIns(signal: AbortSignal) {
+    const list = await readMcpServers().catch(() => []);
+    if (!signal.aborted) list.filter((server) => server.sign_in_url).forEach(upsertServer);
+  }
+
   // The Worker says when a server connects, drops, fails or is added or
   // removed. A change during an action waits for it to end: the action
   // upserts its own result, and a list read inside a restart's stop→spawn
@@ -126,13 +133,6 @@ export function McpPage({
     const signal = lifetime.current?.signal;
     if (signal) void reload(signal);
   }, [busy, reload]);
-
-  // An action that connects a server lasts until the user has signed in: the
-  // page to do it on is shown meanwhile. Only such servers are taken over.
-  async function showSignIns(signal: AbortSignal) {
-    const list = await readMcpServers().catch(() => []);
-    if (!signal.aborted) list.filter((server) => server.sign_in_url).forEach(upsertServer);
-  }
 
   // A server's detail: the kept one at once, then read again; a failed
   // read keeps what is shown and is tried again quietly.

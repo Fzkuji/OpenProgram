@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 _ZH = {
     "root is not accepted; use project_id and relative path": "不接受 root；请使用 project_id 和相对路径",

@@ -199,7 +199,7 @@ function Review({ pull, lines, onLines, ask, reread, onDraft }: {
     <Section
       title={text("Your review", "你的审阅")}
       action={pull.own ? null : (
-        <Button type="button" size="sm" variant="elevated" onClick={() => onDraft(reviewPrompt(pull, text))}>{text("Review with the agent…", "让 agent 审阅…")}</Button>
+        <Button type="button" size="sm" variant="elevated" onClick={() => onDraft(reviewPrompt(pull, text))}>{text("Review with the agent…", "让 Agent 审阅…")}</Button>
       )}
     >
       {lines.length ? (
@@ -376,7 +376,7 @@ export function PullRequestDetail({ pull, repair, sessionId, folder, reading, as
             ) : null}
             {open && summary?.failed_count ? (
               <Button type="button" size="sm" variant="elevated" onClick={() => onDraft(fixChecksPrompt({ number: pull.number, url: pull.url, checks: summary }, text))}>
-                {text("Fix with the agent…", "让 agent 修复…")}
+                {text("Fix with the agent…", "让 Agent 修复…")}
               </Button>
             ) : null}
           </>
@@ -431,7 +431,7 @@ export function PullRequestDetail({ pull, repair, sessionId, folder, reading, as
             : text(`Review comments: ${unresolved} unresolved of ${total}`, `审阅评论：${total} 条中 ${unresolved} 条未解决`)}
           action={open && unresolved ? (
             <Button type="button" size="sm" variant="elevated" onClick={() => onDraft(answerReviewPrompt(pull, text))}>
-              {text("Work through them with the agent…", "让 agent 处理…")}
+              {text("Work through them with the agent…", "让 Agent 处理…")}
             </Button>
           ) : null}
         >
@@ -512,7 +512,7 @@ export function PullRequestDetail({ pull, repair, sessionId, folder, reading, as
             </Button>
           ) : null}
           {open && !pull.fork && (pull.mergeable === "CONFLICTING" || pull.merge_state === "DIRTY") ? (
-            <Button type="button" variant="elevated" onClick={() => onDraft(conflictPrompt(pull, text))}>{text("Resolve with the agent…", "让 agent 解决…")}</Button>
+            <Button type="button" variant="elevated" onClick={() => onDraft(conflictPrompt(pull, text))}>{text("Resolve with the agent…", "让 Agent 解决…")}</Button>
           ) : null}
         </div>
         {(pull.auto_merge || pull.queue) && open ? (

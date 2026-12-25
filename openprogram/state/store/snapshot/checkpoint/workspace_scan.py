@@ -35,6 +35,7 @@ import threading
 import time
 from typing import NamedTuple
 
+from openprogram.host._platform.cloud_files import content_is_away
 from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata, made_ns, remove_file, resolved_path, under
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 
@@ -78,9 +79,8 @@ _GIT_SECONDS = 20
 _READERS = 8
 #: Fewer files than this are read one after another.
 _FEW_FILES = 16
-#: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
-#: not on this computer, and reading it makes OneDrive or the like download it.
-_NOT_HERE = 0x1000 | 0x400000
+#: A file here can be listed while its content is in the cloud only.
+_ONLINE_ONLY = os.name == "nt" or sys.platform == "darwin"
 
 
 class SeenFile(NamedTuple):
@@ -89,7 +89,7 @@ class SeenFile(NamedTuple):
     mode_bits: int
     device: int
     content: bytes | None = None
-    #: The content is not on this computer (:data:`_NOT_HERE`), so it is not read.
+    #: The content is not on this computer (:func:`content_is_away`), so it is not read.
     away: bool = False
     #: The digest of content that is not kept (:meth:`Workspace.name_contents`).
     digest: str | None = None
@@ -187,12 +187,8 @@ def _signature(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino
 
 
-def _away(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & _NOT_HERE)
-
-
 def _seen(info: os.stat_result) -> SeenFile:
-    return SeenFile(_signature(info), stat.S_IMODE(info.st_mode), info.st_dev, away=_away(info))
+    return SeenFile(_signature(info), stat.S_IMODE(info.st_mode), info.st_dev, away=content_is_away(info))
 
 
 def seen_now(path: str) -> SeenFile | None:
@@ -566,7 +562,7 @@ class Workspace:
             item = known(path)
             # Downloading a file, or freeing its space again, leaves the signature as it is.
             if item is None or item.signature != signature or (
-                windows and item.content is None and item.away != _away(info)
+                _ONLINE_ONLY and item.content is None and item.away != content_is_away(info)
             ):
                 if not regular(info.st_mode):
                     continue

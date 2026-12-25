@@ -13,9 +13,12 @@ import json
 import types
 
 import pytest
+from tests.support.owner_client import OWNER_SCOPE
 
 
 class _FakeWS:
+    scope = OWNER_SCOPE
+
     def __init__(self) -> None:
         self.sent: list[dict] = []
 

@@ -122,8 +122,9 @@ extension TelegramServer {
                     .botCommand(.init(flags: 0, command: "settings", description: zh ? "模型、思考强度与权限设置" : "Model, thinking & permission settings")),
                     .botCommand(.init(flags: 0, command: "changes", description: zh ? "查看工作区代码改动" : "View workspace changes")),
                     .botCommand(.init(flags: 0, command: "files", description: zh ? "浏览项目文件" : "Browse project files")),
-                    .botCommand(.init(flags: 0, command: "share", description: zh ? "用链接分享这个会话" : "Share this conversation by a link")),
-                    .botCommand(.init(flags: 0, command: "export", description: zh ? "把会话导出为 PDF、HTML 或 Markdown" : "Export the conversation as PDF, HTML or Markdown")),
+                    .botCommand(.init(flags: 0, command: "trust", description: zh ? "查看这个文件夹带有的文件" : "See the files this folder brings")),
+                    .botCommand(.init(flags: 0, command: "share", description: zh ? "用链接分享这个对话" : "Share this conversation by a link")),
+                    .botCommand(.init(flags: 0, command: "export", description: zh ? "把对话导出为 PDF、HTML 或 Markdown" : "Export the conversation as PDF, HTML or Markdown")),
                     .botCommand(.init(flags: 0, command: "translate", description: zh ? "翻译 Word、PowerPoint、Excel 或 PDF 文件" : "Translate a Word, PowerPoint, Excel or PDF file")),
                 ]
                 let botFlags = bits(0, 2) | (about == nil ? 0 : bits(1))

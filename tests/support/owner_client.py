@@ -11,6 +11,12 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 ORIGIN = "http://127.0.0.1:18100"
+OWNER_PRINCIPAL = "owner/install/0123456789abcdef"
+#: The ASGI scope of a socket or request the server takes for the owner's.
+OWNER_SCOPE = {"state": {"authority": {
+    "speaker_kind": "owner", "speaker_id": "owner/local", "speaker_display": "Owner",
+    "principal_id": OWNER_PRINCIPAL, "authority_tier": "owner", "interaction": "interactive",
+}}}
 
 
 def owner_client(app: Any, **kwargs: Any) -> TestClient:
@@ -19,7 +25,7 @@ def owner_client(app: Any, **kwargs: Any) -> TestClient:
 
     state = OwnerAuthState.from_raw_token(
         bytes(range(32)),
-        owner_principal_id="owner/install/0123456789abcdef",
+        owner_principal_id=OWNER_PRINCIPAL,
         bind_host="127.0.0.1",
         port=18100,
         allowed_origins=frozenset({ORIGIN}),

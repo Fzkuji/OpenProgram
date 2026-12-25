@@ -30,7 +30,7 @@ import {
   type DraftTexts, type SendRequest,
 } from "./returned-sends";
 import type { ChatAttachment } from "@/components/chat/composer/submit/send-chat-message";
-import type { CompareRequest } from "@/lib/chat/compare/compare-models";
+import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
 import type { PastedTextElement } from "./paste-elements";
 import { queuedAttachmentIds, queuedFilesReady, queuedHasAttachments, queuedMessagePayload, snapshotQueuedAttachments, type QueuedAttachments, type QueuedRecording } from "./queued-attachments";
 import {

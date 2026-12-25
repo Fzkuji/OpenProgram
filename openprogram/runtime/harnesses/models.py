@@ -1,10 +1,14 @@
 """The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``).
 
-Read through a short-lived ``codex app-server`` as the Worker starts and kept, for the
-next Worker too (``kept.py``) while the files a reading depends on are the same; one older
+Read through a short-lived process of the agent, such as ``codex app-server``, and kept, for
+the next Worker too (``kept.py``) while the files a reading depends on are the same; one older
 than a few minutes is still answered and read again in the background, so opening the
 Harness menu waits on a process only for an agent never read before, or changed while no
 Worker ran.
+
+An agent is started only for a person who opens a list of agents or a conversation that runs
+in it, never as the Worker starts or for a model that asks for the list (:func:`kept_harnesses`): its program may renew a sign-in, ask for the keychain, and
+write into its own folder (DeepSeek Harness tells its models only to a new session).
 """
 from __future__ import annotations
 
@@ -456,10 +460,18 @@ def _cache_key(harness_id: str, machine: Any = None) -> str:
 def _provider_label(harness_id: str) -> tuple[str, str]:
     from openprogram.runtime.harnesses.acp.agents import on_machine
     known = {"codex": "Codex", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
-             "antigravity": "Antigravity", "cursor": "Cursor"}
+             "antigravity": "Antigravity", "cursor": "Cursor", "gemini-cli": "Gemini CLI", "hermes": "Hermes"}
     agent = on_machine(harness_id)
     provider = "deepseek-harness" if harness_id == "deepseek-harness" else f"{harness_id}-harness"
     return provider, known.get(harness_id) or (agent.label if agent else harness_id)
+
+
+def _stays_here(harness_id: str, machine: Any) -> bool:
+    """Whether the agent is asked for on another machine, where it does not run."""
+    if machine is None:
+        return False
+    from openprogram.runtime.harnesses.machine import runs_there
+    return not runs_there(harness_id)
 
 
 def _read_there(harness_id: str, machine: Any) -> dict:
@@ -469,7 +481,7 @@ def _read_there(harness_id: str, machine: Any) -> dict:
     provider, label = _provider_label(harness_id)
     entry: dict[str, Any] = {"id": harness_id, "provider": provider, "label": label, "installed": False, "version": "",
                              "signedIn": False, "models": [], "agents": []}
-    if not machines.runs_there(harness_id):
+    if _stays_here(harness_id, machine):
         return {**entry, "error": "this_computer_only"}
     try:
         if harness_id == "codex":
@@ -586,10 +598,13 @@ def _keep(harness_id: str, stamp: list, entry: dict) -> None:
     kept.put(harness_id, stamp, value)
 
 
-def list_harnesses(*, refresh: bool = False, machine: Any = None) -> list[dict]:
-    """Every harness OpenProgram can drive, as this computer has it, or as ``machine`` does."""
+def list_harnesses(*, refresh: bool = False, machine: Any = None, only: str = "") -> list[dict]:
+    """Every harness OpenProgram can drive, or the one named ``only``, as this computer has it, or
+    as ``machine`` does."""
     _read_added_agents()
-    harness_ids = tuple(_READERS)
+    harness_ids = tuple(harness_id for harness_id in _READERS if only in ("", harness_id))
+    if not harness_ids:
+        return []
     if machine is None and refresh:
         for harness_id in harness_ids:
             _look_again(harness_id)
@@ -605,11 +620,33 @@ def list_harnesses(*, refresh: bool = False, machine: Any = None) -> list[dict]:
         return list(pool.map(lambda hid: read_harness(hid, refresh=refresh, machine=machine), harness_ids))
 
 
+def kept_harnesses(machine: Any = None) -> list[dict]:
+    """Every harness as it was last read, by the Worker before this one too: what a model that asks for the
+    list is told, for which no agent is started. One that was never read has its name alone, with ``unread``."""
+    _read_added_agents()
+    entries = []
+    for harness_id in tuple(_READERS):
+        with _cache_lock:
+            cached = _cache.get(_cache_key(harness_id, machine))
+        if cached is None:
+            provider, label = _provider_label(harness_id)
+            entries.append({"id": harness_id, "provider": provider, "label": label,
+                            **({"error": "this_computer_only"} if _stays_here(harness_id, machine) else {"unread": True})})
+        elif machine is not None:
+            entries.append(_now_there(harness_id, cached[1], machine))
+        else:
+            entries.append(_now_here(harness_id, cached[1], start=False))
+    return entries
+
+
 def read_harness(harness_id: str, *, refresh: bool = False, machine: Any = None) -> dict:
     """The harness as last read, its sign-in as it is now; on ``machine`` when it is given."""
-    if machine is not None:
-        return _now_there(harness_id, _read_harness(harness_id, refresh=refresh, machine=machine), machine)
-    entry = _read_harness(harness_id, refresh=refresh)
+    entry = _read_harness(harness_id, refresh=refresh, machine=machine)
+    return _now_here(harness_id, entry) if machine is None else _now_there(harness_id, entry, machine)
+
+
+def _now_here(harness_id: str, entry: dict, *, start: bool = True) -> dict:
+    """What of a kept reading changes without a new one. Without ``start`` no agent is started to learn it."""
     if entry.get("installed") and entry.get("provider"):
         # Whether a private chat that ran in it leaves a copy there (the hint of the private chat button).
         from openprogram.runtime.harnesses.session_removal import keeps_copy
@@ -619,10 +656,10 @@ def read_harness(harness_id: str, *, refresh: bool = False, machine: Any = None)
         # is taken again when Claude Code's own files say another account.
         from openprogram.runtime.harnesses.claude_code import account, client
         reading = account.kept()
-        if reading is None:
+        if reading is None and start:
             reading = account.read()
             entry = _read_harness(harness_id)
-        if reading.own is not None:
+        if reading is not None and reading.own is not None:
             key = None if reading.own else client.settings_key()
             entry = {**entry, "signedIn": reading.own or key is not None, "usesSettingsKey": key is not None}
     elif harness_id == "cursor" and entry.get("installed"):
@@ -695,7 +732,7 @@ def read_all_again() -> None:
     with _cache_lock:
         asked = [(harness_id, _cache[harness_id][1] if harness_id in _cache else None)
                  for harness_id, lock in _read_locks.items()
-                 if harness_id in _READERS and (harness_id in _cache or lock.locked())]
+                 if harness_id in _READERS and (harness_id in _began or lock.locked())]
     for harness_id, answered in asked:
         _read_behind(harness_id, answered)
 
@@ -831,12 +868,21 @@ def warm(provider: str) -> None:
                              name=f"harness-read-{harness_id}").start()
 
 
-def warm_all() -> None:
-    """Read every harness in the background, as the Worker starts."""
+def take_up_kept() -> None:
+    """Take up what the Worker before this one read, as the Worker starts. No agent is read: that is
+    done behind the first list that shows one."""
     _read_added_agents()
     for harness_id in tuple(_READERS):
-        threading.Thread(target=read_harness, args=(harness_id,), daemon=True,
-                         name=f"harness-read-{harness_id}").start()
+        if not kept.has(harness_id):
+            continue
+        with _cache_lock:
+            lock = _read_locks.setdefault(harness_id, threading.Lock())
+        with lock:
+            stamp = None if harness_id in _cache else _stamp(harness_id)
+            entry = _take_up(harness_id, stamp) if stamp is not None else None
+            if entry is not None:
+                with _cache_lock:
+                    _cache[harness_id] = (time.monotonic() - CACHE_SECONDS, entry)
 
 
 def update_harness(harness_id: str) -> dict:
@@ -859,3 +905,4 @@ def forget() -> None:
     kept.forget()
     with _cache_lock:
         _cache.clear()
+        _began.clear()

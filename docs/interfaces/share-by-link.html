@@ -27,7 +27,7 @@
 <tr><th scope="row">Files, tool calls, thinking</th><td>Left out. Without files, a message shows only their names</td></tr>
 <tr><th scope="row">Who can open it</th><td><strong>This network</strong>: devices on the same Wi-Fi or cable. <strong>My tailnet</strong>: your own devices with Tailscale, wherever they are</td></tr>
 <tr><th scope="row">How long</th><td>1 day; up to 30 days, with the command line a year, or until you end it</td></tr>
-<tr><th scope="row">Password</th><td>None, or 4 to 200 characters. With one, a visitor is asked before anything is shown, and again after twelve hours or on another device</td></tr>
+<tr><th scope="row">Password</th><td>None, or 6 to 200 characters. With one, a visitor is asked before anything is shown, and again after twelve hours or on another device</td></tr>
 </tbody>
 </table>
 <p class="note">On this network the address is <code translate="no">http://</code>, so others on the same network could read what is sent. Use it on networks you trust; over a tailnet Tailscale encrypts the way.</p>
@@ -39,7 +39,7 @@
 <tr><th scope="row">Can do</th><td>Read. A link has no way to write, to send a message or to reach another conversation, the App or the files of this computer</td></tr>
 <tr><th scope="row">Address</th><td>Random and 32 characters long, on a port of its own. It holds no sign-in of yours, and no cookie is set</td></tr>
 <tr><th scope="row">Secrets</th><td>API keys, tokens and passwords that OpenProgram recognizes, the keys it holds for model services and the values under <strong>Settings → Model Services → Hidden secrets</strong> are removed from messages and text files. The dialog says how many. Read the copy yourself before you send the address: a secret made of plain words is not recognized, nor one inside a picture, a PDF, an Office file or an archive</td></tr>
-<tr><th scope="row">Left out in any case</th><td>Hidden files, files whose name marks a secret such as <code translate="no">id_rsa</code> or <code translate="no">credentials.json</code>, files over 100 MB, texts over 32 MB, and files of another conversation. The dialog says how many</td></tr>
+<tr><th scope="row">Left out in any case</th><td>Hidden files, files whose name marks a secret such as <code translate="no">id_rsa</code> or <code translate="no">credentials.json</code>, files over 100 MB, texts over 32 MB, and files that belong to another conversation. A file of another conversation that a message here holds as an attachment belongs to this one too. The dialog says how many</td></tr>
 <tr><th scope="row">Later changes</th><td>Not in the copy until you choose <strong>Update the copy</strong>. The address stays the same</td></tr>
 </tbody>
 </table>

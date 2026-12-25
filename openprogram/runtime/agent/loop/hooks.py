@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,5 @@
 <title>用链接分享与导出</title>
-<meta name="description" content="把会话或智能体制作的页面的副本用链接发给别人，由这台电脑提供；选择包含哪些内容、谁能打开、有效期多长，随时结束；也可以把会话保存为 PDF、HTML 或 Markdown。">
+<meta name="description" content="把会话或 Agent 制作的页面的副本用链接发给别人，由这台电脑提供；选择包含哪些内容、谁能打开、有效期多长，随时结束；也可以把会话保存为 PDF、HTML 或 Markdown。">
 <meta name="covers" content="openprogram/operations/sharing openprogram/interfaces/server/share_app.py openprogram/interfaces/server/share_listener.py openprogram/interfaces/server/routes/files/shares.py openprogram/interfaces/server/routes/files/export.py openprogram/interfaces/cli/commands/conversations/shares.py openprogram/host/resources/page_pdf.py openprogram/state/store/session/reading/export_page.py apps/web/components/share apps/web/components/settings/sections/shared-links-settings.tsx apps/web/lib/share">
 <h1>用链接分享与导出</h1>
 <ol class="flow fig-narrow">
@@ -27,7 +27,7 @@
 <tr><th scope="row">文件、工具调用、思考过程</th><td>不包含。不包含文件时，消息中只显示文件名</td></tr>
 <tr><th scope="row">谁可以打开</th><td><strong>当前网络</strong>：同一 Wi-Fi 或有线网络中的设备。<strong>我的 Tailscale 网络</strong>：你自己装有 Tailscale 的设备，在哪里都可以</td></tr>
 <tr><th scope="row">有效期</th><td>1 天；最长 30 天（命令行中最长一年），或直到你手动结束</td></tr>
-<tr><th scope="row">密码</th><td>无，或 4 至 200 个字符。设置密码后，访问者必须先输入密码才能看到内容；十二小时后或换一台设备时需要重新输入</td></tr>
+<tr><th scope="row">密码</th><td>无，或 6 至 200 个字符。设置密码后，访问者必须先输入密码才能看到内容；十二小时后或换一台设备时需要重新输入</td></tr>
 </tbody>
 </table>
 <p class="note">在当前网络中，地址是 <code translate="no">http://</code>，同一网络中的其他人可能读到传输的内容，请只在信任的网络中使用；通过 Tailscale 网络时，传输由 Tailscale 加密。</p>
@@ -39,7 +39,7 @@
 <tr><th scope="row">能做什么</th><td>只能阅读。链接不能写入、不能发送消息，也不能访问其他会话、App 或这台电脑上的文件</td></tr>
 <tr><th scope="row">地址</th><td>随机生成，共 32 个字符，使用单独的端口。其中不含你的登录信息，也不设置 cookie</td></tr>
 <tr><th scope="row">凭据</th><td>OpenProgram 能识别的 API 密钥、token 和密码，它为模型服务保存的密钥，以及<strong>设置 → 模型服务 → 已隐去的密钥</strong>中的值，都会从消息和文本文件中移除，对话框会说明移除了多少处。发送地址之前请自己读一遍副本：由普通词语组成的密码无法识别，图片、PDF、Office 文件和压缩包中的凭据也无法识别</td></tr>
-<tr><th scope="row">始终不包含</th><td>隐藏文件、名称表明含有凭据的文件（例如 <code translate="no">id_rsa</code> 或 <code translate="no">credentials.json</code>），超过 100 MB 的文件、超过 32 MB 的文本，以及其他会话的文件。对话框会说明有多少个</td></tr>
+<tr><th scope="row">始终不包含</th><td>隐藏文件、名称表明含有凭据的文件（例如 <code translate="no">id_rsa</code> 或 <code translate="no">credentials.json</code>），超过 100 MB 的文件、超过 32 MB 的文本，以及属于其他会话的文件。本会话的消息以附件形式带有的其他会话的文件，也属于本会话。对话框会说明有多少个</td></tr>
 <tr><th scope="row">之后的更改</th><td>选择<strong>更新副本</strong>之前不会出现在副本中。更新后地址不变</td></tr>
 </tbody>
 </table>

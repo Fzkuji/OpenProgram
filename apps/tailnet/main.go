@@ -13,6 +13,11 @@
 //	{"state":"running","url":"https://<name>.<tailnet>.ts.net","marks_tailnet":"yes"}
 //	{"state":"error","message":"..."}
 //
+// Once signed in, a line also carries "expires", the time the sign-in runs out
+// (seconds since 1970), unless the owner switched that off in Tailscale. From
+// two weeks before, "running" comes with the "login_url" that renews it; once
+// it has run out, "needs_login" may come before its "login_url".
+//
 // The address answers the internet, through Funnel, and the devices of the
 // owner's tailnet, directly. A request of the latter carries
 // X-OpenProgram-Tailnet with the value of OPENPROGRAM_TAILNET_MARK, so the
@@ -38,6 +43,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -46,11 +52,19 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
 // The port Funnel answers on; the address it gives is plain https://<name>.
 const funnelPort = 443
+
+// How long before the sign-in runs out the link that renews it is given, and
+// how long to wait for that link before asking Tailscale again.
+const (
+	renewWithin = 14 * 24 * time.Hour
+	askAgain    = time.Minute
+)
 
 // What tells the Worker that a request came from a device of the tailnet.
 const (
@@ -144,19 +158,21 @@ type sidecar struct {
 	marks   bool // whether a request from the tailnet is marked
 
 	mu        sync.Mutex
-	browseURL string // the last login link the backend asked to open
-	enableURL string // the admin link that turns on HTTPS and Funnel
+	browseURL string    // the last login link the backend asked to open
+	enableURL string    // the admin link that turns on HTTPS and Funnel
+	asked     time.Time // when a sign-in link was last asked for; starting asks for one too
 	serving   *http.Server
 	listener  net.Listener
 	address   string
 }
 
-func (s *sidecar) running(address string) {
+// running is the state line of an address that answers.
+func (s *sidecar) running(address string) map[string]string {
 	fields := map[string]string{"state": "running", "url": address}
 	if s.marks {
 		fields["marks_tailnet"] = "yes"
 	}
-	emit(fields)
+	return fields
 }
 
 func (s *sidecar) stopServing() {
@@ -172,6 +188,26 @@ func (s *sidecar) stopServing() {
 	}
 }
 
+// signIn adds to a state line when the sign-in runs out and, when that is
+// near or past, the link that renews it. Tailscale makes such a link only
+// when asked; until it is used, a sign-in that still holds goes on.
+func (s *sidecar) signIn(ctx context.Context, st *ipnstate.Status, fields map[string]string) map[string]string {
+	due := st.BackendState == ipn.NeedsLogin.String()
+	if st.Self != nil && st.Self.KeyExpiry != nil {
+		fields["expires"] = strconv.FormatInt(st.Self.KeyExpiry.Unix(), 10)
+		due = due || time.Until(*st.Self.KeyExpiry) < renewWithin
+	}
+	switch {
+	case !due:
+	case st.AuthURL != "":
+		fields["login_url"] = st.AuthURL
+	case time.Since(s.asked) > askAgain:
+		s.asked = time.Now()
+		_ = s.lc.StartLoginInteractive(ctx)
+	}
+	return fields
+}
+
 // step looks at the backend once and moves toward serving.
 func (s *sidecar) step(ctx context.Context) {
 	st, err := s.lc.StatusWithoutPeers(ctx)
@@ -184,26 +220,26 @@ func (s *sidecar) step(ctx context.Context) {
 	switch st.BackendState {
 	case ipn.NeedsLogin.String():
 		s.stopServing()
-		link := st.AuthURL
-		if link == "" {
-			link = s.browseURL
+		fields := s.signIn(ctx, st, map[string]string{"state": "needs_login"})
+		if fields["login_url"] == "" && s.browseURL != "" {
+			fields["login_url"] = s.browseURL
 		}
-		if link == "" {
-			emit(map[string]string{"state": "starting"})
-			return
+		if fields["login_url"] == "" && fields["expires"] == "" {
+			fields["state"] = "starting"
 		}
-		emit(map[string]string{"state": "needs_login", "login_url": link})
+		emit(fields)
 	case ipn.NeedsMachineAuth.String():
 		s.stopServing()
 		emit(map[string]string{"state": "needs_login", "login_url": "https://login.tailscale.com/admin/machines",
 			"message": "An admin of this tailnet has to approve this computer."})
 	case ipn.Running.String():
+		s.browseURL = "" // used
 		s.mu.Lock()
 		active := s.serving != nil
 		addr := s.address
 		s.mu.Unlock()
 		if active {
-			s.running(addr)
+			emit(s.signIn(ctx, st, s.running(addr)))
 			return
 		}
 		if err := ipn.CheckFunnelAccess(funnelPort, st.Self); err != nil || len(st.CertDomains) == 0 {
@@ -270,7 +306,7 @@ func (s *sidecar) serve(domain string) {
 			fail(err.Error())
 		}
 	}(server, listener)
-	s.running(address)
+	emit(s.running(address))
 }
 
 func run(ctx context.Context, stateDir, hostname string, target *url.URL, verbose bool) error {
@@ -297,7 +333,7 @@ func run(ctx context.Context, stateDir, hostname string, target *url.URL, verbos
 		return err
 	}
 	mark := os.Getenv(tailnetVariable)
-	s := &sidecar{srv: srv, lc: lc, handler: proxy(target, mark), marks: mark != ""}
+	s := &sidecar{srv: srv, lc: lc, handler: proxy(target, mark), marks: mark != "", asked: time.Now()}
 	defer func() {
 		if s.serving != nil {
 			s.serving.Close()

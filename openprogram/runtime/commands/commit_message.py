@@ -8,7 +8,7 @@ from typing import Any
 import logging
 
 from openprogram.host._platform.process_ownership import run_with_deadline
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 _log = logging.getLogger(__name__)
 

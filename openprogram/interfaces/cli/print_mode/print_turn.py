@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.filesystem import text_digest
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli.print_mode import print_stop
 
 _log = logging.getLogger(__name__)

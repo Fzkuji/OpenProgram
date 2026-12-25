@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import "katex/dist/katex.min.css";
 import { Providers } from "./providers";
 import { THEME_BOOTSTRAP_SCRIPT } from "@/lib/prefs/appearance/theme-bootstrap";
+import { RANDOM_UUID_SCRIPT } from "@/lib/framework/random-uuid";
 import { googleSansCodeLatin, googleSansLatin, interLatin, monoLatin } from "./fonts";
 
 // Fonts are bundled, never fetched from Google: Inter's Latin face comes
@@ -53,6 +54,7 @@ export default function RootLayout({
           re-syncs it from the cookie (source of truth) as defence in
           depth and to pick up a change made in another tab.
         */}
+        <script dangerouslySetInnerHTML={{ __html: RANDOM_UUID_SCRIPT }} />
         <script
           dangerouslySetInnerHTML={{
             __html: `(function () {

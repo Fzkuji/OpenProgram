@@ -30,6 +30,7 @@ FACTS = frozenset({
     "command_runs",
     "git_host_request",
     "leave_folder",
+    "move_to_trash",
 })
 
 
@@ -95,6 +96,17 @@ def leave_folder(folder: str) -> None:
         provider(folder)
 
 
+def move_to_trash(moves: dict[str, str], *, owner: str, run: str, origin: dict[str, Any]) -> None:
+    """Move each path to the trash together, as deletions of ``run`` that go back to the path beside it.
+
+    Raises ``OSError`` when one could not be moved, or when the trash would soon remove them for their size.
+    """
+    provider = _providers.get("move_to_trash")
+    if provider is None:
+        raise OSError("there is no trash here")
+    provider(moves, owner=owner, run=run, origin=origin)
+
+
 def git_host_request(method: str, url: str, headers: dict[str, str], body: bytes | None, *,
                      certificate: str | None, timeout: float) -> tuple[int, dict[str, str], bytes]:
     """A request to the API of a server that hosts repositories: its status,
@@ -115,6 +127,7 @@ __all__ = [
     "git_host_request",
     "leave_folder",
     "machine",
+    "move_to_trash",
     "project_machine",
     "read_violation",
     "register",

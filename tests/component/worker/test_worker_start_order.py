@@ -19,6 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 from openprogram.interfaces.server import server  # noqa: F401 - loads the dispatch module in order
 from openprogram.interfaces.server.server_runtime import first_page, websocket_dispatch
 from openprogram.operations.worker import runner, services_ready
+from tests.support.owner_client import OWNER_SCOPE
 
 
 def _names(function) -> set[str]:
@@ -74,7 +75,7 @@ def test_the_folder_line_of_the_first_page_needs_no_service():
 
 
 class _FakeWS:
-    scope: dict = {"state": {}}
+    scope = OWNER_SCOPE
 
     async def send_text(self, text):  # pragma: no cover - not reached
         raise AssertionError(text)
@@ -116,7 +117,7 @@ class _Page:
     client = None
 
     def __init__(self):
-        self.scope = {"state": {}}
+        self.scope = {"state": dict(OWNER_SCOPE["state"])}
         self.headers: dict = {}
         self.sent: list[str] = []
         self.frames: asyncio.Queue = asyncio.Queue()

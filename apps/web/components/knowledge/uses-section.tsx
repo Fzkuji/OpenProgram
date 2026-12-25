@@ -55,7 +55,7 @@ export function UsesSection({ collection, onChanged }: { collection: Collection;
           onCheckedChange={(on) => void apply("everywhere", () => changeCollection(collection.id, { everywhere: on }))} />
       </SettingsRow>
       <SettingsRow stacked label={text("Projects", "项目")}>{choices("projects", listed(projects, collection.projects))}</SettingsRow>
-      <SettingsRow stacked label={text("Agents", "智能体")}>
+      <SettingsRow stacked label={text("Agents", "Agent")}>
         {choices("agents", listed(agents.map((agent) => ({ id: agent.id, name: agent.name || agent.id })), collection.agents))}
       </SettingsRow>
     </SettingsSection>

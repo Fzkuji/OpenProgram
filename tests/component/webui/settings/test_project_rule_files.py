@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 import pytest
-from starlette.testclient import TestClient
 
 from openprogram.interfaces.server.routes import projects as routes
 from openprogram.runtime.context.prompt_assembly import agents_md, project_rules
@@ -103,12 +102,12 @@ def test_only_chosen_rules_reach_the_model_and_only_in_that_project(project):
     assert "Now spaces." not in prompt("s-work")
 
 
-def test_the_project_page_lists_and_switches_them(project, monkeypatch):
+def test_the_project_page_lists_and_switches_them(project, monkeypatch, as_owner):
     refused = []
     monkeypatch.setattr(routes, "_require_project_owner", lambda request, **_: ({}, refused[0] if refused else None))
     app = FastAPI()
     routes.register(app)
-    client = TestClient(app)
+    client = as_owner(app)
     url = f"/api/projects/{project.id}/rule-files"
     files = {row["path"]: row for row in client.get(url).json()["files"]}
     assert not any(row["used"] for row in files.values()) and files[".cursorrules"]["owner"] == "Cursor"

@@ -64,10 +64,15 @@ export function ComparisonColumns({ msg, sessionId }: { msg: ChatMsg; sessionId:
   const stamp = JSON.stringify(compare);
   const [unread, setUnread] = useState(false);
   const read = useCallback(() => {
-    setUnread(false);
     void readComparison(sessionId, msg.id).then((found) => setUnread(!found));
   }, [sessionId, msg.id]);
-  useEffect(() => { if (online) read(); }, [online, read, stamp]);
+  const question = online ? [sessionId, msg.id, stamp].join("\n") : null;
+  const [asked, setAsked] = useState(question);
+  if (asked !== question) {
+    setAsked(question);
+    if (question !== null) setUnread(false);
+  }
+  useEffect(() => { if (question !== null) read(); }, [question, read]);
 
   const columns = comparison?.columns ?? [];
   const running = columns.filter((column) => column.status === "running").length;
@@ -109,7 +114,7 @@ export function ComparisonColumns({ msg, sessionId }: { msg: ChatMsg; sessionId:
       {!open ? null : !comparison ? (unread ? (
         <p className={styles.muted} role="alert">
           {text("The replies could not be read.", "无法读取这些回复。")}
-          <Button variant="link" size="xs" onClick={read}>{text("Try again", "重试")}</Button>
+          <Button variant="link" size="xs" onClick={() => { setUnread(false); read(); }}>{text("Try again", "重试")}</Button>
         </p>
       ) : <Spinner />) : (
         <div className={styles.columns}>
@@ -163,7 +168,7 @@ function Column({ column, index, comparison, sessionId, shownBranch, text }: {
         {!column.reply_id ? (
           <p className={styles.muted}>{withoutReply(column, text)}</p>
         ) : shownBranch ? <Reply sessionId={sessionId} viewKey={viewKey} id={column.reply_id} />
-          : <OtherBranchReply sessionId={sessionId} viewKey={viewKey} id={column.reply_id} without={withoutReply(column, text)} />}
+          : <OtherBranchReply sessionId={sessionId} viewKey={viewKey} id={column.reply_id} running={running} without={withoutReply(column, text)} />}
       </div>
       <footer className="flex flex-wrap items-center gap-1 px-2 pb-2 pt-1">
         {running ? (
@@ -225,8 +230,10 @@ function Reply({ sessionId, viewKey, id }: { sessionId: string; viewKey: string;
 }
 
 /** `without` stands there while the branch has no reply. */
-function OtherBranchReply({ sessionId, viewKey, id, without }: { sessionId: string; viewKey: string; id: string; without: string }) {
-  const read = useBranchRows(sessionId, id, { headId: id });
+function OtherBranchReply({ sessionId, viewKey, id, running, without }: {
+  sessionId: string; viewKey: string; id: string; running: boolean; without: string;
+}) {
+  const read = useBranchRows(sessionId, id, { headId: id, awaited: running });
   const held = useSessionStore((s) => Boolean(selectRow(viewKey, id)(s)));
   if (held) return <Reply sessionId={sessionId} viewKey={viewKey} id={id} />;
   return read ? <p className={styles.muted}>{without}</p> : <Spinner />;

@@ -1,12 +1,13 @@
 /**
  * Links that open a copy of a conversation or of a page, which this computer
  * serves (`/api/shares`, routes/files/shares.py): what they look like, the calls
- * that change them, the sentences about them, and which dialog is open.
+ * that change them and the sentences about them. Which dialog is open is in
+ * share-dialog-state.ts.
  */
-import { create } from "zustand";
-
 import { HttpError, jsonFetch } from "../net/fetch-client.ts";
 import { setCachedSettings } from "../prefs/settings-cache.ts";
+
+export * from "./share-dialog-state.ts";
 
 export const SHARES_URL = "/api/shares";
 
@@ -55,15 +56,6 @@ export type NewShare =
   & { ways: Way[]; hours: number | null; password: string }
   & ({ kind: "conversation"; session_id: string; head_id: string; files: boolean; tools: boolean; thinking: boolean; language: string }
     | { kind: "page"; path: string; session_id?: string; project_id?: string; folder: boolean });
-
-/** What a dialog is about: a conversation, up to one message or whole, or an HTML file. */
-export type ShareTarget =
-  | { kind: "conversation"; sessionId: string; messageId?: string }
-  | { kind: "page"; path: string; sessionId?: string; projectId?: string };
-
-export const useShareDialog = create<{ target: ShareTarget | null }>(() => ({ target: null }));
-export const openShareDialog = (target: ShareTarget): void => useShareDialog.setState({ target });
-export const closeShareDialog = (): void => useShareDialog.setState({ target: null });
 
 /** Keep what a call answered where Settings reads the list. */
 function kept(reply: ShareReply): ShareReply {
@@ -117,7 +109,7 @@ export function shareProblem(error: unknown, text: Text): string {
     case "not_shareable": return text("A hidden file, or one whose name marks a secret, is not shared.", "隐藏文件或名称表明含有凭据的文件不能分享。");
     case "too_large": return text("This page has too many or too large files. Share a folder with only what it needs.", "这个页面的文件过多或过大，请只保留页面需要的文件后再分享。");
     case "no_network": return text("This computer is not on a network the link could be opened from.", "这台电脑当前没有连接可以打开链接的网络。");
-    case "short_password": return text("The password needs at least 4 characters.", "密码至少需要 4 个字符。");
+    case "short_password": return text("The password needs at least 6 characters.", "密码至少需要 6 个字符。");
     case "long_password": return text("The password can have at most 200 characters.", "密码最多 200 个字符。");
     case "not_found": return text("The link has ended.", "链接已结束。");
     default: return error instanceof Error ? error.message : String(error);

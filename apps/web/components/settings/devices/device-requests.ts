@@ -3,6 +3,7 @@
  * WebSocket (answered with ``machine_result`` for that request), and the
  * paired phones and browsers over ``/api/auth/devices``.
  */
+import { adoptRenewedToken } from "@/lib/net/auth/owner-auth-bootstrap";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 
@@ -12,6 +13,10 @@ export interface MachineResult {
   ok: boolean;
   error?: string;
   id?: string;
+  /** ``delete_machine``: that computer was not found, so it may still list this one. */
+  note?: "still_listed";
+  /** ``connect_openprogram``: an entry of the same computer, from before its data was lost. */
+  replaces?: { id: string; name: string };
 }
 
 export interface PairedDevice {
@@ -19,10 +24,18 @@ export interface PairedDevice {
   label: string;
   created_at: number;
   last_used_at: number;
+  /** ``browser``, ``computer`` or ``phone``; left out until it has said. */
+  kind?: string;
+  /** Its permanent id; a browser has none. */
+  member?: string;
+  /** A computer's profile; empty for the usual one. */
+  profile?: string;
+  /** Whether it is the person's own; left out until that was said. */
+  mine?: boolean | null;
 }
 
 // A save may wait on the kind's one round trip to its address (an OSWorld server takes up to 35 s);
-// the other changes only write settings.
+// removing another OpenProgram asks it to drop this computer; the other changes only write settings.
 export const SAVE_WAIT_MS = 60000;
 export const CHANGE_WAIT_MS = 8000;
 // Test checks each connection in turn, each bounded by its own round trip.
@@ -37,7 +50,9 @@ export async function machineRequest(
 ): Promise<MachineResult> {
   const noAnswer = { ok: false, error: text("The worker did not answer.", "后台没有响应。") };
   try {
-    return (await wsRequest<MachineResult>(action, payload, "machine_result", { requestId: true }, timeoutMs)) ?? noAnswer;
+    const answer = await wsRequest<MachineResult & { token?: string }>(action, payload, "machine_result", { requestId: true }, timeoutMs);
+    adoptRenewedToken(answer);
+    return answer ?? noAnswer;
   } catch {
     return noAnswer;
   }

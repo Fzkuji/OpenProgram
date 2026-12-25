@@ -257,7 +257,7 @@ async def forward_http_request(
     if machine_id == _AMBIGUOUS_SESSION:
         return JSONResponse({"detail": "Session ID is shared by multiple computers."}, status_code=409)
 
-    from openprogram.host.machines import get_machine
+    from openprogram.host.machines import get_machine, proof
     from openprogram.host.machines.peer import _trust_env, credential, is_paired
 
     machine = get_machine(machine_id)
@@ -311,6 +311,8 @@ async def forward_http_request(
         url = route.rstrip("/") + suffix
         is_local = links._is_local_route(route)
         try:
+            if not await anyio.to_thread.run_sync(proof.trusted, route, token):
+                continue
             async with httpx.AsyncClient(
                 trust_env=_trust_env(route),
                 timeout=httpx.Timeout(connect=4.0 if is_local else 12.0, read=60.0, write=30.0, pool=8.0),

@@ -192,8 +192,9 @@ jobs:
       - name: Typecheck the alerts of the iOS app that need no source of Telegram's
         run: |
           xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios17.0 \
-            apps/mobile/ios/OpenProgram/Backend/Wire.generated.swift \
-            apps/mobile/ios/OpenProgram/Screens/SecureFormAlert.swift apps/mobile/ios/OpenProgram/Screens/ShareAlert.swift
+            apps/mobile/ios/OpenProgram/Backend/Wire.generated.swift apps/mobile/ios/OpenProgram/Backend/AppLanguage.swift \
+            apps/mobile/ios/OpenProgram/Screens/SecureFormAlert.swift apps/mobile/ios/OpenProgram/Screens/ShareAlert.swift \
+            apps/mobile/ios/OpenProgram/Screens/FolderTrustAlert.swift
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

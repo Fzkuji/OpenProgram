@@ -26,6 +26,7 @@ import * as React from "react"
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu"
 
 import { cn } from "@/lib/utils"
+import { useKeyboardCloseFocus } from "@/components/ui/menu/keyboard-close-focus"
 import { PhoneSheetBack, PhoneSub, usePhoneSheet, usePhoneSheetSwipe } from "@/components/ui/menu/phone-sheet"
 
 const DropdownMenu = DropdownMenuPrimitive.Root
@@ -35,9 +36,10 @@ const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & { phoneDrop?: boolean }
->(({ className, align = "end", sideOffset = 4, collisionPadding = 8, hideWhenDetached = true, phoneDrop, onPointerDownOutside, onCloseAutoFocus, ...props }, ref) => {
+>(({ className, align = "end", sideOffset = 4, collisionPadding = 8, hideWhenDetached = true, phoneDrop, onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
+  const closeFocus = useKeyboardCloseFocus({ onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside })
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
@@ -48,19 +50,12 @@ const DropdownMenuContent = React.forwardRef<
         hideWhenDetached={hideWhenDetached && !sheet}
         data-phone-sheet={sheet ? (phoneDrop ? "drop" : "") : undefined}
         {...(phoneDrop ? {} : swipe)}
+        {...closeFocus}
         onPointerDownOutside={(event) => {
           // On a phone a tap outside an open menu only closes it, as on
           // iOS: the click that follows does not reach what is under it.
           if (sheet) swallowNextClick()
-          onPointerDownOutside?.(event)
-        }}
-        onCloseAutoFocus={(event) => {
-          if (onCloseAutoFocus) {
-            onCloseAutoFocus(event)
-          } else {
-            // Do not leave stray programmatic focus on the trigger button after closing.
-            event.preventDefault()
-          }
+          closeFocus.onPointerDownOutside(event)
         }}
         className={cn(
           "z-(--z-popover) outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2",

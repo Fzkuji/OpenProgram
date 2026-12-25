@@ -27,6 +27,15 @@ const LONGEST = 20_000;
 
 type Kind = "translate" | "explain";
 
+function Action({ glyph, label, focused = false, onClick }: { glyph: SolarIconName; label: string; focused?: boolean; onClick: () => void }) {
+  return (
+    <Button type="button" variant="ghost" size="sm" autoFocus={focused} onClick={onClick}>
+      <SolarIcon name={glyph} size={14} aria-hidden="true" />
+      {label}
+    </Button>
+  );
+}
+
 function SelectionToolbar({ run }: { run: SelectionRun }) {
   const { text, locale } = useTranslation();
   const bridge = desktopBridge()?.selectionToolbar;
@@ -44,6 +53,7 @@ function SelectionToolbar({ run }: { run: SelectionRun }) {
   useLayoutEffect(() => {
     const node = surface.current;
     if (!node) return;
+    // layout-read: a window that is not shown yet draws nothing, so no observer reports its first size.
     const report = () => bridge?.resize(run.id, { width: node.offsetWidth, height: node.offsetHeight });
     report();
     const observer = new ResizeObserver(report);
@@ -117,12 +127,6 @@ function SelectionToolbar({ run }: { run: SelectionRun }) {
     if (reason) setNote(insertReason(reason, text));
   }
 
-  const action = (glyph: SolarIconName, label: string, onClick: () => void, first = false) => (
-    <Button type="button" variant="ghost" size="sm" autoFocus={first && run.keyboard} onClick={onClick}>
-      <SolarIcon name={glyph} size={14} aria-hidden="true" />
-      {label}
-    </Button>
-  );
   const icon = (label: string, child: React.ReactNode, onClick: () => void, expanded?: boolean) => (
     <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 text-text-muted" aria-label={label} data-tip={label}
       aria-expanded={expanded} onClick={onClick}>
@@ -137,18 +141,18 @@ function SelectionToolbar({ run }: { run: SelectionRun }) {
         className={cn(POPOVER_SURFACE, "w-max select-none rounded-xl p-[4px] text-fs-sm")}
         onPointerEnter={() => bridge?.hover(true)} onPointerLeave={() => bridge?.hover(false)}>
         <div className="flex items-center gap-[2px]">
-          {action("global", text("Translate", "翻译"), () => void answerWith("translate"), true)}
-          {action("lightbulb-bolt", text("Explain", "解释"), () => void answerWith("explain"))}
-          {action("pen", text("Rewrite", "改写"), () => bridge?.act(run.id, "rewrite"))}
-          {action("chat-round-line", text("Ask", "提问"), () => bridge?.act(run.id, "ask"))}
+          <Action glyph="global" label={text("Translate", "翻译")} focused={run.keyboard} onClick={() => void answerWith("translate")} />
+          <Action glyph="lightbulb-bolt" label={text("Explain", "解释")} onClick={() => void answerWith("explain")} />
+          <Action glyph="pen" label={text("Rewrite", "改写")} onClick={() => bridge?.act(run.id, "rewrite")} />
+          <Action glyph="chat-round-line" label={text("Ask", "提问")} onClick={() => bridge?.act(run.id, "ask")} />
           {icon(text("More", "更多"), <MoreHorizontal aria-hidden="true" />, () => setMore(!more), more)}
           {closeButton}
         </div>
         {more ? (
           <div className="mt-[4px] flex flex-col items-start border-t border-border-light pt-[4px]">
-            {run.app ? action("eye-closed", text(`Do not show in ${run.app}`, `不在 ${run.app} 中显示`), () => bridge?.act(run.id, "exclude")) : null}
-            {action("close-circle", text("Turn the toolbar off", "关闭选中文字工具栏"), () => bridge?.act(run.id, "disable"))}
-            {action("settings", text("Settings", "设置"), () => bridge?.act(run.id, "settings"))}
+            {run.app ? <Action glyph="eye-closed" label={text(`Do not show in ${run.app}`, `不在 ${run.app} 中显示`)} onClick={() => bridge?.act(run.id, "exclude")} /> : null}
+            <Action glyph="close-circle" label={text("Turn the toolbar off", "关闭选中文字工具栏")} onClick={() => bridge?.act(run.id, "disable")} />
+            <Action glyph="settings" label={text("Settings", "设置")} onClick={() => bridge?.act(run.id, "settings")} />
           </div>
         ) : null}
       </div>
@@ -191,7 +195,7 @@ function SelectionToolbar({ run }: { run: SelectionRun }) {
             <RotateCw aria-hidden="true" />
             {text("Try again", "重试")}
           </Button>
-          {action("chat-round-line", text("Ask", "提问"), () => bridge?.act(run.id, "ask"))}
+          <Action glyph="chat-round-line" label={text("Ask", "提问")} onClick={() => bridge?.act(run.id, "ask")} />
         </div>
       )}
     </div>

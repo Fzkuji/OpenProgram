@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import discard_folder, move_folder
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host._platform.terminal import is_terminal

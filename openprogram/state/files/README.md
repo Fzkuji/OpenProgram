@@ -12,6 +12,7 @@
 - **`patch_line_endings.py`** — Unified diffs for files whose lines end in CRLF
 - **`private.py`** — Owner-only files written whole and atomically, under a file lock
 - **`search_scope.py`** — Which files a search of a folder covers, the same with ripgrep and without it
+- **`secret_names.py`** — Names of files that hold keys and passwords
 - **`text_encoding.py`** — The encoding of text a person or another program wrote
 - **`unchanged.py`** — What a file says, read again only after the file changed
 

@@ -37,7 +37,7 @@ def _project_name_of(session_id: str) -> str:
 def _project_member_ids(project_id: str) -> set[str] | None:
     """Return all session IDs belonging to ``project_id`` (with default fallback), or None if unknown."""
     try:
-        from openprogram.interfaces.server.remote_machines.links import remote_projects, split_project_key
+        from openprogram.interfaces.server.remote_machines.links import project_key, remote_projects, split_project_key
         from openprogram.state.store.project import project_store as _ps
 
         remote_split = split_project_key(project_id)
@@ -45,7 +45,7 @@ def _project_member_ids(project_id: str) -> set[str] | None:
             from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_projects
 
             for rp in [*remote_projects(set()), *mesh_remote_projects(set())]:
-                if rp.get("id") == project_id:
+                if rp.get("id") == project_key(*remote_split):
                     return set(rp.get("session_ids") or [])
             return set()
 
@@ -542,7 +542,7 @@ async def handle_list_sessions(ws, cmd: dict):
     )
     payload: dict = {
         "type": "sessions_list",
-        "data": page["rows"],
+        "data": _with_fields(page["rows"], cmd.get("fields")),
         "append": bool(before_ts is not None or project_id is not None),
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],

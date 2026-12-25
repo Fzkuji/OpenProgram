@@ -1210,8 +1210,9 @@ def _record_scan(
     return recorded
 
 
-def checkpoint_before_mesh_edit(uri: str, before_bytes: bytes | None) -> bool:
-    """Track a file's state in PromptCheckpoints before a write to a paired computer or a project's machine."""
+def checkpoint_before_mesh_edit(uri: str, before_bytes: bytes | None, mode: str = "") -> bool:
+    """Track a file's state in PromptCheckpoints before a write to a paired computer or a project's machine.
+    ``mode`` is the octal file mode of one about to be deleted."""
     if not is_elsewhere(uri):
         return False
     try:
@@ -1231,6 +1232,7 @@ def checkpoint_before_mesh_edit(uri: str, before_bytes: bytes | None) -> bool:
                     "digest": f"sha256:{digest}",
                     "size": len(before_bytes),
                     "captured_sequence": seq,
+                    **({"mode": mode} if mode else {}),
                 }
             checkpoints.track_snapshot(
                 uri,

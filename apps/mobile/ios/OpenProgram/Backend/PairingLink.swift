@@ -87,7 +87,7 @@ struct PairingLink {
         self.code = code
     }
 
-    private static func origin(of url: URL) -> String? {
+    static func origin(of url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               url.user == nil, url.password == nil,
               let host = url.host, !host.isEmpty, host.lowercased() != "openprogram.io" else { return nil }

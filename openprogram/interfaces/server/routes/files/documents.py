@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from openprogram.host._platform.filesystem import filesystem_path
@@ -18,6 +18,9 @@ from openprogram.state.store.document_history import (
     DocumentHistory, DocumentHistoryError, MAX_BYTES, resolve_document,
 )
 
+from .limited_callers import refuse_home_project, refuse_outside_projects
+
+_WITHIN = [Depends(refuse_outside_projects)]
 #: What the ONLYOFFICE editor tells about its selection: at most 2000 paragraphs and those around them.
 MAX_SELECTION_BYTES = 4 * 1024 * 1024
 
@@ -161,7 +164,7 @@ def _current_content(project_id: str, path: str) -> Response:
 def register(app):
     router = APIRouter()
 
-    @router.get("/api/documents/content")
+    @router.get("/api/documents/content", dependencies=_WITHIN)
     async def get_content(project_id: str, path: str):
         try:
             return await asyncio.to_thread(_current_content, project_id, path)
@@ -170,7 +173,7 @@ def register(app):
         except FileNotFoundError:
             return _error(DocumentHistoryError("document not found", "NOT_FOUND"))
 
-    @router.get("/api/documents/stat")
+    @router.get("/api/documents/stat", dependencies=_WITHIN)
     async def get_stat(path: str, project_id: str = "", session_id: str = ""):
         def metadata():
             if project_id:
@@ -201,7 +204,7 @@ def register(app):
         except OSError:
             raise HTTPException(status_code=404, detail="file metadata unavailable")
 
-    @router.put("/api/documents/content")
+    @router.put("/api/documents/content", dependencies=_WITHIN)
     async def put_content(request: Request, project_id: str, path: str):
         if (refusal := _files_write_refusal(request)) is not None:
             return refusal
@@ -223,7 +226,7 @@ def register(app):
         except (OSError, RuntimeError, ValueError):
             return _error(DocumentHistoryError("document publication could not be confirmed", "RECOVERY_REQUIRED"))
 
-    @router.get("/api/documents/history")
+    @router.get("/api/documents/history", dependencies=_WITHIN)
     async def get_history(project_id: str, path: str, limit: int = 50, cursor: str = "0"):
         try:
             # Versions are kept of the files on this computer only.
@@ -233,7 +236,7 @@ def register(app):
         except DocumentHistoryError as exc:
             return _error(exc)
 
-    @router.get("/api/documents/history/content")
+    @router.get("/api/documents/history/content", dependencies=_WITHIN)
     async def get_history_content(project_id: str, path: str, version: str, side: str = "after"):
         try:
             raw = await asyncio.to_thread(DocumentHistory().content, project_id, path, version, side)
@@ -252,6 +255,7 @@ def register(app):
             payload = json.loads(await _raw_body(request, 16 * 1024))
             if not isinstance(payload, dict):
                 raise ValueError("object required")
+            await asyncio.to_thread(refuse_home_project, request, payload.get("project_id"))
             result = await asyncio.to_thread(DocumentHistory().restore,
                 payload.get("project_id"), payload.get("path"), payload.get("version"),
                 side=payload.get("side", "after"), baseline_revision=_baseline(payload.get("baseline_revision")),
@@ -264,7 +268,7 @@ def register(app):
         except (OSError, RuntimeError):
             return _error(DocumentHistoryError("document restore could not be confirmed", "RECOVERY_REQUIRED"))
 
-    @router.get("/api/documents/office-preview")
+    @router.get("/api/documents/office-preview", dependencies=_WITHIN)
     async def get_office_preview(path: str, project_id: str = "", session_id: str = "", looks: bool = False):
         def load_preview():
             from .office_fallback import extract_office_preview
@@ -286,7 +290,7 @@ def register(app):
             raise HTTPException(status_code=403, detail="path not allowed")
         return target
 
-    @router.post("/api/documents/office-place")
+    @router.post("/api/documents/office-place", dependencies=_WITHIN)
     async def post_office_place(request: Request, path: str, project_id: str = "", session_id: str = ""):
         """The places of the file that the selection sent, one of the ONLYOFFICE editor, may be. Changes nothing."""
         try:

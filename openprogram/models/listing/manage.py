@@ -357,9 +357,9 @@ def check(provider: str, cid: str) -> dict:
     return {"credential": credential_row(row), "check": check_of(cred.provider_id, probe)}
 
 
-def replace(provider: str, cid: str, key: str) -> dict:
+def replace(provider: str, cid: str, key: str, *, validate: bool = True) -> dict:
     """Put a new key in a stored API key's place (its name, place and id
-    stay); a rejected key is refused. Returns ``{"ok", "credential", "check"}``."""
+    stay); with ``validate`` a rejected key is refused. Returns ``{"ok", "credential", "check"}``."""
     from openprogram.models.listing.key_check import check_of
     from openprogram.models.auth.provider_policy import require_api_key
     from openprogram.models.auth.selection import clear
@@ -372,7 +372,7 @@ def replace(provider: str, cid: str, key: str) -> dict:
         require_api_key(key)
     except Exception as exc:
         raise CredentialEditError(str(exc), provider_id=provider) from None
-    probe = _probe_or_none(cred.provider_id, key, cred.payload.base_url or None)
+    probe = _probe_or_none(cred.provider_id, key, cred.payload.base_url or None) if validate else None
     _refuse_rejected(cred.provider_id, probe)
 
     def _swap(row: Credential) -> None:

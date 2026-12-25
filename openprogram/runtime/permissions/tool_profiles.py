@@ -71,6 +71,8 @@ class ToolProfile:
     #: The other values the same thing is known under (an application's other
     #: names). Deny and ask rules hold for each; an allow rule for none.
     rule_aliases: Callable[[Arguments | None], tuple[str, ...]] | None = None
+    #: ``rule_key`` under the names the same thing had before; every rule holds for each.
+    earlier_rule_keys: Callable[[Arguments | None], tuple[str, ...]] | None = None
     #: The web addresses a call opens, reads or acts on (objects with ``url``
     #: and ``form``, as ``site_rules.Site``). A tool that answers it operates
     #: pages: ``domain:`` rules for it are matched against these addresses.

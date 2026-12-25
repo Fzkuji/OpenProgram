@@ -6,6 +6,10 @@ driver (:mod:`.screen`), whose keys go to the application in front. After a
 paste the field is read again: a field that says it is unchanged took
 nothing, and the answer says so.
 
+Chrome, and programs made with Electron such as Slack and VS Code, tell
+nothing about what is in their windows until a program that assists the user
+asks for it. They are asked, and read again for a short time.
+
 ``window`` is the process id of the application, since macOS gives the
 keyboard to an application. Without the Accessibility permission nothing is
 written and the reason is ``no-access``.
@@ -13,6 +17,7 @@ written and the reason is ``no-access``.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from ..cross_platform import keys as keymap
@@ -25,6 +30,9 @@ MAX_TEXT_CHARS = 100_000
 MAX_TYPED_CHARS = 200
 #: How long an application may take to answer one Accessibility request.
 ANSWER_SECONDS = 0.7
+#: How long a Chromium program may take to build what its page tells, before recording and before the text is written.
+TARGET_SECONDS = 0.7
+FOCUS_SECONDS = 1.5
 #: How long the keys of the shortcut may stay down: typed text would combine with them.
 RELEASE_SECONDS = 3.0
 #: How long the application the text belongs to may take to come to the front.
@@ -51,6 +59,43 @@ def _focused(ax) -> Any:
     element = _attribute(ax, system, "AXFocusedUIElement")
     if element is not None:
         ax.AXUIElementSetMessagingTimeout(element, ANSWER_SECONDS)
+    return element
+
+
+def _ask_for_page(ax, pid: int) -> bool:
+    """Have a Chromium program build the accessibility tree of its pages; ``False`` for any other program.
+
+    Electron has a request of its own for this. A browser builds it on the one
+    that VoiceOver makes, which is made to no other program: one with AppKit
+    windows then moves them slowly.
+    """
+    framework = next(iter(Path(screen.bundle_path(pid) or "/nowhere").glob(
+        "Contents/Frameworks/*Framework.framework/Resources/icudtl.dat")), None)
+    if framework is None:
+        return False
+    electron = framework.parts[-3] == "Electron Framework.framework"
+    application = ax.AXUIElementCreateApplication(pid)
+    ax.AXUIElementSetMessagingTimeout(application, ANSWER_SECONDS)
+    # Electron can answer that it does not know the attribute and yet do it, so the answer says nothing.
+    ax.AXUIElementSetAttributeValue(application, "AXManualAccessibility" if electron else "AXEnhancedUserInterface", True)
+    return True
+
+
+def _focused_in(ax, owner, seconds: float) -> Any:
+    """The focused element of ``owner``, the application in front. A Chromium program that only gives its window
+    is asked for more, for ``seconds``; ``None`` when it goes on giving no more."""
+    def bare(element) -> bool:
+        return element is None or str(_attribute(ax, element, "AXRole") or "") in ("AXWindow", "AXApplication")
+
+    element = _focused(ax)
+    if not bare(element) or not _ask_for_page(ax, owner.pid):
+        return element
+    until = time.monotonic() + seconds
+    while bare(element):
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.1)
+        element = _focused(ax)
     return element
 
 
@@ -93,7 +138,7 @@ def target() -> dict[str, Any]:
         return {**found, "refused": "no-access"}
     if owner is None:
         return {**found, "refused": "no-window"}
-    element = _focused(ax)
+    element = _focused_in(ax, owner, TARGET_SECONDS)
     refused = _refusal(ax, owner, element)
     if refused == "password":
         return {**found, "refused": refused}
@@ -190,7 +235,7 @@ def insert(text: str, *, window: int = 0, selection: str = "", paste: bool = Fal
             owner = driver.front()
         if owner is None:
             return refused("no-window")
-        element = _focused(ax)
+        element = _focused_in(ax, owner, FOCUS_SECONDS)
         if reason := _refusal(ax, owner, element):
             return refused(reason)
         if selection and _selected(ax, element) != selection:

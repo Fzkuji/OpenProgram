@@ -384,7 +384,7 @@ export function presentTool(
       target: pick(args, "query", "key", "path", "content") };
   }
   if (name.startsWith("worktree_")) {
-    return { icon: "git-branch", tone: "system", title: text("Worktree", "工作树"),
+    return { icon: "git-branch", tone: "system", title: text("Worktree", "Worktree"),
       target: name.slice("worktree_".length) };
   }
   if (name.startsWith("self_update")) {

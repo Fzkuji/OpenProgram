@@ -48,7 +48,7 @@ import {
 } from "../animated-icons";
 import { FileTree } from "../files/tree/file-tree";
 import { shellPart } from "../shell-part";
-import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/agent-chart-model";
+import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/panel-widths";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { resourceSessionId } from "@/lib/chat/resources/session-resources";
 import { useCurrentProject } from "@/lib/files/files-shared";

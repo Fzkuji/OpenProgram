@@ -150,7 +150,7 @@ def test_an_interrupted_restore_of_permissions_alone_is_known_from_the_disk(stor
     path = project / "a.txt"
     journal = CheckpointStore(store._session_dir("s"))
     state = journal._inspect_state(str(path))
-    action = {"path": str(path), "target": {**state, "mode": "0444"}, "rollback": state}
+    action = {"path": str(path), "target": {**state, "mode": "0444" if os.name == "nt" else f"{READ_ONLY:04o}"}, "rollback": state}
     assert journal._classify_interrupted_action(action, "t") == "source"
     os.chmod(path, READ_ONLY)
     assert journal._classify_interrupted_action(action, "t") == "target"

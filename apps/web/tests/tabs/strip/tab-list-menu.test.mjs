@@ -229,7 +229,7 @@ describe("TabListMenu", () => {
       const toggle = view.container.querySelector("[data-tab-list-toggle]");
       assert.ok(toggle);
       assert.equal(toggle.getAttribute("aria-label"), "Search tabs (2 hidden)");
-      assert.equal(toggle.getAttribute("title"), "Search tabs (2 hidden)");
+      assert.equal(toggle.getAttribute("data-tip"), "Search tabs (2 hidden)");
 
       // Live overflow change updates aria-label while the popover is still closed.
       overflow = new Set(["tab:f:config"]);
@@ -237,6 +237,7 @@ describe("TabListMenu", () => {
         for (const fn of listeners) fn();
       });
       assert.equal(toggle.getAttribute("aria-label"), "Search tabs (1 hidden)");
+      assert.equal(toggle.getAttribute("data-tip"), "Search tabs (1 hidden)");
 
       // Popover opens with highlighted = -1 (no false active highlight on row 0).
       setRect(toggle, { left: 700, right: 728, top: 6, bottom: 34, width: 28, height: 28 });
@@ -256,6 +257,19 @@ describe("TabListMenu", () => {
         );
       });
       assert.equal(rows[0].getAttribute("data-highlighted"), "true");
+
+      // Closed or open, the label follows until no tab is hidden.
+      overflow = new Set();
+      await view.act(() => {
+        for (const fn of listeners) fn();
+      });
+      assert.equal(toggle.getAttribute("aria-label"), "Search tabs");
+      await view.act(() => toggle.click());
+      overflow = new Set(["tab:b:machines"]);
+      await view.act(() => {
+        for (const fn of listeners) fn();
+      });
+      assert.equal(toggle.getAttribute("aria-label"), "Search tabs (1 hidden)");
     } finally {
       await view.unmount();
     }

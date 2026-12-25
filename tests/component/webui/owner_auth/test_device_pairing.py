@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -326,7 +327,9 @@ def test_pair_accepts_json_charset_header():
         assert resp.status_code == 200
 
 
-def test_multi_worker_pairing_code_cannot_be_redeemed_twice(tmp_path: Path, monkeypatch):
+@pytest.fixture
+def cluster(tmp_path: Path, monkeypatch):
+    """Two Workers of one profile that share the codes."""
     from openprogram.state.backend_adapter import reset_state_backend_adapter
 
     state_dir = tmp_path / "state"
@@ -335,19 +338,237 @@ def test_multi_worker_pairing_code_cannot_be_redeemed_twice(tmp_path: Path, monk
     monkeypatch.setenv("OPENPROGRAM_MULTI_WORKER", "1")
     monkeypatch.setenv("OPENPROGRAM_STATE_BACKEND", "sqlite")
     reset_state_backend_adapter()
-    try:
-        devices_path = state_dir / "web" / "devices.json"
-        worker1 = DeviceRegistry(devices_path)
-        worker2 = DeviceRegistry(devices_path)
+    devices_path = state_dir / "web" / "devices.json"
+    yield DeviceRegistry(devices_path), DeviceRegistry(devices_path)
+    reset_state_backend_adapter()
 
-        code, _ = worker1.create_pairing(label="Tablet")
-        # Worker 2 redeems the cluster-backed code first.
-        first = worker2.redeem(code, label_hint="w2")
-        assert first is not None
-        # Worker 1 still has the code in its local _pairings dict, but must NOT redeem it again!
-        assert worker1.redeem(code, label_hint="w1") is None
-    finally:
-        reset_state_backend_adapter()
+
+def test_multi_worker_pairing_code_cannot_be_redeemed_twice(cluster):
+    worker1, worker2 = cluster
+    code, _ = worker1.create_pairing(label="Tablet")
+    # Worker 2 redeems the cluster-backed code first.
+    first = worker2.redeem(code, label_hint="w2")
+    assert first is not None
+    # Worker 1 still has the code in its local _pairings dict, but must NOT redeem it again!
+    assert worker1.redeem(code, label_hint="w1") is None
+
+
+def _paired(registry: DeviceRegistry, **asked):
+    return registry.redeem(registry.create_pairing(**asked)[0])
+
+
+def test_a_code_ends_with_the_device_that_asked_for_it(tmp_path: Path):
+    clock = Clock()
+    registry = DeviceRegistry(tmp_path / "web" / "devices.json", clock=clock)
+    phone, _ = _paired(registry)
+    tablet, _ = _paired(registry)
+    used, _ = _paired(registry, maker=phone.id)
+    code, _ = registry.create_pairing(maker=phone.id)
+    others = [registry.create_pairing()[0], registry.create_pairing(maker=tablet.id)[0]]
+    assert registry.revoke(phone.id)
+    assert registry.redeem(code) is None and registry.spend(code) is False
+    assert all(registry.redeem(other) for other in others)
+    assert used.id not in {device["id"] for device in registry.list()}, "what it had let in ends with it"
+
+    # The same when it is forgotten for being unused.
+    clock.now += IDLE_LIMIT_SECONDS - 10
+    code, _ = registry.create_pairing(maker=tablet.id)
+    clock.now += 20
+    assert registry.redeem(code) is None
+
+
+def test_what_a_device_let_in_ends_with_it_or_goes_on_with_its_newer_entry(tmp_path: Path):
+    registry = DeviceRegistry(tmp_path / "web" / "devices.json", clock=Clock())
+    phone, _ = _paired(registry, mine=True)
+    tablet, _ = _paired(registry, maker=phone.id, mine=True)
+    listed, _ = _paired(registry, maker=phone.id, mine=True)
+    guest, _ = _paired(registry, maker=tablet.id, mine=True)
+    known = "k" * 43
+    assert registry.bind_key(listed.id, known) == "new"
+    ended: list[str] = []
+    registry.watch(guest.id, lambda: ended.append(guest.id))
+    again, _ = _paired(registry, mine=True)
+    assert registry.revoke(phone.id, heir=again.id)
+    assert {row["maker"] for row in map(registry.row, (tablet.id, listed.id))} == {again.id}
+    # Nobody has to be asked, as its maker is still here.
+    assert registry.row(tablet.id)["mine"] is True
+
+    assert registry.revoke(again.id, keep={known}) and ended == [guest.id]
+    [left] = DeviceRegistry(tmp_path / "web" / "devices.json", clock=Clock()).list()
+    assert (left["id"], left["mine"]) == (listed.id, None), "its maker is gone, so the owner is asked"
+    assert registry.set_mine(listed.id, True) and registry.row(listed.id)["mine"] is True
+
+
+def test_a_code_ends_with_its_device_in_every_worker(cluster):
+    from openprogram.interfaces.server import device_access
+    from openprogram.state.backend_adapter import get_state_backend_adapter
+
+    worker1, worker2 = cluster
+    phone, _ = _paired(worker1)
+    code, _ = worker1.create_pairing(maker=phone.id, mine=True, kind="phone")
+    other, _ = worker1.create_pairing(mine=False, member="a" * 32, kind="computer")
+    assert worker2.revoke(phone.id)
+    assert len(get_state_backend_adapter().list_prefix(device_access._CLUSTER_PAIRINGS_NS)) == 1
+    assert worker1.redeem(code) is None and worker2.redeem(code) is None
+    device, _ = worker2.redeem(other)
+    row = worker1.row(device.id)
+    assert (row["mine"], row["member"], row["kind"], row["maker"]) == (False, "a" * 32, "computer", None)
+
+
+def test_a_code_asked_for_over_http_ends_with_that_device(monkeypatch):
+    from openprogram.interfaces.server.routes.identity import remote_access
+    from openprogram.interfaces.server.routes.identity.devices import router
+
+    monkeypatch.setattr(remote_access, "pairing_warnings", lambda _request, _routes: [])
+    state = _state()
+    app = FastAPI()
+    app.state.owner_auth = state
+    app.include_router(router)
+    phone, token = _paired(state.devices)
+    with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url=LAN_ORIGIN) as client:
+        def code(headers):
+            return client.post("/api/auth/pairings", headers=headers, json={}).json()["code"]
+
+        of_phone, of_owner = code({"Authorization": f"Bearer {token}"}), code(_owner(state))
+        assert state.devices.revoke(phone.id)
+        assert client.post("/api/auth/pair", json={"code": of_phone}).status_code == 401
+        assert client.post("/api/auth/pair", json={"code": of_owner}).status_code == 200
+
+
+def test_a_code_never_gives_more_than_its_maker_has():
+    registry = DeviceRegistry()
+
+    def maker(mine, browser=False):
+        code, _ = registry.create_pairing(mine=mine)
+        return registry.redeem(code, browser=browser)[0].id
+
+    makers = {"here": None, "mine": maker(True), "unasked": maker(None), "only here": maker(False),
+              "browser": maker(True, browser=True)}
+    given = {name: [_paired(registry, maker=device, mine=mine)[0].mine for mine in (True, None, False)]
+             for name, device in makers.items()}
+    assert given == {"here": [True, None, False], "mine": [True, None, False], "unasked": [None, None, False],
+                     "only here": [False, False, False], "browser": [None, None, False]}
+    # What the maker has when the code is used counts, not when it asked for it.
+    code, _ = registry.create_pairing(maker=makers["mine"], mine=True)
+    registry.set_mine(makers["mine"], False)
+    assert registry.redeem(code)[0].mine is False
+
+
+def test_a_device_of_the_list_is_removed_from_it_only_at_this_computer(tmp_path: Path, monkeypatch):
+    from openprogram.host.my_devices import key, rules, store
+    from openprogram.interfaces.server.routes.identity import remote_access
+    from openprogram.interfaces.server.routes.identity.devices import router
+
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(remote_access, "pairing_warnings", lambda _request, _routes: [])
+    state = _state()
+    app = FastAPI()
+    app.state.owner_auth = state
+    app.include_router(router)
+    mac = key.b64(b"m" * 32)
+    inside = lambda: mac in rules.devices_in(store.load())  # noqa: E731
+    with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url=LAN_ORIGIN) as client:
+        def row(**asked):
+            code = client.post("/api/auth/pairings", headers=_owner(state), json=asked).json()["code"]
+            device, token = state.devices.redeem(code)
+            return device.id, {"Authorization": f"Bearer {token}"}
+
+        def delete(device, headers):
+            return client.delete(f"/api/auth/devices/{device}", headers=headers)
+
+        (first, bearer), (second, _), (stranger, _) = row(mine=True), row(mine=False), row()
+        assert [d["mine"] for d in state.devices.list()] == [True, False, None]
+        for device in (first, second):
+            assert state.devices.bind_key(device, mac) == "new"
+        assert state.devices.bind_key(stranger, key.b64(b"s" * 32)) == "new"
+        store.write(rules.make_add(store.load(), mac, "computer", key.public()))
+
+        web, cookie = state.devices.redeem(state.devices.create_pairing()[0], browser=True)
+        refused = delete(first, {"cookie": f"{state.device_cookie_name}={cookie}", "origin": LAN_ORIGIN})
+        assert (refused.status_code, refused.json()) == (403, {"detail": "not_in_a_browser"})
+        # A computer that has paired again ends its replaced credential.
+        assert delete(first, bearer).status_code == 204 and inside()
+        assert delete(stranger, _owner(state)).status_code == 204 and inside()
+        # At this computer: it would join again, whatever this entry says. The others hear of it as it is written.
+        monkeypatch.setattr(store, "_listeners", [lambda _changes: state.devices.revoke(second)])
+        assert delete(second, _owner(state)).status_code == 204 and not inside()
+        assert [d["id"] for d in state.devices.list()] == [web.id]
+
+
+@pytest.fixture
+def client_of(tmp_path, monkeypatch):
+    """The sign-in of a computer and a client of its device routes."""
+    from openprogram.interfaces.server.routes.identity import remote_access
+    from openprogram.interfaces.server.routes.identity.devices import router
+
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(remote_access, "pairing_warnings", lambda _request, _routes: [])
+    state, app = _state(), FastAPI()
+    app.state.owner_auth = state
+    app.include_router(router)
+    with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url=LAN_ORIGIN) as client:
+        yield state, client
+
+
+def test_a_device_that_ends_its_own_older_entry_keeps_what_it_let_in(client_of):
+    state, client = client_of
+    old, bearer = state.devices.redeem(state.devices.create_pairing(mine=True)[0])
+    code = client.post("/api/auth/pairings", headers={"Authorization": f"Bearer {bearer}"}, json={}).json()["code"]
+    tablet, _ = state.devices.redeem(code)
+    new, bearer = state.devices.redeem(state.devices.create_pairing(mine=True)[0])
+    assert client.delete(f"/api/auth/devices/{old.id}", headers={"Authorization": f"Bearer {bearer}"}).status_code == 204
+    assert state.devices.row(tablet.id)["maker"] == new.id
+    # At this computer it is the device that is removed, with all it let in.
+    assert client.delete(f"/api/auth/devices/{new.id}", headers=_owner(state)).status_code == 204
+    assert state.devices.list() == []
+
+
+def test_the_owner_who_pairs_a_removed_computer_gets_the_new_token(client_of, monkeypatch):
+    from openprogram.interfaces.server import my_devices_exchange
+
+    state, client = client_of
+    monkeypatch.setattr(my_devices_exchange, "exchange", SimpleNamespace(come_back=state.renew_token))
+    _, bearer = state.devices.redeem(state.devices.create_pairing()[0])
+    old = state.token
+    asked = client.post("/api/auth/pairings", headers={"Authorization": f"Bearer {bearer}"}, json={}).json()
+    assert "token" not in asked and state.token == old
+    assert client.post("/api/auth/pairings", headers=_owner(state), json={}).json()["token"] == state.token != old
+
+
+def test_a_browser_that_is_paired_stays_the_same_device():
+    state = _state()
+    with TestClient(_app(state), base_url=LAN_ORIGIN) as client:
+        def pair(code):
+            return client.post("/api/auth/pair", headers={"origin": LAN_ORIGIN}, json={"code": code})
+
+        first = pair(state.devices.create_pairing()[0])
+        [device] = state.devices.list()
+        assert device["kind"] == "browser"
+        code, _ = state.devices.create_pairing(label="Again")
+        again = pair(code)
+        assert again.status_code == 204
+        assert again.headers["set-cookie"] == first.headers["set-cookie"]
+        assert [d["id"] for d in state.devices.list()] == [device["id"]]
+        assert pair(code).status_code == 401, "the code is used"
+        assert client.get("/api/x").json()["device"] == device["id"]
+
+        # A native client that names no origin is a new device, whatever cookie it has.
+        assert client.post("/api/auth/pair", json={"code": state.devices.create_pairing()[0]}).status_code == 200
+        assert len(state.devices.list()) == 2
+
+        # With a cookie that is no longer good the browser is a new device.
+        assert state.devices.revoke(device["id"])
+        assert pair(state.devices.create_pairing()[0]).status_code == 204
+        assert device["id"] not in {d["id"] for d in state.devices.list()}
+        assert client.get("/api/x").status_code == 200
+
+
+def test_a_browser_paired_with_an_earlier_version_is_known_by_its_cookie(tmp_path: Path):
+    path = tmp_path / "devices.json"
+    registry = DeviceRegistry(path)
+    [(web, cookie), (phone, bearer)] = [registry.redeem(registry.create_pairing()[0]) for _ in range(2)]
+    assert registry.verify(cookie, browser=True) == web.id and registry.verify(bearer) == phone.id
+    assert [(d["id"], d["kind"]) for d in DeviceRegistry(path).list()] == [(web.id, "browser"), (phone.id, "")]
 
 
 def test_idle_expiry_notifies_watchers_and_blocks_rename(tmp_path: Path):
@@ -493,10 +714,16 @@ Windows IP 配置
     assert {"172.24.160.1", "192.168.56.1", "192.168.159.1", "10.8.0.2"} <= virtual_ips
 
     monkeypatch.setattr(ways.sys, "platform", "win32")
-    monkeypatch.setattr(ways, "_windows_ipconfig_text", lambda: ipconfig_zh_with_vpn_and_wsl)
+    monkeypatch.setattr(ways, "_windows_lan", None)
+    asked = []
+    monkeypatch.setattr(ways, "_windows_ipconfig_text", lambda: asked.append(1) or ipconfig_zh_with_vpn_and_wsl)
     # Even if UDP probes hit Clash TUN (198.18.0.1) and getaddrinfo returns WSL first, Wi-Fi wins.
     monkeypatch.setattr(ways, "_socket_lan_candidates", lambda include_hostname=True: ["198.18.0.1", "172.24.160.1"])
-    assert ways.lan_address() == "192.168.31.88"
+    assert [ways.lan_address() for _ in range(3)] == ["192.168.31.88"] * 3
+    # It is asked every minute, so the program is run again only when an address has changed.
+    assert len(asked) == 1
+    monkeypatch.setattr(ways, "_socket_lan_candidates", lambda include_hostname=True: ["198.18.0.1"])
+    assert ways.lan_address() == "192.168.31.88" and len(asked) == 2
 
 
 def test_windows_lan_address_returns_empty_when_only_virtual_adapters_exist(monkeypatch):
@@ -518,6 +745,7 @@ Ethernet adapter vEthernet (Default Switch):
    Default Gateway . . . . . . . . . :
 """
     monkeypatch.setattr(ways.sys, "platform", "win32")
+    monkeypatch.setattr(ways, "_windows_lan", None)
     monkeypatch.setattr(ways, "_windows_ipconfig_text", lambda: only_virtual)
     monkeypatch.setattr(ways, "_socket_lan_candidates", lambda include_hostname=True: ["172.24.160.1"])
     assert ways.lan_address() == ""
@@ -578,12 +806,13 @@ def test_cli_web_pair_accepts_runtime_origin_preserves_via_and_prints_warnings(m
     runtime_lan = "http://192.168.31.88:18100"
     tailnet = "https://win-pc.tailnet.ts.net"
     full_link = f"{runtime_lan}/#pair=abc123&via=https%3A%2F%2Fwin-pc.tailnet.ts.net"
+    asked: list[dict] = []
 
     monkeypatch.setattr(worker_client, "require_backend_endpoint", lambda: object())
     monkeypatch.setattr(
         worker_client,
         "request",
-        lambda endpoint, method, path, body: (
+        lambda endpoint, method, path, body: asked.append(body) or (
             200,
             {
                 "code": "abc123",
@@ -601,6 +830,11 @@ def test_cli_web_pair_accepts_runtime_origin_preserves_via_and_prints_warnings(m
     assert rc == 0
     assert full_link in captured.out
     assert "Windows Firewall is blocking" in captured.err
+    assert "every device you add later" in captured.out
+
+    assert cmd_web_pair(runtime_lan, None, mine=False) == 0
+    assert "Only for someone you trust completely" in capsys.readouterr().out
+    assert asked == [{"mine": True, "label": "Phone"}, {"mine": False}]
 
 
 NONCE = "A" * 43
@@ -644,6 +878,26 @@ def test_the_server_proves_itself_to_a_device_that_sends_no_credential(tmp_path:
         assert ask(revoked, "short").status_code == 400
         assert client.get("/api/auth/challenge", params={"nonce": NONCE, "device": revoked, "revision": ""}).status_code == 400
     assert state.devices.list() == []
+
+
+def test_a_pairing_that_gives_no_rights_opens_nothing(monkeypatch):
+    from openprogram.interfaces.server import owner_auth
+
+    state = _state()
+    _, token = state.devices.redeem(state.devices.create_pairing()[0])
+    bearer = {"Authorization": f"Bearer {token}"}
+    with TestClient(_app(state), base_url=LAN_ORIGIN) as client:
+        assert client.get("/api/x", headers=bearer).status_code == 200 and state.verify_bearer(token)
+        # Less than the owner's: it acts with that, and not where only the owner may.
+        monkeypatch.setattr(owner_auth, "rights_of", lambda _row, _owner: {"authority_tier": "paired"})
+        assert client.get("/api/x", headers=bearer).json()["tier"] == "paired" and not state.verify_bearer(token)
+        monkeypatch.setattr(owner_auth, "rights_of", lambda _row, _owner: None)
+        assert client.get("/api/x", headers=bearer).status_code == 401
+        assert client.get("/api/auth/session", headers=bearer).status_code == 401
+        with pytest.raises(WebSocketDenialResponse):
+            with client.websocket_connect("/ws", headers={**bearer, "host": "192.168.1.20:18100"}):
+                pass
+        assert client.get("/api/x", headers=_owner(state)).status_code == 200
 
 
 def test_the_server_remembers_a_bounded_number_of_revoked_devices(tmp_path: Path):

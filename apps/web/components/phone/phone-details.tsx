@@ -30,7 +30,7 @@ import { useTranslation } from "@/lib/i18n";
 import { setSimpleView } from "@/lib/interface-view/save";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { navigate } from "@/lib/nav/navigate";
-import { reportPath, useSessionResearch } from "@/lib/research/research-state";
+import { reportPath, useSessionResearch } from "@/lib/research/session-research";
 import { useSessionStore } from "@/lib/session-store";
 import { findMachine, machineKeepsFiles, projectFilesReadable, projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
 import { agentName } from "@/lib/models/harnesses";

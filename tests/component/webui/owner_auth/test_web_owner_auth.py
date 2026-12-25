@@ -593,6 +593,33 @@ def test_authorization_header_never_falls_back_to_valid_cookie():
         assert response.status_code == 401
 
 
+def test_a_new_token_refuses_the_old_one_and_ends_what_is_open_with_it(tmp_path, monkeypatch):
+    async def stay(ws):
+        await ws.accept()
+        await ws.send_text("open")
+        await ws.receive()
+
+    monkeypatch.setattr("openprogram.interfaces.server.owner_auth._RENEW_SECONDS", 0.0)
+    state = OwnerAuthState.start(state_dir=tmp_path, bind_host="127.0.0.1", port=18100, allowed_origins=(),
+                                 raw_token=RAW_TOKEN, owner_principal_id=OWNER_PRINCIPAL_ID)
+    app = Starlette(routes=[Route("/api/x", lambda _request: PlainTextResponse("yes")), WebSocketRoute("/ws", stay)])
+    try:
+        with TestClient(OwnerAuthMiddleware(app, auth_state=state), base_url=LOCAL_ORIGIN) as client:
+            old, cookie = _bearer(state), {"cookie": f"{state.cookie_name}={state.cookie_value}"}
+            with client.websocket_connect("/ws", headers={**old, "host": "127.0.0.1:18100"}) as ws:
+                assert ws.receive_text() == "open"
+                state.renew_token()
+                with pytest.raises(WebSocketDisconnect):
+                    ws.receive_text()
+            assert [client.get("/api/x", headers=headers).status_code for headers in (old, cookie, _bearer(state))] == [
+                401, 401, 200]
+        # Whoever reads the file, as the commands do, has the new one.
+        assert (tmp_path / "web" / "token").read_text(encoding="ascii") == state.token
+        assert read_active_web_access(tmp_path) is not None
+    finally:
+        state.close()
+
+
 def test_websocket_requires_bearer_or_same_origin_cookie_before_accept():
     state = _state()
     with TestClient(_app(state), base_url=LOCAL_ORIGIN) as client:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ctypes
 import platform
+from pathlib import PurePosixPath
 from typing import Any, Callable, Iterable, NamedTuple
 
 from . import dictation
@@ -168,6 +169,15 @@ def avoided(app: str, excluded: Iterable[str]) -> bool:
     return any(f" {' '.join(entry.casefold().split())} " in name for entry in excluded if entry.strip())
 
 
+def _names(pid: int, app: str) -> list[str]:
+    """The names a listed program can have. macOS gives an application's name in the user's language, "密码" for
+    Passwords; its folder has the English one."""
+    if platform.system() != "Darwin":
+        return [app]
+    from .macos import screen
+    return [app, PurePosixPath(screen.bundle_path(pid)).stem]
+
+
 def selected(exclude_pid: int = 0, excluded: Iterable[str] = ()) -> dict[str, Any] | None:
     """What is selected in the program in front, as :func:`.dictation.target` says it, with where the button
     went down (``start``) and up (``end``) in the system's own pixels.
@@ -178,7 +188,7 @@ def selected(exclude_pid: int = 0, excluded: Iterable[str] = ()) -> dict[str, An
     """
     global _last
     pid, app = front()
-    if not app or pid == exclude_pid or avoided(app, excluded):
+    if not app or pid == exclude_pid or any(avoided(name, excluded) for name in _names(pid, app)):
         return None
     found = dictation.target()
     if not found or not str(found.get("selection") or "").strip():

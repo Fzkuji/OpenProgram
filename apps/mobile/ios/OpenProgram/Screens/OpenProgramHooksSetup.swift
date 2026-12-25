@@ -137,6 +137,9 @@ enum OpenProgramHooksSetup {
                     OpenProgramDeviceHooks.changed.putNext(Void())
                 }
             }
+            catalogue.asks = { question in
+                DispatchQueue.main.async { DeviceQuestions.ask(question) }
+            }
             catalogue.forgotten = { files in
                 DispatchQueue.main.async {
                     guard let mediaBox = currentAccountContext()?.account.postbox.mediaBox else { return }
@@ -254,6 +257,14 @@ enum OpenProgramHooksSetup {
                 + TelegramCatalogue.lost(with: ids, linked)
         }
 
+        OpenProgramDeviceHooks.removal = { context, hash, remove in
+            return TelegramGlance.devices[hash].map { DeviceQuestions.removal(of: $0, hash: hash, context: context, remove: remove) }
+        }
+
+        OpenProgramDeviceHooks.hasSettings = { hash in
+            return TelegramGlance.computers.contains(where: { TelegramServer.computerHash($0.id) == hash })
+        }
+
         OpenProgramDeviceHooks.openSettings = { context, navigationController, hash in
             Self.ask({ catalogue in
                 catalogue.worlds.first(where: { TelegramServer.computerHash($0.computer.id) == hash })
@@ -340,6 +351,9 @@ enum OpenProgramHooksSetup {
         let initial = TurnSettingsState(chat)
         return {
             switch command {
+            case "trust":
+                world.queue.async { world.reviewFolder(of: chat, asked: true) }
+                return
             case "share":
                 Self.share(chatId, on: world)
                 return

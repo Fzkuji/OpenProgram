@@ -97,6 +97,7 @@ class FixtureSocket {
   }
   message(type, data) { this.onmessage?.({ data: JSON.stringify({ type, data }) }); }
   close() { this.readyState = 3; }
+  addEventListener() {} removeEventListener() {}
 }
 globalThis.WebSocket = FixtureSocket;
 const noop = () => {};

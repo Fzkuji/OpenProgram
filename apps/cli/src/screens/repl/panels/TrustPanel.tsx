@@ -40,8 +40,8 @@ const KINDS: Record<string, string> = {
 const read = (target: FolderTarget, signal?: AbortSignal) => workerJson<FolderReview>(`${URL_PATH}?${targetQuery(target)}`, { signal });
 
 export function standText(review: FolderReview): string {
-  if (review.by === 'setting') return tr('New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used. Skills, commands and agents are used once you trust them.', '不审查新文件夹（设置 tools.review_new_folders）；会使用每个文件夹中的文件。技能、命令和智能体在你信任之后才使用。');
-  if (review.state === 'all') return review.by === 'update' ? tr('This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.', '此文件夹在引入文件审查之前已在使用；会使用其中的文件。技能、命令和智能体在你信任之后才使用。') : tr('Every file of this folder is used, later ones too.', '会使用此文件夹中的每个文件，包括以后新增的。');
+  if (review.by === 'setting') return tr('New folders are not reviewed (setting tools.review_new_folders); the files of every folder are used. Skills, commands and agents are used once you trust them.', '不审查新文件夹（设置 tools.review_new_folders）；会使用每个文件夹中的文件。技能、命令和 Agent 在你信任之后才使用。');
+  if (review.state === 'all') return review.by === 'update' ? tr('This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.', '此文件夹在引入文件审查之前已在使用；会使用其中的文件。技能、命令和 Agent 在你信任之后才使用。') : tr('Every file of this folder is used, later ones too.', '会使用此文件夹中的每个文件，包括以后新增的。');
   if (review.state === 'off') return tr('None of the files this folder brings is used.', '不使用此文件夹带来的任何文件。');
   const names = (paths: string[]) => paths.map((path) => plainText(path, 80)).join(', ');
   const left = review.declined ?? [];

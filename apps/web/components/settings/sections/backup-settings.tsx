@@ -190,7 +190,7 @@ export function BackupSettings() {
       title={t("settings.tab.backup")}
       description={text(
         "One file with your conversations, memory, settings, projects, programs and skills. Restore it here or on another computer.",
-        "用一个文件保存会话、记忆、设置、项目、程序和 Skills，可以在这台或另一台电脑上恢复。",
+        "用一个文件保存会话、记忆、设置、项目、程序和技能，可以在这台或另一台电脑上恢复。",
       )}
     >
       <SettingsSection title={text("Create", "创建")}>
@@ -214,7 +214,8 @@ export function BackupSettings() {
             <Progress value={backupPercent(making) ?? 0} aria-label={text("Backup progress", "备份进度")} />
           </SettingsRow>
         ) : (
-          <SettingsRow label={text("Back up now", "立即备份")} description={page ? text(`Kept in ${page.directory}`, `保存在 ${page.directory}`) : undefined}>
+          <SettingsRow label={text("Back up now", "立即备份")} description={page
+            ? <>{text("Kept in ", "保存在 ")}<span className="[overflow-wrap:anywhere]">{page.directory}</span></> : undefined}>
             <Button disabled={busy !== null} onClick={() => void create()}>
               {busy === "create" ? <Spinner /> : null}
               {busy === "create" ? text("Creating…", "正在创建…") : text("Create backup", "创建备份")}

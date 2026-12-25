@@ -25,6 +25,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { checkHarness, harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
 import { isAddedAgent, startProblem, type Harness } from "@/lib/models/harnesses";
+import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import {
   ACP_AGENTS_KEY, ACP_AGENTS_URL, sentVariables, variablesOf, type AddedAgent, type Variable,
@@ -44,15 +45,15 @@ export function AcpAgents() {
 
   // `?edit=<id>`: the chat's notice of an agent that cannot start opens it here.
   const agents = added.data?.agents;
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    const wanted = url.searchParams.get("edit");
-    if (!wanted || !agents) return;
-    url.searchParams.delete("edit");
-    window.history.replaceState(window.history.state, "", url);
-    const agent = agents.find((one) => one.id === wanted);
+  const edit = useAddressParam("edit");
+  const wanted = agents ? edit : null;
+  const [followed, setFollowed] = useState<string | null>(null);
+  if (followed !== wanted) {
+    setFollowed(wanted);
+    const agent = agents?.find((one) => one.id === wanted);
     if (agent) setForm({ agent });
-  }, [agents]);
+  }
+  useEffect(() => { if (wanted) dropAddressParam("edit"); }, [wanted]);
 
   async function reread() {
     await Promise.all([
@@ -66,7 +67,7 @@ export function AcpAgents() {
     try {
       await jsonFetch(`${ACP_AGENTS_URL}/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
     } catch (e) {
-      showToast(text("Could not remove the agent: ", "移除智能体失败：") + String(e), { tone: "error" });
+      showToast(text("Could not remove the agent: ", "移除 Agent 失败：") + String(e), { tone: "error" });
     }
     await reread();
   }
@@ -78,7 +79,7 @@ export function AcpAgents() {
       if (found?.checkError) showToast(startProblem(found, text), { tone: "error" });
       else if (found && !found.installed) showToast(text(`${found.label} was not found yet.`, `还没有找到 ${found.label}。`), { tone: "warn" });
     } catch (e) {
-      showToast(text("Could not ask the agent: ", "无法询问智能体：") + String(e), { tone: "error" });
+      showToast(text("Could not ask the agent: ", "无法询问 Agent：") + String(e), { tone: "error" });
     } finally {
       setChecking(null);
       await reread();
@@ -102,20 +103,20 @@ export function AcpAgents() {
   return (
     <>
       <SettingsSection
-        title={text("ACP agents", "ACP 智能体")}
+        title={text("ACP agents", "ACP Agent")}
         description={text(
           "Run a conversation in any agent that has an Agent Client Protocol server. Grok Build, OpenCode, Pi, Goose and GitHub Copilot CLI are in the Harness menu once installed; add others by their command.",
-          "在任何提供 Agent Client Protocol 服务的智能体中运行会话。Grok Build、OpenCode、Pi、Goose 和 GitHub Copilot CLI 安装后即在 Harness 菜单中；其他智能体按命令添加。",
+          "在任何提供 Agent Client Protocol 服务的 Agent 中运行会话。Grok Build、OpenCode、Pi、Goose 和 GitHub Copilot CLI 安装后即在 Harness 菜单中；其他 Agent 按命令添加。",
         )}
-        action={<Button variant="elevated" size="sm" onClick={() => setForm({})}>{text("Add agent", "添加智能体")}</Button>}
+        action={<Button variant="elevated" size="sm" onClick={() => setForm({})}>{text("Add agent", "添加 Agent")}</Button>}
       >
         {added.isError ? (
-          <SettingsRow label={text("The added agents could not be read.", "无法读取已添加的智能体。")}>
+          <SettingsRow label={text("The added agents could not be read.", "无法读取已添加的 Agent。")}>
             <Button variant="elevated" size="sm" onClick={() => void added.refetch()}>{text("Try Again", "重试")}</Button>
           </SettingsRow>
         ) : null}
         {listing.isError ? (
-          <SettingsRow label={text("The agents on this computer could not be read.", "无法读取这台电脑上的智能体。")}>
+          <SettingsRow label={text("The agents on this computer could not be read.", "无法读取这台电脑上的 Agent。")}>
             <Button variant="elevated" size="sm" onClick={() => void listing.refetch()}>{text("Try Again", "重试")}</Button>
           </SettingsRow>
         ) : null}
@@ -179,7 +180,7 @@ export function AcpAgents() {
           title={text(`Remove ${removing.name}?`, `移除 ${removing.name}？`)}
           description={text(
             "It leaves the Harness menu, and the values of its environment variables are deleted here. Chats that ran in it stay; choose another harness to continue them. The agent, its own settings and its sessions stay on this computer.",
-            "它会从 Harness 菜单中消失，这里保存的环境变量值会删除。在它里面运行过的对话会保留，选择其他 Harness 后可以继续。智能体本身、它自己的设置和会话仍保留在这台电脑上。",
+            "它会从 Harness 菜单中消失，这里保存的环境变量值会删除。在它里面运行过的对话会保留，选择其他 Harness 后可以继续。Agent 本身、它自己的设置和会话仍保留在这台电脑上。",
           )}
           confirmLabel={text("Remove", "移除")}
           destructive
@@ -247,12 +248,12 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
   function failure(e: unknown): string {
     const code = e instanceof HttpError ? e.code : undefined;
     return code === "bad_name" ? text("Enter a name of at most 60 characters.", "请填写不超过 60 个字符的名称。")
-      : code === "name_taken" ? text("Another agent already has this name.", "已有同名的智能体。")
+      : code === "name_taken" ? text("Another agent already has this name.", "已有同名的 Agent。")
       : code === "bad_command" ? text("Enter the command. Close every quotation mark.", "请填写命令，并确保引号成对。")
       : code === "bad_env" ? text("Check the names of the environment variables.", "请检查环境变量的名称。")
       : code === "no_value" ? text("Enter a value for every environment variable.", "请为每个环境变量填写值。")
-      : code === "unknown_harness" ? text("This agent was removed meanwhile.", "这个智能体已被移除。")
-        : text("Could not save the agent: ", "保存智能体失败：") + String(e);
+      : code === "unknown_harness" ? text("This agent was removed meanwhile.", "这个 Agent 已被移除。")
+        : text("Could not save the agent: ", "保存 Agent 失败：") + String(e);
   }
 
   async function save() {
@@ -285,7 +286,7 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="sm:max-w-[560px]" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>{agent ? text(`Edit ${agent.name}`, `编辑 ${agent.name}`) : text("Add an ACP agent", "添加 ACP 智能体")}</DialogTitle>
+          <DialogTitle>{agent ? text(`Edit ${agent.name}`, `编辑 ${agent.name}`) : text("Add an ACP agent", "添加 ACP Agent")}</DialogTitle>
         </DialogHeader>
         <form
           id="acp-agent"
@@ -308,7 +309,7 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
             <FieldDescription>
               {text(
                 "The command that starts the agent's ACP server, from its documentation. Put quotation marks around a path with spaces.",
-                "启动该智能体的 ACP 服务的命令，见它的文档。含空格的路径请加引号。",
+                "启动该 Agent 的 ACP 服务的命令，见它的文档。含空格的路径请加引号。",
               )}
             </FieldDescription>
           </div>

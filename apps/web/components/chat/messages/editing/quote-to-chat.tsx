@@ -8,8 +8,7 @@ import { addToDraft } from "@/lib/chat/add-to-draft";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { SolarIcon } from "@/components/solar-icons";
-import { showToast } from "@/lib/format-utils/toast";
-import { canHide, changeRedaction, redactionError } from "@/lib/settings/request-redaction";
+import { canHide } from "@/lib/settings/can-hide";
 import styles from "./message-editor.module.css";
 
 export function quoteToChat(sessionId: string, content: string) {
@@ -34,27 +33,6 @@ export function appendToComposer(sessionId: string, block: string, focus = true)
     input?.focus();
     input?.setSelectionRange(input.value.length, input.value.length);
   });
-}
-
-/** Send providers a placeholder for `selected` from the next request on, as
- *  an entry of the user's own in Settings; the notice takes it back. */
-export async function hideFromProviders(selected: string, text: (en: string, zh: string) => string) {
-  try {
-    const { added, enabled } = await changeRedaction("own", { kind: "value", text: selected, name: text("Selected in a chat", "在会话中选取") });
-    const link = { label: text("Settings", "设置"), href: "/settings/providers?show=behavior#request-redaction" };
-    showToast(enabled
-      ? text("Providers get a placeholder for this text from the next request on.", "从下一个请求起，服务商收到的是这段文字的占位符。")
-      : text("Saved, but Redact secrets in requests is off: nothing is hidden.", "已保存，但“隐去请求里的密钥”已关闭，不会隐去任何内容。"), {
-      tone: enabled ? "info" : "warn",
-      duration: 8000,
-      ...(added ? { action: { label: text("Undo", "撤销"), run: () => {
-        void changeRedaction(`own/${added}`, undefined, "DELETE").catch((error) => showToast(redactionError(error, text), { tone: "error" }));
-      } } } : { link }),
-      ...(enabled ? {} : { link }),
-    });
-  } catch (error) {
-    showToast(redactionError(error, text), { tone: "error" });
-  }
 }
 
 /** Branch points of the retired in-conversation branch, once kept per
@@ -165,7 +143,7 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
         quoteToChat(sessionId, selection.content); window.getSelection()?.removeAllRanges(); setSelection(null);
       }}><QuoteIcon ref={quoteIcon.ref} size={16} />{text("Add to chat", "加入当前聊天")}</Button>
       {canHide(selection.content) ? <Button type="button" variant="ghost" size="sm" onClick={() => {
-        void hideFromProviders(selection.content, text); window.getSelection()?.removeAllRanges(); setSelection(null);
+        void import("@/lib/settings/hide-from-providers").then((m) => m.hideFromProviders(selection.content, text)); window.getSelection()?.removeAllRanges(); setSelection(null);
       }}><SolarIcon name="eye-closed" size={16} aria-hidden="true" />{text("Hide from providers", "对服务商隐去")}</Button> : null}
     </div>, document.body,
   )}</>;

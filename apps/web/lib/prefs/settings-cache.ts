@@ -142,20 +142,39 @@ export function invalidateAllSettings(): void {
   getQueryClient().removeQueries({ queryKey: [SETTINGS_READ] });
 }
 
+function observe(url: string, listener: () => void): () => void {
+  return new QueryObserver(getQueryClient(), {
+    ...optionsOf(url),
+    notifyOnChangeProps: ["data"],
+    refetchInterval: (query) => untilNextTry(url, query as Query),
+  }).subscribe(listener);
+}
+
+/** Gives `take` the kept answer for `url` and every new one, for what draws
+ *  nothing with it. Reads and retries as `useSettingsData` does. */
+export function followSettings<T>(url: string, take: (answer: T) => void): () => void {
+  const tell = () => { const answer = readCachedSettings<T>(url); if (answer !== undefined) take(answer); };
+  const stop = observe(url, tell);
+  tell();
+  return stop;
+}
+
 /** The kept answer for `url`, redrawn whenever a new one arrives. Mounting
  *  reads when the answer is missing or made old, and a change while it is
  *  mounted reads again; a failed read is retried quietly while the page is
  *  mounted. `null` reads nothing. */
 export function useSettingsData<T>(url: string | null): T | undefined {
-  const subscribe = useCallback((listener: () => void) => {
-    if (!url) return () => {};
-    return new QueryObserver(getQueryClient(), {
-      ...optionsOf<T>(url),
-      notifyOnChangeProps: ["data"],
-      refetchInterval: (query) => untilNextTry(url, query as Query),
-    }).subscribe(listener);
-  }, [url]);
-  const snapshot = useCallback(() => (url ? readCachedSettings<T>(url) : undefined), [url]);
+  return useSettingsFact<T, T | undefined>(url, asRead);
+}
+
+const asRead = <T,>(answer: T | undefined) => answer;
+
+/** One fact of the kept answer, redrawn when that fact is another one and not
+ *  for every answer. `fact` is one function of its module and gives a plain
+ *  value, or a part of the answer. */
+export function useSettingsFact<T, V>(url: string | null, fact: (answer: T | undefined) => V): V {
+  const subscribe = useCallback((listener: () => void) => (url ? observe(url, listener) : () => {}), [url]);
+  const snapshot = useCallback(() => fact(url ? readCachedSettings<T>(url) : undefined), [url, fact]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 

@@ -28,7 +28,6 @@ const makeAgent=(id,model,effort)=>({id,name:id+' agent',description:'Saved',def
 window.savedAgents={alpha:makeAgent('alpha','reasoning','high'),beta:makeAgent('beta','fast','')};
 window.httpCalls=[];window.wsFrames=[];window.navigations=[];window.unexpectedRequests=[];
 window.callbackCounts={sent:0,ack:0,reject:0};
-const acknowledged=new Set();
 window.fetch=async(input,options={})=>{
   const url=String(input),method=options.method||'GET';window.httpCalls.push({url,method});
   const reply=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
@@ -41,9 +40,6 @@ window.fetch=async(input,options={})=>{
   ]});
   if(url==='/api/providers')return reply([]);
   if(url==='/api/providers/list')return reply({providers:[{id:'test',label:'Fixture provider',enabled:true,configured:true}]});
-  // An acknowledged draft is a session of the server's from then on, and its context is read.
-  const context=url.match(/^\/api\/sessions\/([^/?]+)\/context$/);
-  if(context&&acknowledged.has(decodeURIComponent(context[1])))return reply({total_used:0,window:200000});
   if(url.startsWith('/api/agent_settings'))return reply({chat:{provider:'test',model:'reasoning'}});
   window.unexpectedRequests.push({url,method});return reply({error:'Unexpected fixture request'},500);
 };
@@ -56,10 +52,7 @@ window.app={
     return sendChatMessage({text,sessionId:key,thinking:settings.thinking,webSearchEnabled:settings.webSearch,background,
       onSent:()=>window.callbackCounts.sent++,onAck:()=>window.callbackCounts.ack++,onReject:()=>window.callbackCounts.reject++});
   },
-  frame(message){
-    if(message.type==='chat_ack')acknowledged.add(message.data.session_id);
-    applyChatWsMessage(message);
-  },
+  frame:applyChatWsMessage,
   state(){const s=useSessionStore.getState();return {settings:s.composerSettingsBySession,drafts:s.composerDrafts,
     activeChatKey:s.activeChatKey,currentSessionId:s.currentSessionId,tabs:useCenterTabs.getState().tabs}},
   persisted:readSessionDraftState,
@@ -196,9 +189,8 @@ def test_ack_consumes_only_matching_agent_intent(conversation_browser):
     assert persisted[keys['second']]['agentInvocation']['trial'] is True
     page.evaluate('sid=>app.frame({type:"chat_ack",data:{session_id:sid,msg_id:"u-beta",text:"second"}})', keys['second'])
     assert 'agentInvocation' not in page.evaluate('app.persisted().composerSettingsBySession')[keys['second']]
-    # Only the draft on screen, once acknowledged, has its context read as a session.
-    assert page.evaluate("httpCalls.map(call=>call.url).filter(url=>url.startsWith('/api/sessions/'))") == [
-        f"/api/sessions/{keys['second']}/context"]
+    # The turn itself brings the numbers of the context ring; acknowledging it reads nothing.
+    assert page.evaluate("httpCalls.map(call=>call.url).filter(url=>url.startsWith('/api/sessions/'))") == []
 
 
 @pytest.fixture

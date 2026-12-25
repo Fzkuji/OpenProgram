@@ -114,7 +114,7 @@ def test_edit_ambiguous_reports_exact_and_normalized_line_numbers(worktree):
     assert out_exact.startswith(f"Error: old_string occurs 2 times in {exact_file} (at lines 2, 4).")
 
     ws_file = worktree / "ws_dup.py"
-    ws_file.write_text("x = 1  \ny = 0\nx = 1\t\n", encoding="utf-8")
+    ws_file.write_text("x = 1  \ny = 0\nx = 1\t\n", encoding="utf-8", newline="\n")
     out_norm = _run(
         "edit",
         {
@@ -123,7 +123,7 @@ def test_edit_ambiguous_reports_exact_and_normalized_line_numbers(worktree):
             "new_string": "x = 2\n",
         },
     )
-    assert f"occurs 2 times in {ws_file} (at lines 1, 3) after normalizing line endings and trailing whitespace" in out_norm
+    assert f"occurs 2 times in {ws_file} (at lines 1, 3) after normalizing trailing whitespace" in out_norm
 
     # Deterministic guarantee: plan_edit itself never fuzzy-applies.
     assert plan_edit("def f(a, b):\n    pass\n", "def f(a, c):\n    pass", "x").status == "not_found"

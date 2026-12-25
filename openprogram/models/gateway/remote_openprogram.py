@@ -607,6 +607,26 @@ def added(provider_id: str, found: dict[str, Any]) -> None:
         _log.warning("the paired computer's credential was not added to %s", provider_id, exc_info=True)
 
 
+def renewed(old: str, new: str, routes: list[str]) -> None:
+    """A paired computer's device credential was replaced and the old one ends: the remotes ``added`` with it
+    get the new one. One just paired at ``routes`` gives it also to the remotes at these addresses that have no
+    key, or the credential of a pairing that is gone: that computer was removed and added again."""
+    from openprogram.host.machines import list_machines, peer, proof
+    from openprogram.models.auth.store import get_store
+    from openprogram.models.listing.manage import replace
+    held = {row for machine in list_machines() for row in peer.rows_of(machine)}
+    at = {root(route).lower() for route in routes}
+    for pid, pcfg in remotes().items():
+        here = not at.isdisjoint(address.lower() for address in addresses(pcfg))
+        if here and not key_of(pid):
+            added(pid, {"key": new})
+        for cred in get_store().get(pid).credentials:
+            key = cred.payload.auth_value if cred.kind == "api_key" else ""
+            row = proof.row_of(key or "")
+            if key and (key == old or (here and row and row not in held and key != new)):
+                replace(pid, cred.id, new, validate=False)
+
+
 # Models (magpie remote_magpie.go)
 
 def fetch_models(provider_id: str, timeout: float = 15.0) -> Any:

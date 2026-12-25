@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from openprogram.state.user import output_style as os_mod
+from openprogram.state import output_style as os_mod
 from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
 
 

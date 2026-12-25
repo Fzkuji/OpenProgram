@@ -11,7 +11,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.programs._host.runtime import function
 from openprogram.state.knowledge.collections import NOTE, PAGE, Collection, KnowledgeError, any_collections, folder_of
 

@@ -264,12 +264,12 @@ def test_remind_is_resident_and_needs_schedule_create():
 
 def test_rest_api_creates_a_reminder(scheduler_env):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from openprogram.interfaces.server.routes.execution import scheduler as routes
+    from tests.support.owner_client import owner_client
 
     app = FastAPI()
     routes.register(app)
-    created = TestClient(app).post("/api/scheduler/tasks", json={
+    created = owner_client(app).post("/api/scheduler/tasks", json={
         "title": "Invoice", "type": "once", "reminder": "Send the invoice",
         "run_at": "2026-08-14T17:00:00+08:00",
     })

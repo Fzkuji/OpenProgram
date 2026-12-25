@@ -17,7 +17,8 @@ def test_a_failing_tests_report_is_readable(tmp_path):
     from openprogram.runtime.verification.gates import targeted_pytest_verifier
 
     test = tmp_path / "test_words.py"
-    test.write_text(f"def test_words():\n    print('{TEXT}')\n    assert False\n", encoding="utf-8")
+    test.write_text(f"import warnings\ndef test_words():\n    warnings.warn('{'long ' * 100}')\n"
+                    f"    print('{TEXT}')\n    assert False\n", encoding="utf-8")
     report = targeted_pytest_verifier([str(test)], timeout_s=120)
     assert not report.passed
     assert TEXT in "\n".join(issue.message for issue in report.issues)

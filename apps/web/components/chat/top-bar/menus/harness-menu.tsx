@@ -77,7 +77,7 @@ export interface HarnessState {
   harness: string | null;
   /** The harness's agent choice, or null for its default. */
   agent: string | null;
-  /** The listing of the conversation's machine (once read). */
+  /** The listing of the conversation's machine, as a menu last read it. */
   harnesses: Harness[] | undefined;
   /** The chosen harness's entry in that listing. */
   entry: Harness | undefined;
@@ -95,8 +95,9 @@ export interface HarnessState {
 
 const liveRefreshedLocalHarnesses = new Set<string>();
 
-/** The pane's harness. `read` asks the conversation's machine for its
- *  harnesses (a menu opening, or a harness in use whose models are named). */
+/** The pane's harness. `read` (a menu opening) asks the conversation's machine for
+ *  its harnesses, which starts each; without it only the harness in use is asked,
+ *  whose models are named. */
 export function useHarness(read = false): HarnessState {
   const { sessionId } = useBoundChat();
   const machine = useProjectMachine();
@@ -110,11 +111,17 @@ export function useHarness(read = false): HarnessState {
   const cached = machineId ? undefined : readCachedLocalHarnesses();
   // What a chat's own agent needs is asked again once: it may have been set up since the listing was kept.
   const cachedEntry = harness ? cached?.find((h) => h.id === harness) : undefined;
-  const recheck = read || (!!harness && !!cached && (cachedEntry ? !!cachedEntry.signIn || !!harnessNeeds(cachedEntry) : isAddedAgent(harness)));
-  const { data, refetch, error, isFetching } = useQuery({
+  const recheck = read ? !!cached : !!cachedEntry && (!!cachedEntry.signIn || !!harnessNeeds(cachedEntry));
+  // A machine that did not answer, or an agent that was not there, can be there the next time the menu opens.
+  const staleTime = (query: { state: { data?: Harness[] } }) => (
+    machine && query.state.data?.some((h) => h.error === "unreachable" || canSetUp(h)) ? 10_000 : 5 * 60_000);
+  // Another machine's answer about itself is not asked for again and again.
+  const retry = machine ? { retry: false } : {};
+  const listing = useQuery({
     queryKey: harnessQueryKey(machineId),
-    queryFn: async () => {
+    queryFn: async ({ client }) => {
       const rows = await listHarnesses(sessionId, machine?.projectId);
+      if (harness) client.setQueryData(harnessQueryKey(machineId, harness), rows.filter((h) => h.id === harness));
       if (!machineId) {
         writeCachedLocalHarnesses(rows);
         liveRefreshedLocalHarnesses.add("");
@@ -124,29 +131,44 @@ export function useHarness(read = false): HarnessState {
     ...(machineId || !cached
       ? {}
       : { initialData: cached }),
-    enabled: read || !!harness,
-    // A machine that did not answer, or an agent that was not there, can be there the next time the menu opens.
-    staleTime: (query) => machine && query.state.data?.some((h) => h.error === "unreachable" || canSetUp(h))
-      ? 10_000 : 5 * 60_000,
-    // Another machine's answer about itself is not asked for again and again.
-    ...(machine ? { retry: false } : {}),
+    enabled: read,
+    subscribed: read,
+    staleTime,
+    ...retry,
   });
+  const own = useQuery({
+    queryKey: harnessQueryKey(machineId, harness ?? OPENPROGRAM_HARNESS),
+    queryFn: async () => {
+      const rows = await listHarnesses(sessionId, machine?.projectId, harness ?? undefined);
+      const kept = machineId ? undefined : readCachedLocalHarnesses();
+      if (kept) writeCachedLocalHarnesses(cachedEntry ? kept.flatMap((h) => (h.id === harness ? rows : [h])) : [...kept, ...rows]);
+      return rows;
+    },
+    ...(cachedEntry ? { initialData: [cachedEntry] } : {}),
+    enabled: !read && !!harness,
+    staleTime,
+    ...retry,
+  });
+  const { refetch } = read ? listing : own;
   useEffect(() => {
-    if (!recheck || machineId || !cached) return;
-    if (liveRefreshedLocalHarnesses.has("")) return;
-    liveRefreshedLocalHarnesses.add("");
+    const asked = read ? "" : harness ?? "";
+    if (!recheck || liveRefreshedLocalHarnesses.has(asked)) return;
+    liveRefreshedLocalHarnesses.add(asked);
     void refetch();
-  }, [recheck, machineId, cached, refetch]);
+  }, [recheck, read, harness, refetch]);
+  // Of the two readings the later one says how the harness in use is; what reads no list follows its own.
+  const latest = (!read && harness) || Math.max(own.dataUpdatedAt, own.errorUpdatedAt) > Math.max(listing.dataUpdatedAt, listing.errorUpdatedAt) ? own : listing;
+  const { data, error, isFetching } = latest;
   const entry = harness ? data?.find((h) => h.id === harness) : undefined;
   return {
     harness: harness ?? null,
     agent: chat?.harness_agent ?? null,
-    harnesses: data,
+    harnesses: listing.data,
     entry,
     machine,
-    reading: !!machine && !data && isFetching,
+    reading: !!machine && !listing.data && listing.isFetching,
     removed: isAddedAgent(harness) && !!data && !entry && !isFetching && !error
-      && (!!machineId || liveRefreshedLocalHarnesses.has("")),
+      && (latest === own || !!machineId || liveRefreshedLocalHarnesses.has("")),
     error: machine && error ? error : undefined,
     provider: chat?.provider,
     model: chat?.model,
@@ -398,7 +420,7 @@ export function useHarnessAgents(state: HarnessState, onPicked: () => void) {
     { title: named ? null : text("Agent", "Agent"), kind: "default" },
     { title: text("Profiles", "配置"), kind: "profile" },
     { title: text("Personality", "性格"), kind: "personality" },
-    { title: text("Agents", "智能体"), kind: "agent" },
+    { title: text("Agents", "Agent"), kind: "agent" },
   ];
   const shown = groups.filter((g) => choices.some((a) => a.kind === g.kind));
   const label = (a: { id: string; label: string }) => agentRowLabel(a, text);

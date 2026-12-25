@@ -3,7 +3,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { AfterStartup, AppNotices, FileTabPane, isChatRoute, PENDING_PANE, ReviewTabPane, useAppCore } from "./app-core";
+import { AfterStartup, AppNotices, FileTabPane, PENDING_PANE, ReviewTabPane, useAppCore } from "./app-core";
+import { isChatRoute } from "@/lib/tabs/navigation/chat-shown";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
 import { RightSidebar, loadOpenView } from "./right-sidebar/right-sidebar";

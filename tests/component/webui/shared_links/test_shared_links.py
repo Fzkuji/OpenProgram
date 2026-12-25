@@ -128,6 +128,7 @@ def test_what_is_chosen_is_in_the_copy_and_only_up_to_the_message(owner, state, 
 
 def test_files_the_conversation_keeps_are_shared_and_no_others_of_the_computer(owner, state, tmp_path, monkeypatch):
     """An attachment lies in OpenProgram's own folder, beside the other conversations."""
+    from openprogram.operations.sharing.conversation_files import ConversationFiles
     from openprogram.state import attachments
     from openprogram.state.store.session.files.placement import conversations_of
 
@@ -152,13 +153,16 @@ def test_files_the_conversation_keeps_are_shared_and_no_others_of_the_computer(o
     for path in others:
         path.write_text("not for a visitor", encoding="utf-8")
     (work / "notes" / "day.txt").write_text("in the project", encoding="utf-8")
-    named = [*((name, path) for name, path in kept.items()), *((path.name, path) for path in others), ("day.txt", work / "notes" / "day.txt")]
+    named = [*((name, path) for name, path in kept.items()), (others[1].name, others[1]), ("day.txt", work / "notes" / "day.txt")]
     store.append_message("s1", {"id": "u2", "role": "user", "predecessor": "s1-u", "content": " ".join(
-        f'[attachment: {name} (txt, 1 KB) @json "{path.as_posix()}"]' for name, path in named)})
+        f'[attachment: {name} (txt, 1 KB) @json "{path.as_posix()}"]' for name, path in named)
+        # A link: an attachment of another conversation that is sent on becomes one of this conversation.
+        + f" [theirs]({others[0].as_posix()})"})
 
     async def scene():
         share = await _made(owner, session_id="s1", files=True)
-        assert share["names"] == ["plan_ a_.txt", "report.html", "setup.service", "day.txt"] and share["left_out"] == 3
+        assert share["names"] == ["plan_ a_.txt", "report.html", "setup.service", "day.txt"] and share["left_out"] == 2
+        assert not ConversationFiles("s1").admitted(others[0], others[0].name)
         text = await _visit(_path(share) + "files/1/plan_%20a_.txt")
         assert "[secret removed]" in text.content.decode("utf-16")
         assert "kX83hHs73hsQz" not in (await _visit(_path(share) + "files/3/setup.service")).text
@@ -217,6 +221,8 @@ def test_a_password_opens_the_link_for_the_visitor_who_gave_it(owner, state, tmp
         inside = right.headers["location"]
         assert right.status_code == 303 and "Go by train" in (await _visit(inside)).text
         assert (await _visit(inside + "files/1/map.png")).status_code == 200
+        for made_up in ("_g/%C2%B2.aaa/", "_g/1999999999.%C3%A9/"):
+            assert (await _visit(_path(share) + made_up)).headers["location"] == _path(share)
         # The address is of no use to another device, nor after the password changed.
         assert (await _visit(inside, client="192.168.1.99")).headers["location"] == _path(share)
         assert (await _visit(form, "POST", data={"password": "no"})).status_code == 403
@@ -276,7 +282,7 @@ def test_ended_links_leave_nothing(owner, state, tmp_path):
 @pytest.mark.parametrize(("body", "code", "status"), [
     ({"session_id": "none"}, "no_conversation", 404), ({"session_id": "s1", "head_id": "gone"}, "no_message", 404),
     ({"session_id": "s1", "ways": []}, "bad_ways", 400), ({"session_id": "s1", "ways": ["internet"]}, "bad_ways", 400),
-    ({"session_id": "s1", "hours": 0}, "bad_time", 400), ({"session_id": "s1", "password": "abc"}, "short_password", 400),
+    ({"session_id": "s1", "hours": 0}, "bad_time", 400), ({"session_id": "s1", "password": "47118"}, "short_password", 400),
     ({"session_id": "s1", "password": "a" * 201}, "long_password", 400), ({"kind": "page", "path": "C:/a\0.html"}, "not_shareable", 403),
     ({"session_id": "s1", "ways": ["tailnet"]}, "no_network", 409), ({"kind": "disk"}, "bad_kind", 400),
     ({"kind": "page", "path": "notes.txt"}, "not_shareable", 403)])
@@ -435,6 +441,27 @@ def test_deleting_a_conversation_ends_its_links_also_when_no_worker_ran(owner, s
     _run(scene)
 
 
+def test_a_link_ends_soon_after_a_workspace_with_its_conversation_was_removed(owner, state, tmp_path, monkeypatch):
+    from openprogram.state.store.session.files.placement import is_deleted
+
+    _conversation(state, tmp_path / "work")
+    monkeypatch.setattr(share_listener, "_LOOK_SECONDS", 0.05)
+    monkeypatch.setattr(share_listener, "_end_deleted", END_DELETED)
+    monkeypatch.setattr("openprogram.interfaces.server.server._session_deleted", lambda session: is_deleted(state.root_path, session))
+
+    async def scene():
+        share = await _made(owner, session_id="s1")
+        assert (await _visit(_path(share))).status_code == 200
+        # The purge asks the store alone, as the command line does.
+        await asyncio.to_thread(state.delete_session, "s1")
+        for _ in range(600):
+            if not records.active():
+                break
+            await asyncio.sleep(0.02)
+        assert (await _visit(_path(share))).status_code == 404 and not (records.folder() / share["id"]).exists()
+    _run(scene)
+
+
 def test_a_browser_that_prints_nothing_is_followed_by_the_next(monkeypatch, tmp_path):
     from openprogram.host.resources import page_pdf
 
@@ -470,6 +497,7 @@ def test_a_conversation_as_a_pdf_and_without_a_browser_for_it(state, tmp_path, m
     app = FastAPI()
     export.register(app)
     monkeypatch.setattr(export, "authorize_session_request", lambda *_a: ({}, None))
+    monkeypatch.setattr(export, "limited_access", lambda _scope: False)  # as the owner
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: state)
     printed = []
     monkeypatch.setattr(page_pdf, "print_pdf", lambda page: printed.append(page) or b"%PDF-1.7")

@@ -24,6 +24,7 @@ import {
   BOARD_COLUMNS, boardAction, columnTitle, matchesBoardSearch, moneyText, moveTarget, projectBoardKey, readBoard, refusalText,
   type Board, type BoardTask, type TaskAction,
 } from "@/lib/projects/project-board";
+import { resultsText } from "@/lib/worktrees/worktree-model";
 import { BoardCard } from "./board-card";
 import { LimitsDialog, PlanDialog, TaskDialog, TextDialog } from "./board-dialogs";
 import { TaskDetails } from "./task-details";
@@ -99,6 +100,14 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
           });
         }
         return;
+      case "accept": {
+        if (!await change(task, action)) return;
+        // Read again by now, with what of the worktree is not in the project.
+        const accepted = client.getQueryData<Board>(projectBoardKey(projectId))?.items.find((one) => one.id === task.id);
+        const results = resultsText(accepted?.changes ?? {}, text);
+        if (results) showToast(results, { tone: "warn", duration: 12000 });
+        return;
+      }
       default: await change(task, action);
     }
   };
@@ -117,7 +126,7 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
         <Plus aria-hidden="true" />{text("Add task", "添加任务")}
       </Button>
       <Button type="button" size="sm" variant="elevated" onClick={() => setAsked({ kind: "plan" })}>
-        <Sparkles aria-hidden="true" />{text("Plan with an agent", "让智能体规划")}
+        <Sparkles aria-hidden="true" />{text("Plan with an agent", "让 Agent 规划")}
       </Button>
     </>
   );
@@ -161,7 +170,7 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
           <div className="flex flex-wrap items-center gap-2">
             {board.coordinator && (
               <Button type="button" size="sm" variant="ghost" onClick={() => openConversation(board.coordinator?.session_id)}>
-                {board.coordinator.working ? text("Coordinator is working", "协调智能体工作中") : text("Open the coordinator", "打开协调会话")}
+                {board.coordinator.working ? text("Coordinator is working", "协调 Agent 工作中") : text("Open the coordinator", "打开协调会话")}
               </Button>
             )}
             {buttons(false)}
@@ -178,7 +187,7 @@ export function ProjectBoard({ projectId, query = "" }: { projectId: string; que
       {live.length === 0 && (
         <ManageEmptyState
           icon={<ListChecks size={24} aria-hidden="true" />}
-          title={board.coordinator ? text("The agent is planning", "智能体正在规划") : text("No tasks on this board yet", "看板上还没有任务")}
+          title={board.coordinator ? text("The agent is planning", "Agent 正在规划") : text("No tasks on this board yet", "看板上还没有任务")}
           description={board.coordinator
             ? text("Its tasks appear here as it adds them.", "它添加的任务会出现在这里。")
             : text("A board holds the tasks of a larger piece of work. Each one runs in a conversation of its own, several at a time, and waits for you to accept its result.",
@@ -274,7 +283,7 @@ function BoardDialogs({ board, asked, about, busy, titles, close, ask, act, chan
     return (
       <PlanDialog board={board} onClose={close} onPlan={async (goal, agent) => {
         const { session_id } = await act("plan", { goal, agent });
-        showToast(text("An agent is planning the work", "智能体正在规划工作"), {
+        showToast(text("An agent is planning the work", "Agent 正在规划工作"), {
           duration: 8000, action: { label: text("Open", "打开"), run: () => openConversation(session_id) },
         });
       }} />
@@ -286,7 +295,7 @@ function BoardDialogs({ board, asked, about, busy, titles, close, ask, act, chan
       <ConfirmDialog
         title={text("Stop everything on the board?", "停止看板上的全部工作？")}
         description={text("Running and queued tasks and the coordinating agent stop, and ready tasks no longer start by themselves. What has been done stays, and each task can go on later.",
-          "运行中和排队的任务以及协调智能体都会停止，也不再自动启动任务。已完成的内容保留，每个任务之后都可以继续。")}
+          "运行中和排队的任务以及协调 Agent 都会停止，也不再自动启动任务。已完成的内容保留，每个任务之后都可以继续。")}
         confirmLabel={text("Stop everything", "全部停止")}
         onCancel={close}
         onConfirm={() => { close(); void change(null, "stop_all"); }}
@@ -308,7 +317,7 @@ function BoardDialogs({ board, asked, about, busy, titles, close, ask, act, chan
   if (asked.kind === "send_back") {
     return (
       <TextDialog title={text("Send back", "退回")} description={about.title} label={text("What is missing", "还缺什么")}
-        placeholder={text("Its agent goes on with this in the same conversation.", "智能体会在同一会话中按此继续。")}
+        placeholder={text("Its agent goes on with this in the same conversation.", "Agent 会在同一会话中按此继续。")}
         submitLabel={text("Send back", "退回")} onClose={close} onSubmit={(note) => act("send_back", { item_id: about.id, note })} />
     );
   }
@@ -331,7 +340,7 @@ function BoardDialogs({ board, asked, about, busy, titles, close, ask, act, chan
     <ConfirmDialog
       title={text("The changes conflict with the project", "改动与项目冲突")}
       description={<span className="break-words whitespace-pre-wrap">{text("Nothing was merged. ", "没有合并任何内容。")}{asked.kind === "conflict" ? asked.message : ""}</span>}
-      confirmLabel={text("Let its agent resolve it", "让它的智能体解决")}
+      confirmLabel={text("Let its agent resolve it", "让它的 Agent 解决")}
       alternateLabel={text("Accept without merging", "验收但不合并")}
       onAlternate={() => { close(); void change(about, "accept", { merge: false }); }}
       onCancel={close}

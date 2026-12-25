@@ -1,6 +1,6 @@
 <title>OpenProgram 自身文字的语言：设计</title>
 <meta name="description" content="Worker、命令行和聊天渠道如何得知读者的语言，以及哪些文字从不随语言改变。">
-<meta name="covers" content="openprogram/host/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
+<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
 <h1>OpenProgram 自身文字的语言：设计</h1>
 <p>Worker 的每句话都在使用它的地方写成英文和中文：<code translate="no">tr("Stopped.", "已停止。")</code>。输出哪一种取决于提出请求的人，而不是进程。</p>
 

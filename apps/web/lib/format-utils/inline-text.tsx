@@ -61,6 +61,11 @@ export function stripPreviewMarkdown(text: string): string {
   out = out.replace(/(?<!\w)__([^\s_](?:[^_\n]*?[^\s_])?)__(?!\w)/g, "$1")
   out = out.replace(/(?<!\w)_([^\s_](?:[^_\n]*?[^\s_])?)_(?!\w)/g, "$1")
 
+  // Tables: the row under the head goes, and the cells of a row are read as a list.
+  out = out.replace(/^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/gm, (row) => (row.includes("|") ? "" : row))
+  out = out.replace(/^[ \t]*\|(.*?)\|?[ \t]*$/gm, (_, row: string) =>
+    row.split(/(?<!\\)\|/).map((cell) => cell.trim()).filter(Boolean).join(", "))
+
   // Unescape backslash-escaped Markdown punctuation.
   out = out.replace(/\\([\\`*_{}[\]()#+\-.!~|])/g, "$1")
 

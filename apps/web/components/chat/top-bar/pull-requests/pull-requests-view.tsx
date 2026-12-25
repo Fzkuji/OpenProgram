@@ -77,7 +77,7 @@ export function PullRequestsView({
   /** Room the frame needs at the end of the title row. */
   actions?: ReactNode;
 }) {
-  const { text } = useTranslation();
+  const { text, locale } = useTranslation();
   const machineName = useMachines((s) => findMachine(s.items, machineId)?.name || machineId);
   const [place, setPlace] = useState<PullRequestPlace>(start);
   const [which, setWhich] = useState<PullRequestFilter>("all");
@@ -87,7 +87,7 @@ export function PullRequestsView({
   const [pull, setPull] = useState<PullRequest | null>(null);
   const [repair, setRepair] = useState<PullRequestRepair | null>(null);
   const [draft, setDraft] = useState<PullRequestDraft | null>(null);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(true);
   /** Why the page could not be read, and what refused the last action. */
   const [unread, setUnread] = useState<Refusal | null>(null);
   const [refused, setRefused] = useState<Refusal | null>(null);
@@ -113,9 +113,8 @@ export function PullRequestsView({
     } };
   }, [path, machineId, machineName, text]);
 
-  const read = useCallback(async (options: { base?: string; more?: string } = {}): Promise<void> => {
+  const load = useCallback(async (options: { base?: string; more?: string } = {}): Promise<void> => {
     const mine = ++generation.current;
-    setReading(true);
     const refusal = await (async () => {
       if (place === "list") {
         const wanted = options.more ? 0 : rows.current;
@@ -154,7 +153,19 @@ export function PullRequestsView({
     setReading(false);
   }, [place, which, asked, request]);
 
-  useEffect(() => { void read(); }, [read]);
+  const read = useCallback((options: { base?: string; more?: string } = {}) => {
+    setReading(true);
+    return load(options);
+  }, [load]);
+
+  // Asking for something else reads, as opening the view does.
+  const question = JSON.stringify([place, which, asked, path, machineId, machineName, locale]);
+  const [drawnQuestion, setDrawnQuestion] = useState(question);
+  if (drawnQuestion !== question) {
+    setDrawnQuestion(question);
+    setReading(true);
+  }
+  useEffect(() => { void load(); }, [load]);
 
   // The words are sent once typing pauses.
   useEffect(() => {

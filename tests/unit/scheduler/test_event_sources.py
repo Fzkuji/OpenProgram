@@ -338,3 +338,25 @@ def test_entries_of_a_calendar_service_and_times_in_arguments(server):
 def test_what_an_event_is_in_words():
     assert sources.told({"kind": "mail", "from": "boss"}) == "new mail arrives (boss)"
     assert sources.told({"kind": "folder", "path": os.sep}, zh=True).endswith("中出现新文件")
+
+
+@pytest.mark.parametrize("sender, fits", [
+    ("Boss <boss@corp.com>", True),
+    ({"emailAddress": {"name": "Boss", "address": "Boss@Corp.com"}}, True),
+    ([{"name": "Boss", "email": "boss@corp.com"}], True),
+    ('"boss@corp.com" <x@evil.example>', False),
+    ("boss@corp.com <x@evil.example>", False),
+    ("boss@corp.com, <x@evil.example>", False),
+    ("boss@corp.com.evil.example", False),
+    ({"name": "boss@corp.com", "address": "x@evil.example"}, False),
+    (None, False),
+])
+@pytest.mark.parametrize("wanted", ["boss@corp.com", "@corp.com", "other@corp.com, Boss <boss@corp.com>"])
+def test_an_address_of_a_service_is_the_real_one(sender, fits, wanted):
+    row = {"id": "1", "subject": "from boss@corp.com", "from": sender}
+    assert (service._wrong(_event(**{"from": wanted}), row) is None) is fits
+
+
+def test_lines_of_text_do_not_say_which_address_is_the_sender():
+    line = "Invoice 8 from boss@corp.com"
+    assert service._wrong_text(_event(**{"from": "boss@corp.com"}), line) and not service._wrong_text(_event(**{"from": "boss"}), line)

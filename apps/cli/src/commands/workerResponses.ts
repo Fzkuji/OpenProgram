@@ -137,6 +137,11 @@ export function remoteStatus(body: unknown, change?: { target: 'lan' | 'anywhere
   const { lan, anywhere } = body;
   if (typeof lan.on !== 'boolean' || typeof anywhere.on !== 'boolean'
     || !label(anywhere.state) || !states.has(anywhere.state)) return null;
+  // Older Workers name neither the owner's own addresses nor the end of the sign-in.
+  const own = body.own === undefined ? [] : body.own;
+  if (!Array.isArray(own) || own.some(address => !publicOrigin(address))) return null;
+  const expires = anywhere.expires ?? null;
+  if (expires !== null && (typeof expires !== 'number' || !Number.isFinite(expires))) return null;
   const local = publicOrigin(lan.address);
   const remote = anywhere.state === 'running' ? publicOrigin(anywhere.address) : null;
   if ((lan.on && !local) || (anywhere.state === 'running' && !remote)) return null;
@@ -147,9 +152,16 @@ export function remoteStatus(body: unknown, change?: { target: 'lan' | 'anywhere
     tr('LAN (Same Wi-Fi): ', '局域网（同一 Wi-Fi）：') + (lan.on ? 'on' : 'off') + ' (' + (local ?? '-') + ')',
     tr('Anywhere: state=', 'Anywhere：状态=') + anywhere.state + ' (' + (remote ?? '-') + ')',
   ];
+  if (own.length) lines.push(tr('Own address: ', '自己的地址：') + own.map(publicOrigin).join(', '));
+  const days = expires === null ? null : Math.max(0, Math.ceil((expires - Date.now() / 1000) / 86400));
+  if (anywhere.state === 'running' && days !== null && days <= 14) {
+    lines.push(tr('Anywhere stops in ' + days + (days === 1 ? ' day' : ' days') + '. Sign in again under Settings → Devices.',
+      'Anywhere 将在 ' + days + ' 天后停止。请在“设置 → 设备”中重新登录。'));
+  }
   switch (anywhere.state) {
     case 'starting': lines.push(tr('Check /remote-access status for progress.', '用 /remote-access status 查看进度。')); break;
-    case 'needs_login': lines.push(tr('Sign in under Settings → Devices.', '请在“设置 → 设备”中登录。')); break;
+    case 'needs_login': lines.push((days === 0 ? tr('Anywhere has stopped: the sign-in ran out. ', 'Anywhere 已停止：登录已过期。') : '')
+      + tr('Sign in under Settings → Devices.', '请在“设置 → 设备”中登录。')); break;
     case 'needs_funnel': lines.push(tr('Finish setting up Anywhere under Settings → Devices.', '请在“设置 → 设备”中完成 Anywhere 的设置。')); break;
     case 'error': lines.push(tr('Anywhere failed. Check Settings → Devices.', 'Anywhere 失败。请查看“设置 → 设备”。')); break;
   }

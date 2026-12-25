@@ -36,19 +36,14 @@ test("UI button/trigger/toggle/tab/switch/checkbox/radio/badge primitives have n
   }
 });
 
-test("Radix overlay content primitives prevent stray trigger focus on close by default", () => {
+test("every Radix panel gives focus back to its trigger only after a keyboard close", () => {
   for (const file of [
     "components/ui/dropdown-menu.tsx",
     "components/ui/popover.tsx",
     "components/ui/context-menu.tsx",
     "components/ui/select.tsx",
   ]) {
-    const src = read(file);
-    assert.match(
-      src,
-      /onCloseAutoFocus=\{\(event\)\s*=>\s*\{[\s\S]*?if\s*\(onCloseAutoFocus\)[\s\S]*?event\.preventDefault\(\)/,
-      `${file} must default onCloseAutoFocus to event.preventDefault() while honoring caller overrides`,
-    );
+    assert.match(read(file), /\{\.\.\.closeFocus\}/, `${file} must take its close focus from useKeyboardCloseFocus`);
   }
 });
 

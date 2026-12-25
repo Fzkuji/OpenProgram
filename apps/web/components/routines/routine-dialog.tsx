@@ -45,16 +45,12 @@ export function RoutineDialog({ slug, onRun, onClose }: {
     setAsText((was) => was || routine.unread.length > 0);
     setError(null);
   }, []);
-  const read = useCallback(async () => {
-    setError(null);
-    try {
-      show(await readRoutine(slug));
-    } catch (cause) {
-      const code = cause instanceof HttpError ? cause.code : undefined;
-      setError({ message: cause instanceof Error ? cause.message : String(cause), code });
-    }
-  }, [slug, show]);
-  useEffect(() => { void read(); }, [read]);
+  const fail = useCallback((cause: unknown) => {
+    const code = cause instanceof HttpError ? cause.code : undefined;
+    setError({ message: cause instanceof Error ? cause.message : String(cause), code });
+  }, []);
+  const read = useCallback(() => { readRoutine(slug).then(show).catch(fail); }, [slug, show, fail]);
+  useEffect(read, [read]);
 
   const dirty = saved !== null && parts !== null
     && (asText ? source !== saved.text : JSON.stringify(parts) !== JSON.stringify(partsOf(saved)));
@@ -70,8 +66,7 @@ export function RoutineDialog({ slug, onRun, onClose }: {
       await changeRoutine(slug, saved.sha256, asText ? { text: source } : { routine: kept });
       onClose();
     } catch (cause) {
-      const code = cause instanceof HttpError ? cause.code : undefined;
-      setError({ message: cause instanceof Error ? cause.message : String(cause), code });
+      fail(cause);
       setBusy(false);
     }
   };
@@ -104,7 +99,7 @@ export function RoutineDialog({ slug, onRun, onClose }: {
         <DialogHeader>
           <DialogTitle>{saved?.title ?? text("Routine", "Routine")}</DialogTitle>
           <DialogDescription>
-            {text("The agent follows this each time the routine runs.", "每次运行这个 routine 时，agent 都按这里的内容做。")}
+            {text("The agent follows this each time the routine runs.", "每次运行这个 routine 时，Agent 都按这里的内容做。")}
           </DialogDescription>
         </DialogHeader>
         <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
@@ -151,7 +146,7 @@ export function RoutineDialog({ slug, onRun, onClose }: {
                 ? text("This routine changed since you opened it. Your changes here are not saved.", "打开之后这个 routine 已被修改，你在这里的更改没有保存。")
                 : error.message}</span>
               {!saved || error.code === "changed" ? (
-                <Button type="button" variant="elevated" size="sm" onClick={() => void read()}>
+                <Button type="button" variant="elevated" size="sm" onClick={() => { setError(null); read(); }}>
                   {saved ? text("Show the current version", "显示当前版本") : text("Try again", "重试")}
                 </Button>
               ) : null}

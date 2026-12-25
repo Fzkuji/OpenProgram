@@ -28,7 +28,8 @@ picks packages), ``front`` (giving the front back to the application the user is
 ``keychain`` (the one way to macOS' keychain, by an act of the person),
 ``timer_resolution`` (the fine system timer a Windows Worker asks for),
 ``scheduled_task`` (what a Windows scheduled task runs, without a window),
-``clipboard`` (copying text), ``json_codec`` (large JSON, with exact rules)
+``clipboard`` (copying text), ``language`` (the language a person reads, and the system's),
+``json_codec`` (large JSON, with exact rules)
 and ``asyncio``.
 
 ## Files in this directory
@@ -39,6 +40,7 @@ and ``asyncio``.
 - **`background_passes.py`** — What a process does on its own: how often, why, and what processor time it takes
 - **`changes.py`** — How a Worker learns that something changed, instead of looking again
 - **`clipboard.py`** — Putting text on the system clipboard with the tool each platform ships
+- **`cloud_files.py`** — Files whose content a cloud folder keeps elsewhere: iCloud Drive, OneDrive and others
 - **`command_shell.py`** — Which shell a command runs in, decided in one place
 - **`dev_releases.py`** — The releases of the development runtime (``~/.openprogram-dev/runtime``)
 - **`disk_space.py`** — How much space a disk has, what a folder takes on it, and which errors mean that it is full
@@ -52,6 +54,7 @@ and ``asyncio``.
 - **`host_facts.py`** — What the layers above tell the platform layer
 - **`json_codec.py`** — JSON of the logs, sockets, imports and transcripts: ``orjson`` with exact rules
 - **`keychain.py`** — macOS' keychain: the one way to it, and when it may be taken
+- **`language.py`** — The language a person reads: English or Chinese
 - **`lean_imports.py`** — Leave out what third-party packages import for features OpenProgram never uses
 - **`locking.py`** — Advisory file locking with the POSIX ``fcntl.flock`` surface on every platform
 - **`own_browser.py`** — How a browser OpenProgram starts for itself is kept from the person's stored passwords

@@ -725,7 +725,9 @@ def test_endpoint_returns_events_with_the_stored_failure(client):
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert [event["kind"] for event in body["events"]] == ["asked", "replied", "attempt"]
+    # The end of the run is also the end of its reply: the two bear the same moment, but for a clock finer than Windows'.
+    kinds = [event["kind"] for event in body["events"]]
+    assert kinds[0] == "asked" and sorted(kinds[1:]) == ["attempt", "replied"]
     [attempt_event] = [event for event in body["events"] if event["kind"] == "attempt"]
     assert attempt_event["failure_text"] == "RuntimeError: boom"
     assert body["executions"]["exec1"]["status"] == "failed"

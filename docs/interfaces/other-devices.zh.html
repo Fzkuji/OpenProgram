@@ -6,29 +6,50 @@
   <li><strong>扫码或粘贴</strong><small>一次性代码，10 分钟内有效</small></li>
   <li class="flow-end"><strong>已登录</strong><small>直到你吊销它，或它 30 天没有使用</small></li>
 </ol>
-<p>对话、文件和账号都留在运行它们的那台电脑上。手机或浏览器显示的是那台电脑的 OpenProgram；另一台电脑的 OpenProgram 则在自己的列表旁列出它的对话，并把你的操作发到那里。所有设备，不论手机还是服务器，都在<strong>设置 → 设备</strong>的同一个列表里。</p>
+<p>对话、文件和账号都留在运行它们的那台电脑上。手机或浏览器显示的是那台电脑的 OpenProgram；另一台电脑的 OpenProgram 则在自己的列表旁列出它的对话，并把你的操作发到那里。所有设备，不论手机还是服务器，都在<strong>设置 → 设备</strong>里。</p>
 
 <h2 id="add">添加设备</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设备</th><th scope="col">怎么做</th></tr></thead>
 <tbody>
 <tr><th scope="row">手机或平板</th><td>用相机扫二维码，会在它的浏览器里打开 OpenProgram，并且已经登录。</td></tr>
-<tr><th scope="row">另一台装了 OpenProgram 的电脑</th><td><strong>在这里看它的对话</strong>：粘贴它给出的链接。<strong>让它用这台</strong>：这台电脑给出链接，粘贴到那边。</td></tr>
+<tr><th scope="row">另一台装了 OpenProgram 的电脑</th><td><strong>在这里看它的对话</strong>：粘贴它给出的链接。<strong>让它用这台</strong>：这台电脑给出链接，粘贴到那边。无论哪种，之后两台都能互相打开，除非选<strong>只连接这台电脑</strong>。</td></tr>
 <tr><th scope="row">SSH 服务器</th><td>从 SSH 配置里选一台主机，或输入 <code translate="no">user@host</code>。添加后先测试连接。</td></tr>
-<tr><th scope="row">其他设备</th><td>用一句话描述它。会打开一个填好请求的新对话；智能体自己查参数，添加并测试设备。</td></tr>
+<tr><th scope="row">其他设备</th><td>用一句话描述它。会打开一个填好请求的新对话；Agent 自己查参数，添加并测试设备。</td></tr>
 </tbody>
 </table>
 <p>代码只能用一次，显示期间会自动换新。如果还没有任何方式能连到这台电脑，添加设备时会先问从“同一 Wi-Fi”还是“任何地方”连；二维码下面各有一行显示它开没开，没开的可以在那里直接打开。</p>
+
+<h2 id="my-devices">我的设备</h2>
+<p>把电脑或 iPhone 应用和你的<strong>任意一台</strong>设备配对，就和全部连上了。没有和你的电脑配对过的电脑也会自动出现。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">添加设备</th><td>配对码下面写明它给出什么：完全使用你的所有设备。给别人用时，选下面的<strong>只连接这台电脑</strong>。那个人仍能在这台电脑上运行命令，所以只给完全信任的人</td></tr>
+<tr><th scope="row">两组设备碰到一起</th><td>会问你一次：全部连接，还是只连接这两台</td></tr>
+<tr><th scope="row">更新之后</th><td>会问你一次：以前配对的设备里哪些是你的</td></tr>
+<tr><th scope="row">移除一台设备</th><td>它从你的所有设备中移除，它放进来的浏览器也一样。关着的电脑下次连上后也会移除它，在那之前页面会写明它还没有确认。弄丢了的话勾选<strong>我把它弄丢了</strong>，会列出它添加过的设备</td></tr>
+<tr><th scope="row">设备只配对了，还没有加入</th><td>会问你它是不是你的。页面可能会让你到另一台电脑上也确认一次</td></tr>
+<tr><th scope="row">一台电脑重装了</th><td>重新配对。会问你一次是否替换旧的条目；它的项目照常继续</td></tr>
+<tr><th scope="row">这台电脑被移除了</th><td>它的对话和文件都还在。不是你做的，就选<strong>不是我做的：从这台电脑重新开始</strong></td></tr>
+<tr><th scope="row">列表出了问题</th><td>菜单 → <strong>从这台电脑重新开始</strong>。重新配对之前，其他设备都不能打开它，拿着它的文件副本也不行。这台电脑上的其他浏览器用 <code translate="no">openprogram web</code> 重新打开</td></tr>
+<tr><th scope="row">OpenProgram 版本较旧的电脑</th><td>和它配对的那台照常使用。在那台电脑上更新后就能加入</td></tr>
+</tbody>
+</table>
+<p>浏览器不在这个列表里：它只打开添加它的那台电脑，也不能往列表里添加或移除设备。只为这台电脑配对的设备也不能。</p>
 
 <h2 id="ways-in">从哪里打开这台电脑</h2>
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col">从哪里能连</th><th scope="col">怎么设置</th></tr></thead>
 <tbody>
 <tr><th scope="row">同一 Wi-Fi</th><td>这个网络里的手机和电脑；不加密，只在信任的网络上使用</td><td>打开开关，立即生效</td></tr>
-<tr><th scope="row">任何地方</th><td>任何网络，走 https</td><td>打开开关，在浏览器里登录一次 Tailscale。Tailscale 已内置在 OpenProgram 里：这台电脑和手机上都不用另外安装</td></tr>
+<tr><th scope="row">任何地方</th><td>任何网络，走 https</td><td>打开开关，在浏览器里登录一次 Tailscale。Tailscale 已内置在 OpenProgram 里：这台电脑和手机上都不用另外安装。登录到期前两周，页面会提醒你</td></tr>
+<tr><th scope="row">自己的地址</th><td>任何网络，走 https，中间没有别的公司</td><td>适合有域名的人：填写通到这台电脑的 https 地址。需要证书，并在路由器或服务器上设置好</td></tr>
 </tbody>
 </table>
-<p>能连到地址并不能直接登录：每台设备都要先用代码添加。链接里带着所有已打开的地址，对方会依次尝试，所以笔记本离开家后照样能用。</p>
+<p>能连到地址并不能直接登录：每台设备都要先用代码添加。链接里带着所有已打开的地址，对方会依次尝试，所以笔记本离开家后照样能用。地址变化时，你的设备会收到通知。</p>
+<p>除了“任何地方”，建议也打开<strong>同一 Wi-Fi</strong>。万一 Tailscale 不能用，你的设备在家里照常工作，什么都不会丢；离开家时则需要自己的地址。</p>
+<p>电脑或 iPhone App 不管添加多少次，在列表里都是一台设备；开发版单独算一台电脑。浏览器每打开一个地址算一个。</p>
 
 <h2 id="phone">在手机上</h2>
 <ol class="flow fig-narrow">
@@ -63,13 +84,13 @@
 <p>在列表里点<strong>这台电脑</strong>，或打开<strong>设置 → 权限</strong>，可以看到 OpenProgram 在这里能使用哪些权限。点<strong>打开</strong>会跳到系统设置里对应的位置，下面出现一个小窗口，显示要拖进列表的应用；打开后这一行会自动变成已打开。</p>
 <p>控制其他应用和打开文件，由 macOS 在第一次用到时询问。</p>
 
-<h2 id="revoke">吊销与命令行</h2>
-<p>在设备的菜单里点<strong>吊销</strong>，它会立即退出，连接随之关闭。在终端里也可以：</p>
+<h2 id="revoke">移除、吊销与命令行</h2>
+<p>在你的设备的菜单里点<strong>移除</strong>，它会从你的所有设备中移除。<strong>吊销</strong>让浏览器或其他设备退出这台电脑。两者都会立即关闭它的连接。在终端里也可以：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram web pair</code></th><td>打印一次性链接和它的二维码</td></tr>
-<tr><th scope="row"><code translate="no">openprogram web devices</code></th><td>列出已配对设备；<code translate="no">openprogram web devices revoke ID</code> 吊销一台</td></tr>
+<tr><th scope="row"><code translate="no">openprogram web pair</code></th><td>打印一次性链接和它的二维码；加 <code translate="no">--only-this-computer</code> 用于不属于你的设备</td></tr>
+<tr><th scope="row"><code translate="no">openprogram web devices</code></th><td>列出已配对设备；<code translate="no">openprogram web devices revoke ID</code> 移除一台，你自己的设备会从全部设备中移除</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="share-by-link.zh.html">用链接分享与导出</a> · <a href="web.zh.html">Web 界面</a> · <a href="../capabilities/environments.zh.html">在另一台机器上运行对话</a> · <a href="../integrations/channels.zh.html">渠道</a></p>

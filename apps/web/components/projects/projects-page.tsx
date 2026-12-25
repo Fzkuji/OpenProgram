@@ -49,8 +49,8 @@ import { canConfirmInPlace, confirmProjectFolder, locationMessage, locationProbl
 import { generateAllProjectLogos, generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/project-logo";
 import { ProjectEditor, type EditableProject } from "@/components/sidebar/projects/project-editor";
 import { ProjectIcon } from "./project-icon";
+import { shellPart } from "@/components/shell-part";
 import { Button } from "@/components/ui/button";
-import { ProjectBoard } from "./board/project-board";
 import { ProjectWorkbenches } from "@/components/workbench/project-workbenches";
 import { CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "@/components/ui/capsule";
 import { SectionSlide } from "@/components/ui/section-slide";
@@ -60,13 +60,6 @@ import { MemoryPage } from "@/components/memory";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
-import { PermissionsSection } from "./permissions-section";
-import { ComputerUseAppsSection } from "./computer-use-apps-section";
-import { KnowledgeUseSection } from "@/components/knowledge/knowledge-use-section";
-import { RuleFilesSection } from "./rule-files-section";
-import { ProjectConfigSection } from "./project-config-section";
-import { CommandsSection } from "./commands-section";
-import { FolderTrustRow } from "@/components/folder-trust/folder-trust-row";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import {
   buildHistoryUrl,
@@ -74,6 +67,10 @@ import {
   type ProjectTab,
 } from "@/components/history/history-url";
 import { cn } from "@/lib/utils";
+
+// Read when their tab is opened, not with the list of projects and chats.
+const ProjectBoard = shellPart(() => import("./board/project-board").then((m) => m.ProjectBoard));
+const ProjectSettingsTab = shellPart(() => import("./project-settings-tab").then((m) => m.ProjectSettingsTab));
 
 export type { ProjectTab };
 
@@ -895,13 +892,7 @@ export function ProjectsPage({
 
                 {tab === "settings" && (
                   <div className={TAB_SCROLL}>
-                    <ProjectConfigSection projectId={selected.id} />
-                    {selected.is_default ? null : <CommandsSection projectId={selected.id} />}
-                    {selected.is_default ? null : <FolderTrustRow key={selected.id} target={{ project_id: selected.id }} />}
-                    <RuleFilesSection projectId={selected.id} />
-                    <KnowledgeUseSection key={`knowledge-${selected.id}`} kind="projects" member={selected.id} />
-                    <ComputerUseAppsSection projectId={selected.id} />
-                    <PermissionsSection projectId={selected.id} />
+                    <ProjectSettingsTab projectId={selected.id} isDefault={Boolean(selected.is_default)} />
                   </div>
                 )}
 

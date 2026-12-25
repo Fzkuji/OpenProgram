@@ -74,6 +74,14 @@ def _running_beside(session_id: str) -> int:
     return sum(job.status not in TERMINAL_STATUSES for job in list_jobs(session_id))
 
 
+def _scheduled(session_id: str) -> int:
+    """Scheduled tasks and reminders set in the conversation that are still to come; they stay, and none runs in an
+    archived conversation."""
+    from openprogram.runtime.scheduler import service
+    return sum(task.get("enabled", True) is not False and (task.get("execution") or {}).get("session_id") == session_id
+               and service.once_result(task) is None for task in service.list_tasks())
+
+
 def describe(session_id: str) -> dict[str, Any]:
     """What a conversation would take along, and what of it stays. Raises ``NoSuchConversation``."""
     found = conversation.fields(session_id)
@@ -87,7 +95,7 @@ def describe(session_id: str) -> dict[str, Any]:
         "session_id": session_id, "title": found.get("title") or "", "computer": here.own_name(), "system": here.own_system(),
         "size": conversation.size_of(session_id), "uses": conversation.uses(session_id), "project": facts,
         "original": (came_from or {}).get("project") if isinstance(came_from, dict) else None,
-        "background": _running_beside(session_id), "workdirs": len(found.get("workdirs") or ()),
+        "background": _running_beside(session_id), "scheduled": _scheduled(session_id), "workdirs": len(found.get("workdirs") or ()),
         "refused": {"code": refused.code, "message": refused.message} if refused else None,
     }
 

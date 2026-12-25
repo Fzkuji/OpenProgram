@@ -22,7 +22,7 @@ import { UserBubble } from "../../bubbles/user-bubble";
 import { MessageTimestamp } from "../../bubbles/message-actions";
 import { readReceipt, type Receipt } from "@/lib/chat/transcript/agent-notices";
 import type { RowKind } from "@/lib/chat/transcript/model/wire-types.generated";
-import { takenOf, useCompare } from "@/lib/chat/compare/compare-models";
+import { takenOf, useCompare } from "@/lib/chat/compare/compare-state";
 import { comparisonShown } from "@/lib/chat/compare/shown";
 import { SystemEventRow, CompactionCard } from "./system-event-rows";
 

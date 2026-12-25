@@ -42,7 +42,7 @@ export function RecordingsList({ say, close, back, send }: Pick<PanelProps, 'say
       : <PanelNote title={title} lines={[tr('Loading…', '正在加载…')]} onClose={back} />;
   }
   if (!data.rows.length) {
-    return <PanelNote title={title} lines={[tr('There are no recordings. A task is recorded in the desktop App: Skills, Routines, Show a task once.', '没有录制。请在桌面 App 里录制任务：Skill 页面的 Routines 标签，“演示一遍”。')]} onClose={back} />;
+    return <PanelNote title={title} lines={[tr('There are no recordings. A task is recorded in the desktop App: Skills, Routines, Show a task once.', '没有录制。请在桌面 App 里录制任务：技能页面的 Routine 标签，“演示一遍”。')]} onClose={back} />;
   }
   if (chosen && deleting) {
     return (

@@ -62,7 +62,7 @@ export const UI_STUBS = {
     "export const PointerSensor = {}; export const KeyboardSensor = {};",
     "export const KeyboardCode = { Space: 'Space', Down: 'ArrowDown', Right: 'ArrowRight', Left: 'ArrowLeft', Up: 'ArrowUp', Esc: 'Escape', Enter: 'Enter', Tab: 'Tab' };",
   ].join("\n"),
-  "/components/ui/confirm-dialog.tsx": "export const confirmAction = async (request) => { (globalThis.confirmRequests ??= []).push(request); return globalThis.confirmAnswer ?? true; };",
+  "/components/ui/confirm-dialog.tsx": "export const confirmAction = async (request) => { (globalThis.confirmRequests ??= []).push(request); return globalThis.confirmAnswer ?? true; }; import { createElement as h } from 'react'; export const ConfirmDialog = ({ title, description, confirmLabel, onConfirm, onCancel, children }) => h('div', { role: 'alertdialog' }, h('h2', null, title), h('p', null, description), children, h('button', { type: 'button', onClick: onCancel }, 'Cancel'), h('button', { type: 'button', 'data-confirm': '', onClick: onConfirm }, confirmLabel));",
   "/components/ui/spinner.tsx": "export const Spinner = () => null; export const Turning = ({ children }) => children;",
   "/components/settings/providers/icons/provider-icon.tsx": "export const ProviderIcon = () => null; export const providerLogo = () => null;",
   "/lib/format-utils/toast.ts": "export const showToast = (message) => (globalThis.toasts ??= []).push(message);",

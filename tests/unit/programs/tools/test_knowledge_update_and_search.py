@@ -175,6 +175,37 @@ def test_a_file_that_cannot_be_read_says_why_and_is_tried_again_only_when_asked(
     assert updating.update(collection.id, every=True)["failed"] == 2
 
 
+@pytest.mark.parametrize("facts", [{"st_flags": 0x40000000}, {"st_file_attributes": 0x400000}, {"st_file_attributes": 0x1000}])
+def test_a_folders_file_that_is_only_in_the_cloud_is_not_opened(docs, collection, monkeypatch, facts):
+    """macOS and Windows would download it. The first is iCloud's mark, the others are those of Windows."""
+    from types import SimpleNamespace
+
+    (docs / "away.md").write_text("The archive", encoding="utf-8")
+    (docs / "here.md").write_text("The archive", encoding="utf-8")
+    real = os.stat
+
+    def marked(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        if not str(path).endswith("away.md"):
+            return info
+        return SimpleNamespace(**{name: getattr(info, name) for name in dir(info) if name.startswith("st_")} | facts)
+    monkeypatch.setattr(updating.os, "stat", marked)
+    read, opened = reading.read_file, []
+    monkeypatch.setattr(reading, "read_file", lambda path, *rest: opened.append(os.path.basename(path)) or read(path, *rest))
+    updating.update(collection.id)
+    assert _states(collection) == {"away.md": "away", "here.md": "ready"} and opened == ["here.md"]
+
+
+def test_a_file_with_keys_or_passwords_is_left_out_of_a_folder_by_its_name():
+    secret = """.env .env.local prod.env id_rsa id_ed25519.pub server.pem credentials credentials.json aws-credentials.json
+        service-account.json service_account_prod.json client_secret_12.json secrets.yaml app.secrets.toml .git-credentials
+        .htpasswd kubeconfig prod.kubeconfig auth.json token.txt passwords.txt .netrc .npmrc""".split()
+    ordinary = """.env.example environment.md authors.json auth.md accounts.json tokenizer.txt trade-secrets.docx password-policy.pdf
+        book.asc keys.md""".split()
+    assert [name for name in secret if not reading.is_left_out(name)] == []
+    assert [name for name in ordinary if reading.is_left_out(name)] == []
+
+
 def test_a_file_that_is_too_large_is_not_opened(docs, collection, monkeypatch):
     (docs / "large.txt").write_text("word " * 100, encoding="utf-8")
     monkeypatch.setattr(reading, "MOST_TEXT", 100)

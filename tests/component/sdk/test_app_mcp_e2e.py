@@ -182,7 +182,8 @@ def test_mcp_client_cancellation_stops_cooperative_command(tmp_path: Path) -> No
                     await asyncio.wait_for(call_task, timeout=5.0)
 
                 for _ in range(100):
-                    if marker.is_file():
+                    # The file is there, empty, before the word is in it.
+                    if marker.is_file() and marker.read_text(encoding="utf-8"):
                         break
                     await asyncio.sleep(0.02)
                 assert marker.read_text(encoding="utf-8") == "cancelled"

@@ -5,8 +5,8 @@
  *
  * - Phone or tablet: a one-time QR code (Codex: "Connect your phone to this Mac").
  *   With no way in yet, Same Wi-Fi and Anywhere are offered side by side.
- * - Another computer with OpenProgram: show its conversations here (paste
- *   the link it shows), or let it use this one (show this one's code).
+ * - Another computer with OpenProgram: paste the link it shows, or show this
+ *   one's. Either way both open each other, unless "only this computer" is chosen.
  * - Server over SSH: a host from ~/.ssh/config, or ``user@host`` (Claude
  *   desktop's Add SSH connection); saved, then tested.
  * - Linux in WSL (Windows): an installed distribution no machine reaches yet.
@@ -19,6 +19,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronRight, Globe, Monitor, Server, Smartphone, Sparkles, SquareTerminal, Wifi } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -29,9 +30,9 @@ import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import styles from "../settings-page.module.css";
-import { host, type Ways } from "./access-section";
+import { host, type ChangeWays, type Ways } from "./access-section";
 import { addWslDistribution, machineRequest, SAVE_WAIT_MS, sshHosts, TEST_WAIT_MS, type Text } from "./device-requests";
-import { PairingCode } from "./pairing-code";
+import { Access, PairingCode } from "./pairing-code";
 
 type Step = "choose" | "phone" | "computer" | "ssh" | "wsl" | "agent";
 
@@ -59,10 +60,8 @@ function Choice({
   );
 }
 
-type Change = (body: Partial<Record<"lan" | "anywhere", boolean>>) => Promise<string>;
-
 function hasWayIn(ways: Ways | null): boolean {
-  return !!(ways?.lan.on || (ways?.anywhere?.on && ways.anywhere.state === "running"));
+  return !!(ways?.lan.on || ways?.own?.length || (ways?.anywhere?.on && ways.anywhere.state === "running"));
 }
 
 /** One way in, as a line under the code: on (where), or what is missing and the one click that fixes it. */
@@ -77,16 +76,23 @@ function WayRow({ label, on, note, action }: { label: string; on: boolean; note?
   );
 }
 
+interface Added {
+  ways: Ways | null;
+  change: ChangeWays;
+  /** False on a paired browser, which cannot say whose the added device is. */
+  decides: boolean;
+}
+
 /**
  * Where the other device reaches this computer from. With no way open the
  * two are offered side by side, each with its cost; once one is open the
  * code shows, with a line per way under it so the other can be opened in
  * place. Anywhere's sign-in happens here too, not behind the dialog.
  */
-function WaysIn({ ways, change, hint, phone = false }: { phone?: boolean; ways: Ways | null; change: Change; hint: string }) {
+function WaysIn({ ways, change, hint, decides, phone = false }: Added & { phone?: boolean; hint: string }) {
   const { text } = useTranslation();
   const [problem, setProblem] = useState("");
-  const flip = (body: Partial<Record<"lan" | "anywhere", boolean>>) => void change(body).then(setProblem);
+  const flip = (body: Parameters<ChangeWays>[0]) => void change(body).then(setProblem);
   const lan = ways?.lan;
   const anywhere = ways?.anywhere;
   const open = hasWayIn(ways);
@@ -159,7 +165,7 @@ function WaysIn({ ways, change, hint, phone = false }: { phone?: boolean; ways: 
   return (
     <div className="flex flex-col gap-4">
       {/* A new code when the ways change, so its link carries every open address. */}
-      {open ? <PairingCode phone={phone} key={`${!!lan?.on}-${anywhereRunning}`} hint={hint} /> : null}
+      {open ? <PairingCode phone={phone} decides={decides} key={`${!!lan?.on}-${anywhereRunning}`} hint={hint} /> : null}
       <div className={`flex flex-col gap-1 text-fs-sm ${open ? "border-t pt-3" : ""}`}>
         <WayRow
           label={text("Same Wi-Fi", "同一 Wi-Fi")}
@@ -172,6 +178,7 @@ function WaysIn({ ways, change, hint, phone = false }: { phone?: boolean; ways: 
         {anywhere ? (
           <WayRow label={text("Anywhere", "任何地方")} on={anywhereRunning} note={anywhereNote} action={anywhereAction} />
         ) : null}
+        {ways?.own?.length ? <WayRow label={text("Own address", "自己的地址")} on note={ways.own.map(host).join(", ")} /> : null}
       </div>
       {problemLine}
     </div>
@@ -181,11 +188,10 @@ function WaysIn({ ways, change, hint, phone = false }: { phone?: boolean; ways: 
 export function AddDeviceDialog({
   ways,
   change,
+  decides,
   onManual,
   onClose,
-}: {
-  ways: Ways | null;
-  change: Change;
+}: Added & {
   onManual: () => void;
   onClose: () => void;
 }) {
@@ -199,7 +205,7 @@ export function AddDeviceDialog({
     computer: text("Add another computer", "添加另一台电脑"),
     ssh: text("Add a server over SSH", "添加 SSH 服务器"),
     wsl: text("Add a WSL distribution", "添加 WSL 发行版"),
-    agent: text("Let the agent set it up", "交给智能体设置"),
+    agent: text("Let the agent set it up", "交给 Agent 设置"),
   };
 
   return (
@@ -221,7 +227,7 @@ export function AddDeviceDialog({
             <Choice
               icon={<Monitor />}
               title={text("Another computer with OpenProgram", "另一台装了 OpenProgram 的电脑")}
-              sub={text("See its conversations here, or yours there.", "在这里看它的对话，或在那里用这台。")}
+              sub={text("Each opens the other's conversations.", "两台电脑可以互相打开对话。")}
               onClick={() => setStep("computer")}
             />
             <Choice
@@ -240,7 +246,7 @@ export function AddDeviceDialog({
             ) : null}
             <Choice
               icon={<Sparkles />}
-              title={text("Something else — let the agent set it up", "其他设备，交给智能体")}
+              title={text("Something else — let the agent set it up", "其他设备，交给 Agent")}
               sub={text("A virtual machine, Docker, a remote desktop… describe it.", "虚拟机、Docker、远程桌面……描述一下就行。")}
               onClick={() => setStep("agent")}
             />
@@ -262,6 +268,7 @@ export function AddDeviceDialog({
                 phone
                 ways={ways}
                 change={change}
+                decides={decides}
                 hint={text(
                   "Scan with OpenProgram or the iPhone camera. If the app is missing, follow the TestFlight instructions.",
                   "用 OpenProgram 或 iPhone 系统相机扫码。未安装应用时，按 TestFlight 提示安装。",
@@ -273,7 +280,7 @@ export function AddDeviceDialog({
             </DialogFooter>
           </>
         ) : null}
-        {step === "computer" ? <AnotherComputer ways={ways} change={change} onBack={() => setStep("choose")} onDone={onClose} /> : null}
+        {step === "computer" ? <AnotherComputer ways={ways} change={change} decides={decides} onBack={() => setStep("choose")} onDone={onClose} /> : null}
         {step === "ssh" ? <SshServer onBack={() => setStep("choose")} onDone={onClose} /> : null}
         {step === "wsl" ? <WslDistributions names={distributions} onBack={() => setStep("choose")} onDone={onClose} /> : null}
         {step === "agent" ? <AskAgent onBack={() => setStep("choose")} onDone={onClose} /> : null}
@@ -285,17 +292,17 @@ export function AddDeviceDialog({
 function AnotherComputer({
   ways,
   change,
+  decides,
   onBack,
   onDone,
-}: {
-  ways: Ways | null;
-  change: Change;
+}: Added & {
   onBack: () => void;
   onDone: () => void;
 }) {
   const { text } = useTranslation();
   const [direction, setDirection] = useState<"here" | "there">("here");
   const [link, setLink] = useState("");
+  const [mine, setMine] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -304,7 +311,19 @@ function AnotherComputer({
     if (!link.trim()) return;
     setBusy(true);
     setError("");
-    const res = await machineRequest("connect_openprogram", { link: link.trim() }, text, SAVE_WAIT_MS);
+    let res = await machineRequest("connect_openprogram", { link: link.trim(), ...(mine ? {} : { mine }) }, text, SAVE_WAIT_MS);
+    // Never replaced silently: two user accounts on one computer look the same.
+    if (res.ok && res.id && res.replaces && await confirmAction({
+      title: text(`${res.replaces.name} was here before. Replace the old entry?`, `${res.replaces.name} 之前就在这里。替换旧的条目吗？`),
+      description: text(
+        "Its projects go on with the new connection. If these are two user accounts on one computer, keep both.",
+        "它的项目会继续使用新的连接。如果是同一台电脑上的两个用户账户，请两个都保留。",
+      ),
+      confirmLabel: text("Replace", "替换"),
+      cancelLabel: text("Keep both", "都保留"),
+    })) {
+      res = await machineRequest("merge_machines", { keep: res.replaces.id, gone: res.id }, text, SAVE_WAIT_MS);
+    }
     setBusy(false);
     if (res.ok) onDone();
     else setError(res.error || "");
@@ -343,6 +362,7 @@ function AnotherComputer({
             value={link}
             onChange={(e) => setLink(e.target.value)}
           />
+          <Access opens decides={decides} mine={mine} onChange={setMine} />
           {error ? <p role="alert" className={styles.rowStatusError}>{error}</p> : null}
         </div>
         <DialogFooter className="shrink-0">
@@ -360,6 +380,7 @@ function AnotherComputer({
         <WaysIn
           ways={ways}
           change={change}
+          decides={decides}
           hint={text(
             "On the other computer: Add device → Another computer → View its chats here, then paste this link.",
             "在另一台电脑上：添加设备 → 另一台电脑 → 在这里看它的对话，然后粘贴这个链接。",
@@ -515,14 +536,14 @@ function AskAgent({ onBack, onDone }: { onBack: () => void; onDone: () => void }
           value={description}
           placeholder={text(
             "The Ubuntu VM in UTM on this Mac; I want the agent to use its screen",
-            "这台 Mac 上 UTM 里的 Ubuntu 虚拟机，想让智能体操作它的屏幕",
+            "这台 Mac 上 UTM 里的 Ubuntu 虚拟机，想让 Agent 操作它的屏幕",
           )}
           onChange={(e) => setDescription(e.target.value)}
         />
         <p className="text-fs-sm text-text-muted">
           {text(
             "Opens a new chat with this request. The agent finds the details, asks what it can't find, adds the device and tests it.",
-            "会打开一个新对话并填好请求。智能体自己查参数，查不到的再问你，然后添加并测试。",
+            "会打开一个新对话并填好请求。Agent 自己查参数，查不到的再问你，然后添加并测试。",
           )}
         </p>
       </div>

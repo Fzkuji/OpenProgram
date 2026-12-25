@@ -154,6 +154,9 @@ class _ChatRequest:
     starts_goal: bool = False
     # Several models answer the message (``conversation/comparison.py``).
     comparison: Any = None
+    # Whether the sender has the owner's access: the files of this computer
+    # that the message only names are then read for it.
+    from_owner: bool = True
 
 
 @dataclass(frozen=True)
@@ -265,6 +268,8 @@ def _read_comparison(raw: Any, text: str, pictures: bool) -> tuple[Any, tuple[st
 
 async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     """Read the composer's fields. ``None`` means the turn stops here."""
+    from openprogram.interfaces.server.rbac import limited_access
+
     text = cmd.get("text", "").strip()
     session_id = cmd.get("session_id")
     from openprogram.runtime.conversation.turn_admission.turn_input import INPUT_TOO_LARGE, input_too_large
@@ -342,6 +347,7 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
         recording_meta=recording_meta,
         recording_images=recording_images,
         comparison=comparison,
+        from_owner=not limited_access(getattr(ws, "scope", None)),
     )
 
 

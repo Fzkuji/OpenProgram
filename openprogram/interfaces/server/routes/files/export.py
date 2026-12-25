@@ -21,7 +21,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from openprogram.interfaces.server.rbac import authorize_session_request
+from openprogram.interfaces.server.rbac import authorize_session_request, limited_access
 
 _MEDIA_TYPES = {
     "md": "text/markdown; charset=utf-8",
@@ -58,7 +58,7 @@ def register(app):
         if auth_err is not None:
             return auth_err
         from openprogram.runtime.context.session_database import default_db
-        from openprogram.state.store.session.reading.export import export_name, export_session
+        from openprogram.state.store.session.reading.export import export_name, export_session, no_files
 
         if not _SAFE_ID.match(session_id):
             raise HTTPException(status_code=400, detail="invalid session id")
@@ -77,9 +77,11 @@ def register(app):
             row = db.get_session(session_id)
             if row is None or row.get("private"):
                 return None
+            # A message can name any picture of this computer: only its owner gets them.
+            pictures = no_files if limited_access(request.scope) else EmbeddedPictures(session_id)
             return export_name(session_id, store=db), export_session(
                 session_id, "html" if format == "pdf" else format, store=db, language=language,
-                opened=opened or format == "pdf", file_address=EmbeddedPictures(session_id))
+                opened=opened or format == "pdf", file_address=pictures)
 
         rendered = await run_for_conversation(session_id, render)
         if rendered is None:

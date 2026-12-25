@@ -6,7 +6,7 @@
  * run from the chat's Commands chip; here they are added, changed, hidden and
  * the preparation is set.
  */
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,9 +23,9 @@ type Draft = { name: string; command: string; folder: string; replaces: string }
 function CommandText(props: Pick<React.ComponentProps<"textarea">, "id" | "className" | "placeholder" | "required" | "aria-label" | "onChange"> & { value: string }) {
   const { onChange, value, ...rest } = props;
   // It stays a field of many lines while its text is edited, so that the cursor stays in it.
-  const lines = useRef(false);
-  lines.current ||= value.includes("\n");
-  return lines.current
+  const [lines, setLines] = useState(value.includes("\n"));
+  if (!lines && value.includes("\n")) setLines(true);
+  return lines
     ? <Textarea value={value} rows={Math.min(12, value.split("\n").length)} onChange={onChange} {...rest} />
     : <Input value={value} onChange={onChange as unknown as React.ChangeEventHandler<HTMLInputElement>} {...rest} />;
 }
@@ -40,7 +40,11 @@ function ProjectCommandSettings({ projectId }: { projectId: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [prepare, setPrepare] = useState<string | null>(null);
   const kept = shown?.prepare?.command ?? "";
-  useEffect(() => { setPrepare(null); }, [kept]);
+  const [drawnKept, setDrawnKept] = useState(kept);
+  if (drawnKept !== kept) {
+    setDrawnKept(kept);
+    setPrepare(null);
+  }
   if (!shown) return error ? <SettingsSection title={text("Commands", "命令")}><p role="alert">{error}</p></SettingsSection> : null;
   // On another machine: nothing of this runs there.
   if (!shown.folder) return null;

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 SETTING = "editor.vim_mode"
 _ON = {"on", "vim", "true", "1"}

@@ -70,13 +70,23 @@ def pytest_runtest_logfinish(nodeid) -> None:
         item.config._tmp_path_factory._basetemp = base
 
 
-def pytest_runtest_teardown(item) -> None:
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    # Read before the fixtures end, since that forgets the result, and used after, since until then ``os.open``
+    # and others can be the replacement of the test.
     folder = getattr(item, "funcargs", {}).get("tmp_path")
-    if folder is not None:
-        _ended.append((folder, item.stash.get(tmppath_result_key, {}).get("call", True)))
-    # A disk in memory goes with the run, so nothing is removed there before it is nearly full.
-    if ORDINARY not in os.environ:
-        _remove_passed(STILL_IN_USE)
+    passed = item.stash.get(tmppath_result_key, {}).get("call", True)
+    try:
+        return (yield)
+    except BaseException:
+        passed = False
+        raise
+    finally:
+        if folder is not None:
+            _ended.append((folder, passed))
+        # A disk in memory goes with the run, so nothing is removed there before it is nearly full.
+        if ORDINARY not in os.environ:
+            _remove_passed(STILL_IN_USE)
 
 
 def pytest_sessionfinish() -> None:

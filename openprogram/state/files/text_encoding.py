@@ -9,6 +9,7 @@ without a mark is UTF-8, or in the Windows ANSI code page, which
 from __future__ import annotations
 
 import codecs
+import hashlib
 import locale
 import logging
 import os
@@ -415,6 +416,11 @@ def _utf8_or_none(line: bytes) -> str | None:
         return line.decode("utf-8")
     except UnicodeDecodeError:
         return None
+
+
+def text_sha256(text: str) -> str:
+    """By what a text that a person agreed to is known: a pin and the review of a folder hold it."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def read_text(path: str | os.PathLike) -> str:

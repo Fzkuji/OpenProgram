@@ -5,7 +5,7 @@ import socket
 import subprocess
 from threading import Thread
 
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.responses import Response
 import pytest
 import uvicorn
@@ -56,7 +56,7 @@ document.getElementById('save').onclick=async()=>{const s=await openprogramApp.s
     bundle = tmp_path / 'pane.js'
     subprocess.run(['node', '-e', '''
 const esbuild=require('esbuild');
-esbuild.buildSync({stdin:{contents:'import React from "react"; import {createRoot} from "react-dom/client"; import {ApplicationTabPane} from "./components/center-tabs/pages/application-tab-pane"; import {NewTabPage} from "./components/center-tabs/pages/new-tab-page"; import {useCenterTabs} from "./lib/tabs/center-tabs-store"; function App(){const tab=useCenterTabs(s=>s.tabs.find(t=>t.id===s.activeId));return window.launch?React.createElement(React.Fragment,null,React.createElement(NewTabPage),tab?.applicationInstanceId?React.createElement(ApplicationTabPane,{instanceId:tab.applicationInstanceId}):null):React.createElement(ApplicationTabPane,{instanceId:window.instanceId});} createRoot(document.getElementById("root")).render(React.createElement(App));',resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});
+esbuild.buildSync({stdin:{contents:'import React from "react"; import {createRoot} from "react-dom/client"; import {ApplicationTabPane} from "./components/center-tabs/pages/application-tab-pane"; import {NewTabPage} from "./components/center-tabs/pages/new-tab-page"; import {useCenterTabs} from "./lib/tabs/center-tabs-store"; import {setSocket} from "./lib/net/ws/socket"; const socket=new WebSocket(location.origin.replace("http","ws")+"/ws"); setSocket(socket); socket.onopen=()=>{window.connected=true}; function App(){const tab=useCenterTabs(s=>s.tabs.find(t=>t.id===s.activeId));return window.launch?React.createElement(React.Fragment,null,React.createElement(NewTabPage),tab?.applicationInstanceId?React.createElement(ApplicationTabPane,{instanceId:tab.applicationInstanceId}):null):React.createElement(ApplicationTabPane,{instanceId:window.instanceId});} createRoot(document.getElementById("root")).render(React.createElement(App));',resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});
 ''', str(ROOT / 'apps/web'), str(bundle)], cwd=ROOT, check=True, capture_output=True)
     app = FastAPI()
     applications.register(app)
@@ -69,6 +69,16 @@ esbuild.buildSync({stdin:{contents:'import React from "react"; import {createRoo
     @app.get('/pane.js')
     async def script():
         return Response(bundle.read_bytes(), media_type='application/javascript')
+    @app.websocket('/ws')
+    async def worker(ws: WebSocket):
+        # The chat's project is on another computer, so a launch asks for one here.
+        await ws.accept()
+        async for request in ws.iter_json():
+            if request['action'] == 'list_projects':
+                await ws.send_json({'type': 'projects_list', 'data': {
+                    'request_id': request['request_id'], 'action': 'list_projects', 'session_id': None, 'status': 'ready',
+                    'projects': [{'id': 'elsewhere', 'name': 'Elsewhere', 'path': '/srv/elsewhere'}],
+                    'current_project_id': 'elsewhere'}})
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     port = listener.getsockname()[1]
@@ -95,15 +105,17 @@ esbuild.buildSync({stdin:{contents:'import React from "react"; import {createRoo
                 page.reload()
                 expect(page.frame_locator('iframe').get_by_label('Note')).to_have_value('persistent annotation')
                 page.goto(f'http://127.0.0.1:{port}/launch')
+                page.wait_for_function('window.connected')
                 page.get_by_role('button', name='Project notes', exact=True).click()
                 choose(page.locator('#application-project'), f'{projects[0].name} — {projects[0].path}')
-                page.get_by_role('button', name='Open application', exact=True).click()
+                page.get_by_role('button', name='Open', exact=True).click()
                 project_frame = page.frame_locator('iframe')
                 project_frame.get_by_label('Note').fill('first project')
                 project_frame.get_by_role('button', name='Save', exact=True).click()
                 expect(project_frame.locator('output')).to_have_text('Saved')
                 first_url = page.locator('iframe').get_attribute('src')
                 page.reload()
+                page.wait_for_function('window.connected')
                 page.get_by_role('button', name='Project notes', exact=True).click()
                 expect(page.locator('#application-project')).to_have_count(0)
                 expect(page.frame_locator('iframe').get_by_label('Note')).to_have_value('first project')
@@ -112,9 +124,10 @@ esbuild.buildSync({stdin:{contents:'import React from "react"; import {createRoo
                 # ask which project to use; it must keep a separate database.
                 page.evaluate("async id => {await fetch('/api/applications/test.project-browser/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:id})});}", projects[1].id)
                 page.reload()
+                page.wait_for_function('window.connected')
                 page.get_by_role('button', name='Project notes', exact=True).click()
                 choose(page.locator('#application-project'), f'{projects[1].name} — {projects[1].path}')
-                page.get_by_role('button', name='Open application', exact=True).click()
+                page.get_by_role('button', name='Open', exact=True).click()
                 expect(page.frame_locator('iframe').get_by_label('Note')).to_have_value('')
                 assert page.locator('iframe').get_attribute('src') != first_url
 

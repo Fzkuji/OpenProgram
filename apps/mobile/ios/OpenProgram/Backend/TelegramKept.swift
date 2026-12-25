@@ -128,8 +128,8 @@ final class TelegramKept {
         return self.folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name)) }
     }
 
-    /// Waits until everything given is written; nothing is written after it.
-    func close() {
+    /// Waits until everything given is written.
+    func finish() {
         self.writing.sync {
             self.writeLists()
         }

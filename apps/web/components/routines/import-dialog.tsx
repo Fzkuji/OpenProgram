@@ -70,7 +70,7 @@ export function ImportRoutineDialog({ onSaved, onClose }: { onSaved: (routine: R
             {preview
               ? text("The agent does what a routine says. Read all of it before you save it.", "Agent 会照 routine 的内容做。保存之前请完整阅读。")
               : text("Choose or drop a file that was downloaded from Routines, or any skill file with numbered steps.",
-                "选择或拖入从 Routines 下载的文件，或任何包含编号步骤的技能文件。")}
+                "选择或拖入从 Routine 下载的文件，或任何包含编号步骤的技能文件。")}
           </DialogDescription>
         </DialogHeader>
         <input

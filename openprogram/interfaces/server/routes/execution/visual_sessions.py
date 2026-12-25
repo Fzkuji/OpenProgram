@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
-from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.interfaces.server.rbac import authorize_route_actor, caller_tenant
 from openprogram.interfaces.server.routes.execution.sandboxes import _enforce_sandbox_abac
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
 from openprogram.state.sandbox.visual_sessions import get_visual_session_store
@@ -24,20 +24,6 @@ def get_visual_session_manager():
     from openprogram.operations.visual_session_manager import get_visual_session_manager as manager
 
     return manager()
-
-
-def _caller_tenant(actor: dict[str, Any] | None) -> tuple[str, str | None, bool, str]:
-    if not isinstance(actor, dict):
-        return "default", None, True, "owner"
-    ws = str(actor.get("workspace_id") or "default").strip() or "default"
-    org = (
-        str(actor.get("org_id")).strip()
-        if isinstance(actor.get("org_id"), str) and actor.get("org_id").strip()
-        else None
-    )
-    unrestricted = actor.get("speaker_kind") not in SCOPED_SPEAKER_KINDS or "*" in (actor.get("scopes") or ())
-    principal = str(actor.get("principal_id") or actor.get("id") or "owner")
-    return ws, org, unrestricted, principal
 
 
 def _authorize_any(request: Request, *scopes: str) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -128,7 +114,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted, principal = _caller_tenant(actor)
+        ws, org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -203,7 +189,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted, _principal = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rows = await asyncio.to_thread(
             get_visual_session_store().list_sessions,
             workspace_id=None if unrestricted else ws,
@@ -218,7 +204,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted, _principal = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         sess = await asyncio.to_thread(
             get_visual_session_store().get_session,
             visual_id,
@@ -233,7 +219,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted, principal = _caller_tenant(actor)
+        ws, _org, unrestricted, principal = caller_tenant(actor)
         closed = await asyncio.to_thread(
             get_visual_session_manager().close_session,
             visual_id,
@@ -249,7 +235,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted, principal = _caller_tenant(actor)
+        ws, org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -308,7 +294,7 @@ def register(app) -> None:
         )
         if err is not None:
             return err
-        ws, org, unrestricted, principal = _caller_tenant(actor)
+        ws, org, unrestricted, principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -342,7 +328,7 @@ def register(app) -> None:
             actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:write", "executions:write")
             if err is not None:
                 return err
-            ws, _org, unrestricted, principal = _caller_tenant(actor)
+            ws, _org, unrestricted, principal = caller_tenant(actor)
             ws = None if unrestricted else ws
             owner_authenticated = unrestricted
             can_request_takeover = True
@@ -448,7 +434,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "sandboxes:manage", "sandboxes:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted, _principal = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         st = get_visual_session_store()
         sess = await asyncio.to_thread(st.get_session, visual_id, workspace_id=None if unrestricted else ws)
         if sess is None:
@@ -484,7 +470,7 @@ def register(app) -> None:
             if not _ws_has_any_scope(authority, "sandboxes:manage", "sandboxes:write", "sandboxes:read", "executions:read", "executions:write", "read:*"):
                 await websocket.close(code=4403)
                 return
-            ws, ws_org, unrestricted, principal = _caller_tenant(authority)
+            ws, ws_org, unrestricted, principal = caller_tenant(authority)
             ws_scope = None if unrestricted else ws
             ws_actor = authority
             sess = await asyncio.to_thread(st.get_session, visual_id, workspace_id=ws_scope)
@@ -708,7 +694,7 @@ def register(app) -> None:
         if not _ws_has_any_scope(authority, "sandboxes:manage", "sandboxes:write", "executions:write"):
             await websocket.close(code=4403)
             return
-        ws, ws_org, unrestricted, principal = _caller_tenant(authority)
+        ws, ws_org, unrestricted, principal = caller_tenant(authority)
         ws_scope = None if unrestricted else ws
         st = get_visual_session_store()
         sess = await asyncio.to_thread(st.get_session, visual_id, workspace_id=ws_scope)

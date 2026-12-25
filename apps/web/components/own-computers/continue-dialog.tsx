@@ -83,7 +83,7 @@ function choiceWords(choice: ProjectChoice, plan: MovePlan, text: Text): { label
   }
   if (choice.how === "worktree") {
     return {
-      label: text(`Beside the project ${choice.name}, in a worktree`, `放在项目 ${choice.name} 旁的工作树中`),
+      label: text(`Beside the project ${choice.name}, in a worktree`, `放在项目 ${choice.name} 旁的 worktree 中`),
       about: choice.changes
         ? text(`The project there has ${choice.changes} uncommitted ${choice.changes === 1 ? "change" : "changes"}, which stay untouched.`, `那里的项目有 ${choice.changes} 处未提交的改动，不会受影响。`)
         : text("On a branch of its own. The files of the project there stay as they are.", "使用单独的分支。那里的项目文件保持不变。"),
@@ -122,12 +122,19 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
 
   useEffect(() => { void loadOwnComputers(); }, []);
 
+  const question = state && target && !moveId ? [sessionId, target, way, round].join("\n") : null;
+  const [asked, setAsked] = useState(question);
+  if (asked !== question) {
+    setAsked(question);
+    if (question !== null) {
+      setPlan(null);
+      setIgnored([]);
+      setFailure("");
+    }
+  }
   useEffect(() => {
-    if (!state || !target || moveId) return;
+    if (question === null) return;
     let current = true;
-    setPlan(null);
-    setIgnored([]);
-    setFailure("");
     planMove(sessionId, target, way)
       .then((answer) => {
         if (!current) return;
@@ -139,7 +146,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
     return () => { current = false; };
     // Asked again for another computer or by Try again, not when a name or the language changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, target, way, moveId, round, state === null]);
+  }, [question]);
 
   async function run(work: () => Promise<Move>): Promise<boolean> {
     setBusy(true);
@@ -196,7 +203,9 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 py-1">
           {nobody ? (
             <p className="text-fs-base text-text-muted">
-              {text("No other computer is paired with this one yet. Pair it in Devices; both need OpenProgram.", "还没有其他电脑与这台配对。请在“设备”中配对；两台电脑都需要安装 OpenProgram。")}
+              {state.not_asked?.length
+                ? errorWords("not_asked", null, state.not_asked.map((computer) => computer.name).join(", "), text)
+                : text("No other computer of yours is paired with this one yet. Pair it in Devices; both need OpenProgram.", "你的其他电脑还没有与这台配对。请在“设备”中配对；两台电脑都需要安装 OpenProgram。")}
             </p>
           ) : null}
           {!state && stateFailure ? <p role="alert" className="text-fs-base text-destructive">{stateFailure}</p> : null}

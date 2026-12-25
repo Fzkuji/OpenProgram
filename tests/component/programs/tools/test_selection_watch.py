@@ -113,6 +113,20 @@ def test_a_program_the_toolbar_stays_away_from_is_never_read(monkeypatch):
     assert selection_watch.selected(0, []) is None
 
 
+def test_a_listed_mac_program_is_known_by_its_english_name_too(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen
+
+    monkeypatch.setattr(selection_watch, "_last", None)
+    monkeypatch.setattr(selection_watch.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(selection_watch, "front", lambda: (5, "密码"))
+    monkeypatch.setattr(screen, "bundle_path", {5: "/System/Applications/Passwords.app"}.get)
+    monkeypatch.setattr(dictation, "target", lambda: dict(FOUND))
+    monkeypatch.setattr(dictation, "selection_boxes", lambda: [])
+    assert selection_watch.selected(0, ["Passwords"]) is None
+    assert selection_watch.selected(0, ["密码"]) is None
+    assert selection_watch.selected(0, ["Keychain Access"])["selection"] == "bonjour"
+
+
 @pytest.mark.parametrize("system, reason", [("Linux", "wayland"), ("Windows", "unsupported")])
 def test_support_says_why_nothing_can_be_read(monkeypatch, system, reason):
     monkeypatch.setattr(dictation, "_system", lambda: None)

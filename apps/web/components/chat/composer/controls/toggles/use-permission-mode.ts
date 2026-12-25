@@ -218,7 +218,7 @@ const ACP_ASKS: Record<string, [en: string, zh: string]> = {
 };
 const ACP_ASKS_OTHER: [en: string, zh: string] = [
   "Asks you when the agent requests approval; its own settings decide about what",
-  "智能体请求批准时询问你；哪些操作需要批准由它自己的设置决定",
+  "Agent 请求批准时询问你；哪些操作需要批准由它自己的设置决定",
 ];
 
 export function acpLabels(harness: string): typeof MODE_LABELS {
@@ -227,7 +227,7 @@ export function acpLabels(harness: string): typeof MODE_LABELS {
     {
       value: "bypass", en: "Full access", zh: "完全访问", key: "1",
       enDesc: "Approves everything the agent asks about",
-      zhDesc: "智能体请求批准时全部自动同意",
+      zhDesc: "Agent 请求批准时全部自动同意",
     },
     { value: "ask", en: "Ask", zh: "询问", key: "2", enDesc, zhDesc },
   ];

@@ -357,7 +357,7 @@ extension TelegramWorld {
             }
         }
         for wait in chat.waits {
-            let id = self.number(chat, side, .wait(index: wait.orderIndex), at: wait.createdAt, after: before)
+            let id = self.number(chat, side, .wait(id: wait.id), at: wait.createdAt, after: before)
             before = max(before, id)
             result.append(self.entry(of: wait, in: chat, side, id: id))
         }
@@ -380,8 +380,7 @@ extension TelegramWorld {
     }
 
     /// The messages of open requests that Telegram has from an earlier run of
-    /// the app, of a chat not read in this one. A number from before the
-    /// request was made is that of another, which had its place then.
+    /// the app, of a chat not read in this one.
     func heldWaits(of chat: Chat, _ side: Side) -> [Entry] {
         guard !chat.waits.isEmpty else {
             return []
@@ -390,7 +389,7 @@ extension TelegramWorld {
         let identity = self.catalogue.identity
         let held = identity.held(in: counted.space, chat: counted.chat)
         return chat.waits.compactMap { wait in
-            held.first(where: { TelegramIdentity.second(of: $0) >= wait.createdAt && identity.spot(in: counted.space, id: $0)?.spot == .wait(index: wait.orderIndex) }).map { self.entry(of: wait, in: chat, side, id: $0) }
+            held.first(where: { identity.spot(in: counted.space, id: $0)?.spot == .wait(id: wait.id) }).map { self.entry(of: wait, in: chat, side, id: $0) }
         }
     }
 

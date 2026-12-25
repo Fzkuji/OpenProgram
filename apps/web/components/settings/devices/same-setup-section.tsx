@@ -39,10 +39,11 @@ export function SameSetupSection() {
   const ago = (at: number) => formatRelativeTime(at, locale === "zh" ? "zh" : "en");
 
   // Read again when a computer is paired, removed or switched off above.
-  const paired = useMachines((s) => s.items.filter(isRemoteOpenProgram).map((machine) => `${machine.id} ${machine.enabled}`).join("\n"));
+  const paired = useMachines((s) => s.items.filter(isRemoteOpenProgram).map((machine) => `${machine.id} ${machine.enabled} ${machine.mine}`).join("\n"));
   useEffect(() => { void loadOwnComputers(); }, [paired]);
 
   const computers = state?.computers ?? [];
+  const notAsked = state?.not_asked ?? [];
   const runs = (state?.runs ?? []).slice(0, SHOWN_RUNS);
   const moves = (state?.moves ?? []).filter((move) => ["running", "failed", "interrupted"].includes(move.state));
   const reviewed = computers.find((computer) => computer.id === review);
@@ -88,7 +89,7 @@ export function SameSetupSection() {
     });
   }
 
-  if (!computers.length && !runs.length && !moves.length) return failure && state === null ? (
+  if (!computers.length && !notAsked.length && !runs.length && !moves.length) return failure && state === null ? (
     <SettingsSection title={text("Same setup on your computers", "所有电脑使用相同配置")}>
       <div className="flex flex-wrap items-center justify-between gap-3 py-4">
         <p role="alert" className="min-w-0 flex-1 text-fs-base text-destructive">{failure}</p>
@@ -106,6 +107,12 @@ export function SameSetupSection() {
           "设置、技能、命令、MCP 服务器、指令和你添加的模型服务。第一次同步前会先显示将要改动的内容；之后两台电脑都开着时，一台上的改动会同步到另一台。",
         )}
       >
+        {notAsked.map((computer) => (
+          <SettingsRow key={computer.id} label={computer.name} description={text(
+            "Is it yours? Answer the question above first. If nothing is asked there, pair the two again.",
+            "它是你的吗？请先回答上方的问题。如果上方没有提问，请重新配对这两台电脑。",
+          )} />
+        ))}
         {computers.map((computer) => (
           <SettingsRow
             key={computer.id}

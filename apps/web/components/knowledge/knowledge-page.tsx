@@ -31,13 +31,17 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
   const { text } = useTranslation();
   const [list, setList] = useState<KnowledgeList | null>(() => lastKept<KnowledgeList>(KNOWLEDGE_KEY) ?? null);
   const [refused, setRefused] = useState<string | null>(null);
-  const [opened, setShown] = useState<string | null>(useSearchParams()?.get("collection") ?? null);
   const [creating, setCreating] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
 
   // The address names the collection that is open, for a reload and for links to it.
   const asked = useSearchParams()?.get("collection") ?? null;
-  useEffect(() => { setShown(asked); }, [asked]);
+  const [opened, setShown] = useState(asked);
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) {
+    setFollowed(asked);
+    setShown(asked);
+  }
   const setOpened = useCallback((id: string | null) => {
     setShown(id);
     const url = new URL(window.location.href);
@@ -103,7 +107,7 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
   const uses = (item: Collection) => item.everywhere ? text("Every conversation", "所有会话")
     : [
       item.projects.length && text(`${item.projects.length} ${item.projects.length === 1 ? "project" : "projects"}`, `${item.projects.length} 个项目`),
-      item.agents.length && text(`${item.agents.length} ${item.agents.length === 1 ? "Agent" : "Agents"}`, `${item.agents.length} 个智能体`),
+      item.agents.length && text(`${item.agents.length} ${item.agents.length === 1 ? "Agent" : "Agents"}`, `${item.agents.length} 个 Agent`),
     ].filter(Boolean).join(text(", ", "，")) || text("Only conversations that choose it", "仅限选择了它的会话");
   const add = <Button type="button" onClick={() => setCreating(true)}><PlusIcon size={16} />{text("New collection", "新建知识库")}</Button>;
 
@@ -127,7 +131,7 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
             {matching.length ? null : <ManageEmptyState compact icon={<SearchIcon size={20} />} title={text("No matching collections", "没有匹配的知识库")} />}
           </section>
         ) : (
-          <ManageEmptyState icon={<BookOpenText size={20} />} title={text("Give your conversations something to look up", "让会话可以查阅您的资料")}
+          <ManageEmptyState icon={<BookOpenText size={20} />} title={text("Give your conversations something to look up", "让会话可以查阅你的资料")}
             description={text(
               "A collection holds files, folders, web pages and notes. Conversations search it and link the page, sheet or line an answer comes from.",
               "知识库包含文件、文件夹、网页和笔记。会话会搜索它，并链接到答案所在的页、工作表或行。",

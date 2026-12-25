@@ -101,30 +101,36 @@ export function PullRequestFiles({ pull, ask, lines, onLines, onMoved }: {
   const [reading, setReading] = useState(false);
   const turn = useRef(0);
 
-  const read = useCallback(async (page: number) => {
+  const read = useCallback((page: number) => {
     const mine = ++turn.current;
-    setReading(true);
-    const done = await ask<PullRequestChanges>("git_pull_request_changes", { number: pull.number, page });
-    if (mine !== turn.current) return;
-    setReading(false);
-    if (!done) return;
-    if (page === 1) setFound(done);
-    // A page of another commit does not go on with the ones shown: they are read again with it.
-    else setFound((shown) => (shown?.head === done.head ? { ...done, files: [...shown.files, ...done.files] } : shown));
-    if (done.head !== pull.head) onMoved();
+    void ask<PullRequestChanges>("git_pull_request_changes", { number: pull.number, page }).then((done) => {
+      if (mine !== turn.current) return;
+      setReading(false);
+      if (!done) return;
+      if (page === 1) setFound(done);
+      // A page of another commit does not go on with the ones shown: they are read again with it.
+      else setFound((shown) => (shown?.head === done.head ? { ...done, files: [...shown.files, ...done.files] } : shown));
+      if (done.head !== pull.head) onMoved();
+    });
   }, [ask, pull.number, pull.head, onMoved]);
+  const readPage = (page: number) => { setReading(true); read(page); };
 
   // The commit on screen changed: the open files are read again.
   const shownHead = found?.head;
+  const [drawnHead, setDrawnHead] = useState(pull.head);
+  if (drawnHead !== pull.head) {
+    setDrawnHead(pull.head);
+    if (shownHead && shownHead !== pull.head) setReading(true);
+  }
   useEffect(() => {
-    if (shownHead && shownHead !== pull.head) void read(1);
+    if (shownHead && shownHead !== pull.head) read(1);
     // Only a new commit of the page starts it: the files may be the newer ones.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pull.head]);
 
   if (!found) {
     return (
-      <Button type="button" size="sm" variant="elevated" className="justify-self-start" disabled={reading} onClick={() => void read(1)}>
+      <Button type="button" size="sm" variant="elevated" className="justify-self-start" disabled={reading} onClick={() => readPage(1)}>
         {reading ? text("Loading…", "正在加载…") : text("Show the changes", "显示改动")}
       </Button>
     );
@@ -140,7 +146,7 @@ export function PullRequestFiles({ pull, ask, lines, onLines, onMoved }: {
       {found.next ? (
         <div className="flex items-center justify-center gap-[10px]">
           <span className="text-fs-xs text-text-muted">{`${found.files.length} / ${found.total}`}</span>
-          <Button type="button" size="sm" variant="elevated" disabled={reading} onClick={() => void read(found.next!)}>
+          <Button type="button" size="sm" variant="elevated" disabled={reading} onClick={() => readPage(found.next!)}>
             {reading ? text("Loading…", "正在加载…") : text("Show more", "显示更多")}
           </Button>
         </div>

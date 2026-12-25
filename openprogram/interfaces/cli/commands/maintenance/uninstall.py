@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 
 def _count(folder) -> int:
@@ -33,6 +33,7 @@ def _ask(question: str) -> str:
 
 
 def cmd_uninstall(args) -> int:
+    from openprogram.host._platform.keychain import explicit_act
     from openprogram.interfaces.cli import terminal
     from openprogram.operations.storage import uninstall
 
@@ -83,7 +84,8 @@ def cmd_uninstall(args) -> int:
     except (KeyboardInterrupt, EOFError):
         print(tr("\nNothing was removed.", "\n没有移除任何内容。"))
         return 130
-    problems = uninstall.remove(found, data=data)
+    with explicit_act():  # The person confirmed it: the key OpenProgram saved for Zed goes out of the keychain.
+        problems = uninstall.remove(found, data=data)
     if not data or any(uninstall.says_kept(problem) for problem in problems):
         print(tr(f"Your data stays in {found.state}.", f"你的数据保留在 {found.state}。"))
     if found.apps:

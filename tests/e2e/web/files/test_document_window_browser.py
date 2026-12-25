@@ -81,6 +81,13 @@ def _wait_until(page, condition, timeout=5000):
         waited += 50
 
 
+def _answer(page, question, value):
+    """Fill in the window's question and send it."""
+    field = page.get_by_role("dialog", name=question).get_by_role("textbox", name=question)
+    field.fill(value)
+    field.press("Enter")
+
+
 def test_document_window_preview_edit_autosave_history(browser_page):
     from playwright.sync_api import expect
 
@@ -376,9 +383,9 @@ def test_raster_crop_annotations_and_close_persist_real_pixels(browser_page):
             return {magenta,black};
         }""",list(data))
     assert colors(shaped)["magenta"] > colors(cropped)["magenta"]
-    page.once("dialog",lambda dialog:dialog.accept("Hello"))
+    page.get_by_role("button", name="Text", exact=True).click()
     with page.expect_response(lambda response: response.request.method == "PUT"):
-        page.get_by_role("button", name="Text", exact=True).click()
+        _answer(page, "Add text", "Hello")
     annotated=state["writes"][-1]
     assert colors(annotated)["black"] > colors(shaped)["black"]
     with page.expect_response(lambda response: response.request.method == "PUT"):
@@ -573,15 +580,15 @@ def test_raster_explicit_png_copy_preserves_source_and_conflict(browser_page):
     button=page.get_by_role("button",name="Convert to PNG",exact=True)
     expect(button).to_be_enabled()
     state["put_status"]=409
-    page.once("dialog",lambda dialog:dialog.accept("copy.png"))
+    button.click()
     with page.expect_response(lambda r:r.request.method=="PUT" and r.status==409):
-        button.click()
+        _answer(page, "Save PNG copy as", "copy.png")
     expect(page.get_by_role("alert")).to_be_visible()
     assert state["body"]==original and not state.get("copies")
     state.pop("put_status")
-    page.once("dialog",lambda dialog:dialog.accept("copy.png"))
+    button.click()
     with page.expect_response(lambda r:r.request.method=="PUT" and r.status==200) as response:
-        button.click()
+        _answer(page, "Save PNG copy as", "copy.png")
     assert response.value.request.headers["x-baseline-revision"]=="absent"
     assert state["copies"][0].startswith(bytes([137,80,78,71,13,10,26,10]))
     assert state["body"]==original and state["writes"]==[]

@@ -1,9 +1,10 @@
 /** The person's own paired computers (openprogram/operations/own_computers):
  *  the same setup on both, and conversations that move between them. */
-import { create } from "zustand";
-
 import { HttpError, jsonFetch } from "../net/fetch-client.ts";
 import { onChanged, onReconnected } from "../net/ws/change-bus.ts";
+import { useOwnComputers } from "./own-computers-state.ts";
+
+export * from "./own-computers-state.ts";
 
 export const OWN_COMPUTERS_URL = "/api/own-computers";
 
@@ -82,7 +83,15 @@ export interface Move {
 }
 /** To the paired computer, or from there to this one. */
 export type MoveWay = "there" | "here";
-export interface OwnComputersState { computers: OwnComputer[]; runs: SetupRun[]; moves: Move[]; gives_keys: boolean }
+export interface OwnComputersState {
+  /** The paired computers that are the person's own. */
+  computers: OwnComputer[];
+  /** Paired ones of which nobody has said yet whose they are. */
+  not_asked?: { id: string; name: string }[];
+  runs: SetupRun[];
+  moves: Move[];
+  gives_keys: boolean;
+}
 
 export interface CompareRow {
   id: string;
@@ -147,18 +156,6 @@ export const stayHere = (sessionId: string) => send<{ session_id: string }>("/st
 
 // --- what the pages show -----------------------------------------------------------
 
-interface Store {
-  state: OwnComputersState | null;
-  /** Why the last read had no answer. */
-  failure: string;
-  /** The conversation somebody asked to continue on another computer. */
-  asked: { sessionId: string; machineId?: string } | null;
-  /** The moves on their way whose dialog was closed: how each ended is said in a notice. */
-  followed: string[];
-}
-
-export const useOwnComputers = create<Store>(() => ({ state: null, failure: "", asked: null, followed: [] }));
-
 let reading: Promise<void> | null = null;
 let again = false;
 let following = false;
@@ -179,10 +176,6 @@ export function loadOwnComputers(): Promise<void> {
       if (again) { again = false; void loadOwnComputers(); }
     });
   return reading;
-}
-
-export function askToContinue(sessionId: string, machineId?: string): void {
-  useOwnComputers.setState({ asked: { sessionId, machineId } });
 }
 
 /** Follow one move until it is over. */
@@ -235,6 +228,10 @@ export function noticeWords(notice: string, name: string, text: Text): string {
     return text(`${name} does not give out its keys. Allow it there in Settings > Security: “Let my paired computers copy the keys here”.`,
       `${name} 不提供它的密钥。请在那台电脑的“设置 > 安全”中打开“允许我配对的电脑复制这里的密钥”。`);
   }
+  if (notice === "not_mine_there") {
+    return text(`Keys are left out: this computer is not among your devices on ${name}. Say there in Settings > Devices that it is yours.`,
+      `未包含密钥：在 ${name} 上，这台电脑不在你的设备中。请在那台电脑的“设置 > 设备”中确认它是你的。`);
+  }
   if (notice === "not_encrypted") {
     return text(`Keys are left out: ${name} is reached without encryption. Switch on Anywhere there in Settings > Devices, and pair again.`,
       `未包含密钥：与 ${name} 的连接没有加密。请在那台电脑的“设置 > 设备”中打开“任何地方”，然后重新配对。`);
@@ -254,10 +251,16 @@ export function errorWords(code: string | null | undefined, message: string | nu
   const words: Record<string, string> = {
     gone: text("It is no longer there.", "它已不存在。"),
     unpaired: text(`This computer is no longer paired with ${name}. Pair it again in Settings > Devices.`, `这台电脑与 ${name} 不再配对。请在“设置 > 设备”中重新配对。`),
+    not_asked: text(`Is ${name} yours? Answer that in Settings > Devices first. If nothing is asked there, pair the two again.`,
+      `${name} 是你的吗？请先在“设置 > 设备”中回答。如果那里没有提问，请重新配对这两台电脑。`),
+    not_mine: text(`${name} is connected with this computer only and is not one of your devices. If it is yours, add it to them in Settings > Devices, or pair the two again.`,
+      `${name} 只连接了这台电脑，不在你的设备中。如果它是你的，请在“设置 > 设备”中把它加入，或重新配对。`),
     moving: text("It is on its way to another computer already. Wait for that, or cancel it in Settings > Devices.", "它正在移动到另一台电脑。请等待完成，或在“设置 > 设备”中取消。"),
     unknown: text(`${name} cannot be reached, so it is not known whether the conversation is there already. Cancel it when that computer is on.`,
       `无法连接 ${name}，因此不确定会话是否已在那里。请在那台电脑开启后再取消。`),
     changed: text("The project was changed there meanwhile. Choose again.", "那里的项目期间有改动。请重新选择。"),
+    in_the_way: text("A file there that is in no commit, such as one Git ignores, would be replaced, so nothing was changed. Choose a worktree or a new folder.",
+      "那里有一个未提交的文件（例如被 Git 忽略的文件）会被替换，因此没有改动任何内容。请选择 worktree 或新文件夹。"),
     switched_off: text(`${name} is switched off in Settings > Devices.`, `${name} 已在“设置 > 设备”中关闭。`),
     offline: text(`${name} cannot be reached. It is off, asleep or in another network.`, `无法连接 ${name}。它可能已关机、休眠或在另一个网络中。`),
     revoked: text(`${name} revoked this computer. Pair it again.`, `${name} 已吊销这台电脑。请重新配对。`),

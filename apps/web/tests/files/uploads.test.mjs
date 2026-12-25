@@ -20,6 +20,7 @@ const FAKES = {
 const bundle = await build({
   stdin: { resolveDir: webRoot, loader: "tsx", contents: `
     export * from "./lib/files/uploads";
+    export { useUploads } from "./lib/files/uploads-state";
     export * from "./components/files/tree/upload-status";
     export * from "./components/files/tree/file-tree-drop";` },
   bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",

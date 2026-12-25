@@ -11,7 +11,7 @@ from typing import Callable, Optional
 
 # The two refusals are defined by the usage ledger's Goal port, which raises
 # them too; one class each keeps ``except`` clauses on either side matching.
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.models.usage.goal_port import (  # noqa: F401
     GoalBusy, GoalConflictError, GoalStateUnavailable, GoalVersionConflict,
 )

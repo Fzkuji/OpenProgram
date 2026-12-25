@@ -247,11 +247,10 @@ def _change(fs: RemoteFS, path: str, before: bytes | None, after: bytes | None) 
         checkpoint_after_mesh_edit, checkpoint_before_mesh_edit,
     )
     uri = file_uri(fs.machine, path)
-    recorded = checkpoint_before_mesh_edit(uri, before)
-    mode = ""
+    # Brought back, a deleted file gets this mode; one that stays keeps its own.
+    mode = fs.mode(path) if after is None else ""
+    recorded = checkpoint_before_mesh_edit(uri, before, mode)
     if after is None:
-        # Brought back, it gets this mode; a file that stays keeps its own.
-        mode = fs.mode(path) if recorded else ""
         fs.delete(path, expected=_sum(before))
     else:
         fs.write_bytes(path, after, expected=_sum(before))

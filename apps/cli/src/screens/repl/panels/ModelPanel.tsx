@@ -16,13 +16,13 @@ interface Harness { id: string; label?: string; provider?: string; models?: Arra
 /** What the branch shown is answered by. */
 export interface ModelChoice { provider?: string; model?: string; harness?: string }
 /** The conversation whose project says on which machine the agent runs. */
-const ofConversation = (sessionId?: string) => (sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '');
+const ofConversation = (sessionId?: string) => (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : '');
 
 const inEnglish = (en: string) => en;
 
 export async function readModels(harness: string | undefined, signal?: AbortSignal, sessionId?: string): Promise<ModelRow[]> {
   if (harness) {
-    const { harnesses } = await workerJson<{ harnesses: Harness[] }>(`/api/harnesses${ofConversation(sessionId)}`, { signal, timeoutMs: 60_000 });
+    const { harnesses } = await workerJson<{ harnesses: Harness[] }>(`/api/harnesses?harness=${encodeURIComponent(harness)}${ofConversation(sessionId)}`, { signal, timeoutMs: 60_000 });
     const own = harnesses.find((one) => one.id === harness);
     return (own?.models ?? []).map((model) => ({
       provider: own?.provider ?? `${harness}-harness`, id: model.id, name: model.label, provider_label: own?.label ?? harness, default: model.default,

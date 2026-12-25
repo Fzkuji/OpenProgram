@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Optional
 from urllib.parse import quote, unquote, urlsplit
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.user import config as user_config
 from openprogram.state.worktree import folder_git
 from openprogram.state.worktree.folder_git import FolderGitError

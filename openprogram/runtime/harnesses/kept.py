@@ -60,6 +60,12 @@ def get(name: str, stamp: Any) -> Optional[Any]:
     return json.loads(json.dumps(row.get("value")))
 
 
+def has(name: str) -> bool:
+    """Whether anything is kept under ``name``, of these files or others."""
+    with _lock:
+        return name in _read(_file())
+
+
 def put(name: str, stamp: Any, value: Any) -> None:
     """Keep ``value``, read while the files said ``stamp``. A stamp names files and their
     times, never what a sign-in file holds."""

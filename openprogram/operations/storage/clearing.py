@@ -9,11 +9,12 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.disk_space import bytes_below
 
 from .categories import BY_ID
@@ -190,9 +191,9 @@ def _trash() -> tuple[int, int]:
     base = trash_base()
     before = bytes_below(base)
     trash_retention.prune(base, trash_retention.Policy(max_age_days=TRASH_KEPT_SECONDS / 86400, max_bytes=0))
-    manage.purge()
+    manage.purge(before=time.time() - TRASH_KEPT_SECONDS)
     after = bytes_below(base)
-    return max(0, before - after), len(trash_retention.runs(base))
+    return max(0, before - after), len(trash_retention.runs(base)) + len(manage.trash())
 
 
 def _caches() -> tuple[int, int]:

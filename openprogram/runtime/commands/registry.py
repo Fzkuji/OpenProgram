@@ -20,7 +20,7 @@ from threading import RLock
 from typing import Any, Optional
 
 from openprogram.host import runtime_facts
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 from .frontmatter import ParsedCommand
 from .loader import LoadedCommand, load_project, load_user

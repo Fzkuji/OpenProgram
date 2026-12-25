@@ -4,7 +4,7 @@
  *  Agent's own description of it, how long each answer holds, and the
  *  arguments as labelled values. Nothing of the request is left out. */
 import { useTranslation } from "@/lib/i18n";
-import { plainParameters, plainRequest } from "@/lib/interface-view/plain-words";
+import { plainParameters, plainRequest } from "@/lib/interface-view/plain-request";
 
 import approvalStyles from "../../approval/approval-mode.module.css";
 

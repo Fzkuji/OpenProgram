@@ -209,7 +209,8 @@ async function checkFocusedRoutingAndCleanup() {
     "About OpenProgram", "Hide OpenProgram", "Quit OpenProgram"].map((label) => ({ label }));
   for (const mac of [true, false]) {
     const items = chinese(menuInLanguage([...testContext.menuTemplate, ...update], { chinese: true, mac }));
-    for (const item of items.filter(({ type }) => type !== "separator")) {
+    // The first menu of a Mac bears the name of the App, which has none.
+    for (const item of items.filter(({ type, label }) => type !== "separator" && label !== "OpenProgram")) {
       testContext.assert.match(String(item.label), /[\u4e00-\u9fff]/, `${item.label ?? item.role} has a Chinese label`);
     }
     const reopen = items.find((item) => item.label === "重新打开关闭的标签页或窗口");

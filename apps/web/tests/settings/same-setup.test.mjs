@@ -72,6 +72,16 @@ test("a computer that is paired while the page is open appears", async () => {
   await act(async () => useMachines.setState({ items: [] }));
 });
 
+test("a computer nobody has said whose it is waits for that answer", async () => {
+  answers({ computers: [], not_asked: [{ id: "laptop", name: "Laptop" }] });
+  view = await render(h(SameSetupSection));
+  await settle();
+  assert.match(view.container.textContent, /Laptop.*Is it yours\? Answer the question above/);
+  assert.equal(view.container.querySelectorAll("button").length, 0);
+  assert.match(errorWords("not_asked", null, "Laptop", zh), /Laptop 是你的吗/);
+  assert.match(noticeWords("not_mine_there", "Laptop", en), /not among your devices on Laptop/);
+});
+
 test("turning it on first shows what would change, and sends the choices", async () => {
   answers({ computers: [laptop()] }, {
     "POST /machines/laptop/compare": {

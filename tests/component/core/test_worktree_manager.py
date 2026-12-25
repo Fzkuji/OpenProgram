@@ -438,3 +438,109 @@ def test_long_paths_are_configured_only_for_a_worktree_that_needs_them(isolated_
     subprocess.run(["git", "config", "core.longpaths", "false"], cwd=source, check=True)
     WorktreeManager().create_worktree(str(source), label="set", destination=str(tmp_path / ("x" * 80)))
     assert _config(source) == "false", "what the user set stays"
+
+
+# What Git ignores in a worktree that is removed
+
+
+def _with_results(mgr, repo, **files):
+    """A clean worktree with files Git ignores, some of which are made again."""
+    (repo / ".gitignore").write_text("runs/\nnode_modules/\n.env\n*.csv\n__pycache__/\n")
+    (repo / ".worktreeinclude").write_text(".env\n")
+    (repo / ".env").write_text("SECRET=1\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "ignore"], cwd=repo, check=True)
+    wt = mgr.create_worktree(str(repo), label="results")
+    for name, text in {"node_modules/a/index.js": "1", "pkg/__pycache__/a.pyc": "1", **files}.items():
+        path = Path(wt.worktree_path, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return wt
+
+
+@pytest.mark.parametrize("end", ["merge", "discard", "discard for a person"])
+def test_what_git_ignores_goes_to_the_trash_and_is_named(isolated_state, repo, monkeypatch, end):
+    from openprogram.host.sandbox import recoverable_delete
+
+    base = isolated_state / "trash"
+    monkeypatch.setattr(recoverable_delete, "trash_base", lambda: base)
+    mgr = WorktreeManager()
+    wt = _with_results(mgr, repo, **{"runs/one/loss.txt": "0.1", "pkg/scores.csv": "7"})
+    assert mgr.holds_work(wt)
+    if end == "merge":
+        done = mgr.merge_worktree(wt.id)
+    elif end == "discard":
+        done = mgr.discard_worktree(wt.id)
+    else:
+        (Path(wt.worktree_path) / "dirty.txt").write_text("dropped")
+        done = mgr.discard_worktree(wt.id, force=True, keep_results=True)
+    assert not Path(wt.worktree_path).exists()
+    kept = load_worktree(wt.id)
+    assert kept.results == done.results == ["pkg/scores.csv", "runs"] and kept.results_at == "trash"
+    rows = recoverable_delete.list_deleted(trash_base=base)
+    assert {Path(row["original_path"]).name for row in rows} == {"scores.csv", "runs"}
+    assert all(row["origin"]["worktree_id"] == wt.id for row in rows)
+    back = recoverable_delete.restore_deleted_anywhere(
+        next(row["id"] for row in rows if row["original_path"].endswith("runs")), trash_base=base)
+    assert back == repo / "runs" and (back / "one" / "loss.txt").read_text() == "0.1"
+
+
+def test_the_folder_stays_when_the_trash_cannot_hold_the_results(isolated_state, repo, monkeypatch):
+    from openprogram.host.sandbox import recoverable_delete
+
+    def full(*_args, **_options):
+        raise OSError("no room")
+
+    monkeypatch.setattr(recoverable_delete, "move_to_trash", full)
+    mgr = WorktreeManager()
+    wt = _with_results(mgr, repo, **{"runs/loss.txt": "0.1"})
+    done = mgr.merge_worktree(wt.id, delete_branch=True)
+    assert done.status == WorktreeStatus.MERGED
+    assert done.results == ["runs"] and done.results_at == wt.worktree_path
+    assert (Path(wt.worktree_path) / "runs" / "loss.txt").read_text() == "0.1"
+
+
+def test_what_was_moved_before_one_failed_is_named_as_in_the_trash(isolated_state, repo, monkeypatch):
+    from openprogram.host.sandbox import recoverable_delete
+    from openprogram.state.worktree import results
+
+    base = isolated_state / "trash"
+    monkeypatch.setattr(recoverable_delete, "trash_base", lambda: base)
+    move = recoverable_delete.move_to_trash
+
+    def second_fails(path, **options):
+        if Path(path).name == "runs":
+            raise OSError("in use")
+        return move(path, **options)
+
+    monkeypatch.setattr(recoverable_delete, "move_to_trash", second_fails)
+    mgr = WorktreeManager()
+    wt = _with_results(mgr, repo, **{"runs/loss.txt": "0.1", "pkg/scores.csv": "7"})
+    done = mgr.merge_worktree(wt.id)
+    assert load_worktree(wt.id).results_in_trash == done.results_in_trash == ["pkg/scores.csv"]
+    assert done.results == ["runs", "pkg/scores.csv"] and done.results_at == wt.worktree_path
+    kept, moved = results.told(done).split("because of them.")
+    assert "runs" in kept and wt.worktree_path in kept and "scores.csv" not in kept
+    assert "pkg/scores.csv" in moved and "trash" in moved
+    assert (Path(wt.worktree_path) / "runs" / "loss.txt").exists()
+    assert [row["origin"]["worktree_id"] for row in recoverable_delete.list_deleted(trash_base=base)] == [wt.id]
+
+
+def test_only_what_is_made_again_holds_no_work(isolated_state, repo):
+    mgr = WorktreeManager()
+    wt = _with_results(mgr, repo)
+    assert not mgr.holds_work(wt)
+    done = mgr.discard_worktree(wt.id)
+    assert done.results == [] and not Path(wt.worktree_path).exists()
+
+
+def test_the_snapshots_of_a_worktree_go_with_it(isolated_state, repo):
+    from openprogram.state.store.snapshot import project_snapshots
+
+    mgr = WorktreeManager()
+    wt = mgr.create_worktree(str(repo), label="snapshots")
+    project_snapshots.drop(project_snapshots.take(wt.worktree_path, "s", "t", wait=60))
+    store = project_snapshots.open_store(wt.worktree_path)
+    assert (store.folder / "folder.json").exists()
+    mgr.discard_worktree(wt.id)
+    assert not (store.folder / "folder.json").exists()

@@ -25,7 +25,8 @@ final class TelegramIdentity {
         case line
         case row(turn: Int, row: Int)
         case part(turn: Int, row: Int, part: Int)
-        case wait(index: Int)
+        /// A request, by its id on the computer: the same in every run of the app.
+        case wait(id: String)
         case failure
         /// A message a search found, by its id on the computer. Where in the
         /// chat it stands is known once the chat is read back to it.
@@ -45,8 +46,8 @@ final class TelegramIdentity {
                 return "\(turn).\(row)"
             case let .part(turn, row, part):
                 return "\(turn).\(row).\(part)"
-            case let .wait(index):
-                return "w.\(index)"
+            case let .wait(id):
+                return "w.\(id)"
             case .failure:
                 return "f"
             case let .found(message):
@@ -67,8 +68,8 @@ final class TelegramIdentity {
                 self = .found(message: String(name.dropFirst(Spot.foundName.count)))
                 return
             }
-            if name.hasPrefix("w."), let index = Int(name.dropFirst(2)) {
-                self = .wait(index: index)
+            if name.hasPrefix("w.") {
+                self = .wait(id: String(name.dropFirst(2)))
                 return
             }
             if name == "f" {
@@ -382,6 +383,11 @@ final class TelegramIdentity {
                 try? self.journal?.write(contentsOf: line + [UInt8(ascii: "\n")])
             }
         }
+    }
+
+    /// Waits until every number given is written.
+    func finish() {
+        self.writing.sync {}
     }
 
     /// Writes all numbers to the file and begins the journal anew.

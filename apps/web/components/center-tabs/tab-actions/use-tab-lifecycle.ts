@@ -47,11 +47,8 @@ import { selectTabsReadyForHumanClose } from "@/lib/browser/control/browser-cont
 import { documentControllers } from "@/lib/files/document/document-controller";
 import { applicationRequest } from "@/lib/net/applications";
 import { showToast } from "@/lib/format-utils/toast";
+import { isChatRoute } from "@/lib/tabs/navigation/chat-shown";
 import { toggleUnread } from "@/lib/prefs/recents-view";
-
-export function isChatRoute(pathname: string) {
-  return pathname === "/chat" || pathname.startsWith("/s/");
-}
 
 /** The conversations the open tabs show or can go back to. */
 function tabConversations(): Set<string> {

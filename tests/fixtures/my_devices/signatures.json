@@ -1,0 +1,356 @@
+{
+ "about": "What a signature is made over: openprogram-<purpose>-1, a line break, the fields joined by line breaks (openprogram/host/my_devices/key.py). CryptoKit signs with randomness, so compare the signed bytes and check signatures; never compare signatures.",
+ "seeds": {
+  "client": "11Ua76ZFGya0BoNhQCRmisl1iq0s-zXg25-9iP5A-A8",
+  "server": "GQMBTEN2cVoEz8Aj5ZT8bZ5BriL-CDX2UZHNVNPwkpw"
+ },
+ "keys": {
+  "client": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+  "server": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo"
+ },
+ "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+ "signatures": [
+  {
+   "purpose": "bind-server",
+   "names": [
+    "client key",
+    "server key",
+    "client nonce",
+    "server nonce",
+    "row id"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "0123456789abcdef"
+   ],
+   "bytes": "b3BlbnByb2dyYW0tYmluZC1zZXJ2ZXItMQpWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZCnBjd2pPVnZCU1hiTDQtVFNEb24wbXZQakZaUlkwTmJGX2lyeEkwQ1c2RW8KdGQ0a1hBMmdaTTVTV1ctd2w5OGVaeXdJcWJOVDZ3ekkzZ2trM0xjLTFqTQpJVjQ0UDFVQzdTSHAzelFoUklFX0FOZHBNN1dNNUdiZTlWSlBTNUtCTkhJCjAxMjM0NTY3ODlhYmNkZWY",
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "by": "server",
+   "sig": "4XVd-vZtETHPFGynM2NON0eH0gwzLlKDsirrH7uPKyHlVa6w-y2t3z5VdpOyfNM_kLXRHNbj77yPcvan5VKtCQ"
+  },
+  {
+   "purpose": "bind-client",
+   "names": [
+    "client key",
+    "server key",
+    "client nonce",
+    "server nonce",
+    "row id"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "0123456789abcdef"
+   ],
+   "bytes": "b3BlbnByb2dyYW0tYmluZC1jbGllbnQtMQpWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZCnBjd2pPVnZCU1hiTDQtVFNEb24wbXZQakZaUlkwTmJGX2lyeEkwQ1c2RW8KdGQ0a1hBMmdaTTVTV1ctd2w5OGVaeXdJcWJOVDZ3ekkzZ2trM0xjLTFqTQpJVjQ0UDFVQzdTSHAzelFoUklFX0FOZHBNN1dNNUdiZTlWSlBTNUtCTkhJCjAxMjM0NTY3ODlhYmNkZWY",
+   "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+   "by": "client",
+   "sig": "jnr6ve5Cx-IFKZrpcaJ0ce6Y_yTdqr73HVScY2R-w0sikM79OXfNS4v958OHh8_tuumH0ngO3s10zT0turHICQ"
+  },
+  {
+   "purpose": "hello",
+   "names": [
+    "A",
+    "C",
+    "a",
+    "c",
+    "at"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "bytes": "b3BlbnByb2dyYW0taGVsbG8tMQpWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZCnBjd2pPVnZCU1hiTDQtVFNEb24wbXZQakZaUlkwTmJGX2lyeEkwQ1c2RW8KdGQ0a1hBMmdaTTVTV1ctd2w5OGVaeXdJcWJOVDZ3ekkzZ2trM0xjLTFqTQpJVjQ0UDFVQzdTSHAzelFoUklFX0FOZHBNN1dNNUdiZTlWSlBTNUtCTkhJCmh0dHBzOi8vb21lbi5leGFtcGxlLnRzLm5ldA",
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "by": "server",
+   "sig": "xm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  },
+  {
+   "purpose": "join",
+   "names": [
+    "A",
+    "C",
+    "a",
+    "c",
+    "at"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "bytes": "b3BlbnByb2dyYW0tam9pbi0xClZDQ0lCSEFkcWU5VGRzZGdWNGo5eVBQaVlQVGtac2ZVaHRScTNobkljSVkKcGN3ak9WdkJTWGJMNC1UU0RvbjBtdlBqRlpSWTBOYkZfaXJ4STBDVzZFbwp0ZDRrWEEyZ1pNNVNXVy13bDk4ZVp5d0lxYk5UNnd6STNna2szTGMtMWpNCklWNDRQMVVDN1NIcDN6UWhSSUVfQU5kcE03V001R2JlOVZKUFM1S0JOSEkKaHR0cHM6Ly9vbWVuLmV4YW1wbGUudHMubmV0",
+   "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+   "by": "client",
+   "sig": "Yk4OUxLRjDpFDllLpFdPPxR4AdgqHAZ4LKVRbHjVacHtQx0LVhZ2-4_dfYEV-qjPv3QzQTl2Jeald3iwSfPEDA"
+  },
+  {
+   "purpose": "bind-server",
+   "names": [
+    "client key",
+    "server key",
+    "client nonce",
+    "server nonce",
+    "row id"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "0123456789abcdef"
+   ],
+   "bytes": "b3BlbnByb2dyYW0tYmluZC1zZXJ2ZXItMQpWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZCnBjd2pPVnZCU1hiTDQtVFNEb24wbXZQakZaUlkwTmJGX2lyeEkwQ1c2RW8KdGQ0a1hBMmdaTTVTV1ctd2w5OGVaeXdJcWJOVDZ3ekkzZ2trM0xjLTFqTQpJVjQ0UDFVQzdTSHAzelFoUklFX0FOZHBNN1dNNUdiZTlWSlBTNUtCTkhJCjAxMjM0NTY3ODlhYmNkZWY",
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "by": "server, with CryptoKit",
+   "sig": "eTrcBEwI1yeA3cx13NznbiusK1cJGRRgmUfVPW2m7kuOLW-hw_Qzk3rJU5rtNKHjbbhWghaftVWsk9QKHtHyAg"
+  },
+  {
+   "purpose": "bind-client",
+   "names": [
+    "client key",
+    "server key",
+    "client nonce",
+    "server nonce",
+    "row id"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "0123456789abcdef"
+   ],
+   "bytes": "b3BlbnByb2dyYW0tYmluZC1jbGllbnQtMQpWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZCnBjd2pPVnZCU1hiTDQtVFNEb24wbXZQakZaUlkwTmJGX2lyeEkwQ1c2RW8KdGQ0a1hBMmdaTTVTV1ctd2w5OGVaeXdJcWJOVDZ3ekkzZ2trM0xjLTFqTQpJVjQ0UDFVQzdTSHAzelFoUklFX0FOZHBNN1dNNUdiZTlWSlBTNUtCTkhJCjAxMjM0NTY3ODlhYmNkZWY",
+   "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+   "by": "client, with CryptoKit",
+   "sig": "teLbxmVqpBV9RWIb5a_m7pKS41RgnXTOBC-3jQsVO0wfWrh1lJAKpRAdmNPYeA8_-gvb7VbW6DOK3CvzlmuWDw"
+  },
+  {
+   "purpose": "hello",
+   "names": [
+    "A",
+    "C",
+    "a",
+    "c",
+    "at"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "bytes": "b3BlbnByb2dyYW0taGVsbG8tMQpWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZCnBjd2pPVnZCU1hiTDQtVFNEb24wbXZQakZaUlkwTmJGX2lyeEkwQ1c2RW8KdGQ0a1hBMmdaTTVTV1ctd2w5OGVaeXdJcWJOVDZ3ekkzZ2trM0xjLTFqTQpJVjQ0UDFVQzdTSHAzelFoUklFX0FOZHBNN1dNNUdiZTlWSlBTNUtCTkhJCmh0dHBzOi8vb21lbi5leGFtcGxlLnRzLm5ldA",
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "by": "server, with CryptoKit",
+   "sig": "R_smuClstSXcqoWQOLHqbdo3OAbADriQXDzxFbE7rNW_z1Ojy733AzZlIKgUiWex4r__g1wMKQgjjQG8jWXqAw"
+  },
+  {
+   "purpose": "join",
+   "names": [
+    "A",
+    "C",
+    "a",
+    "c",
+    "at"
+   ],
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "bytes": "b3BlbnByb2dyYW0tam9pbi0xClZDQ0lCSEFkcWU5VGRzZGdWNGo5eVBQaVlQVGtac2ZVaHRScTNobkljSVkKcGN3ak9WdkJTWGJMNC1UU0RvbjBtdlBqRlpSWTBOYkZfaXJ4STBDVzZFbwp0ZDRrWEEyZ1pNNVNXVy13bDk4ZVp5d0lxYk5UNnd6STNna2szTGMtMWpNCklWNDRQMVVDN1NIcDN6UWhSSUVfQU5kcE03V001R2JlOVZKUFM1S0JOSEkKaHR0cHM6Ly9vbWVuLmV4YW1wbGUudHMubmV0",
+   "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+   "by": "client, with CryptoKit",
+   "sig": "gJ-RhzozZtTC3VzbcMutA5XO5h3Q7ihWlITndKANd42H86NhWgQDRGZfdJ35pVNnFXvI9-rW6F8gS_tqM_xjAA"
+  }
+ ],
+ "refused": [
+  {
+   "why": "another purpose",
+   "purpose": "join",
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "sig": "xm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  },
+  {
+   "why": "another field",
+   "purpose": "hello",
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://mac.example.ts.net"
+   ],
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "sig": "xm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  },
+  {
+   "why": "another order",
+   "purpose": "hello",
+   "fields": [
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "sig": "xm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  },
+  {
+   "why": "another key",
+   "purpose": "hello",
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+   "sig": "xm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  },
+  {
+   "why": "a changed signature",
+   "purpose": "hello",
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI",
+    "https://omen.example.ts.net"
+   ],
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "sig": "Bm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  },
+  {
+   "why": "two fields in one, joined by a line break",
+   "purpose": "hello",
+   "fields": [
+    "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "td4kXA2gZM5SWW-wl98eZywIqbNT6wzI3gkk3Lc-1jM",
+    "IV44P1UC7SHp3zQhRIE_ANdpM7WM5Gbe9VJPS5KBNHI\nhttps://omen.example.ts.net"
+   ],
+   "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+   "sig": "xm49mR_QP_lNGTmGun_9tSGMRkTR338ktic8nIeqPq1LTYLlArfrkdnLEe4borZimSKVCzSCR8gFAD5qRzmZCQ"
+  }
+ ],
+ "envelopes": [
+  {
+   "type": "fact",
+   "envelope": {
+    "b": "eyJ2IjoxLCJ0IjoiYWRkIiwibGlzdCI6ImEzMzAzOTVjYzBhNTNhZDEyMDc3MzY1NDZhZmZmNDczIiwiaWQiOiJWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZIiwia2luZCI6InBob25lIiwib24iOiJwY3dqT1Z2QlNYYkw0LVRTRG9uMG12UGpGWlJZME5iRl9pcnhJMENXNkVvIiwiYnkiOiJwY3dqT1Z2QlNYYkw0LVRTRG9uMG12UGpGWlJZME5iRl9pcnhJMENXNkVvIiwiYXQiOjE3NjY1MDAwMDAsIm4iOiIwMDExMjIzMzQ0NTU2NmFhIiwicmUiOltdfQ",
+    "s": "rx8MvlI-nS8_r-rTwnS26geNadf7FmDiQG99WhlV6GlNNl2jBQmfs6d1iTHmDl8D1VudCtRMr5gdY638n5puBg"
+   },
+   "number": "8bb68456dc0ed1937746f62edb8a842b",
+   "body": {
+    "v": 1,
+    "t": "add",
+    "list": "a330395cc0a53ad1207736546afff473",
+    "id": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "kind": "phone",
+    "on": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "by": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "at": 1766500000,
+    "n": "00112233445566aa",
+    "re": []
+   }
+  },
+  {
+   "type": "fact",
+   "envelope": {
+    "b": "eyJ2IjoxLCJ0IjoicmVtb3ZlIiwibGlzdCI6ImEzMzAzOTVjYzBhNTNhZDEyMDc3MzY1NDZhZmZmNDczIiwiaWQiOiJWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZIiwib24iOiJwY3dqT1Z2QlNYYkw0LVRTRG9uMG12UGpGWlJZME5iRl9pcnhJMENXNkVvIiwiYnkiOiJwY3dqT1Z2QlNYYkw0LVRTRG9uMG12UGpGWlJZME5iRl9pcnhJMENXNkVvIiwiYXQiOjE3NjY2MDAwMDAsIm4iOiIwMDExMjIzMzQ0NTU2NmJiIiwicmUiOltdLCJlbmRzIjpbIjhiYjY4NDU2ZGMwZWQxOTM3NzQ2ZjYyZWRiOGE4NDJiIl0sImtuZXciOltdLCJsb3N0Ijp0cnVlfQ",
+    "s": "kywK2ltj6bHkiblfroZRWcEAggNBheD9pPVCprzqbC0Bz-cCFXoS0rmeZs-QHV47QdYjHvWwioNgNFiJQ320AA"
+   },
+   "number": "c05a5852dc1cc74968c97a77faa08cc6",
+   "body": {
+    "v": 1,
+    "t": "remove",
+    "list": "a330395cc0a53ad1207736546afff473",
+    "id": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "on": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "by": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "at": 1766600000,
+    "n": "00112233445566bb",
+    "re": [],
+    "ends": [
+     "8bb68456dc0ed1937746f62edb8a842b"
+    ],
+    "knew": [],
+    "lost": true
+   }
+  },
+  {
+   "type": "card",
+   "envelope": {
+    "b": "eyJ2IjoxLCJrZXkiOiJWQ0NJQkhBZHFlOVRkc2RnVjRqOXlQUGlZUFRrWnNmVWh0UnEzaG5JY0lZIiwicmV2IjozLCJsYWJlbCI6Ijk0OGZlNjAzZjYxZGMwMzZiNWM1OTZkYzA5ZmUzY2UzIiwicHJvZmlsZSI6IiIsIm93bmVyIjoiIiwia2luZCI6InBob25lIiwibmFtZSI6IuWwj-aYjueahCBpUGhvbmUiLCJzeXN0ZW0iOiJpb3MiLCJ3YXlzIjpbXX0",
+    "s": "C35YsEEoLDbhSzfhB7YUwFXPYLLdElstzy0o330O-t34mV3-f_lYlNq8KpIQ2rEfpW8ed7wwX2HaTQhd6im6DA"
+   },
+   "number": "4b768d04c8ce445def15cf14888fdd8b",
+   "body": {
+    "v": 1,
+    "key": "VCCIBHAdqe9TdsdgV4j9yPPiYPTkZsfUhtRq3hnIcIY",
+    "rev": 3,
+    "label": "948fe603f61dc036b5c596dc09fe3ce3",
+    "profile": "",
+    "owner": "",
+    "kind": "phone",
+    "name": "小明的 iPhone",
+    "system": "ios",
+    "ways": []
+   }
+  },
+  {
+   "type": "card",
+   "envelope": {
+    "b": "eyJ2IjoxLCJrZXkiOiJwY3dqT1Z2QlNYYkw0LVRTRG9uMG12UGpGWlJZME5iRl9pcnhJMENXNkVvIiwicmV2IjozLCJsYWJlbCI6ImIzZWFjZDMzNDMzYjMxYjUyNTIzNTEwMzJjOWIzZTdhIiwicHJvZmlsZSI6IiIsIm93bmVyIjoiIiwia2luZCI6ImNvbXB1dGVyIiwibmFtZSI6Ik9tZW4iLCJzeXN0ZW0iOiJ3aW5kb3dzIiwid2F5cyI6W3sid2F5Ijoid2lmaSIsInVybCI6Imh0dHA6Ly8xOTIuMTY4LjEuMjA6MTgxMDAifSx7IndheSI6InRhaWxzY2FsZSIsInVybCI6Imh0dHBzOi8vb21lbi5leGFtcGxlLnRzLm5ldCJ9XX0",
+    "s": "SVVe3tgYC6-Jd2yfzQhzUhxgDV2Q-rCcBxSeyWoWDJUozwxnWuZlbdlphADV3FSva1LW750Jej63zIRDiGXEBw"
+   },
+   "number": "e4faa4bcf9830be25fabc4d8f946cb5d",
+   "body": {
+    "v": 1,
+    "key": "pcwjOVvBSXbL4-TSDon0mvPjFZRY0NbF_irxI0CW6Eo",
+    "rev": 3,
+    "label": "b3eacd33433b31b5252351032c9b3e7a",
+    "profile": "",
+    "owner": "",
+    "kind": "computer",
+    "name": "Omen",
+    "system": "windows",
+    "ways": [
+     {
+      "way": "wifi",
+      "url": "http://192.168.1.20:18100"
+     },
+     {
+      "way": "tailscale",
+      "url": "https://omen.example.ts.net"
+     }
+    ]
+   }
+  }
+ ]
+}

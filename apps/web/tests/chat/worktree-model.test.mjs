@@ -7,6 +7,7 @@ import {
   errorCode,
   errorText,
   markerText,
+  resultsText,
   shortName,
   subAgentWorktrees,
 } from "../../lib/worktrees/worktree-model.ts";
@@ -59,6 +60,16 @@ test("labels and markers", () => {
   assert.match(markerText(row({ status: "merged", files_changed: 2 }), text), /merged into \/repo · 2 files/);
   assert.equal(markerText(row({ status: "discarded" }), text), "Worktree discarded");
   assert.match(markerText(row({ status: "kept" }), text), /kept as branch op\/wt\/x-abc123/);
+});
+
+test("what Git ignores is named with where it went", () => {
+  assert.equal(resultsText({}, text), "");
+  const merged = row({ status: "merged", files_changed: 1, results: ["runs", "a.csv"], results_at: "trash" });
+  assert.match(markerText(merged, text), /1 file changed · Git ignores these, so they went to the trash: runs, a\.csv$/);
+  const many = { results: ["a", "b", "c", "d", "e", "f", "g"], results_at: "/w" };
+  assert.match(resultsText(many, text), /folder \/w was kept: a, b, c, d, e and 2 more$/);
+  assert.equal(resultsText({ results: ["runs", "a.csv"], results_at: "/w", results_in_trash: ["a.csv"] }, text),
+    "Git ignores these, so the folder /w was kept: runs. Git ignores these, so they went to the trash: a.csv");
 });
 
 test("refusals read in the person's words", () => {

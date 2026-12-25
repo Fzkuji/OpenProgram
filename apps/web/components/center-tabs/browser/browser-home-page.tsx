@@ -278,7 +278,7 @@ export function BrowserImportDialog({
                 {protectsCookies(browser?.id) && (
                   <span>{text(
                     `${browser?.name ?? "Google Chrome"} on Windows does not let other programs read its cookies, so its sign-ins do not come over. Sign in to your sites again here, or let the Agent use your own browser (Settings → Browser → Your browsers).`,
-                    `Windows 上的 ${browser?.name ?? "Google Chrome"} 不允许其他程序读取它的 Cookie，所以它的登录状态不会导入。请在这里重新登录网站，或让智能体使用你自己的浏览器（设置 → 浏览器 → 你的浏览器）。`,
+                    `Windows 上的 ${browser?.name ?? "Google Chrome"} 不允许其他程序读取它的 Cookie，所以它的登录状态不会导入。请在这里重新登录网站，或让 Agent 使用你自己的浏览器（设置 → 浏览器 → 你的浏览器）。`,
                   )}</span>
                 )}
                 {usesKeychain && profile?.available.cookies && (

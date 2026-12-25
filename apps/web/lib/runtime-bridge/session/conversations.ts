@@ -35,7 +35,7 @@ import {
 import { getSocket } from "@/lib/net/ws/socket";
 import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { updateSessionGoal, type GoalState } from "@/lib/chat/goal-state";
-import { updateSessionResearch, type Research } from "@/lib/research/research-state";
+import { updateSessionResearch, type Research } from "@/lib/research/session-research";
 import { useTaskStore } from "@/lib/chat/transcript/task-blocks";
 import { setWelcomeVisible } from "../helpers";
 import { followShownChannel } from "@/lib/channels/channel-health";

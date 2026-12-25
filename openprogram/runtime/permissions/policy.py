@@ -121,10 +121,11 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     if rules is None:
         return None, None
     from openprogram.runtime.permissions.rule import (
-        parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
+        earlier_rule_keys, parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
     )
     cmd = None  # 惰性求值：只在遇到 per-pattern 规则时解析命令
     aliases: tuple[str, ...] = ()
+    earlier: tuple[str, ...] = ()
     pages, sites = True, None  # The addresses a page tool's call touches; ``pages`` is False for any other tool.
     # A deny or ask rule for rm, mv or cp meets a PowerShell command it cannot
     # read but that may run one of them: asked about, not refused (as Codex does).
@@ -149,11 +150,11 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
             if cmd is None:
                 cmd = parse_command(tool_name, args, shell=shell)
                 aliases = rule_aliases(tool_name, args) if cmd is not None else ()
+                earlier = earlier_rule_keys(tool_name, args) if cmd is not None else ()
             if behavior != "allow" and any(pattern_matches(rv.pattern, alias) for alias in aliases):
                 return behavior, raw
-            if cmd is not None and pattern_matches(
-                rv.pattern, cmd, allow=(behavior == "allow"),
-            ):
+            if cmd is not None and any(pattern_matches(rv.pattern, value, allow=(behavior == "allow"))
+                                       for value in (cmd, *earlier)):
                 return behavior, raw
             if behavior != "allow" and unread is None and cmd is not None \
                     and unread_powershell_targets(rv.pattern, cmd):

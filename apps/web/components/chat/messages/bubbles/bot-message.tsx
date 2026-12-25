@@ -17,7 +17,7 @@ import {
 import { continuedRows, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { BotViewContext, useRowSessionId } from "../list/transcript-view-scope";
 import { useMarkdownReady } from "./markdown";
-import { errorHeadline, useReplyLive } from "./assistant-bubble";
+import { ErrorHeadline, useReplyLive } from "./assistant-bubble";
 import { MarkdownText } from "./markdown-text";
 import { MessageActions } from "./message-actions";
 import { PendingSteers } from "./pending-steers";
@@ -59,7 +59,7 @@ function FailureLine({ msg }: { msg: ChatMsg }) {
   const line = failure === "interrupted"
     ? text("This message stopped before it finished.", "这条消息没发完就中断了。")
     // Message buttons are not drawn here, so no rewind can be offered.
-    : errorHeadline(msg, text, false) ?? text("This reply could not be completed.", "本次回复未能完成。");
+    : <ErrorHeadline msg={msg} rewindOffered={false} />;
   return <div className="bot-bubble bot-failed">{line}</div>;
 }
 

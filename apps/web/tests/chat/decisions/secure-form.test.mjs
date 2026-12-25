@@ -94,6 +94,33 @@ test("the form names the site and its fields, and sends once all are filled in",
   });
 });
 
+test("a page opened over plain http from another device says that others can read what is entered", async () => {
+  const { isPlainConnection } = await import("../../../lib/net/plain-connection.ts");
+  assert.ok(isPlainConnection({ protocol: "http:", hostname: "192.168.1.20" }));
+  for (const [protocol, hostname] of [["http:", "127.0.0.1"], ["http:", "localhost"], ["http:", "100.101.102.103"], ["https:", "a.ts.net"]]) {
+    assert.ok(!isPlainConnection({ protocol, hostname }), hostname);
+  }
+  const note = /Your own connection to OpenProgram is not encrypted/;
+  await mounted(page, applied, async ({ host }) => assert.doesNotMatch(host.textContent, note));
+  globalThis.location = { protocol: "http:", hostname: "192.168.1.20" };
+  try {
+    await mounted(page, applied, async ({ host }) => assert.match(host.textContent, note));
+  } finally { delete globalThis.location; }
+});
+
+test("a page without crypto.randomUUID, as over Same Wi-Fi, gets one before any bundle runs", async () => {
+  const { RANDOM_UUID_SCRIPT } = await import("../../../lib/framework/random-uuid.ts");
+  const { runInNewContext } = await import("node:vm");
+  const bare = { getRandomValues: (bytes) => crypto.getRandomValues(bytes) };
+  runInNewContext(RANDOM_UUID_SCRIPT, { crypto: bare });
+  const [one, other] = [bare.randomUUID(), bare.randomUUID()];
+  assert.match(one, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(one, other);
+  const own = { randomUUID: () => "the browser's" };
+  runInNewContext(RANDOM_UUID_SCRIPT, { crypto: own });
+  assert.equal(own.randomUUID(), "the browser's");
+});
+
 test("Enter goes to the next empty field and sends from the last", async () => {
   await mounted(page, applied, async ({ host, type, requests, props }) => {
     const panel = props(host.querySelector("[data-secure-form]"));

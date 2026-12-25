@@ -18,6 +18,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from openprogram.host._platform.own_browser import own_profile_arguments
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 TIMEOUT_SECONDS = 120.0
@@ -108,9 +109,9 @@ def _print(program: str, page: str) -> bytes:
     with _printing, tempfile.TemporaryDirectory(prefix="openprogram-pdf-", dir=_workplace(program), ignore_cleanup_errors=True) as folder:
         source, target = Path(folder, "page.html"), Path(folder, "page.pdf")
         source.write_text(page, encoding="utf-8")
+        # own_profile_arguments: --use-mock-keychain or --password-store=basic
         command = [program, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions",
-                   # The profile is new and empty: a fixed key, so the browser asks for no password (macOS, Linux).
-                   "--use-mock-keychain", "--password-store=basic", f"--user-data-dir={Path(folder, 'profile')}",
+                   *own_profile_arguments(), f"--user-data-dir={Path(folder, 'profile')}",
                    "--no-pdf-header-footer", f"--print-to-pdf={target}"]
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             command.append("--no-sandbox")  # Chromium's own sandbox does not start for root, as in a container.

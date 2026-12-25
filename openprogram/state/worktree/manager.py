@@ -5,6 +5,7 @@ Implements ``docs/design/runtime/agent-worktree.md`` Part 4 step 2:
   * :meth:`create_worktree` — ``git worktree add`` + persist
   * :meth:`merge_worktree` — ``git merge`` (ff-only / squash / no-ff)
   * :meth:`discard_worktree` — ``git worktree remove --force`` + branch -D
+  * ``results.put_away`` — what Git ignores in it goes to the trash first
   * :meth:`get_worktree` / :meth:`list_worktrees`
 
 Safety: every create call validates that the prospective
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import paths as state_paths
 from openprogram.state.facts import host as host_facts
@@ -44,6 +46,8 @@ from openprogram.state.worktree.types import (
     is_terminal,
     mint_worktree_id,
 )
+
+results = on_use("openprogram.state.worktree.results")
 
 
 def _broadcast_worktree_status(wt: Worktree) -> None:
@@ -124,6 +128,21 @@ def _stop_commands_in(path: str) -> None:
         host_facts.leave_folder(path)
     except Exception:  # noqa: BLE001 - git says itself what it cannot remove
         logger.warning("commands in %s not stopped", path, exc_info=True)
+
+
+def _forget_snapshots(path: str) -> None:
+    """The project snapshots of a worktree go with its folder. While a turn that works in it runs they stay, and the
+    daily pass over the snapshots removes them."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    if os.path.lexists(path):
+        return
+    try:
+        project_snapshots.delete(project_snapshots.open_store(path).name)
+    except KeyError:
+        pass    # none were taken in it
+    except (project_snapshots.NoSnapshot, OSError):
+        logger.info("the snapshots of %s are removed later", path, exc_info=True)
 
 
 def _is_git_repo(path: str) -> bool:
@@ -454,9 +473,9 @@ class WorktreeManager:
 
     def holds_work(self, wt: Worktree) -> bool:
         """Whether removing the worktree and its branch would lose something:
-        a commit of its own, on its branch or checked out in it, or a change
-        that is not committed. True as well when git does not say, and for the
-        commits of a worktree whose directory is gone."""
+        a commit of its own, on its branch or checked out in it, a change that
+        is not committed, or a result Git ignores. True as well when git does
+        not say, and for the commits of a worktree whose directory is gone."""
         base = wt.base_sha or wt.base_ref or "HEAD"
         try:
             if os.path.isdir(wt.worktree_path or ""):
@@ -465,7 +484,7 @@ class WorktreeManager:
                 if rc != 0 or out.strip():
                     return True
                 rc, out, _ = _run_git("rev-list", "--count", f"{base}..HEAD", cwd=wt.worktree_path)
-                if rc != 0 or (out.strip() or "0") != "0":
+                if rc != 0 or (out.strip() or "0") != "0" or results.of(wt):
                     return True
             branch = f"refs/heads/{wt.branch_name}"
             rc, out, _ = _run_git("rev-list", "--count", f"{base}..{branch}", "--", cwd=wt.source_repo)
@@ -545,7 +564,9 @@ class WorktreeManager:
         On failure the worktree status returns to ``active`` with an
         ``error`` field populated. On success it moves to ``merged``,
         the worktree directory is removed, and (optionally) the branch
-        is deleted.
+        is deleted. What Git ignores in it, such as the results of an
+        experiment, is not merged: it goes to the trash and is named in
+        ``results`` (``results.put_away``).
         """
         wt = load_worktree(worktree_id)
         if wt is None:
@@ -672,16 +693,18 @@ class WorktreeManager:
             # Remove the worktree directory itself; safe to do here
             # since we already verified clean above.
             _stop_commands_in(wt.worktree_path)
-            rc_rm, _, err_rm = _run_git(
-                "worktree", "remove", wt.worktree_path,
-                cwd=wt.source_repo,
-            )
-            if rc_rm != 0:
-                # Force-remove rather than leaving a half-state.
-                _run_git(
-                    "worktree", "remove", "--force", wt.worktree_path,
+            if results.put_away(wt):
+                rc_rm, _, err_rm = _run_git(
+                    "worktree", "remove", wt.worktree_path,
                     cwd=wt.source_repo,
                 )
+                if rc_rm != 0:
+                    # Force-remove rather than leaving a half-state.
+                    _run_git(
+                        "worktree", "remove", "--force", wt.worktree_path,
+                        cwd=wt.source_repo,
+                    )
+                _forget_snapshots(wt.worktree_path)
 
             if delete_branch:
                 _run_git(
@@ -717,11 +740,15 @@ class WorktreeManager:
         force: bool = False,
         delete_branch: bool = True,
         owner_done: bool = False,
+        keep_results: bool | None = None,
     ) -> Worktree:
         """Tear down the worktree without merging.
 
         ``force=False`` (default) refuses to discard a dirty worktree;
         the caller has to set ``force=True`` to drop uncommitted work.
+        ``keep_results`` moves what Git ignores in it to the trash, like
+        :meth:`merge_worktree`. It is on unless ``force`` is, and whoever
+        discards for a person turns it on with ``force`` too.
         Refused, forced or not, while the helper Job it belongs to has not
         ended; ``owner_done``: the caller knows it has (its end, a spawn
         that failed to start).
@@ -747,15 +774,17 @@ class WorktreeManager:
                 )
 
         _stop_commands_in(wt.worktree_path)
-        # Run remove. force=True maps to --force on git side too.
-        rm_args: tuple[str, ...] = ("worktree", "remove", wt.worktree_path)
-        if force:
-            rm_args = ("worktree", "remove", "--force", wt.worktree_path)
-        rc, _, err = _run_git(*rm_args, cwd=wt.source_repo)
-        if rc != 0:
-            # If the worktree directory was already gone (user nuked
-            # it manually) git's ``prune`` cleans up — re-run.
-            _run_git("worktree", "prune", cwd=wt.source_repo)
+        if not (not force if keep_results is None else keep_results) or results.put_away(wt):
+            # Run remove. force=True maps to --force on git side too.
+            rm_args: tuple[str, ...] = ("worktree", "remove", wt.worktree_path)
+            if force:
+                rm_args = ("worktree", "remove", "--force", wt.worktree_path)
+            rc, _, err = _run_git(*rm_args, cwd=wt.source_repo)
+            if rc != 0:
+                # If the worktree directory was already gone (user nuked
+                # it manually) git's ``prune`` cleans up — re-run.
+                _run_git("worktree", "prune", cwd=wt.source_repo)
+            _forget_snapshots(wt.worktree_path)
 
         if delete_branch:
             _run_git(

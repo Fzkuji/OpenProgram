@@ -8,7 +8,7 @@ import pytest
 
 from tests.component.operations.own_computers.test_moved_conversations import make_conversation, seen
 from tests.component.operations.own_computers.test_same_setup import read, write
-from tests.support.computers import computers, pair
+from tests.support.own_computers import computers, pair, say_whose
 
 
 def cli(*words: str) -> list:
@@ -34,11 +34,13 @@ def two(tmp_path):
 
 def test_alone_then_the_same_setup_and_back(two):
     studio, laptop = two
-    assert studio.call(cli)[:2] == [0, "No other computer is paired. Pair one in Settings > Devices.\n"]
+    assert studio.call(cli)[:2] == [0, "No other computer of yours is paired. Pair one in Settings > Devices.\n"]
     code, _out, err = studio.call(cli, "share")
-    assert code == 1 and "no other computer is paired" in err
+    assert code == 1 and "no other computer of yours is paired" in err
 
-    pair(studio, laptop)
+    other = pair(studio, laptop, mine=None)
+    assert "whether Laptop is yours" in studio.call(cli)[1] and "whether Laptop is yours" in studio.call(cli, "share")[2]
+    studio.call(say_whose, other, True)
     studio.call(write, {"commands/plan.md": "Plan it.", "commands/both.md": "of the studio"})
     laptop.call(write, {"commands/both.md": "of the laptop"})
     code, out, _err = studio.call(cli, "compare", "laptop")

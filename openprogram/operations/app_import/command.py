@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.operations import import_loading
 
 from .found import APPS
@@ -21,7 +21,7 @@ _KINDS = {
     "rule_file": ("rule file", "rule files"), "memory": ("memory file", "memory files"), "setting": ("setting", "settings"),
 }
 _KINDS_ZH = {
-    "mcp": "个 MCP 服务器", "skill": "个 Skill", "command": "个命令", "plugin": "个插件", "hook": "个 Hook",
+    "mcp": "个 MCP 服务器", "skill": "个技能", "command": "个命令", "plugin": "个插件", "hook": "个 Hook",
     "instructions": "个指令文件", "rule_file": "个规则文件", "memory": "个记忆文件", "setting": "项设置",
 }
 

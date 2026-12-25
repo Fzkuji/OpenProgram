@@ -64,7 +64,8 @@ _DESCRIPTION = (
     "Gemini CLI, DeepSeek Harness, Hermes, Grok Build, OpenCode, Pi, Goose, GitHub "
     "Copilot CLI, and ACP agents the person added). Actions:\n"
     "  * action=\"harnesses\" — list all harnesses installed here, sign-in state, "
-    "version, and available models (pass refresh=true to re-probe);\n"
+    "version, and available models, as last read (refresh=true starts every agent to read it "
+    "again: only when the user asks for that);\n"
     "  * action=\"inspect\"   — inspect one session's full state (active harness, "
     "model, permission mode, workdir, queued inbox, running jobs, branches);\n"
     "  * action=\"create\"    — create a new standalone session (idle until "
@@ -363,13 +364,14 @@ def _effective_inspect_workdir(sid: str, row: dict) -> str:
 
 def _action_harnesses(refresh: bool) -> str:
     from openprogram.runtime.harnesses.machine import MachineAgentError, of_session
-    from openprogram.runtime.harnesses.models import list_harnesses
+    from openprogram.runtime.harnesses.models import kept_harnesses, list_harnesses
 
     try:
         machine = of_session(current_session_id() or "")
     except MachineAgentError as exc:
         return f"[manage_session error] {exc}"
-    entries = list_harnesses(refresh=bool(refresh), machine=machine)
+    # Reading an agent starts it, which may renew its sign-in or ask the person for the keychain.
+    entries = list_harnesses(refresh=True, machine=machine) if refresh else kept_harnesses(machine)
     where = f" on {machine.name}, where this conversation's project is" if machine is not None else ""
     lines = [f"Available execution engines{where} (1 native + {len(entries)} external harnesses):",
              "- openprogram (native OpenProgram loop) [ready]"]
@@ -386,6 +388,8 @@ def _action_harnesses(refresh: bool) -> str:
             flags.append(f"v{ver}")
         if entry.get("error") in ("this_computer_only", "unreachable"):
             flags = [str(entry["error"])]
+        if entry.get("unread"):
+            flags = ["not read yet"]
         models = [str(m.get("id")) for m in (entry.get("models") or []) if m.get("id")]
         default_m = next((str(m.get("id")) for m in (entry.get("models") or []) if m.get("default") and m.get("id")), None)
         model_info = ""
@@ -801,7 +805,7 @@ def manage_session(
         permission_mode: Permission mode (``ask``, ``plan``, ``acceptEdits``,
             ``auto``, ``bypass``) on create/update.
         archived: Archive (true) or restore (false) on update.
-        refresh: Re-probe installed harnesses (with ``action="harnesses"``).
+        refresh: Start every installed harness to read it again (with ``action="harnesses"``).
     """
     return _manage_session_impl(
         action=action,

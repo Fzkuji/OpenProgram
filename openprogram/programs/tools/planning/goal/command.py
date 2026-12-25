@@ -11,7 +11,7 @@ from typing import Optional
 # site — ``from .state import save_goal`` would freeze the original
 # binding and bypass patches.
 import openprogram.programs.tools.planning.goal as _goal
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 
 
 BUDGET_KEYS = ("max_tokens", "max_elapsed_s", "max_cost_usd")

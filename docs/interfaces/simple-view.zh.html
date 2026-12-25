@@ -2,13 +2,13 @@
 <meta name="description" content="不显示代码、分支和终端地使用 OpenProgram，并在共享屏幕时遮住你的姓名、邮箱地址和电脑名称。">
 <meta name="covers" content="apps/web/lib/interface-view/ apps/web/components/interface-view/ openprogram/runtime/commands/interface_view.py openprogram/interfaces/server/routes/settings/interface_view.py apps/desktop/main/app-interface.js apps/cli/src/utils/interfaceView.ts">
 <h1>简洁视图与隐藏个人信息</h1>
-<svg class="fig-wide" viewBox="0 0 680 170" role="img" aria-label="同一条回复在两种视图里的样子。完整视图：运行了命令，编辑了 letter.md，增加 12 行、删除 3 行，输入框下方有分支和工作树。简洁视图：在电脑上执行了 1 条命令，修改了 letter.md。一个开关在两者之间切换。">
+<svg class="fig-wide" viewBox="0 0 680 170" role="img" aria-label="同一条回复在两种视图里的样子。完整视图：运行了命令，编辑了 letter.md，增加 12 行、删除 3 行，输入框下方有分支和 worktree。简洁视图：在电脑上执行了 1 条命令，修改了 letter.md。一个开关在两者之间切换。">
 <text class="t-soft" x="0" y="16">完整视图</text>
 <rect class="tile" x="0" y="26" width="300" height="130" rx="10"/>
 <text class="t-cmd" x="16" y="54">$ pandoc letter.md -o l.pdf</text>
 <text x="16" y="80">编辑了 letter.md  +12 −3</text>
 <rect class="tone-plain" x="16" y="112" width="70" height="26" rx="8"/><text class="mid" x="51" y="130">main</text>
-<rect class="tone-plain" x="96" y="112" width="90" height="26" rx="8"/><text class="mid" x="141" y="130">工作树</text>
+<rect class="tone-plain" x="96" y="112" width="90" height="26" rx="8"/><text class="mid" x="141" y="130">worktree</text>
 <line class="ln head" x1="312" y1="91" x2="366" y2="91"/>
 <text class="t-soft" x="380" y="16">简洁视图</text>
 <rect class="tile" x="380" y="26" width="300" height="130" rx="10"/>
@@ -41,14 +41,14 @@
 <tr><th scope="row">回复的步骤</th><td>一句话，例如<em>在电脑上执行了 1 条命令，修改了 letter.md</em>，以及有几步没有成功。不显示命令、参数、输出和行数</td></tr>
 <tr><th scope="row">请求许可</th><td>内容完整：命令或各项参数全部显示。前面先说明允许它意味着什么，以及每个回答的有效范围</td></tr>
 <tr><th scope="row">对话</th><td>不显示分支、差异、检查点、token 和上下文数字、原文和运行详情。被修改的文件仍然列出，照常打开</td></tr>
-<tr><th scope="row">输入框</th><td>保留附件、项目、模型和权限模式。不显示 Git 分支、工作树、电脑、沙箱和预览</td></tr>
+<tr><th scope="row">输入框</th><td>保留附件、项目、模型和权限模式。不显示 Git 分支、worktree、电脑、沙箱和预览</td></tr>
 <tr><th scope="row">标签页和侧栏</th><td>不提供终端和活动。已经打开的会保留</td></tr>
-<tr><th scope="row"><a href="../capabilities/project-board.zh.html">项目看板</a></th><td>完整显示，不含工作树选项和分支名称</td></tr>
+<tr><th scope="row"><a href="../capabilities/project-board.zh.html">项目看板</a></th><td>完整显示，不含 worktree 选项和分支名称</td></tr>
 <tr><th scope="row">设置</th><td>其他 Agent、搜索、钩子、功能和键盘快捷键收在<strong>显示全部设置</strong>后面。搜索能找到所有页面</td></tr>
 <tr><th scope="row">终端界面</th><td>步骤是一句话，底栏只有权限模式、Agent 和模型。<code translate="no">Ctrl+O</code> 显示细节，不必离开这个视图</td></tr>
 </tbody>
 </table>
-<p class="note">已经打开的功能始终可见：对话在另一台电脑上、在自己的工作树里、在沙箱里运行，或有预览正在运行时，简洁视图里也会显示。命令和快捷键在两种视图里都能用。</p>
+<p class="note">已经打开的功能始终可见：对话在另一台电脑上、在自己的 worktree 里、在沙箱里运行，或有预览正在运行时，简洁视图里也会显示。命令和快捷键在两种视图里都能用。</p>
 
 <h2 id="hide-personal">隐藏个人信息</h2>
 <p>用于共享屏幕或录屏。你的姓名和头像、邮箱地址、账号标签、主文件夹路径里的用户名，以及你的电脑和已配对设备的名称，在消息、菜单、设置和页面内的窗口标题里都用圆点遮住。</p>

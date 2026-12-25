@@ -61,6 +61,8 @@
 <p>Mail, files and pages are written by others, so a run started by an event is held closer than one started by the clock:</p>
 <ul>
 <li>It deletes nothing with a delete command or a patch and runs no script in a web page. Its report says what it wanted to do, and you decide. Moving and renaming work.</li>
+<li id="event-sender">A sender filter for mail with an <code translate="no">@</code> is compared with the real address, not the name shown: <code translate="no">boss@corp.com</code> is that address, <code translate="no">@corp.com</code> everyone of that domain. Other words fit any part of the name or address. A connected service that does not say which address sent a mail fits no such filter.</li>
+<li>A sender can still be forged, so the filter is no protection. In Bypass mode the run sends and uploads without asking.</li>
 <li>In Auto mode the event counts as text from outside: after wording typical of an attack, sending and uploading need your approval, which a background run cannot get.</li>
 <li>It may write in the watched folder as in its project.</li>
 <li>A <a href="mcp.html">connected service</a>'s tool that a deny rule names is not called: the task is not saved, and a rule you add later stops the next look, with the rule shown on the task. An ask rule asks when the agent sets the task up. Both hold in every permission mode.</li>

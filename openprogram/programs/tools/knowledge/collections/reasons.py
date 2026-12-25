@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from openprogram.host.language import current
+from openprogram.host._platform.language import current
 
 #: The English reason, and the Chinese one: ``{1}`` is what a group found, ``{kind}`` the word for a file or a
 #: folder in the first, ``{r1}`` why pictures give no text.

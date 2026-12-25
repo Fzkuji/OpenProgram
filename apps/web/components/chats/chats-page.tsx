@@ -52,7 +52,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { HoverTip } from "@/components/ui/tooltip";
 import { copyText } from "@/lib/clipboard";
 import { useContinueElsewhere } from "@/lib/own-computers/use-continue-elsewhere";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { showToast } from "@/lib/format-utils/toast";

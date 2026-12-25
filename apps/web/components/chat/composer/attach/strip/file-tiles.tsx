@@ -18,7 +18,9 @@ import {
 } from "@/components/ui/dialog";
 import { HoverTip } from "@/components/ui/tooltip";
 import { formatAttachmentSize, imagePreviewDataUrl, type PendingImage } from "../image/image-attach";
-import { ImageAnnotator } from "../image/image-annotator";
+import { shellPart } from "@/components/shell-part";
+
+const ImageAnnotator = shellPart(() => import("../image/image-annotator").then((m) => m.ImageAnnotator));
 
 export interface PendingDoc {
   id: string;

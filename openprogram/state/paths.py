@@ -76,12 +76,32 @@ def set_active_profile(name: str | None) -> None:
         os.environ[_ENV_PROFILE] = name
 
 
+#: Everything of the environment the state folder depends on: ``Path.home`` reads the last ones.
+_ENV_READ = (_ENV_UNDER_TEST, _ENV_STATE_DIR, _ENV_PROFILE,
+             *(("USERPROFILE", "HOMEDRIVE", "HOMEPATH") if sys.platform == "win32" else ("HOME",)))
+_state_dir_known: tuple[list[str | None], Path] | None = None
+
+
 def get_state_dir() -> Path:
     """Root dir for all per-profile state (config + sessions + logs + ...).
 
     Canonical location is ``~/.openprogram/`` (or
-    ``~/.openprogram-<profile>/`` under a named profile).
+    ``~/.openprogram-<profile>/`` under a named profile). A turn asks several
+    hundred times, so the folder is worked out once for what the environment
+    says; under a test every time, since tests replace more than that.
     """
+    global _state_dir_known
+    environment = [os.environ.get(name) for name in _ENV_READ]
+    known = _state_dir_known
+    if known is not None and known[0] == environment:
+        return known[1]
+    canonical = _state_dir()
+    if not environment[0] and canonical in _root_mode_checked:
+        _state_dir_known = environment, canonical
+    return canonical
+
+
+def _state_dir() -> Path:
     explicit = os.environ.get(_ENV_STATE_DIR)
     if explicit:
         canonical = Path(explicit).expanduser()

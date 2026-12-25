@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 
+from tests.support.owner_client import OWNER_SCOPE
 from tests.unit.dag.test_rewind_modes import Session, store, _append  # noqa: F401 - fixture
 from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
 
@@ -62,15 +63,11 @@ def test_branch_settings_route_targets_the_named_branch_and_clears_to_inherit(st
     _checkout_server(monkeypatch, store)
     a, b = two_branches(store)
     from openprogram.interfaces.server.routes.execution.session_agent import register
-    # The owner is authorized; what is tested is which branch is written.
-    monkeypatch.setattr(
-        "openprogram.interfaces.server.routes.execution.session_agent._authorize_session_agent_route",
-        lambda *_a, **_k: None)
     app = FastAPI(); register(app)
     route = endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")
 
     def save(session_id, body):
-        return route(session_id, SimpleNamespace(scope={}), body)
+        return route(session_id, SimpleNamespace(scope=OWNER_SCOPE), body)
     # Clearing has one spelling: ``reset_fields``. A null value is refused.
     refused = asyncio.run(save("s", {"branch_id": a, "thinking_effort": None}))
     assert refused.status_code == 400

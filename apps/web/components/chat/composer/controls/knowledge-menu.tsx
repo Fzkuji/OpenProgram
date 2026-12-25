@@ -43,8 +43,8 @@ export function KnowledgeMenu({ knowledge }: { knowledge: ReturnType<typeof useK
             ))}
             <DropdownMenuSeparator className={MENU_SEPARATOR} />
             <DropdownMenuItem className={item} onSelect={(event) => { event.preventDefault(); knowledge.choose(null); }}
-              data-tip={text("The collections chosen for every conversation, this project and this Agent", "为所有会话、此项目和此智能体选择的知识库")}>
-              <MenuRow label={text("As the project and Agent", "跟随项目和智能体")} checked={knowledge.choice === null} />
+              data-tip={text("The collections chosen for every conversation, this project and this Agent", "为所有会话、此项目和此 Agent 选择的知识库")}>
+              <MenuRow label={text("As the project and Agent", "跟随项目和 Agent")} checked={knowledge.choice === null} />
             </DropdownMenuItem>
           </>
         ) : knowledge.ready ? <div className={MENU_NOTE}>{text("No collections yet.", "还没有知识库。")}</div>

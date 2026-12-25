@@ -360,7 +360,7 @@ def test_a_session_that_cannot_start_says_why(manager, monkeypatch, tmp_path):
         await app(scope, receive, send)
 
     monkeypatch.setattr("openprogram.state.authority.authority_has_scope", lambda *_args: True)
-    monkeypatch.setattr(sandboxes, "_caller_tenant", lambda _authority: ("default", "default", True))
+    monkeypatch.setattr(sandboxes, "caller_tenant", lambda _authority: ("default", "default", True, "owner"))
     key = _sandbox(manager)["sandbox_id"]
     with TestClient(owner).websocket_connect(f"/api/sandboxes/{key}/pty?cmd=no-such-program-here") as socket:
         message = socket.receive_json()

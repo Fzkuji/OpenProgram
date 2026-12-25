@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Any, Iterable, Optional
 
-from openprogram.state.user import output_style
+from openprogram.state import output_style
 
 from .found import (
     APPS, COMMAND, HOOK, INSTRUCTIONS, MCP, MEMORY, PLUGIN, PRESENT, RULE_FILE, SETTING, SKILL, TAKEN, UPDATE, Found,

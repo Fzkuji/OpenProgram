@@ -31,7 +31,15 @@
 </tbody>
 </table>
 
-<p class="note">merged、discarded、kept 是终态。非法转换会抛错。工作区不干净时合并和丢弃都拒绝并报 <code translate="no">worktree_dirty</code>，除非丢弃带 <code translate="no">force</code>，或合并带 <code translate="no">commit_pending</code>（先提交工作树里的全部内容）。Agent 的工具从不设 <code translate="no">commit_pending</code>；合并按钮会设，因为用户要合并的就是工作树里现有的内容。丢弃没有备份。</p>
+<p class="note">merged、discarded、kept 是终态。非法转换会抛错。工作区不干净时合并和丢弃都拒绝并报 <code translate="no">worktree_dirty</code>，除非丢弃带 <code translate="no">force</code>，或合并带 <code translate="no">commit_pending</code>（先提交工作树里的全部内容）。Agent 的工具从不设 <code translate="no">commit_pending</code>；合并按钮会设，因为用户要合并的就是工作树里现有的内容。丢弃时不备份改动。</p>
+<p>Git 忽略的文件不会合并，也不算未提交的改动。删除目录之前，<code translate="no">state/worktree/results.py</code> 把它们移到回收站：</p>
+<ul>
+<li>记录的 <code translate="no">results</code> 列出它们。恢复时放到 <code translate="no">source_repo</code> 中的同一位置。</li>
+<li>安装的包、缓存、构建输出和没有改动的 <code translate="no">.worktreeinclude</code> 副本不保留。</li>
+<li>有文件无法移动，或者它们合计超过回收站大小上限的一半时，目录保留。<code translate="no">results_at</code> 说明它们在哪里，<code translate="no">results_in_trash</code> 列出失败之前已移到回收站的内容。</li>
+<li>含有这类文件的工作树算作有内容：任何自动清理都不会丢弃它。</li>
+<li>程序自身以 <code translate="no">force</code> 丢弃时（例如 Job 取消之后）什么都不保留。</li>
+</ul>
 
 <table class="stack">
 <thead><tr><th scope="col">合并</th><th scope="col">Git</th><th scope="col">适用</th></tr></thead>

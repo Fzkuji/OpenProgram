@@ -8,8 +8,10 @@ import type { ActivityRun, ActivityRunEvent, ActivitySubAgentEvent } from "../..
 import type { Translate } from "../pages/activity-page-types";
 import { attemptLabel, cleanRunTitle, clockTime, decodeEntityText, durationWords, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
 import { readableRequest } from "../../debugger/debugger-presentation.ts";
+import { COLUMN_WIDTH, MAX_COLUMNS } from "./panel-widths.ts";
 
-export const COLUMN_WIDTH = 256;
+export * from "./panel-widths.ts";
+
 export const HEADER_HEIGHT = 30;
 export const LEVELS = 4;
 
@@ -687,17 +689,6 @@ export function readableInput(input: unknown): string {
   if (fields.length === 1) return words(fields[0][1]).trim();
   return fields.map(([key, value]) => `${key}: ${words(value)}`).join("\n");
 }
-
-/** The most columns the chart shows side by side. */
-export const MAX_COLUMNS = 3;
-/** What the right sidebar takes around the chart: the card's gutter (16)
- *  and the Activity page's own padding (16). */
-export const PANEL_INSET = 32;
-
-/** The sidebar width at which exactly `count` columns fit at their natural
- *  width: the sidebar's snaps, the first of them its default. */
-export const panelWidthFor = (count: number): number => count * COLUMN_WIDTH + PANEL_INSET;
-export const PANEL_SNAP_WIDTHS: readonly number[] = Array.from({ length: MAX_COLUMNS }, (_, index) => panelWidthFor(index + 1));
 
 /** How many whole columns a chart this wide shows: never a part of one.
  *  Between two snaps the columns stretch to fill the width. */

@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state import directory_references as references
 
 USAGE = ("Usage: /references [list] | /references add NAME FOLDER|REPOSITORY_URL "

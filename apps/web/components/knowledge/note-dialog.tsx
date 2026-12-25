@@ -195,18 +195,18 @@ export function NoteDialog({ collection, source, revision = 0, initial = "", uns
               </div>
               {mine ? (
                 <div className="flex flex-wrap items-center gap-2 text-fs-xs text-(--text-secondary)">
-                  <span>{text("This is the text saved elsewhere. Yours is kept until you close the window.", "这是在别处保存的内容。关闭此窗口之前，您的内容仍会保留。")}</span>
+                  <span>{text("This is the text saved elsewhere. Yours is kept until you close the window.", "这是在别处保存的内容。关闭此窗口之前，你的内容仍会保留。")}</span>
                   <Button type="button" variant="elevated" size="sm" onClick={() => { edit(mine); setMine(null); }}>{text("Back to my text", "恢复我的内容")}</Button>
                 </div>
               ) : null}
               {removed ? (
                 <p role="alert" className="text-fs-xs text-destructive">
-                  {text("This note was removed elsewhere while you edited it. Your text can be saved as a new note.", "您编辑期间，这条笔记已在别处被移除。您的内容可以保存为新笔记。")}
+                  {text("This note was removed elsewhere while you edited it. Your text can be saved as a new note.", "你编辑期间，这条笔记已在别处被移除。你的内容可以保存为新笔记。")}
                 </p>
               ) : other ? (
                 <div role="alert" className="flex flex-col gap-1.5">
                   <Label htmlFor="note-other" className="text-destructive">
-                    {text("This note was changed elsewhere while you edited it. It says now:", "您编辑期间，这条笔记已在别处被修改。现在的内容：")}
+                    {text("This note was changed elsewhere while you edited it. It says now:", "你编辑期间，这条笔记已在别处被修改。现在的内容：")}
                   </Label>
                   {other.title === title ? null : <span className="text-fs-sm font-medium">{other.title}</span>}
                   <Textarea id="note-other" rows={6} readOnly value={other.text} />

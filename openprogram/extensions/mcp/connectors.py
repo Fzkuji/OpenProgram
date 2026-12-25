@@ -213,7 +213,7 @@ CONNECTORS: tuple[dict[str, Any], ...] = (
         token_page="https://mcp.zapier.com",
         token_help=(
             "In Zapier, add an MCP server for the agent \"Other\", then generate a token on its Settings tab.",
-            "在 Zapier 中添加一个 MCP 服务器，智能体选 “Other”，然后在 Settings 标签页生成令牌。",
+            "在 Zapier 中添加一个 MCP 服务器，Agent 选 “Other”，然后在 Settings 标签页生成令牌。",
         ),
     ),
     _connector(
@@ -226,7 +226,7 @@ CONNECTORS: tuple[dict[str, Any], ...] = (
         token_page="https://github.com/settings/personal-access-tokens/new",
         token_help=(
             "On GitHub, create a personal access token with the repositories and permissions the agent may use.",
-            "在 GitHub 上创建个人访问令牌，选择允许智能体使用的仓库和权限。",
+            "在 GitHub 上创建个人访问令牌，选择允许 Agent 使用的仓库和权限。",
         ),
     ),
     _connector(

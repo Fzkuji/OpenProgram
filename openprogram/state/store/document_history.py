@@ -20,12 +20,13 @@ from typing import Any
 from openprogram.host._platform.filesystem import (
     PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, renamed_by_windows, resolved_path,
 )
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
-from openprogram.state.store.snapshot.project_snapshots import contents as snapshot_contents
 
 _log = logging.getLogger(__name__)
+snapshot_contents = on_use("openprogram.state.store.snapshot.project_snapshots.contents")
 
 MAX_BYTES = 64 * 1024 * 1024
 GROUP_SECONDS = 300.0

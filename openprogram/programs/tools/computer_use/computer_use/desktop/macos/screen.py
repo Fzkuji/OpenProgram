@@ -149,6 +149,14 @@ def _frameworks():
     return macos._Frameworks.get()
 
 
+def bundle_path(pid: int) -> str:
+    """The folder of the application a process belongs to, as ``/Applications/Slack.app``; "" without one."""
+    appkit, _, _, _ = _frameworks()
+    app = appkit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    url = app.bundleURL() if app is not None else None
+    return str(url.path()) if url is not None else ""
+
+
 class MacScreen:
     """This Mac's displays, read whole, and its real pointer and keyboard."""
 

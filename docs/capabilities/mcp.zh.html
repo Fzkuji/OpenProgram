@@ -57,7 +57,7 @@ openprogram mcp show drawio</code></pre>
 <tbody>
 <tr><th scope="row">Gmail、Google 日历、Google 云端硬盘</th><td>在 Google Cloud 项目中创建类型为 “Desktop app” 的客户端，<a href="https://developers.google.com/workspace/guides/configure-mcp-servers">步骤见 Google 的说明</a>。三个服务共用一个客户端。</td><td><code translate="no">http://127.0.0.1:18190/callback</code></td><td>客户端 ID 和客户端密钥</td></tr>
 <tr><th scope="row">Slack</th><td>你的工作区中的一个应用；链接的页面会填好设置和权限。可能需要管理员<a href="https://docs.slack.dev/ai/slack-mcp-server/">批准</a>。</td><td><code translate="no">http://localhost:18190/callback</code></td><td>客户端 ID</td></tr>
-<tr><th scope="row">Microsoft 365</th><td>类型为“移动和桌面应用程序”的应用注册，带权限 <code translate="no">WorkIQAgent.Ask</code>。管理员需启用 <a href="https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview">Work IQ</a>（由 Microsoft 按用量计费）并授予同意。在管理员允许修改之前，Microsoft 只允许智能体读取。</td><td><code translate="no">http://localhost:18190/callback</code></td><td>客户端 ID</td></tr>
+<tr><th scope="row">Microsoft 365</th><td>类型为“移动和桌面应用程序”的应用注册，带权限 <code translate="no">WorkIQAgent.Ask</code>。管理员需启用 <a href="https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview">Work IQ</a>（由 Microsoft 按用量计费）并授予同意。在管理员允许修改之前，Microsoft 只允许 Agent 读取。</td><td><code translate="no">http://localhost:18190/callback</code></td><td>客户端 ID</td></tr>
 </tbody>
 </table>
 <p>连接第二个 Google 服务时，可以直接使用已填写的客户端。<strong>更换客户端</strong>用于替换它。如果不想注册客户端，可以用 Zapier 通过你的 Zapier 账号使用 Gmail、Google 日历、Google 云端硬盘、Outlook 和 Slack。</p>
@@ -74,7 +74,7 @@ openprogram mcp show drawio</code></pre>
 <tbody>
 <tr><th scope="row">以前列出过工具的本地 server</th><td>按保存的列表立即提供工具，首次调用时才启动。在此之前状态为 <code translate="no">standby</code>（设置页中的“使用时启动”）。</td></tr>
 <tr><th scope="row">30 分钟没有使用</th><td>停止本地 server。工具仍然可用，下一次调用会再次启动它。<code translate="no">"idle_minutes"</code>（“没有使用多久后停止”）可设为其他时间；OpenProgram 每五分钟检查一次。</td></tr>
-<tr id="project-scope"><th scope="row"><code translate="no">"projects": ["ID"]</code>（“用于”）</th><td>只有该项目的对话能使用这个 server 的工具、资源和提示词，其他智能体也不能通过网关使用它。不写时用于所有对话。项目的 ID 在它的<strong>信息</strong>标签页。</td></tr>
+<tr id="project-scope"><th scope="row"><code translate="no">"projects": ["ID"]</code>（“用于”）</th><td>只有该项目的对话能使用这个 server 的工具、资源和提示词，其他 Agent 也不能通过网关使用它。不写时用于所有对话。项目的 ID 在它的<strong>信息</strong>标签页。</td></tr>
 <tr><th scope="row"><code translate="no">"cwd": "FOLDER"</code>（“启动文件夹”）</th><td>本地 server 从这个文件夹启动，而不是 OpenProgram 自己的文件夹。</td></tr>
 <tr><th scope="row"><code translate="no">"keep_running": true</code>（“始终运行”）</th><td>server 随 OpenProgram 启动，且不会停止。适合在调用之间保存状态的 server，例如保持打开的浏览器。</td></tr>
 <tr><th scope="row">连接断开</th><td>工具仍在列表中；server 会重新连接，调用等待连接恢复。</td></tr>
@@ -83,8 +83,8 @@ openprogram mcp show drawio</code></pre>
 </table>
 <p>保存的列表只用于相同的命令和环境变量，并且在 server 最近一次运行后的 7 天内有效。</p>
 <h2 id="long-calls">耗时长的调用</h2>
-<p>超过 2 分钟的调用转到后台继续；server 作为 MCP task 运行的调用在 5 秒后转到后台。agent 继续做其他工作，调用结束时得到结果。</p>
-<p>在此期间，运行面板列出这次调用及其进度，并提供停止按钮。结果中的图片显示在 agent 的回复和运行面板中。子 agent 会等待自己的调用结束。</p>
+<p>超过 2 分钟的调用转到后台继续；server 作为 MCP task 运行的调用在 5 秒后转到后台。Agent 继续做其他工作，调用结束时得到结果。</p>
+<p>在此期间，运行面板列出这次调用及其进度，并提供停止按钮。结果中的图片显示在 Agent 的回复和运行面板中。子 Agent 会等待自己的调用结束。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">在此期间</th><th scope="col">调用会怎样</th></tr></thead>
 <tbody>

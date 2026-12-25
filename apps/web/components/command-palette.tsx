@@ -65,8 +65,8 @@ import { openProjectCommands } from "@/components/project-commands/open-commands
 import { openFolderReview } from "@/lib/projects/open-folder-review";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { agentName } from "@/lib/models/harnesses";
-import { askToContinue } from "@/lib/own-computers/own-computers";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { askToContinue } from "@/lib/own-computers/own-computers-state";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { pullRequestsOpener } from "@/components/chat/top-bar/chips/git-chip-registry";
@@ -416,7 +416,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       { id: "project-commands", label: text("Commands of this project", "此项目的命令"), path: "", icon: SquareTerminal, keywords: ["run", "start", "test", "build", "install", "prepare", "worktree", "运行", "启动", "测试", "构建", "安装", "准备"], open: () => { if (!openProjectCommands()) showToast(text("Open a chat first", "请先打开一个对话"), { tone: "warn" }); } },
       { id: "folder-trust", label: text("Files this folder brings", "这个文件夹带有的文件"), path: "", icon: FolderKey, keywords: ["trust", "review", "agents.md", "hooks", "mcp", "信任", "查看", "指令"], open: () => { if (!openFolderReview(null)) showToast(text("Open a chat first", "请先打开一个对话"), { tone: "warn" }); } },
       { id: "report-problem", label: text("Report a problem", "报告问题"), path: "", icon: Bug, keywords: ["bug", "feedback", "diagnostics", "反馈", "诊断"], open: openReportProblem },
-      { id: "routines", label: text("Routines", "Routines"), path: "", icon: Repeat2, keywords: ["routine", "repeat", "schedule", "workflow", "recurring", "重复", "定时", "流程"], open: () => openRoutines() },
+      { id: "routines", label: text("Routines", "Routine"), path: "", icon: Repeat2, keywords: ["routine", "repeat", "schedule", "workflow", "recurring", "重复", "定时", "流程"], open: () => openRoutines() },
       ...(savedChat ? [{ id: "save-routine", label: text("Save this chat as a routine", "将此对话存为 routine"), path: "", icon: Repeat2, keywords: ["routine", "repeat", "重复", "流程"], open: () => saveAsRoutine(savedChat) }] : []),
       ...(recording ? [{ id: "stop-recording", label: text("Stop recording", "停止录制"), path: "", icon: Square, keywords: ["record", "demonstrate", "finish", "录制", "演示", "结束"], open: stopRecording }] : []),
       ...(canShowOnce && !recording ? [{ id: "show-once", label: text("Show a task once in the App's browser", "在 App 的浏览器里演示一遍"), path: "", icon: CircleDot, keywords: ["record", "routine", "demonstrate", "录制", "演示"], open: showOnce }] : []),

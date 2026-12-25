@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+from email.utils import getaddresses
 import hashlib
 import json
 import re
@@ -223,12 +224,23 @@ def _title(row: dict[str, Any]) -> str:
     return one_line((_field(row, _TITLES) or _key(row)) + (f" — {who}" if who else ""))
 
 
+def _addresses(value: Any) -> list[str]:
+    """The mail addresses in the sender of an entry, never one that stands in its name."""
+    if isinstance(value, list):
+        return [address for one in value for address in _addresses(one)]
+    if isinstance(value, dict):
+        return _addresses(next((value[key] for key in ("emailAddress", "email", "address") if value.get(key)), None))
+    return [address for _name, address in getaddresses([value])] if isinstance(value, str) else []
+
+
 def _wrong(event: dict[str, Any], row: dict[str, Any]) -> tuple[str, str] | None:
     from .mail import why_not
 
     text = json.dumps(row, ensure_ascii=False, default=str)
     if event["kind"] == "mail":
-        return why_not(event, _field(row, _SENDERS) or text, _field(row, ("subject", "title", "summary")) or text, text)
+        plain = {str(key).lower(): value for key, value in row.items()}
+        addresses = _addresses(next((plain[name] for name in _SENDERS if plain.get(name)), None))
+        return why_not(event, _field(row, _SENDERS) or text, addresses, _field(row, ("subject", "title", "summary")) or text, text)
     return None if fits(event.get("contains") or "", text) else (
         f"it does not have {event['contains']}", f"其中没有 {event['contains']}")
 
@@ -287,8 +299,13 @@ def _digest(text: str) -> str:
 
 
 def _wrong_text(event: dict[str, Any], text: str) -> tuple[str, str] | None:
-    """Why lines of text do not fit. Nothing in them says which one is a sender or a subject."""
-    for name in ("from", "subject", "contains"):
+    """Why lines of text do not fit. Nothing in them says which one is a sender or a subject,
+    so an address the sender must have is not found in them."""
+    from .mail import sender_fits
+
+    if not sender_fits(event.get("from") or "", text, []):
+        return f"no new line has {event['from']} as its sender", f"新增的行中没有标明发件人为 {event['from']}"
+    for name in ("subject", "contains"):
         if not fits(event.get(name) or "", text):
             return f"no new line has {event[name]}", f"新增的行中没有 {event[name]}"
     return None

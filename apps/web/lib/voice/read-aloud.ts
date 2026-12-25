@@ -11,28 +11,19 @@
  * player: `openReading` takes text that is still being written, and
  * `pauseReading` holds the voice while the user may be speaking. A dictation
  * in any window holds it as well: the microphone would hear it.
+ *
+ * The page loads this with the first use (on-demand.ts).
  */
-import { create } from "zustand";
-
 import { cachedFetch } from "@/lib/prefs/settings-cache";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { VOICE_STATUS_URL } from "@/lib/settings/settings-urls";
 
 import { dictating, onDictating } from "./microphone-use";
-import { encodeWav } from "./segmenter";
+import { player as voicePlayer, useReadAloud } from "./on-demand";
 import { speakableText, speechLanguage, splitForSpeech } from "./speakable-text";
 import { readerFailureText } from "./speech-service";
 import { systemVoiceFor } from "./system-voice";
-
-interface ReadAloudState {
-  /** The message being read; null when none is. */
-  id: string | null;
-  /** Whether a voice is heard now, not while the next piece is awaited. */
-  sounding: boolean;
-}
-
-export const useReadAloud = create<ReadAloudState>(() => ({ id: null, sounding: false }));
 
 /** Longer texts of a system voice stop by themselves in Chromium. */
 const SYSTEM_CHARS = 220;
@@ -42,8 +33,6 @@ const ENGINE_CHARS = 1200;
 /** The reading under way; a later one or Stop makes it stale. */
 let reading = 0;
 let audio: HTMLAudioElement | null = null;
-/** The one element that plays: a phone's browser lets it play later once it has played during a press. */
-let element: HTMLAudioElement | null = null;
 /** The address of the piece it plays now; "" while it plays none. */
 let playing = "";
 let request: AbortController | null = null;
@@ -152,13 +141,11 @@ export function stopReading(): void {
   useReadAloud.setState({ id: null, sounding: false });
 }
 
-/** Read `markdown` aloud, or stop when it is the one being read. */
+/** Read `markdown` aloud, or stop when it is the one being read. A page calls it through on-demand.ts. */
 export async function toggleReading(id: string, markdown: string): Promise<void> {
   const wasReading = useReadAloud.getState().id === id;
   stopReading();
   if (wasReading) return;
-  // The voice service may answer long after the press.
-  unlockVoices();
   const text = speakableText(markdown);
   if (!text) {
     showToast(translateText("There is no text to read aloud.", "没有可以朗读的文字。"), { tone: "info" });
@@ -199,20 +186,6 @@ async function engineChosen(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** Lets a phone's browser read aloud later without another press: it allows
- *  speech and audio only after a first use made during one. */
-export function unlockVoices(): void {
-  if (typeof window === "undefined" || !navigator.maxTouchPoints) return;
-  if (!element && typeof Audio !== "undefined") {
-    element = new Audio(URL.createObjectURL(new Blob([encodeWav(new Float32Array(160), 16_000)], { type: "audio/wav" })));
-    void element.play().catch(() => {});
-  }
-  if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined" || window.speechSynthesis.speaking) return;
-  const silent = new SpeechSynthesisUtterance(" ");
-  silent.volume = 0;
-  window.speechSynthesis.speak(silent);
 }
 
 /** Whether the browser has a system voice; its list can arrive late. */
@@ -305,7 +278,7 @@ async function playEngine(text: TextSource, mine: number): Promise<void> {
 
 function play(blob: Blob): Promise<void> {
   const url = URL.createObjectURL(blob);
-  const player = element ??= new Audio();
+  const player = voicePlayer();
   const over = new AbortController();
   const heard = { signal: over.signal };
   audio = player;

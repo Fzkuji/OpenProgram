@@ -567,6 +567,36 @@ def test_cancel_supersedes_an_applying_pause(tmp_path) -> None:
     assert not repeated_pause.delivered
 
 
+def test_a_stop_accepted_while_a_pause_arrives_ends_the_execution_as_stopped(tmp_path, monkeypatch) -> None:
+    executions, attempts, execution, attempt = _execution(tmp_path, active=True)
+    service = RuntimeControlService(executions, attempts, DriverRegistry())
+    pausing = asyncio.run(service.request_pause(
+        command_id="pause_1", execution_id=execution.execution_id,
+        expected_version=execution.status_version, actor={"surface": "test"},
+    ))
+    look, stopped = service._arrive_superseded_safe_point, []
+
+    def look_then_stop(**arrival):
+        found = look(**arrival)
+        if not stopped:
+            stopped.append(asyncio.run(service.request_cancel(
+                command_id="cancel_1", execution_id=execution.execution_id,
+                actor={"surface": "test"}, reason_code="user_cancelled",
+            )))
+        return found
+
+    monkeypatch.setattr(service, "_arrive_superseded_safe_point", look_then_stop)
+    completed = service.arrive_safe_point(
+        attempt_id=attempt.attempt_id, generation=attempt.generation, command_id="pause_1",
+        expected_execution_version=pausing.execution.status_version,
+        fragment=CheckpointFragment(safe_point_kind="action.after",
+                                    frontier=({"kind": "action.after", "step_id": "tool_1"},), state_refs={}),
+    )
+    assert completed.execution.status is ExecutionStatus.CANCELLED
+    assert completed.command.rejection_code == "superseded_by_cancel"
+    assert executions.get_command("cancel_1").status is CommandStatus.APPLIED
+
+
 def test_driver_failure_never_reverses_a_committed_cancel_intent(tmp_path) -> None:
     executions, attempts, execution, attempt = _execution(tmp_path, active=True)
     registry = DriverRegistry()

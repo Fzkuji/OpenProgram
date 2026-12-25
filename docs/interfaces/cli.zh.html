@@ -75,7 +75,8 @@ openprogram sessions send a41c "use the new one"</code></pre>
 <h2 id="language">语言</h2>
 <pre translate="no"><code>openprogram language          # 查看
 openprogram language zh       # auto、en 或 zh
-OPENPROGRAM_LANG=zh openprogram status   # 只用于一次启动</code></pre>
+OPENPROGRAM_LANG=zh openprogram status   # 只用于一次启动
+$env:OPENPROGRAM_LANG = "zh"; openprogram status   # PowerShell，在此窗口内有效</code></pre>
 <p>在终端中，帮助、命令写错时的提示和日常命令的回答使用英文或中文。默认的 <code translate="no">auto</code> 跟随电脑的语言。同一设置也用于<a href="tui.zh.html#language">终端界面</a>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">输出</th><th scope="col">语言</th></tr></thead>

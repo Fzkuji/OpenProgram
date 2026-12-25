@@ -399,7 +399,13 @@ def test_gateway_send_tool_result_respond_false_omits_response_create():
 # ---------------------------------------------------------------- D4: steering races
 
 
-def test_steer_between_create_task_and_run_start_is_kept():
+def test_steer_between_create_task_and_run_start_is_kept(monkeypatch):
+    # The look at the screen's holder takes a thread each time, which could let the first task begin in between.
+    async def at_once(function, *args, **named):
+        return function(*args, **named)
+
+    monkeypatch.setattr(asyncio, "to_thread", at_once)
+
     async def scenario():
         seen: list[str] = []
 

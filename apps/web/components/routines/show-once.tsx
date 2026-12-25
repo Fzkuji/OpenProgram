@@ -90,11 +90,13 @@ export function ShowOnceButton() {
   const setAsked = useRoutines((state) => state.setShowOnce);
   const [open, setOpen] = useState(false);
   useEffect(() => { if (available) listenForRecordingResults(); }, [available]);
-  useEffect(() => {
-    if (!asked || !available) return;
-    setAsked(false);
-    if (!active) setOpen(true);
-  }, [asked, available, active, setAsked]);
+  const due = asked && available;
+  const [followed, setFollowed] = useState(false);
+  if (followed !== due) {
+    setFollowed(due);
+    if (due && !active) setOpen(true);
+  }
+  useEffect(() => { if (due) setAsked(false); }, [due, setAsked]);
   if (!available) return null;
   return (
     <>

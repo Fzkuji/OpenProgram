@@ -1,13 +1,10 @@
 """Platform process ownership."""
 from __future__ import annotations
-import logging
 import functools as _functools
 import os as _os
 import signal as _signal
 import subprocess as _subprocess
 import sys as _sys
-
-_log = logging.getLogger(__name__)
 
 
 def no_window_creation_flags() -> int:
@@ -124,7 +121,9 @@ class ProcessTreeOwner:
         try:
             self.terminate()
         except BaseException:
-            _log.debug("process tree release in __del__ failed", exc_info=True)
+            import logging     # not at the top: a supervisor loads no more than it needs
+
+            logging.getLogger(__name__).debug("process tree release in __del__ failed", exc_info=True)
 
     def popen(self, *args, **kwargs) -> _subprocess.Popen:
         """Start and take ownership of one process tree."""

@@ -230,13 +230,14 @@ def import_agent_sessions(harness: str, body: dict) -> tuple[int, dict]:
 
 def register(app):
     @app.get("/api/harnesses")
-    async def list_harnesses(request: Request, refresh: bool = False, session_id: str = "", project_id: str = ""):
+    async def list_harnesses(request: Request, refresh: bool = False, session_id: str = "", project_id: str = "",
+                             harness: str = ""):
         from openprogram.interfaces.server.rbac import require_route_scope
 
         _, _, auth_err = require_route_scope(request, "chat:read")
         if auth_err is not None:
             return auth_err
-        asked = {"refresh": refresh, "session_id": session_id, "project_id": project_id}
+        asked = {"refresh": refresh, "session_id": session_id, "project_id": project_id, "harness": harness}
         return JSONResponse(content=await asyncio.to_thread(harness_actions._list, asked))
 
     @app.get("/api/harnesses/acp-agents")

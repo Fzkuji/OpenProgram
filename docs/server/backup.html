@@ -44,7 +44,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">No snapshots because</th><th scope="col">What to do</th></tr></thead>
 <tbody>
-<tr><th scope="row">The project has more than 50,000 files or 2 GB</th><td>Open a smaller folder as the project. Dependency, cache and build folders do not count, unless Git tracks their files</td></tr>
+<tr><th scope="row">The project has more than 50,000 files or 2 GB</th><td>Open a smaller folder as the project, or name large data folders in <code translate="no">.gitignore</code>. Dependency, cache and build folders do not count, unless Git tracks their files. Of a project near the limit, the largest folders Git ignores are left out, and its row names them: Rewind cannot restore what changes there</td></tr>
 <tr><th scope="row">Git was not found</th><td>Install Git; the App brings its own</td></tr>
 <tr><th scope="row">The disk has less free space than twice the project's size</th><td>Free some space</td></tr>
 <tr><th scope="row">The chat has no project</th><td>Move it to a project: the home folder is not recorded</td></tr>

@@ -23,7 +23,7 @@ import { Input } from "@/components/ui/input";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { renderInlineCode } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
-import { toggleReading, useReadAloud } from "@/lib/voice/read-aloud";
+import { toggleReading, useReadAloud } from "@/lib/voice/on-demand";
 import { SPOKEN_LANGUAGES, type SpokenLanguage } from "@/lib/voice/spoken-languages";
 import { chooseSystemVoice, useSystemVoice } from "@/lib/voice/system-voice";
 import { SettingsDropdown, type DropdownOption } from "./general-section";
@@ -75,7 +75,7 @@ function useSystemVoices(): readonly SpeechSynthesisVoice[] {
   useEffect(() => {
     const synthesis = window.speechSynthesis as SpeechSynthesis | undefined;
     if (!synthesis) return;
-    const read = () => setVoices(synthesis.getVoices());
+    const read = () => { const offered = synthesis.getVoices(); if (offered.length) setVoices(offered); };
     read();
     synthesis.addEventListener?.("voiceschanged", read);
     return () => synthesis.removeEventListener?.("voiceschanged", read);

@@ -377,7 +377,7 @@ def _choose_surface() -> str:
 
     if not (is_tty(sys.stdin) and is_tty(sys.stdout)):
         return "tui"
-    from openprogram.host.language import tr
+    from openprogram.host._platform.language import tr
 
     try:
         import questionary
@@ -1177,7 +1177,7 @@ def _dispatch_execution_command(args) -> None:
 
 def _dispatch_settings_command(args) -> None:
     """Run the web, ports and config commands."""
-    from openprogram.host.language import tr
+    from openprogram.host._platform.language import tr
 
     if args.command == "web":
         if getattr(args, "web_verb", None) == "auth-url":
@@ -1187,7 +1187,7 @@ def _dispatch_settings_command(args) -> None:
         if getattr(args, "web_verb", None) == "pair":
             from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_pair
 
-            sys.exit(cmd_web_pair(args.base_url, args.label))
+            sys.exit(cmd_web_pair(args.base_url, args.label, mine=not args.only_this_computer))
         if getattr(args, "web_verb", None) == "devices":
             from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_devices
 

@@ -593,6 +593,7 @@ def client(env, monkeypatch):
     from fastapi.testclient import TestClient
     from openprogram.interfaces.server import rbac
     from openprogram.interfaces.server.routes.execution import scheduler as routes
+    from tests.support.owner_client import OWNER_SCOPE
 
     app = FastAPI()
     routes.register(app)
@@ -603,7 +604,12 @@ def client(env, monkeypatch):
         return (None, JSONResponse({"error": "forbidden"}, status_code=403)) if env["refuse"] else ({}, None)
 
     monkeypatch.setattr(rbac, "require_owner_route", owner)
-    return TestClient(app)
+
+    async def by_the_owner(scope, receive, send):
+        scope.setdefault("state", {}).update(OWNER_SCOPE["state"])
+        await app(scope, receive, send)
+
+    return TestClient(by_the_owner)
 
 
 def test_the_api_creates_tests_and_shows_an_event_task(env, client, monkeypatch):

@@ -15,9 +15,9 @@
 "AuthSessions.AddDevice.ScanTitle" = "扫描二维码";
 "AuthSessions.LinkDesktopDevice" = "添加电脑";
 "AuthSessions.CurrentSession" = "这台手机";
-"AuthSessions.OtherSessions" = "电脑";
-"AuthSessions.TerminateSession" = "移除电脑";
-"AuthSessions.View.TerminateSession" = "移除电脑";
+"AuthSessions.OtherSessions" = "设备";
+"AuthSessions.TerminateSession" = "移除";
+"AuthSessions.View.TerminateSession" = "移除";
 "AuthSessions.TerminateOtherSessions" = "移除所有电脑";
 "AuthSessions.TerminateOtherSessionsHelp" = "它们的对话会从这台手机上消失，仍保留在电脑上。";
 "AuthSessions.AddedDeviceTitle" = "已添加电脑";

@@ -52,11 +52,21 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
   const change = (patch: Partial<TaskEvent>) => onEvent({ ...event, ...patch });
   // A result is of the event it was asked for.
   const asked = JSON.stringify(eventPayload(event));
-  useEffect(() => { setTrial(null); setTrying(false); return () => request.current?.abort(); }, [asked]);
+  const [drawnAsked, setDrawnAsked] = useState(asked);
+  if (drawnAsked !== asked) {
+    setDrawnAsked(asked);
+    setTrial(null);
+    setTrying(false);
+  }
+  useEffect(() => () => request.current?.abort(), [asked]);
   // The mailbox's own folders, to choose from; without them the name can still be typed.
   const mailbox = event.kind === "mail" && more ? event.account : undefined;
-  useEffect(() => {
+  const [drawnMailbox, setDrawnMailbox] = useState(mailbox);
+  if (drawnMailbox !== mailbox) {
+    setDrawnMailbox(mailbox);
     setFolders([]);
+  }
+  useEffect(() => {
     if (!mailbox) return;
     const controller = new AbortController();
     readFolders(mailbox, zh, controller.signal).then(setFolders).catch(() => {});
@@ -187,8 +197,13 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
     </>}
 
     {(event.kind === "mail" || event.kind === "chat") && (
-      <label>{text("From (optional)", "发送者（可选）")}<Input value={event.from ?? ""} placeholder={text("Part of a name or address", "姓名或地址的一部分")} onChange={(e) => change({ from: e.target.value })} /></label>
+      <label>{text("From (optional)", "发送者（可选）")}<Input value={event.from ?? ""} placeholder={event.kind === "mail"
+        ? text("boss@corp.com, @corp.com, or part of a name", "boss@corp.com、@corp.com 或姓名的一部分")
+        : text("Part of a name or address", "姓名或地址的一部分")} onChange={(e) => change({ from: e.target.value })} /></label>
     )}
+    {event.kind === "mail" && !!event.from && <p className={styles.calendarNote}>{text(
+      "A sender can be forged. In Bypass mode the run sends and uploads without asking.",
+      "发件人可以伪造。在 Bypass 模式下，运行发送和上传内容时不会询问。")}</p>}
     {event.kind === "mail" && <label>{text("Subject has (optional)", "主题包含（可选）")}<Input value={event.subject ?? ""} onChange={(e) => change({ subject: e.target.value })} /></label>}
     {event.kind !== "folder" && (
       <label>{text("Text has (optional)", "内容包含（可选）")}<Input value={event.contains ?? ""} placeholder={text("Any of these words, separated by commas", "其中任一词语，用逗号分隔")} onChange={(e) => change({ contains: e.target.value })} /></label>

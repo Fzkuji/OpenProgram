@@ -62,6 +62,31 @@ def test_the_data_is_kept_by_default(home, done, capsys):
     assert f"Your data stays in {state}." in capsys.readouterr().out
 
 
+def test_of_the_keychain_only_the_key_openprogram_saved_for_zed_is_taken_out(home, monkeypatch):
+    """agy keeps its Google sign-in there itself; whichever account it is on, it stays as it is."""
+    from openprogram.host._platform import keychain as system
+    from openprogram.models.gateway import kept_picks, stash
+    from openprogram.models.gateway.agents import agy_keyring, keychain
+
+    reached: list = []
+    monkeypatch.setattr(system, "_run", lambda args, line=None: reached.append(list(args))
+                        or subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(keychain, "ALLOW_IN_TESTS", True)
+    monkeypatch.setattr(agy_keyring, "keyring_here", agy_keyring.MacKeychain)
+    monkeypatch.setattr(uninstall, "_stop", lambda _problems: True)
+    monkeypatch.setattr(uninstall, "_delete_afterwards", lambda paths, empty: None)
+    monkeypatch.setattr(uninstall, "_forget_windows_path", lambda folder: None)
+    kept_picks.keep("agy", {"switch_only": "on", "account": "someone@example.com"})
+    for agent in ("zed", "agy"):
+        stash.put(agent, {"files": {}, "values": {}})
+    assert _run("--yes") == 0 and reached == [], "Zed's own key, which OpenProgram did not save"
+
+    stash.put("zed", {"files": {}, "values": {}})
+    kept_picks.keep("zed", {"keychain": "on", "saved": "http://127.0.0.1:18100/openai/v1 mark"})
+    assert _run("--yes") == 0
+    assert reached == [["delete-internet-password", "-s", "http://127.0.0.1:18100/openai/v1", "-a", "Bearer"]]
+
+
 def test_nobody_to_ask_and_no_yes_removes_nothing(home, done, capsys):
     assert _run("--remove-data") == 2 and done == []
     assert "Add --yes" in capsys.readouterr().err

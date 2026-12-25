@@ -596,6 +596,9 @@ def _rewind_facts(plan: dict) -> list[str]:
                   for reason in reasons]
         lines.append(f"Of what commands and other tools changed, only files up to {limits['scanned_bytes'] >> 10} KB "
                      "have a copy, 64 for each command.")
+    if left_out := plan.get("snapshot_left_out"):
+        lines.append(f"Changes in {', '.join(left_out)} are not listed: large folders that Git ignores are left out "
+                     "of the project's snapshots.")
     if beside := plan.get("beside"):
         names = ", ".join(f'"{one["title"] or "Untitled"}"' if one["session_id"] else "one that is private or deleted"
                           for one in beside)

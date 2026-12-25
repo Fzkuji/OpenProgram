@@ -118,6 +118,7 @@ def dispatch(args) -> int:
         MachineError,
         delete_machine,
         get_machine,
+        peer,
         save_machine,
         set_enabled,
     )
@@ -136,7 +137,11 @@ def dispatch(args) -> int:
             return 1
         if verb == "remove":
             # This process exits next: the containers go before it does, not in a thread it would cut off.
+            machine = get_machine(args.id)
+            left = not peer.is_paired(machine) or peer.leave(machine)
             delete_machine(args.id, wait=True)
+            if not left:
+                print(f"Could not check whether {machine.name} still lists this computer.")
             print(f"Removed {args.id!r}. Projects on it stop running until it is added back.")
             return 0
         if verb in ("enable", "disable"):

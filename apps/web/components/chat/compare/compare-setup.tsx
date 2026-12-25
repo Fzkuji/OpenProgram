@@ -16,23 +16,14 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { formatTokens } from "@/lib/chat/context-occupancy";
 import {
   addCompareColumn, closeCompare, compareProblem, estimateComparison, estimateText, filesNote, formatUsd, MIN_COLUMNS,
-  nextColumn, onlyOneModel, reloadCompareOptions, removeCompareColumn, setCompareColumn, setCompareTools, toggleCompare, useCompare,
+  nextColumn, onlyOneModel, reloadCompareOptions, removeCompareColumn, setCompareColumn, setCompareTools, useCompare,
   type CompareModel, type CompareSetup, type CompareTools,
 } from "@/lib/chat/compare/compare-models";
 import { formatEffortLabel } from "@/lib/effort/effort-color";
 import { useTranslation } from "@/lib/i18n";
-import { useShortcut } from "@/lib/keybindings/use-keybindings";
 import { navigate } from "@/lib/nav/navigate";
+import { useSessionScope } from "@/lib/session-store/session-scope";
 import styles from "./compare.module.css";
-
-/** The shortcut of the chat in front. */
-export function useCompareShortcut(chat: string | null, focused: boolean): void {
-  useShortcut("chat.compareModels", () => {
-    if (!chat || !focused) return false;
-    toggleCompare(chat);
-    return true;
-  }, Boolean(chat));
-}
 
 /** The draft: it decides what the comparison costs and who can read it. */
 interface Draft {
@@ -42,9 +33,10 @@ interface Draft {
   files: number;
 }
 
-export function CompareSetupCard({ chat, ...draft }: Draft & { chat: string | null }) {
-  const setup = useCompare((s) => (chat ? s.setups[chat] : undefined));
-  return chat && setup ? <Card chat={chat} setup={setup} {...draft} /> : null;
+export function CompareSetupCard({ chat, ...attached }: Omit<Draft, "message"> & { chat: string }) {
+  const setup = useCompare((s) => s.setups[chat]);
+  const message = useSessionScope((s) => s.draft);
+  return setup ? <Card chat={chat} setup={setup} message={message} {...attached} /> : null;
 }
 
 function modelOptions(models: readonly CompareModel[], text: (en: string, zh: string) => string) {

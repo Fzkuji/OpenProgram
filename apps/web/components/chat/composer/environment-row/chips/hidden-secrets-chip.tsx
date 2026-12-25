@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { buttonVariants } from "@/components/ui/button";
@@ -20,16 +20,27 @@ import { useBoundChat } from "../../../top-bar/bound-chat";
 /** The keys, tokens and passwords of this conversation that go to the model
  *  provider as placeholders, by kind and name. The menu lets the model see one:
  *  for one reply, in the project or always, and hides it again. Drawn once
- *  something was hidden. */
-export function HiddenSecretsChip() {
+ *  something was hidden, with what its caller read (`given`). */
+export function HiddenSecretsChip({ given }: { given: ConversationSecrets | null }) {
   const { text } = useTranslation();
   const { sessionId } = useBoundChat();
-  const [view, setView] = useState<ConversationSecrets | null>(null);
+  const [view, setView] = useState<ConversationSecrets | null>(given);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [drawnSession, setDrawnSession] = useState(sessionId);
+  if (drawnSession !== sessionId) {
+    setDrawnSession(sessionId);
+    setError("");
+    setOpen(false);
+  }
+  const [taken, setTaken] = useState(given);
+  if (taken !== given) {
+    setTaken(given);
+    setView(given);
+  }
   const shown = useRef(sessionId);
-  shown.current = sessionId;
+  useLayoutEffect(() => { shown.current = sessionId; });
 
   const refresh = useCallback(async () => {
     if (!sessionId) return;
@@ -37,13 +48,6 @@ export function HiddenSecretsChip() {
     if (shown.current === sessionId) setView(read);
   }, [sessionId]);
 
-  useEffect(() => {
-    setView(null);
-    setError("");
-    setOpen(false);
-    void refresh().catch(() => undefined);
-  }, [refresh]);
-  useChanged("hidden_secrets", refresh, sessionId ? [sessionId] : []);
   // An allowance for one reply ends with the turn that used it.
   useChanged("runs", () => (view?.secrets.some((row) => row.allowed === "once") ? refresh() : undefined), sessionId ? [sessionId] : []);
   useEffect(() => {

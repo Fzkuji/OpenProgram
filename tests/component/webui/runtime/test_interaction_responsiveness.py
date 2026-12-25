@@ -20,7 +20,7 @@ def test_attachment_io_keeps_heartbeat_and_waits_before_cancel(monkeypatch):
     release = threading.Event()
     finished = threading.Event()
 
-    def persist(*_args):
+    def persist(*_args, **_kwargs):
         started.set()
         assert release.wait(2)
         finished.set()

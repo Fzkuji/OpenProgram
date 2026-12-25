@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, NamedTuple
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.worktree.folder_git import FolderGitError
 
 USAGE = ("Usage: /pull-requests [all|mine|review|closed] [WORDS] | /pull-requests NUMBER | "

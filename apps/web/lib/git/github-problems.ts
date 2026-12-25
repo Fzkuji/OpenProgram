@@ -226,7 +226,7 @@ function known(code: string, text: Text, host?: GitHost): Omit<GitHubProblem, "s
     case "push_rejected":
       return {
         title: text(`The branch on ${service} has commits that are not here`, `${service} 上的分支有本地没有的提交`),
-        hint: text("Pull them first, or ask the agent to. Nothing was overwritten.", "请先拉取这些提交，或让 agent 处理。没有覆盖任何内容。"),
+        hint: text("Pull them first, or ask the agent to. Nothing was overwritten.", "请先拉取这些提交，或让 Agent 处理。没有覆盖任何内容。"),
       };
     case "push_protected":
       return {

@@ -225,7 +225,8 @@
   justify-content: center;
   font-size: 15px !important;
 }
-.phone-conversation [data-question-card] [role="group"] > div > button[aria-label]::after {
+/* An icon says its name here; the other buttons already hold theirs as text. */
+.phone-conversation [data-question-card] [role="group"] > div > button[data-size^="icon"][aria-label]::after {
   content: attr(aria-label);
   margin-left: 6px;
 }

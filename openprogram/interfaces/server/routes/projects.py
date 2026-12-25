@@ -388,10 +388,14 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/rule-files")
     async def set_rule_file(project_id: str, request: Request):
-        """``{path, used}``: use one of them in the project, or no longer."""
+        """``{path, used}``: use one of them in the project, or no longer. For the owner alone: it instructs their turns."""
+        from openprogram.interfaces.server.rbac import limited_access
+
         _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
         if auth_err is not None:
             return auth_err
+        if limited_access(request.scope):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
         body = await _json_body(request)
         if not isinstance(body.get("path"), str) or not body["path"] or not isinstance(body.get("used"), bool):
             return JSONResponse({"ok": False, "error": "path and used are needed"}, status_code=400)

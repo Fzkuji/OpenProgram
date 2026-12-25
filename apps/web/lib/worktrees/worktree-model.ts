@@ -33,6 +33,11 @@ export interface WorktreeRow {
   ephemeral?: boolean;
   merge_sha?: string | null;
   files_changed?: number;
+  /** What Git ignores that was in the worktree when it was removed, and where it is now: `trash` or its folder. */
+  results?: string[];
+  results_at?: string | null;
+  /** Those of `results` that went to the trash although the folder stayed. */
+  results_in_trash?: string[];
   error?: string | null;
   summary?: WorktreeSummary;
 }
@@ -102,15 +107,34 @@ export function errorText(error: string | null | undefined, text: Text): string 
   }
 }
 
+/** What became of the files Git ignores in a worktree that was merged or discarded, or "". */
+export function resultsText(row: Pick<WorktreeRow, "results" | "results_at" | "results_in_trash">, text: Text): string {
+  const names = row.results ?? [];
+  const moved = row.results_at === "trash" ? names : row.results_in_trash ?? [];
+  const left = names.filter((name) => !moved.includes(name));
+  const listed = (all: string[]) => {
+    const shown = all.slice(0, 5);
+    const more = all.length - shown.length;
+    return text(`${shown.join(", ")}${more ? ` and ${more} more` : ""}`, `${shown.join("、")}${more ? ` 等 ${all.length} 项` : ""}`);
+  };
+  return [
+    left.length ? text(`Git ignores these, so the folder ${row.results_at} was kept: ${listed(left)}`,
+      `以下内容被 Git 忽略，因此保留了文件夹 ${row.results_at}：${listed(left)}`) : "",
+    moved.length ? text(`Git ignores these, so they went to the trash: ${listed(moved)}`, `以下内容被 Git 忽略，已移到回收站：${listed(moved)}`) : "",
+  ].filter(Boolean).join(text(". ", "。"));
+}
+
 /** The transcript marker for a branch's worktree. */
 export function markerText(row: WorktreeRow, text: Text): string {
   const files = changedFiles(row);
   const count = text(`${files} ${files === 1 ? "file" : "files"} changed`, `${files} 个文件有改动`);
+  const results = resultsText(row, text);
+  const also = results && ` · ${results}`;
   switch (row.status) {
     case "merged":
-      return text(`Worktree merged into ${row.source_repo} · ${count}`, `worktree 已合并到 ${row.source_repo} · ${count}`);
+      return text(`Worktree merged into ${row.source_repo} · ${count}`, `worktree 已合并到 ${row.source_repo} · ${count}`) + also;
     case "discarded":
-      return text("Worktree discarded", "worktree 已丢弃");
+      return text("Worktree discarded", "worktree 已丢弃") + also;
     case "kept":
       return text(`Worktree kept as branch ${row.branch_name}`, `worktree 已保留为分支 ${row.branch_name}`);
     default:

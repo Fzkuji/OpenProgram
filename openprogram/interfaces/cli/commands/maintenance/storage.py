@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from openprogram.host._platform.filesystem import format_byte_size
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 
 
 def _size(number: float) -> str:

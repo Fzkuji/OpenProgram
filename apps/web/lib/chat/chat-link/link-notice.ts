@@ -5,6 +5,7 @@
  * ends when the message is sent, the chat is closed or the notice is dismissed.
  */
 import { create } from "zustand";
+import { writeLocal } from "@/lib/storage/local-storage";
 
 export interface LinkNotice {
   /** The project or model the link named that is not here. */
@@ -42,7 +43,7 @@ function write(chat: string, notice: LinkNotice | null): void {
   const { [chat]: _old, ...others } = read();
   const byChat = Object.fromEntries([...Object.entries(others), ...(notice ? [[chat, notice] as const] : [])].slice(-MAX));
   useLinkNotices.setState({ byChat });
-  try { localStorage.setItem(KEY, JSON.stringify(byChat)); } catch { /* it then lasts as long as the page */ }
+  writeLocal(KEY, JSON.stringify(byChat)); // Not stored, it lasts as long as the page.
 }
 
 export const setLinkNotice = (chat: string, notice: LinkNotice): void => write(chat, notice);

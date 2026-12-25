@@ -31,20 +31,20 @@
 </table>
 
 <h2 id="project-snapshots">项目快照</h2>
-<p>项目文件夹在以下操作前后的副本：每条命令，外部智能体的每一轮，以及使用了不报告文件改动的工具（例如 MCP 服务器的工具）的每一轮。<a href="../interfaces/web.zh.html">回退</a>从这里恢复文件。备份不包含快照。<strong>设置 → 备份 → 项目快照</strong>：</p>
+<p>项目文件夹在以下操作前后的副本：每条命令，外部 Agent 的每一轮，以及使用了不报告文件改动的工具（例如 MCP 服务器的工具）的每一轮。<a href="../interfaces/web.zh.html">回退</a>从这里恢复文件。备份不包含快照。<strong>设置 → 备份 → 项目快照</strong>：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">行</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row">记录命令前后的文件</th><td><code translate="no">execution.file_snapshots</code>：快照（默认）、只扫描 512 KB 以内的文件，或两种都做并把差异写入日志</td></tr>
 <tr><th scope="row">占用空间</th><td>所有项目合计。超过 5 GB 时删除最早的改动；每项改动在 30 天后删除，仍有对话需要时更晚</td></tr>
 <tr><th scope="row">每个项目</th><td>占用的空间、有多少轮的改动记录、最近一次快照的时间。没有快照的项目会说明原因</td></tr>
-<tr><th scope="row">删除</th><td>确认后删除一个项目的快照。项目里的文件不受影响，但回退将无法恢复命令和智能体到那时为止在其中改动或删除的内容。有命令或智能体在那里工作时拒绝删除。下一条命令会重新做第一次复制</td></tr>
+<tr><th scope="row">删除</th><td>确认后删除一个项目的快照。项目里的文件不受影响，但回退将无法恢复命令和 Agent 到那时为止在其中改动或删除的内容。有命令或 Agent 在那里工作时拒绝删除。下一条命令会重新做第一次复制</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead><tr><th scope="col">没有快照的原因</th><th scope="col">处理方法</th></tr></thead>
 <tbody>
-<tr><th scope="row">项目超过 50,000 个文件或 2 GB</th><td>把更小的文件夹作为项目打开。依赖、缓存和构建文件夹不计入，Git 跟踪其中的文件时除外</td></tr>
+<tr><th scope="row">项目超过 50,000 个文件或 2 GB</th><td>把更小的文件夹作为项目打开，或把大的数据文件夹写进 <code translate="no">.gitignore</code>。依赖、缓存和构建文件夹不计入，Git 跟踪其中的文件时除外。项目接近上限时，不包含 Git 忽略的文件夹中最大的几个，并在该项目的行中列出：回退无法恢复其中的改动</td></tr>
 <tr><th scope="row">没有找到 Git</th><td>安装 Git；App 自带 Git</td></tr>
 <tr><th scope="row">磁盘剩余空间不到项目大小的两倍</th><td>释放一些空间</td></tr>
 <tr><th scope="row">聊天没有项目</th><td>把它移到一个项目里：主文件夹不做记录</td></tr>

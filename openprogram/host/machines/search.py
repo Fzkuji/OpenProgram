@@ -26,7 +26,7 @@ _IN_REPOSITORY = "git rev-parse --is-inside-work-tree >/dev/null 2>&1"
 
 
 # Git Bash on a paired Windows computer starts a ripgrep that writes ``\`` between the parts of a path.
-_SEPARATOR = 'slash=; case "$(uname -s)" in MINGW*|MSYS*) slash="--path-separator //";; esac; '
+_SEPARATOR = 'slash=; case "$(uname -s)" in (MINGW*|MSYS*) slash="--path-separator //";; esac; '
 
 
 class RemoteFile(NamedTuple):
@@ -187,6 +187,8 @@ def grep(
         + (f"else exit {_NEEDS_RIPGREP}; fi" if multiline else
            f"elif [ ! -d \"$1\" ]; then {shlex.join(plain)} {syntax} {shlex.join(['-e', pattern, '--'])} \"$1\"; "
            f"elif {'false' if include_ignored else _IN_REPOSITORY}; then "
+           # Git has its own reader of Perl's syntax, also where the ``grep`` beside it has none, as on macOS.
+           "git grep -q -P -e x -- :/.openprogram-none >/dev/null 2>&1; [ $? -gt 1 ] || [ \"$syntax\" = -F ] || syntax=-P; "
            f"{shlex.join(git)} {syntax} {shlex.join(['-e', pattern, '--', *git_paths])}; "
            f"else {shlex.join([*plain, *inside])} {syntax} {shlex.join(['-e', pattern, '--'])} \"$1\"; fi")
     )
@@ -217,6 +219,8 @@ def _absolute(
             separator = started  # Printed only between two groups that are.
             continue
         path, nul, rest = line.partition("\0")
+        if output_mode == "count" and not nul:  # The grep of macOS writes no zero byte before a count.
+            path, nul, rest = line.rpartition(":")
         if output_mode == "content":
             if not nul and (written := _GIT_CONTEXT_LINE.match(line)):
                 path, rest = written[1], line[written.end(1) + 1:]

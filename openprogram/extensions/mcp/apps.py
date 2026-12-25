@@ -268,11 +268,11 @@ class AppCallRefused(Exception):
         self.code = code
 
 
-def _request_for(session_id: str):
-    """The conversation's current policy, as an owner turn from the Web reads it."""
-    from openprogram.runtime.permissions.authority import local_owner_authority
+def _request_for(session_id: str, authority: dict):
+    """The conversation's current policy, as a turn of ``authority`` from the Web reads it."""
     from openprogram.runtime.permissions.rule import load_merged_rules
     from openprogram.runtime.permissions.state import permission_state
+    from openprogram.state.authority import normalize_authority
 
     state = permission_state(session_id)
     return SimpleNamespace(
@@ -282,7 +282,7 @@ def _request_for(session_id: str):
         permission_mode=state["mode"],
         _permission_version=state["version"],
         permission_rules=load_merged_rules(session_id),
-        **local_owner_authority(),
+        **normalize_authority(authority),
     )
 
 
@@ -373,13 +373,14 @@ def _app_tool(server: str, tool_name: str):
 
 
 async def call_from_app(session_id: str, server: str, tool_name: str,
-                        arguments: Any) -> dict:
+                        arguments: Any, *, authority: dict) -> dict:
     """Run the call a view of ``server`` made, returning the MCP result.
 
     The view names a tool of its own server only: ``tool_name`` is looked up
     on ``server`` and nowhere else. The server must let views call it
     (``_meta.ui.visibility`` includes ``"app"``), and the conversation's
-    permission rules and mode decide it as they would a model call. One they
+    permission rules and mode decide it as they would a model call in a turn
+    of ``authority``, the caller who shows the view. One they
     would ask about (Ask mode; Auto mode, whose reviewer judges a call against
     the turn that made it and has none here) waits for the person on the
     conversation's approval card (:func:`_ask_approval`).
@@ -392,7 +393,7 @@ async def call_from_app(session_id: str, server: str, tool_name: str,
         arguments = {}
     client = _app_tool(server, tool_name)
     namespaced = namespace_tool_name(server, tool_name)
-    verdict = _decide(namespaced, _request_for(session_id), arguments)
+    verdict = _decide(namespaced, _request_for(session_id, authority), arguments)
     if verdict.outcome == "deny":
         text = verdict.refusal.text if verdict.refusal is not None else f"{namespaced} is not allowed here"
         raise AppCallRefused("permission_denied", text)

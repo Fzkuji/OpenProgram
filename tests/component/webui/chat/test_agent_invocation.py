@@ -9,9 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 from tests.support.thread_scope import fake_threads_started_by
+from tests.support.owner_client import OWNER_SCOPE
 
 
 class Socket:
+    scope = OWNER_SCOPE
+
     def __init__(self):
         self.frames = []
 

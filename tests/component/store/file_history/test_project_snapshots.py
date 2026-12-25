@@ -95,7 +95,7 @@ def test_what_the_command_tool_runs_is_covered(store, project):  # noqa: F811
     target = (project / "data").as_posix()
     _deleting(project / "data")  # Refuses a path a shell would change.
     command = (f"powershell -NoProfile -NonInteractive -Command \"Remove-Item -LiteralPath '{target}' -Recurse -Force\""
-               if os.name == "nt" else f"{sys.executable} -c \"import shutil; shutil.rmtree('{target}')\"")
+               if os.name == "nt" else f"'{sys.executable}' -c \"import shutil; shutil.rmtree('{target}')\"")
     bash = importlib.import_module("openprogram.programs.tools.files.bash.bash").bash
     with _turn(store, "u1", "a1", "ROOT"):
         result = asyncio.run(bash.execute("call", {"command": command, "workdir": str(project)}, None, None))

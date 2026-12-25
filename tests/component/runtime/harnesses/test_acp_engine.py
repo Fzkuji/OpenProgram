@@ -648,7 +648,9 @@ def test_the_agents_own_request_for_that_tool_is_not_asked_twice(acp, worker, pe
     assert [asked["arguments"] for asked in person.asked] == [{"command": "rm x"}]
 
 
-def test_a_turn_outside_the_worker_gives_the_agent_no_server(acp):
+def test_a_turn_outside_the_worker_gives_the_agent_no_server(acp, monkeypatch):
+    from openprogram.runtime.harnesses import host_tools
+    monkeypatch.setattr(host_tools, "_tool", None)   # a Worker started by an earlier test leaves its own
     acp.script([_say("hi")])
     _turn(_request())
     assert acp.log("session/new")[0]["params"]["mcpServers"] == []

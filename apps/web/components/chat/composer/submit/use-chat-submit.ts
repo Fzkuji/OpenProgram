@@ -58,7 +58,8 @@ import type { SubmittedAttachments, useComposerAttachments } from "../attach/use
 import type { useSlashMenu } from "../slash/use-slash-menu";
 import type { FunctionDispatcher } from "../modes/fn-form/use-function-dispatch";
 import { isSettled } from "@/lib/chat/transcript/model/row-status";
-import { chosenComparison, closeCompare, comparisonReady, openCompare, stopComparisonOf, toggleCompare, type CompareRequest } from "@/lib/chat/compare/compare-models";
+import { chosenComparison, closeCompare, compareCode, loadCompareCode, toggleCompare } from "@/lib/chat/compare/compare-state";
+import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
 import { operationCancelCommand } from "@/lib/chat/run/run-operation";
 import { beginsReply } from "@/lib/research/command";
 
@@ -386,7 +387,7 @@ export function useChatSubmit({
     if (!own && protectedFormOpen(submitOwnerKey)) {
       showToast(translateText(
         "Text typed here goes to the agent. Fill in the protected form above, or cancel it first.",
-        "在这里输入的内容会交给 agent。请填写上方的受保护表单，或先取消它。"), { tone: "error" });
+        "在这里输入的内容会交给 Agent。请填写上方的受保护表单，或先取消它。"), { tone: "error" });
       return false;
     }
     // A run that waits on a request in this conversation takes what is typed
@@ -436,7 +437,7 @@ export function useChatSubmit({
       }
       return Boolean(sent);
     }
-    if (compare && !comparisonReady(submitOwnerKey, pendingImages.length > 0)) return false;
+    if (compare && compareCode()?.comparisonReady(submitOwnerKey, pendingImages.length > 0) === false) return false;
     const branch = captureSendBranch(submitOwnerKey);
     if (branch() === undefined) {
       showToast(translateText("Wait for this branch’s settings to load before sending.", "请等当前分支的设置加载后再发送。"));
@@ -711,7 +712,7 @@ export function useChatSubmit({
             return;
           }
           submittedAttachments?.restore();
-          if (compare && submitOwnerKey && !leaving) openCompare(submitOwnerKey, compare);
+          if (compare && submitOwnerKey && !leaving) compareCode()?.openCompare(submitOwnerKey, compare);
           if (!draftOf(submitOwnerKey)) setComposerInputFor(submitOwnerKey, text);
           // Its "Not sent" row, which keeps it beside newer text, ends with the page.
           else if (leaving) addToDraft(submitOwnerKey, text);
@@ -764,7 +765,7 @@ export function useChatSubmit({
     );
     if (!targetSessionId) return;
     // One message, one Stop: the other models that answer it stop too.
-    stopComparisonOf(targetSessionId);
+    void loadCompareCode().then((models) => models.stopComparisonOf(targetSessionId));
     stopSession(targetSessionId, send);
   }
 

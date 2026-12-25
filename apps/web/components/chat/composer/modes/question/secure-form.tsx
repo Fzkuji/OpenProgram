@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { SecretInput } from "@/components/ui/secret-input";
 import { HoverTip } from "@/components/ui/tooltip";
 import { sendSecureInput } from "@/lib/chat/decisions/secure-input";
+import { isPlainConnection } from "@/lib/net/plain-connection";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import type { SecureFormField } from "@/lib/net/ws/wire.generated";
@@ -26,6 +27,9 @@ import { cn } from "@/lib/utils";
 import formStyles from "./form-mode.module.css";
 import styles from "./question-mode.module.css";
 import { useWaitAnswer } from "./use-wait-answer";
+
+const TIME = { hour: "2-digit", minute: "2-digit" } as const;
+const CLOCK = { en: new Intl.DateTimeFormat("en", TIME), zh: new Intl.DateTimeFormat("zh", TIME) };
 
 /** Whether the person is in the middle of typing somewhere else. */
 function typingElsewhere(): boolean {
@@ -61,8 +65,10 @@ export function SecureForm({ decision: q, onResolve }: {
     if (busy || !complete) return;
     setSending(true);
     setProblem("");
-    const result = await sendSecureInput(q, values, text);
-    setSending(false);
+    let result: Awaited<ReturnType<typeof sendSecureInput>>;
+    try {
+      result = await sendSecureInput(q, values, text);
+    } finally { setSending(false); }
     if (result.state === "filled") return;
     if (result.state === "over") {
       setValues({});
@@ -86,7 +92,7 @@ export function SecureForm({ decision: q, onResolve }: {
   const labelOf = (field: SecureFormField) => field.label || (
     field.kind === "code" ? text("One-time code", "一次性验证码") : field.kind === "pin" ? "PIN"
       : field.kind === "password" ? text("Password", "密码") : text("Text", "文字"));
-  const closes = q.expiresAt ? new Date(q.expiresAt * 1000).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : "";
+  const closes = q.expiresAt ? CLOCK[locale].format(q.expiresAt * 1000) : "";
   const expand = collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求");
   const error = problem || (submission && !answerPending ? submission.error : "");
 
@@ -111,7 +117,7 @@ export function SecureForm({ decision: q, onResolve }: {
       </div>
       <MotionDrawer open={!collapsed}>
         <div className={styles.body} data-fn-form-body>
-          {form?.reason && <div className={styles.groupPrompt}>{text(`The agent's reason: ${form.reason}`, `agent 给出的原因：${form.reason}`)}</div>}
+          {form?.reason && <div className={styles.groupPrompt}>{text(`The agent's reason: ${form.reason}`, `Agent 给出的原因：${form.reason}`)}</div>}
           <div className={cn(styles.detail, "[overflow-wrap:anywhere]")} data-secure-target>
             {command ? <>
               <div className="font-mono">{form?.command}</div>
@@ -125,9 +131,12 @@ export function SecureForm({ decision: q, onResolve }: {
           {form?.insecure && <div className="text-[var(--accent-red)]" role="note">{text(
             "This page is not encrypted (http). Others on the network can read what you enter.",
             "这个页面没有加密（http），同一网络中的其他人可能读到你输入的内容。")}</div>}
+          {isPlainConnection() && <div className="text-[var(--accent-red)]" role="note">{text(
+            "Your own connection to OpenProgram is not encrypted (http). Others on this network can read what you enter. Open OpenProgram on the computer or over Anywhere instead.",
+            "你到 OpenProgram 的连接没有加密（http），同一网络中的其他人可能读到你输入的内容。请改为在电脑上打开，或通过“任何地方”打开 OpenProgram。")}</div>}
           {form?.local && <div role="note">{text(
             "A program on this computer serves this page, not a website. It gets what you enter, also if the agent started it.",
-            "这个页面由本机上的程序提供，不是网站。你输入的内容会交给该程序，即使它是 agent 启动的。")}</div>}
+            "这个页面由本机上的程序提供，不是网站。你输入的内容会交给该程序，即使它是 Agent 启动的。")}</div>}
           <fieldset disabled={busy} className={cn(formStyles.fields, "m-0 border-0 p-0")}>
             {fields.map((field) => {
               const shared = {
@@ -148,9 +157,9 @@ export function SecureForm({ decision: q, onResolve }: {
           </fieldset>
           <div className={formStyles.hint}>{command
             ? text("Goes only into this command, followed by Enter. The agent, this conversation and the logs do not get it, and it is not saved.",
-              "只会输入到这个命令并按回车。agent、本对话和日志都不会得到它，也不会保存。")
+              "只会输入到这个命令并按回车。Agent、本对话和日志都不会得到它，也不会保存。")
             : text("Goes only into this page's fields. The agent, this conversation and the logs do not get it, and it is not saved.",
-              "只会填入这个页面的输入框。agent、本对话和日志都不会得到它，也不会保存。")}
+              "只会填入这个页面的输入框。Agent、本对话和日志都不会得到它，也不会保存。")}
             {closes && ` ${text(`Open until ${closes}.`, `${closes} 前有效。`)}`}</div>
           {error && <div role="alert" className="text-[var(--accent-red)]">{error}</div>}
         </div>

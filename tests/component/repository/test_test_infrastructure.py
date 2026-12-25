@@ -87,14 +87,16 @@ def test_what_a_passed_test_wrote_is_removed_and_what_a_failed_one_wrote_stays(t
         "from tests.support.disk_space import (\n"
         "    pytest_runtest_logfinish, pytest_runtest_setup, pytest_runtest_teardown, pytest_sessionfinish)\n")
     (tmp_path / "test_inside.py").write_text(
+        "import os\n"
         "import pytest\n"
         "@pytest.mark.parametrize('number', range(30))\n"
-        "def test_writes(tmp_path, number):\n"
+        "def test_writes(tmp_path, number, monkeypatch):\n"
         "    (tmp_path / 'written').write_text(str(number))\n"
         "    (tmp_path / 'sealed').mkdir()\n"
         "    (tmp_path / 'sealed/file').touch()\n"
         "    (tmp_path / 'sealed').chmod(0o555)\n"
         "    there = {int(path.read_text()) for path in tmp_path.parent.glob('*/written')}\n"
+        "    monkeypatch.setattr(os, 'open', lambda path, flags: pytest.fail('still replaced'))\n"
         "    assert there == {3, *range(max(0, number - 20), number + 1)} - ({3} if number < 3 else set())\n"
         "    assert number != 3\n")
     environment = {name: value for name, value in os.environ.items()

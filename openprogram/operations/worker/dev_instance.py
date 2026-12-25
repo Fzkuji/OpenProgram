@@ -477,10 +477,14 @@ def copy_models() -> dict:
 
     Copies provider settings and the shareable credentials the development
     instance does not hold yet; returns what was copied and which providers'
-    sign-ins must be signed in again there. The stable instance's files are
+    sign-ins must be signed in again there. The credential of a paired
+    computer is not shared: the development instance is a device of its own,
+    pairs itself, and its remotes then get its own credential
+    (``remote_openprogram.renewed``). The stable instance's files are
     only read: its store is opened without the carry-over, which is the
     stable instance's own to run.
     """
+    from openprogram.host.machines.proof import row_of
     from openprogram.models.auth.store import AuthStore
 
     from openprogram.models.auth.company_keys import COMPANY_MARK, KEYS_DIR
@@ -492,7 +496,8 @@ def copy_models() -> dict:
     keys_dir = source.base_dir() / KEYS_DIR
     for path in sorted(keys_dir.glob("*.json")) if keys_dir.is_dir() else []:
         held = {(k.get("value") or "").strip() for k in target.company_keys(path.stem)}
-        fresh = [k for k in source.company_keys(path.stem) if (k.get("value") or "").strip() not in held]
+        fresh = [k for k in source.company_keys(path.stem)
+                 if (k.get("value") or "").strip() not in held and not row_of(k.get("value") or "")]
         for key in fresh:
             target.add_company_key(path.stem, key["value"], label=key.get("label") or "",
                                    source=key.get("source") or "web", key_id=key["id"])
@@ -500,6 +505,7 @@ def copy_models() -> dict:
             copied.append(path.stem)
     for provider in source.providers():
         stored = [c for c in source.stored(provider).credentials if not c.metadata.get(COMPANY_MARK)]
+        stored = [c for c in stored if not row_of(c.payload.auth_value or "")]
         shareable = [c for c in stored if c.kind in SHAREABLE_KINDS]
         if len(shareable) < len(stored):
             skipped.append(provider)

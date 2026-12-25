@@ -24,14 +24,14 @@ export function refusalText(code: string, text: Text): { over: boolean; message:
     case "secure_input_not_text":
       return { over: false, message: text("An entry is one line of text.", "每一项只能是一行文字。") };
     case "secure_input_busy":
-      return { over: false, message: text("The agent is using this page right now. Try again in a moment.", "agent 正在操作这个页面，请稍后再试。") };
+      return { over: false, message: text("The agent is using this page right now. Try again in a moment.", "Agent 正在操作这个页面，请稍后再试。") };
     case "secure_input_moved_on":
       return { over: true, message: text(
         "The page or the command has changed since the question, so nothing was filled in. The agent can ask again.",
-        "提问之后页面或命令已经变化，因此没有填入任何内容。agent 可以重新请求。") };
+        "提问之后页面或命令已经变化，因此没有填入任何内容。Agent 可以重新请求。") };
     case "secure_input_failed":
       return { over: true, message: text(
-        "The page or the command did not take it. The agent can ask again.", "页面或命令没有接受输入。agent 可以重新请求。") };
+        "The page or the command did not take it. The agent can ask again.", "页面或命令没有接受输入。Agent 可以重新请求。") };
     case "secure_input_unavailable":
       return { over: true, message: text(
         "The run that asked has ended. Nothing was filled in.", "发出请求的运行已经结束，没有填入任何内容。") };

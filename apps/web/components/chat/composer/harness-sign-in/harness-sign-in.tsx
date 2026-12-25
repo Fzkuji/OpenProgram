@@ -124,7 +124,7 @@ function Notice() {
           {text(`${name} has no value for ${names} on this computer.`, `这台电脑上没有 ${name} 的环境变量 ${names} 的值。`)}
         </span>
         <Button variant="elevated" size="xs" onClick={() => navigate(editAddress(entry.id))}>
-          {text("Edit Agent", "编辑智能体")}
+          {text("Edit Agent", "编辑 Agent")}
         </Button>
       </section>
     );
@@ -138,7 +138,7 @@ function Notice() {
         </span>
         {isAddedAgent(entry.id) ? (
           <Button variant="ghost" size="xs" onClick={() => navigate(editAddress(entry.id))}>
-            {text("Edit Agent", "编辑智能体")}
+            {text("Edit Agent", "编辑 Agent")}
           </Button>
         ) : null}
         <Button variant="elevated" size="xs" disabled={checking} onClick={() => void check()}>

@@ -2106,6 +2106,20 @@
     "items": []
    }
   },
+  "/api/app-import": {
+   "status": 200,
+   "json": {
+    "items": [],
+    "unreadable": [],
+    "left_out": []
+   }
+  },
+  "/api/app-import/history": {
+   "status": 200,
+   "json": {
+    "runs": []
+   }
+  },
   "/api/applications": {
    "status": 200,
    "json": {
@@ -4120,6 +4134,20 @@
     }
    }
   },
+  "/api/backups": {
+   "status": 200,
+   "json": {
+    "backups": [],
+    "directory": "/synthetic/state/backups",
+    "folder_error": null,
+    "running": null,
+    "last_backup": null,
+    "automatic": "off",
+    "automatic_kept": 5,
+    "pending_restore": null,
+    "last_restore": null
+   }
+  },
   "/api/channels/access": {
    "status": 200,
    "json": {
@@ -4136,6 +4164,38 @@
    "status": 200,
    "json": {
     "bindings": []
+   }
+  },
+  "/api/chat-folder": {
+   "status": 200,
+   "json": {
+    "commands": {
+     "folder": "/workspace",
+     "worktree": false,
+     "commands": [],
+     "prepare": null,
+     "hidden": []
+    },
+    "trust": {
+     "folder": "/workspace",
+     "state": "ask",
+     "by": "",
+     "pending": [],
+     "agreed": [],
+     "declined": []
+    },
+    "previews": {
+     "previews": [],
+     "found": []
+    },
+    "secrets": {
+     "enabled": true,
+     "secrets": [],
+     "project": {
+      "id": "",
+      "name": ""
+     }
+    }
    }
   },
   "/api/commands": {
@@ -4614,6 +4674,197 @@
     "classification_scale": 1.0
    }
   },
+  "/api/features": {
+   "status": 200,
+   "json": {
+    "schema": 3,
+    "groups": [
+     {
+      "id": "agent",
+      "label": "Agent",
+      "label_zh": "智能体"
+     },
+     {
+      "id": "memory",
+      "label": "Memory",
+      "label_zh": "记忆"
+     },
+     {
+      "id": "voice",
+      "label": "Voice",
+      "label_zh": "语音"
+     },
+     {
+      "id": "apps",
+      "label": "Applications",
+      "label_zh": "应用"
+     }
+    ],
+    "features": [
+     {
+      "id": "background_browser",
+      "group": "agent",
+      "label": "Background browser",
+      "label_zh": "后台浏览器",
+      "description": "The Agent opens web pages with it while the App is closed. Chrome or Edge on this computer is used instead, with nothing to download.",
+      "description_zh": "App 关闭时，智能体用它打开网页。电脑上有 Chrome 或 Edge 就直接用，不必下载。",
+      "state": "not_installed",
+      "covered": true,
+      "progress": null,
+      "updating": false,
+      "outdated": false,
+      "cancellable": true,
+      "error": "",
+      "size": "about 150 MB",
+      "size_zh": "约 150 MB",
+      "used": null,
+      "detail": "Using Google Chrome",
+      "detail_zh": "使用 Google Chrome",
+      "unavailable": "",
+      "warning": "",
+      "warning_zh": "",
+      "unavailable_zh": ""
+     },
+     {
+      "id": "code_search",
+      "group": "agent",
+      "label": "Code search",
+      "label_zh": "代码语义搜索",
+      "description": "The Agent finds code by what it does, not only by its exact words. The first search also downloads it.",
+      "description_zh": "智能体按用途找代码，不只按字面。第一次搜索时也会自动下载。",
+      "state": "not_installed",
+      "covered": false,
+      "progress": null,
+      "updating": false,
+      "outdated": false,
+      "cancellable": false,
+      "error": "",
+      "size": "about 32 MB",
+      "size_zh": "约 32 MB",
+      "used": null,
+      "detail": "",
+      "detail_zh": "",
+      "unavailable": "",
+      "warning": "",
+      "warning_zh": "",
+      "unavailable_zh": ""
+     },
+     {
+      "id": "memory_embedding",
+      "group": "memory",
+      "label": "Semantic memory search",
+      "label_zh": "记忆语义检索",
+      "description": "Memories are found by meaning, not only by their words.",
+      "description_zh": "按意思找回记忆，不只按字词。",
+      "state": "not_installed",
+      "covered": false,
+      "progress": null,
+      "updating": false,
+      "outdated": false,
+      "cancellable": false,
+      "error": "",
+      "size": "about 90 MB",
+      "size_zh": "约 90 MB",
+      "used": null,
+      "detail": "",
+      "detail_zh": "",
+      "unavailable": "",
+      "warning": "",
+      "warning_zh": "",
+      "unavailable_zh": ""
+     },
+     {
+      "id": "local_speech",
+      "group": "voice",
+      "label": "Local speech recognition",
+      "label_zh": "本地语音识别",
+      "description": "Speech becomes text on this computer; recordings never leave it.",
+      "description_zh": "在本机把语音转成文字，录音不离开电脑。",
+      "state": "not_installed",
+      "covered": false,
+      "progress": null,
+      "updating": false,
+      "outdated": false,
+      "cancellable": true,
+      "error": "",
+      "size": "about 547 MB",
+      "size_zh": "约 547 MB",
+      "used": null,
+      "detail": "",
+      "detail_zh": "",
+      "unavailable": "",
+      "warning": "",
+      "warning_zh": "",
+      "unavailable_zh": ""
+     },
+     {
+      "id": "speaker_separation",
+      "group": "voice",
+      "label": "Speaker separation",
+      "label_zh": "说话人区分",
+      "description": "Tells who is speaking in a recorded meeting.",
+      "description_zh": "会议录音里分清谁在说话。",
+      "state": "not_installed",
+      "covered": false,
+      "progress": null,
+      "updating": false,
+      "outdated": false,
+      "cancellable": true,
+      "error": "",
+      "size": "about 34 MB",
+      "size_zh": "约 34 MB",
+      "used": null,
+      "detail": "",
+      "detail_zh": "",
+      "unavailable": "",
+      "warning": "",
+      "warning_zh": "",
+      "unavailable_zh": ""
+     },
+     {
+      "id": "office",
+      "group": "apps",
+      "label": "Office documents",
+      "label_zh": "Office 文档",
+      "description": "Open and edit Word, Excel and PowerPoint files inside the App.",
+      "description_zh": "在 App 内打开和编辑 Word、Excel、PowerPoint 文件。",
+      "state": "not_installed",
+      "covered": false,
+      "progress": null,
+      "updating": false,
+      "outdated": false,
+      "cancellable": true,
+      "error": "",
+      "size": "about 700 MB",
+      "size_zh": "约 700 MB",
+      "used": null,
+      "detail": "",
+      "detail_zh": "",
+      "unavailable": "",
+      "warning": "",
+      "warning_zh": "",
+      "unavailable_zh": ""
+     }
+    ],
+    "browsers": [
+     {
+      "name": "chrome",
+      "label": "Google Chrome",
+      "engine": "chromium",
+      "ready": false,
+      "store_url": "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm"
+     },
+     {
+      "name": "safari",
+      "label": "Safari",
+      "engine": "safari",
+      "ready": true,
+      "store_url": ""
+     }
+    ],
+    "shared_used": 0
+   }
+  },
   "/api/file-paths": {
    "status": 200,
    "json": {
@@ -4622,6 +4873,30 @@
      "/workspace/lorem-ipsum-dolor-sit-amet-co": null,
      "lorem ipsum dolor sit amet conse": null
     }
+   }
+  },
+  "/api/git-hosting": {
+   "status": 200,
+   "json": {
+    "servers": [
+     {
+      "address": "https://gitlab.com",
+      "host": "gitlab.com",
+      "ssh_hosts": [],
+      "own": false,
+      "certificate": null,
+      "account": null,
+      "glab": false,
+      "token_page": "https://gitlab.com/-/user_settings/personal_access_tokens?name=OpenProgram&scopes=api"
+     }
+    ],
+    "glab_installed": false
+   }
+  },
+  "/api/harnesses/acp-agents": {
+   "status": 200,
+   "json": {
+    "agents": []
    }
   },
   "/api/harnesses/models": {
@@ -5250,6 +5525,95 @@
     ]
    }
   },
+  "/api/harnesses/restore-on-quit": {
+   "status": 200,
+   "json": {
+    "on": false
+   }
+  },
+  "/api/keybindings": {
+   "status": 200,
+   "json": {
+    "path": "/synthetic/state/keybindings.json",
+    "overrides": {}
+   }
+  },
+  "/api/knowledge": {
+   "status": 200,
+   "json": {
+    "collections": [
+     {
+      "id": "000000000000",
+      "name": "Synthetic collection 0000",
+      "description": "",
+      "everywhere": true,
+      "projects": [],
+      "agents": [],
+      "created_at": 1767614400,
+      "updated_at": 1767614400,
+      "status": "ready",
+      "running": null,
+      "error": null,
+      "documents": 12,
+      "not_read": 0,
+      "passages": 340,
+      "size": 1048576,
+      "stopped": false,
+      "checked_at": 0,
+      "sources": []
+     },
+     {
+      "id": "000000000001",
+      "name": "Synthetic collection 0001",
+      "description": "",
+      "everywhere": true,
+      "projects": [],
+      "agents": [],
+      "created_at": 1767614399,
+      "updated_at": 1767614399,
+      "status": "ready",
+      "running": null,
+      "error": null,
+      "documents": 12,
+      "not_read": 0,
+      "passages": 340,
+      "size": 1048576,
+      "stopped": false,
+      "checked_at": 0,
+      "sources": []
+     },
+     {
+      "id": "000000000002",
+      "name": "Synthetic collection 0002",
+      "description": "",
+      "everywhere": true,
+      "projects": [],
+      "agents": [],
+      "created_at": 1767614398,
+      "updated_at": 1767614398,
+      "status": "ready",
+      "running": null,
+      "error": null,
+      "documents": 12,
+      "not_read": 0,
+      "passages": 340,
+      "size": 1048576,
+      "stopped": false,
+      "checked_at": 0,
+      "sources": []
+     }
+    ],
+    "removed": [],
+    "unreadable": [],
+    "kept_days": 30
+   }
+  },
+  "/api/live-control/supported": {
+   "status": 200,
+   "json": {
+    "supported": true
+   }
+  },
   "/api/mcp/servers": {
    "status": 200,
    "json": {
@@ -5815,6 +6179,12 @@
     }
    ]
   },
+  "/api/models/auto": {
+   "status": 200,
+   "json": {
+    "models": []
+   }
+  },
   "/api/models/enabled": {
    "status": 200,
    "json": {
@@ -6080,6 +6450,15 @@
     }
    }
   },
+  "/api/own-computers": {
+   "status": 200,
+   "json": {
+    "computers": [],
+    "runs": [],
+    "moves": [],
+    "gives_keys": false
+   }
+  },
   "/api/plugins": {
    "status": 200,
    "json": {
@@ -6336,6 +6715,20 @@
    "json": {
     "favorites": [],
     "folders": {}
+   }
+  },
+  "/api/project-snapshots": {
+   "status": 200,
+   "json": {
+    "projects": [],
+    "bytes": 0,
+    "mode": "snapshots",
+    "limits": {
+     "files": 50000,
+     "bytes": 2147483648,
+     "total_bytes": 5368709120,
+     "days": 30
+    }
    }
   },
   "/api/providers/boottoken/models": {
@@ -15169,6 +15562,25 @@
     "questions": []
    }
   },
+  "/api/request-redaction": {
+   "status": 200,
+   "json": {
+    "enabled": true,
+    "summary": {
+     "days": 30,
+     "requests": 0,
+     "values": 0,
+     "different": 0,
+     "kept": 0,
+     "kept_days": 30,
+     "kinds": []
+    },
+    "recent": [],
+    "own": [],
+    "allowed": [],
+    "problem": ""
+   }
+  },
   "/api/scheduler/tasks": {
    "status": 200,
    "json": [
@@ -16734,6 +17146,45 @@
     ]
    }
   },
+  "/api/settings?scope=interface": {
+   "status": 200,
+   "json": {
+    "settings": [
+     {
+      "key": "interface.view",
+      "group": "Interface",
+      "label": "View",
+      "widget": "enum",
+      "apply": "live",
+      "help": "",
+      "value": "full",
+      "choices": [
+       "full",
+       "simple"
+      ]
+     },
+     {
+      "key": "interface.hide_personal",
+      "group": "Interface",
+      "label": "Hide personal information",
+      "widget": "toggle",
+      "apply": "live",
+      "help": "",
+      "value": false
+     },
+     {
+      "key": "editor.vim_mode",
+      "group": "Editor",
+      "label": "Vim mode",
+      "widget": "toggle",
+      "apply": "live",
+      "help": "",
+      "value": false
+     }
+    ],
+    "offer": false
+   }
+  },
   "/api/settings?scope=memory": {
    "status": 200,
    "json": {
@@ -16897,9 +17348,595 @@
     ]
    }
   },
+  "/api/shares": {
+   "status": 200,
+   "json": {
+    "shares": [
+     {
+      "id": "synthetic0",
+      "kind": "conversation",
+      "title": "Synthetic conversation 0000",
+      "session_id": "local_00000000-0000-4000-8000-000000000000",
+      "path": "",
+      "chosen": {
+       "files": true,
+       "tools": false,
+       "thinking": false
+      },
+      "ways": [
+       "lan"
+      ],
+      "links": [
+       {
+        "way": "lan",
+        "url": ""
+       }
+      ],
+      "created_at": 1767614400,
+      "copied_at": 1767614400,
+      "expires_at": null,
+      "password": false,
+      "messages": 12,
+      "files": 0,
+      "names": [],
+      "size": 20480,
+      "secrets_removed": 0,
+      "left_out": 0,
+      "missing": [],
+      "views": 1,
+      "last_viewed_at": 1767614400
+     },
+     {
+      "id": "synthetic1",
+      "kind": "conversation",
+      "title": "Synthetic conversation 0001",
+      "session_id": "local_00000000-0000-4000-8000-000000000001",
+      "path": "",
+      "chosen": {
+       "files": true,
+       "tools": false,
+       "thinking": false
+      },
+      "ways": [
+       "lan"
+      ],
+      "links": [
+       {
+        "way": "lan",
+        "url": ""
+       }
+      ],
+      "created_at": 1767614399,
+      "copied_at": 1767614399,
+      "expires_at": null,
+      "password": false,
+      "messages": 12,
+      "files": 0,
+      "names": [],
+      "size": 20480,
+      "secrets_removed": 0,
+      "left_out": 0,
+      "missing": [],
+      "views": 1,
+      "last_viewed_at": 1767614400
+     },
+     {
+      "id": "synthetic2",
+      "kind": "conversation",
+      "title": "Synthetic conversation 0002",
+      "session_id": "local_00000000-0000-4000-8000-000000000002",
+      "path": "",
+      "chosen": {
+       "files": true,
+       "tools": false,
+       "thinking": false
+      },
+      "ways": [
+       "lan"
+      ],
+      "links": [
+       {
+        "way": "lan",
+        "url": ""
+       }
+      ],
+      "created_at": 1767614398,
+      "copied_at": 1767614398,
+      "expires_at": null,
+      "password": false,
+      "messages": 12,
+      "files": 0,
+      "names": [],
+      "size": 20480,
+      "secrets_removed": 0,
+      "left_out": 0,
+      "missing": [],
+      "views": 1,
+      "last_viewed_at": 1767614400
+     }
+    ],
+    "reach": {
+     "lan": false,
+     "tailnet": false,
+     "tailnet_outdated": false,
+     "problem": "",
+     "warning": "",
+     "firewall_command": ""
+    }
+   }
+  },
   "/api/skills": {
    "status": 200,
    "json": []
+  },
+  "/api/storage": {
+   "status": 200,
+   "json": {
+    "directory": "/synthetic/state",
+    "app_data": null,
+    "disk": {
+     "free": 142992990208,
+     "total": 994662584320,
+     "level": "ok",
+     "warn_below": 2147483648
+    },
+    "measured_at": 1767614400,
+    "old": false,
+    "total": 12636160,
+    "unreadable": 0,
+    "categories": [
+     {
+      "id": "programs",
+      "label": "Programs, skills and plugins",
+      "label_zh": "程序、Skill 与插件",
+      "about": "What you installed or wrote, with its data. Remove single ones on their pages.",
+      "about_zh": "你安装或编写的内容及其数据。可以在各自的页面里逐个移除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 8134656,
+      "clearable": 0
+     },
+     {
+      "id": "other",
+      "label": "Memory, settings and records",
+      "label_zh": "记忆、设置与记录",
+      "about": "Memory, agents, settings, projects, scheduled tasks, usage history and sign-ins.",
+      "about_zh": "记忆、智能体、设置、项目、定时任务、用量记录和登录信息。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 2629632,
+      "clearable": 0
+     },
+     {
+      "id": "conversations",
+      "label": "Conversations",
+      "label_zh": "会话",
+      "about": "The messages, tool calls and settings of every conversation. The list of conversations by size deletes single ones.",
+      "about_zh": "每个会话的消息、工具调用和设置。可以在按大小排列的会话列表里逐个删除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 1748992,
+      "clearable": 0
+     },
+     {
+      "id": "caches",
+      "label": "Caches",
+      "label_zh": "缓存",
+      "about": "Previews, search indexes of code and downloads for building updates.",
+      "about_zh": "预览图、代码搜索索引，以及构建更新所用的下载内容。",
+      "loses": "Nothing is lost. They are made or downloaded again when they are needed, which takes some time.",
+      "loses_zh": "不会丢失内容。需要时会重新生成或下载，届时会花一些时间。",
+      "lossless": true,
+      "page": "",
+      "bytes": 86016,
+      "clearable": 86016
+     },
+     {
+      "id": "logs",
+      "label": "Logs",
+      "label_zh": "日志",
+      "about": "What OpenProgram and its background service wrote about their work.",
+      "about_zh": "OpenProgram 及其后台服务的运行记录。",
+      "loses": "A problem report made after this can no longer say what happened before. The security audit log stays.",
+      "loses_zh": "之后生成的问题报告将无法说明此前发生的情况。安全审计日志会保留。",
+      "lossless": false,
+      "page": "",
+      "bytes": 32768,
+      "clearable": 28672
+     },
+     {
+      "id": "knowledge",
+      "label": "Knowledge collections",
+      "label_zh": "知识库",
+      "about": "The search index, the notes and the text of the web pages of your collections. Remove single ones on their page.",
+      "about_zh": "知识库的搜索索引、笔记和网页文本。可以在知识库页面里逐个移除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "/knowledge",
+      "bytes": 4096,
+      "clearable": 0
+     },
+     {
+      "id": "attachments",
+      "label": "Files in conversations",
+      "label_zh": "会话中的文件",
+      "about": "Attached files, pictures and long tool results. They are deleted with their conversation.",
+      "about_zh": "附件、图片和较长的工具结果，会随所属的会话一起删除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "former",
+      "label": "Conversations before the conversion",
+      "label_zh": "转换之前的会话文件",
+      "about": "The files of your conversations as an earlier version wrote them, kept after they were converted.",
+      "about_zh": "较早版本写下的会话文件，转换之后仍然保留。",
+      "loses": "Your conversations stay. Only an earlier version of OpenProgram could still open these files.",
+      "loses_zh": "你的会话不受影响。只有较早版本的 OpenProgram 才需要这些文件。",
+      "lossless": false,
+      "page": "",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "snapshots",
+      "label": "Project snapshots",
+      "label_zh": "项目快照",
+      "about": "Copies of project folders around commands, for 30 days and up to 5 GB. Rewind restores files from them.",
+      "about_zh": "命令前后的项目文件夹副本，保留 30 天，最多 5 GB。回退从这里恢复文件。",
+      "loses": "The files of your projects stay. Rewind can no longer restore what commands and agents changed or deleted in them until now.",
+      "loses_zh": "项目里的文件不受影响，但回退将无法恢复命令和智能体到目前为止改动或删除的内容。",
+      "lossless": false,
+      "page": "/settings/backup",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "history",
+      "label": "Earlier versions of files",
+      "label_zh": "文件的历史版本",
+      "about": "Earlier versions of project documents and of files that agents edited. They go with their conversation or project.",
+      "about_zh": "项目文档和智能体编辑过的文件的历史版本，会随所属的会话或项目一起删除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "backups",
+      "label": "Backups",
+      "label_zh": "备份",
+      "about": "Archives of this profile. The newest five automatic ones are kept, those you made until you delete them.",
+      "about_zh": "这个 profile 的归档文件。自动备份只保留最新的五份，你创建的备份会保留到你删除为止。",
+      "loses": "Automatic backups and those made before a restore are deleted, except the newest one. Backups you made or added stay.",
+      "loses_zh": "自动备份和恢复之前创建的备份会被删除，只留下其中最新的一份。你自己创建或添加的备份不受影响。",
+      "lossless": false,
+      "page": "/settings/backup",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "trash",
+      "label": "Trash",
+      "label_zh": "回收站",
+      "about": "Files that agents and the Files page deleted, and sessions of other agents you deleted. Files go after 30 days or above 5 GB; two settings change that.",
+      "about_zh": "智能体和文件页删除的文件，以及你删除的其他智能体的会话。文件在 30 天后或总量超过 5 GB 时清除，这两个限制可以在设置里修改。",
+      "loses": "The deleted files and sessions can no longer be restored. What was deleted in the last ten minutes stays.",
+      "loses_zh": "已删除的文件和会话将无法再恢复。最近十分钟内删除的内容会保留。",
+      "lossless": false,
+      "page": "",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "browser",
+      "label": "Browser data and recordings",
+      "label_zh": "浏览器数据与录制",
+      "about": "Sign-ins, history and cached files of the App's browser tabs, unsaved drafts, and the screen and sound recordings of agents.",
+      "about_zh": "App 浏览器标签页的登录信息、历史记录和缓存文件，未保存的草稿，以及智能体的屏幕和声音录制。",
+      "loses": "The screen and sound recordings of agents are deleted. Sign-ins, history and drafts stay; the App clears those in Settings, Browser.",
+      "loses_zh": "智能体的屏幕和声音录制会被删除。登录信息、历史记录和草稿不受影响，可以在 App 的“浏览器”设置里清除。",
+      "lossless": false,
+      "page": "/settings/browser",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "features",
+      "label": "Optional features",
+      "label_zh": "可选功能",
+      "about": "The background browser, speech and search models, and packages downloaded for them. Uninstall them on the Features page.",
+      "about_zh": "后台浏览器、语音和搜索模型，以及为它们下载的包。可以在“功能”页卸载。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "/settings/features",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "versions",
+      "label": "Versions of OpenProgram",
+      "label_zh": "OpenProgram 的版本",
+      "about": "The version in use and the last five, so an update can be undone. Older ones are removed by themselves.",
+      "about_zh": "正在使用的版本和最近的五个版本，用于撤销更新。更早的版本会自动移除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "/settings/versions",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "recordings",
+      "label": "Recordings of tasks",
+      "label_zh": "任务录制",
+      "about": "Tasks you showed once or recorded for a workflow, with their pictures, and recorded model requests. A task goes with the last conversation that shows it; the list of recordings deletes single ones.",
+      "about_zh": "你演示一遍或为 workflow 录制的任务及其截图，以及录制的模型请求。任务录制会随最后一个显示它的会话一起删除，也可以在录制列表里逐个删除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 0,
+      "clearable": 0
+     },
+     {
+      "id": "worktrees",
+      "label": "Work copies and sandboxes",
+      "label_zh": "工作副本与沙箱",
+      "about": "Git worktrees and sandboxes in which agents work, with changes that may be nowhere else. `openprogram worktrees` lists and removes them.",
+      "about_zh": "智能体工作所在的 Git worktree 和沙箱，其中的改动可能没有保存在别处。用 `openprogram worktrees` 查看和移除。",
+      "loses": "",
+      "loses_zh": "",
+      "lossless": false,
+      "page": "",
+      "bytes": 0,
+      "clearable": 0
+     }
+    ],
+    "conversations": 4,
+    "running": null,
+    "failed": null,
+    "clearing": null
+   }
+  },
+  "/api/storage/conversations?limit=20&offset=0": {
+   "status": 200,
+   "json": {
+    "rows": [
+     {
+      "id": "local_00000000-0000-4000-8000-000000000000",
+      "title": "Synthetic conversation 0000",
+      "project": "default",
+      "updated_at": 1767614400,
+      "archived": false,
+      "messages": 2,
+      "bytes": 720896,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000001",
+      "title": "Synthetic conversation 0001",
+      "project": "default",
+      "updated_at": 1767614340,
+      "archived": false,
+      "messages": 2,
+      "bytes": 716800,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000002",
+      "title": "Synthetic conversation 0002",
+      "project": "default",
+      "updated_at": 1767614280,
+      "archived": false,
+      "messages": 2,
+      "bytes": 712704,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000003",
+      "title": "Synthetic conversation 0003",
+      "project": "default",
+      "updated_at": 1767614220,
+      "archived": false,
+      "messages": 2,
+      "bytes": 708608,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000004",
+      "title": "Synthetic conversation 0004",
+      "project": "default",
+      "updated_at": 1767614160,
+      "archived": false,
+      "messages": 2,
+      "bytes": 704512,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000005",
+      "title": "Synthetic conversation 0005",
+      "project": "default",
+      "updated_at": 1767614100,
+      "archived": false,
+      "messages": 2,
+      "bytes": 700416,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000006",
+      "title": "Synthetic conversation 0006",
+      "project": "default",
+      "updated_at": 1767614040,
+      "archived": false,
+      "messages": 2,
+      "bytes": 696320,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000007",
+      "title": "Synthetic conversation 0007",
+      "project": "default",
+      "updated_at": 1767613980,
+      "archived": false,
+      "messages": 2,
+      "bytes": 692224,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000008",
+      "title": "Synthetic conversation 0008",
+      "project": "default",
+      "updated_at": 1767613920,
+      "archived": false,
+      "messages": 2,
+      "bytes": 688128,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000009",
+      "title": "Synthetic conversation 0009",
+      "project": "default",
+      "updated_at": 1767613860,
+      "archived": false,
+      "messages": 2,
+      "bytes": 684032,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000010",
+      "title": "Synthetic conversation 0010",
+      "project": "default",
+      "updated_at": 1767613800,
+      "archived": false,
+      "messages": 2,
+      "bytes": 679936,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000011",
+      "title": "Synthetic conversation 0011",
+      "project": "default",
+      "updated_at": 1767613740,
+      "archived": false,
+      "messages": 2,
+      "bytes": 675840,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000012",
+      "title": "Synthetic conversation 0012",
+      "project": "default",
+      "updated_at": 1767613680,
+      "archived": false,
+      "messages": 2,
+      "bytes": 671744,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000013",
+      "title": "Synthetic conversation 0013",
+      "project": "default",
+      "updated_at": 1767613620,
+      "archived": false,
+      "messages": 2,
+      "bytes": 667648,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000014",
+      "title": "Synthetic conversation 0014",
+      "project": "default",
+      "updated_at": 1767613560,
+      "archived": false,
+      "messages": 2,
+      "bytes": 663552,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000015",
+      "title": "Synthetic conversation 0015",
+      "project": "default",
+      "updated_at": 1767613500,
+      "archived": false,
+      "messages": 2,
+      "bytes": 659456,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000016",
+      "title": "Synthetic conversation 0016",
+      "project": "default",
+      "updated_at": 1767613440,
+      "archived": false,
+      "messages": 2,
+      "bytes": 655360,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000017",
+      "title": "Synthetic conversation 0017",
+      "project": "default",
+      "updated_at": 1767613380,
+      "archived": false,
+      "messages": 2,
+      "bytes": 651264,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000018",
+      "title": "Synthetic conversation 0018",
+      "project": "default",
+      "updated_at": 1767613320,
+      "archived": false,
+      "messages": 2,
+      "bytes": 647168,
+      "attachments": 0
+     },
+     {
+      "id": "local_00000000-0000-4000-8000-000000000019",
+      "title": "Synthetic conversation 0019",
+      "project": "default",
+      "updated_at": 1767613260,
+      "archived": false,
+      "messages": 2,
+      "bytes": 643072,
+      "attachments": 0
+     }
+    ],
+    "next": 20,
+    "total": 60
+   }
+  },
+  "/api/storage/disk": {
+   "status": 200,
+   "json": {
+    "free": 214748364800,
+    "total": 494384795648,
+    "level": "ok"
+   }
+  },
+  "/api/storage/recordings": {
+   "status": 200,
+   "json": {
+    "rows": [],
+    "bytes": 0,
+    "usable": true
+   }
   },
   "/api/system/access": {
    "status": 200,

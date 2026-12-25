@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 
 
 def require_backend_endpoint():

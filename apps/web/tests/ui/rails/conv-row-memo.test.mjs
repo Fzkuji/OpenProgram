@@ -29,6 +29,7 @@ test('a row renders again only when what it draws changes', async () => {
     } }],
   });
   const { window } = parseHTML('<html><body></body></html>');
+  window.location = { hash: '', href: 'http://localhost/', pathname: '/', search: '', origin: 'http://localhost' };
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   Object.assign(globalThis, {
     window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements,

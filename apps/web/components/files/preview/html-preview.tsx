@@ -5,7 +5,7 @@ import { useTranslation } from "@/lib/i18n";
 import { themeCss } from "@/lib/chat/markdown/visual-frames";
 import previewStyles from "./preview.module.css";
 import { Monitor, RotateCw, Share, Smartphone, Tablet } from "lucide-react";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { PreviewToolbar, ToolbarButton, ToolbarChoice, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 
 type ViewportPreset = "full" | "tablet" | "mobile";

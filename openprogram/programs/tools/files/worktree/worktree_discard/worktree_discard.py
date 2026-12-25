@@ -6,6 +6,7 @@ from openprogram.programs.tools.files.worktree.shared import (
     _current_session_id,
     clear_binding_if_no_active,
 )
+from openprogram.state.worktree import results
 from openprogram.state.worktree.manager import WorktreeError, get_manager
 
 
@@ -13,7 +14,8 @@ from openprogram.state.worktree.manager import WorktreeError, get_manager
     name="worktree_discard",
     description=(
         "Throw away a worktree without merging. By default refuses to "
-        "drop uncommitted work — pass force=True to discard anyway.\n"
+        "drop uncommitted work — pass force=True to discard anyway. "
+        "Files Git ignores in the worktree go to the trash.\n"
         "\n"
         "Args:\n"
         "  worktree_id: id from worktree_create / worktree_list.\n"
@@ -40,6 +42,7 @@ def worktree_discard(
             worktree_id.strip(),
             force=bool(force),
             delete_branch=bool(delete_branch),
+            keep_results=True,
         )
     except WorktreeError as e:
         return f"[worktree_discard error] {e}"
@@ -48,4 +51,5 @@ def worktree_discard(
 
     clear_binding_if_no_active(mgr, sid)
 
-    return f"[worktree_discard] id={wt.id} status={wt.status.value}"
+    return f"[worktree_discard] id={wt.id} status={wt.status.value}" + (
+        f"\n{said}" if (said := results.told(wt)) else "")

@@ -17,6 +17,12 @@ import { useTranslation } from "@/lib/i18n";
 
 const GitLabFix = lazy(() => import("@/components/settings/sections/gitlab-forms").then((m) => ({ default: m.GitLabFix })));
 
+/** The title alone, for a line or a tip. */
+export function ProblemTitle({ refusal }: { refusal: Refusal }) {
+  const { text } = useTranslation();
+  return describeProblem(refusal, text).title;
+}
+
 export function ProblemCard({ refusal, busy = false, onRetry }: {
   refusal: Refusal;
   busy?: boolean;

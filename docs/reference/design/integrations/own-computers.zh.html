@@ -7,10 +7,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">问题</th><th scope="col">回答</th></tr></thead>
 <tbody>
-<tr><th scope="row">什么是自己的电脑？</th><td>类型为 <code translate="no">openprogram</code> 的机器：这台电脑持有它的设备凭据，具有其所有者的访问权限。只在 mesh 中出现的电脑只有 mesh 节点的有限权限，不属于此列</td></tr>
+<tr><th scope="row">什么是自己的电脑？</th><td>已配对、并且用户说过是自己的 OpenProgram：该机器的 <code translate="no">mine</code> 为 true，与<a href="remote-openprogram.html#my-devices">我的设备</a>使用同一个答复，没有第二份列表。只在 mesh 中出现的电脑不属于此列</td></tr>
+<tr><th scope="row">还没有说过是谁的？</th><td>不提供这台电脑；页面、终端和命令行会说明，并指向<strong>设置 → 设备</strong>中的提问（<code translate="no">not_asked</code>）。只连接这台电脑的配对完全不提供（<code translate="no">not_mine</code>）。开发版不保存设备列表，因此既不提问，也不提供任何电脑</td></tr>
+<tr><th scope="row">谁能得到密钥？</th><td>只有在响应方的设备列表中 <code translate="no">mine</code> 也为 true 的电脑。对其他电脑，比较会在不含密钥的情况下继续，并说明原因（<code translate="no">not_mine_there</code>）</td></tr>
+<tr><th scope="row">凭据发往哪里？</th><td>只发往刚刚证明凭据由自己签发的那台电脑所在的地址（<a href="remote-openprogram.html#identity">证明</a>）。旧地址上的其他电脑不会收到任何内容。每次请求前都会重新读取这台电脑是谁的、是否仍在列表中，因此移除也会终止正在进行的移动</td></tr>
 <tr><th scope="row">由哪一方执行？</th><td>持有凭据的一方，两个方向都由它执行。另一方只响应请求，因此配对一次即可，两方不会互相冲突</td></tr>
 <tr><th scope="row">两方都持有凭据？</th><td>先开启的一方执行；另一方会被 <code translate="no">other_side</code> 拒绝</td></tr>
-<tr><th scope="row">谁可以启动？</th><td>这台电脑的所有者。页面使用的路由不会转发到其他机器；响应路由需要所有者权限范围</td></tr>
+<tr><th scope="row">谁可以启动？</th><td>这台电脑的所有者。页面使用的路由不会转发到其他机器。所有路由都需要所有者的完整权限：受限密钥或只用于一个会话的连接会被拒绝</td></tr>
 </tbody>
 </table>
 
@@ -48,8 +51,8 @@
 <tr><th scope="row">无法读取的文件</th><td>两边都不处理该类别，并在 <code translate="no">notices</code> 中注明；基准保持不变</td></tr>
 <tr><th scope="row">链接</th><td>不会通过技能或命令文件夹中的链接写入。链接形式的 <code translate="no">AGENTS.md</code> 写入其实际所在位置</td></tr>
 <tr><th scope="row">hook</th><td>如果其中按路径指定的程序在接收方不存在，则不同步</td></tr>
-<tr><th scope="row">项目中的机密</th><td>MCP 服务器不含机密的值，只列出其名称。含有可识别密钥的文本在共享密钥之前不同步</td></tr>
-<tr><th scope="row">密钥</th><td>三个条件：在这里选择、那里打开 <code translate="no">own_computers.give_keys</code>、使用 https 或环回地址。响应方自行检查其设置。从不提供登录状态：两台电脑续期同一登录会使对方失效</td></tr>
+<tr><th scope="row">项目中的机密</th><td>MCP 服务器不含机密的值，只列出其名称。变量和请求头按名称（<code translate="no">PGPASSWORD</code>、<code translate="no">MYSQL_PWD</code>）或按内容形式判断是否为机密。命令、地址或 hook 如果给这类名称赋值，例如 <code translate="no">--password x</code>，在共享密钥之前整项不同步；含有可识别密钥的文本也是如此。用已知程序的短选项给出密码的命令同样如此，例如 <code translate="no">mysql -px</code> 和 <code translate="no">sshpass -p x</code>。给其他程序的、旁边没有名称的密码无法识别</td></tr>
+<tr><th scope="row">密钥</th><td>只在自己的电脑之间，且须满足三个条件：在这里选择、那里打开 <code translate="no">own_computers.give_keys</code>、使用 https 或环回地址。响应方自行检查其设置。从不提供登录状态：两台电脑续期同一登录会使对方失效</td></tr>
 <tr><th scope="row">撤销</th><td>每次执行都保存被替换的内容，两边各自保存自己的。撤销只写回仍为该次写入值的项目，并标记为保持不同</td></tr>
 <tr><th scope="row">时机</th><td>连接时、共享的主题最后一次改动五秒后，以及连接期间每五分钟。没有开启共享的配对时不运行任何任务</td></tr>
 </tbody>
@@ -96,7 +99,7 @@
 <tr><th scope="row">可选的被忽略文件</th><td>单个文件最大 1 MB，最多 40 个，以及 <code translate="no">.openprogram</code> 中项目自己的命令。它们使用单独的包，只通过 https 或环回地址传输，并且只在没有同名文件时写入</td></tr>
 <tr><th scope="row">信任</th><td>对项目自带指令和命令的答复，在那里适用于一起移动过去的文件。原本就在那里的项目保留对其他文件的答复</td></tr>
 <tr><th scope="row">那里的同一项目</th><td>按历史中最初的提交查找，不按文件夹名称</td></tr>
-<tr><th scope="row"><code translate="no">forward</code></th><td>仅当那里没有改动、分支相同，且其提交是祖先时可用。写入前会再检查一次</td></tr>
+<tr><th scope="row"><code translate="no">forward</code></th><td>仅当那里没有改动、分支相同，且其提交是祖先时可用。写入前会再检查一次。如果会替换那里未提交的文件，包括被 Git 忽略的文件，则不改动任何内容（<code translate="no">in_the_way</code>），由用户选择其他位置</td></tr>
 <tr><th scope="row"><code translate="no">worktree</code></th><td>在项目旁新建分支和文件夹</td></tr>
 <tr><th scope="row"><code translate="no">new</code></th><td>新建的或空的文件夹，包含分支和去除凭据的远程地址。已存在且有内容的文件夹会被拒绝</td></tr>
 <tr><th scope="row">没有 Git</th><td>文件作为一个提交传输，新文件夹带有包含该提交的 Git 历史。移回时，只有原文件夹此后没有改动，才会替换它</td></tr>

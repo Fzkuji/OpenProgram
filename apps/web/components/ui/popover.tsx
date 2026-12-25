@@ -18,6 +18,7 @@ import * as React from "react"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 
 import { cn } from "@/lib/utils"
+import { useKeyboardCloseFocus } from "@/components/ui/menu/keyboard-close-focus"
 import { usePhoneSheet, usePhoneSheetSwipe } from "@/components/ui/menu/phone-sheet"
 
 // On a touch phone a popover is a sheet from the bottom of the screen, as
@@ -47,9 +48,10 @@ export const POPOVER_SURFACE =
 const PopoverContent = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(({ className, align = "center", sideOffset = 4, hideWhenDetached = true, onCloseAutoFocus, ...props }, ref) => {
+>(({ className, align = "center", sideOffset = 4, hideWhenDetached = true, onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside, ...props }, ref) => {
   const sheet = usePhoneSheet()
   const swipe = usePhoneSheetSwipe(sheet)
+  const closeFocus = useKeyboardCloseFocus({ onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside })
   return (
   <PopoverPrimitive.Portal>
     <PopoverPrimitive.Content
@@ -57,19 +59,12 @@ const PopoverContent = React.forwardRef<
       data-slot="popover-content"
       data-phone-sheet={sheet ? "" : undefined}
       {...swipe}
+      {...closeFocus}
       align={align}
       sideOffset={sideOffset}
       // Hidden once the trigger leaves the layout, as the menus are
       // (ui/dropdown-menu.tsx): never drawn at the window's top-left corner.
       hideWhenDetached={hideWhenDetached && !sheet}
-      onCloseAutoFocus={(event) => {
-        if (onCloseAutoFocus) {
-          onCloseAutoFocus(event)
-        } else {
-          // Do not leave stray programmatic focus on the trigger button after closing.
-          event.preventDefault()
-        }
-      }}
       className={cn(
         "z-(--z-popover) origin-(--radix-popover-content-transform-origin) outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
         /\bbg-transparent\b/.test(className ?? "") ? "w-72" : POPOVER_SURFACE,

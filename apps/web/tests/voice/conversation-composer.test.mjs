@@ -8,14 +8,12 @@ import { installDom, render } from '../_support/dom.mjs';
 installLoader({
   stubs: { '@/lib/i18n': STUBS.i18n },
   replace: {
-    '/lib/voice/conversation.ts': `import { create } from 'zustand';
-      export const useVoiceConversation = create(() => ({ chat: null, phase: 'listening', level: 0, recognizer: 'openai', reader: 'none', request: null, note: '' }));
+    '/lib/voice/conversation.ts': `import { useVoiceConversation } from './on-demand.ts';
       const log = (...entry) => (globalThis.__log ??= []).push(entry);
-      export const startVoiceConversation = async (chat) => { log('start', chat); useVoiceConversation.setState({ chat }); };
+      export const startVoiceConversation = async (chat) => { log('start', chat); useVoiceConversation.setState({ chat, phase: 'listening', recognizer: 'openai', reader: 'none' }); };
       export const endVoiceConversation = () => { log('end'); useVoiceConversation.setState({ chat: null }); };
       export const joinConversation = (host) => { globalThis.__host = host; return () => {}; };
-      export const setOpenRequest = (request) => log('request', request?.decision.id ?? null, request?.unconfirmed ?? false);
-      export const stopSpeaking = () => log('silence');`,
+      export const setOpenRequest = (request) => log('request', request?.decision.id ?? null, request?.unconfirmed ?? false);`,
     '/lib/chat/add-to-draft.ts': 'export const addToDraft = (chat, text) => (globalThis.__log ??= []).push(["draft", chat, text]);',
     '/lib/live-control/live-control-store.ts': 'export const useLiveControlStore = { getState: () => ({ active: Boolean(globalThis.__live) }) };',
     '/lib/format-utils/toast.ts': 'export const showToast = (message) => (globalThis.__log ??= []).push(["toast", message]);',
@@ -23,39 +21,45 @@ installLoader({
       export const openDecisionFor = (chat) => useSessionStore.getState().pendingDecisions.find((q) => q.sessionId === chat) ?? null;
       export const sendWaitAnswer = async (q, action, value) => { (globalThis.__log ??= []).push(['answer', q.expectedVersion, action, value]); return true; };`,
     '/lib/session-store/index.ts': `import { create } from 'zustand';
-      export const useSessionStore = create(() => ({ runningTasks: {}, pendingDecisions: [], dequeueDecision() {} }));`,
+      export const useSessionStore = create(() => ({ runningTasks: {}, pendingDecisions: [], dequeueDecision() {}, activeChatKey: null, currentSessionId: null }));`,
   },
 });
 installDom();
-const { createElement: h } = await import('react');
+const { createElement: h, Fragment } = await import('react');
 const { useSessionStore } = await import('../../lib/session-store/index.ts');
 const { useDecisionDrafts } = await import('../../lib/chat/decisions/decision-drafts.ts');
 const { useDecisionSubmissions } = await import('../../lib/chat/decisions/decision-submissions.ts');
 const { configureKeybindings, dispatchKeydown } = await import('../../lib/keybindings/registry.ts');
 configureKeybindings({ platform: 'windows' });
-const { useVoiceConversation } = await import('../../lib/voice/conversation.ts');
-const {
-  useConversationComposer, useTalking, useVoiceConversationShortcut, VoiceConversationCard,
-} = await import('../../components/chat/composer/voice/voice-conversation.tsx');
+await import('../../lib/voice/conversation.ts');
+const { useVoiceConversation } = await import('../../lib/voice/on-demand.ts');
+const { VoiceConversation } = await import('../../components/chat/composer/voice/voice-conversation.tsx');
+const { useTalking } = await import('../../components/chat/composer/voice/voice-conversation-button.tsx');
+const { ChatShortcuts } = await import('../../components/chat/composer/chat-shortcuts.tsx');
 
 const question = (over) => ({ id: 'q', sessionId: 'c', executionId: 'e', expectedVersion: 1, kind: 'ask', prompt: '?', options: ['a'], multi: false, allow_custom: false, ...over });
 
 async function composer(front = true) {
   globalThis.__log = [];
   let stops = 0;
+  useSessionStore.setState({ currentSessionId: front ? 'c' : 'other' });
   const Composer = () => {
     const talking = useTalking('c');
-    useConversationComposer({ chat: 'c', talking, blocked: false, submit: async () => true, stop: () => { stops += 1; } });
-    useVoiceConversationShortcut('c', front, true);
-    return talking ? h(VoiceConversationCard) : null;
+    return h(Fragment, null,
+      h(ChatShortcuts, { sessionId: 'c', chat: 'c', bound: true, talks: true }),
+      talking ? h(VoiceConversation, { chat: 'c', blocked: false, submit: async () => true, stop: () => { stops += 1; } }) : null);
   };
   const view = await render(h(Composer));
   return {
     view, log: globalThis.__log, stops: () => stops,
     // Ctrl+Shift+; as Windows reports it.
-    press: () => view.act(() => dispatchKeydown({
-      key: ':', code: 'Semicolon', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, preventDefault() {},
-    })),
+    press: async () => {
+      await view.act(() => dispatchKeydown({
+        key: ':', code: 'Semicolon', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, preventDefault() {},
+      }));
+      // The conversation's code is read with the first one.
+      await view.act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    },
     close: async () => { await view.unmount(); useVoiceConversation.setState({ chat: null }); useSessionStore.setState({ runningTasks: {}, pendingDecisions: [] }); },
   };
 }

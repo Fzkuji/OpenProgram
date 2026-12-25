@@ -92,6 +92,57 @@ def test_partial_broadcast_sessions_list_triggers_reask_without_truncating(clean
     assert links.owner_of("r-echo") is None
 
 
+@pytest.mark.parametrize("capabilities, told", [(["remote_machine", "my_devices"], 1), (["remote_machine"], 0)])
+def test_this_computer_says_which_one_it_is_only_to_a_worker_that_asks(
+        clean_remote_state, monkeypatch, capabilities, told):
+    monkeypatch.setattr(links, "_machine", lambda _mid: None)
+    monkeypatch.setattr("openprogram.interfaces.server.handshake.host_identity", lambda: {
+        "id": "0" * 32, "machine": "1" * 32, "name": "Mac (Dev)", "system": "macos", "profile": "dev"})
+    # A Worker may say its capabilities again; this computer says it once.
+    sock = _FakeSocket(2 * [{"type": "worker_capabilities", "server": {"capabilities": capabilities}}])
+    asyncio.run(links._session("studio", sock))
+    said = [json.loads(frame) if isinstance(frame, str) else frame for frame in sock.sent]
+    assert [frame["me"] for frame in said if frame["action"] == "my_devices"] == told * [{
+        "id": "0" * 32, "kind": "computer", "machine": "1" * 32, "name": "Mac (Dev)", "system": "macos",
+        "profile": "dev"}]
+
+
+@pytest.mark.parametrize("capabilities", [["remote_machine", "my_devices"], ["remote_machine", "my_devices", "device_keys"]])
+def test_this_computer_shows_its_key_only_to_a_worker_that_proves_its_own(clean_remote_state, monkeypatch, capabilities):
+    """What the other computer sends after its proof goes to the exchange of my devices, until the connection ends."""
+    from openprogram.interfaces.server import my_devices_exchange
+
+    heard: list = []
+
+    class Link:
+        def close(self) -> None:
+            heard.append("closed")
+
+    class Exchange:
+        def question(self, _row) -> dict:
+            return {"key": "K", "nonce": "N"}
+
+        def proved(self, machine_id, token, asked, said, say, route):
+            heard.append((machine_id, asked, said["sig"]))
+            return Link()
+
+        def handle(self, link, data) -> None:
+            heard.append(data)
+
+    monkeypatch.setattr(links, "_machine", lambda _mid: None)
+    monkeypatch.setattr(my_devices_exchange, "exchange", Exchange())
+    sock = _FakeSocket([{"type": "worker_capabilities", "server": {"capabilities": capabilities}},
+                        {"type": "my_devices", "data": {"me": {}, "key": "O", "nonce": "M", "sig": "S"}},
+                        {"type": "my_devices", "data": {"card": {}}}])
+    asyncio.run(links._session("studio", sock))
+    [said] = [frame for frame in sock.sent if frame["action"] == "my_devices"]
+    if "device_keys" in capabilities:
+        assert set(said) == {"action", "me", "key", "nonce"}
+        assert heard == [("studio", {"key": "K", "nonce": "N"}, "S"), {"card": {}}, "closed"]
+    else:
+        assert set(said) == {"action", "me"} and heard == []
+
+
 def test_execution_and_command_resolution_and_forget(clean_remote_state):
     links._store("studio", "sessions", [{"id": "s-remote", "title": "Remote"}])
     links.claim_execution("exec-9", "studio")

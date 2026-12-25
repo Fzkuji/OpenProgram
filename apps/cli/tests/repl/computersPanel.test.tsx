@@ -137,6 +137,16 @@ it('says where a computer is paired when there is none', async () => {
   try {
     await sendText('/continue-on');
     await view.settle();
-    expect(screen(view)).toContain('No other computer is paired');
+    expect(screen(view)).toContain('No other computer of yours is paired');
+  } finally { view.unmount(); }
+});
+
+it('points to the question while nobody has said whose a computer is', async () => {
+  workerRoutes({ 'GET /api/own-computers': { computers: [], not_asked: [{ id: 'laptop', name: 'Laptop' }], runs: [], moves: [] } });
+  const { view, sendText } = interactive('s1');
+  try {
+    await sendText('/continue-on');
+    await view.settle();
+    expect(screen(view)).toContain('Is this yours: Laptop?');
   } finally { view.unmount(); }
 });

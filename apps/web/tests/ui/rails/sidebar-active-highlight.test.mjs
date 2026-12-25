@@ -137,7 +137,7 @@ test("sidebar conversation and primary nav containers stack HoverTrack (0) < Act
   assert.match(primaryNav, /<LayoutGroup id="sidebar-primary-nav">/);
 
   const sessionsList = read("components/sidebar/sessions/sessions-list.tsx");
-  assert.match(sessionsList, /<LayoutGroup id="sidebar-sessions">/);
+  assert.doesNotMatch(sessionsList, /<LayoutGroup/, "in a layout group, one state mark that has faded draws every row's mark again");
   assert.match(sessionsList, /\{squares\s*\?\s*<MovesOn form=\{currentId \?\? ""\} only="\[data-flip='current'\]" \/>\s*:\s*null\}/);
 
   const sidebarTsx = read("components/sidebar/sidebar.tsx");

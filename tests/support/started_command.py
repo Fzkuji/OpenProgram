@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Callable
@@ -51,8 +52,10 @@ def python_command(folder: Path, name: str, source: str) -> Path:
     """A command ``name`` in ``folder`` that runs the Python ``source``, started as this system starts one."""
     folder.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
-        path = folder / name
-        path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+        path, script = folder / name, folder / f"{name}.py"
+        script.write_text(source, encoding="utf-8")
+        # Through a shell: the first line of a script cannot name an interpreter with a space in its path.
+        path.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} \"$@\"\n", encoding="utf-8")
         path.chmod(0o755)
         return path
     path = folder / f"{name}.cmd"

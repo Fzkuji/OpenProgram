@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.host import language
+from openprogram.host._platform import language
 
 
 @pytest.fixture(autouse=True)

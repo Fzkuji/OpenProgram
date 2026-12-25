@@ -44,13 +44,13 @@ import { haptic } from "@/lib/mobile/bridge";
 import { navigate } from "@/lib/nav/navigate";
 import { SolarIcon } from "@/components/solar-icons";
 import { OPENPROGRAM_HARNESS, canEdit, canSetUp, harnessProvider, isHarnessProvider, listedModel, unavailable } from "@/lib/models/harnesses";
-import { openCompare } from "@/lib/chat/compare/compare-models";
-import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question";
+import { toggleCompare } from "@/lib/chat/compare/compare-state";
+import { setSideQuestionsOpen, useSideQuestions } from "@/lib/chat/side-question-state";
 import { useScopedSessionId, useSessionScope } from "@/lib/session-store/session-scope";
 
 import { useThinkingEffort } from "./effort/use-thinking-effort";
 import { useBoundSetComposerSettings } from "../state/use-composer-settings";
-import { usePrivateChat } from "../state/use-private-chat";
+import { usePrivateChat, usePrivateChatHint } from "../state/use-private-chat";
 import { useSessionAgentSettings } from "../state/use-session-agent-settings";
 import { useKnowledgeChoice } from "./toggles/use-knowledge-choice";
 import { useModelAvailability } from "./toggles/use-model-availability";
@@ -356,6 +356,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
   const models = useModelChoices(model);
   const knowledge = useKnowledgeChoice(true);
   const privateChat = usePrivateChat();
+  const privateHint = usePrivateChatHint();
   // An outside agent refuses to run while the sandbox is on, so its switch stays reachable then.
   const sandboxBlocks = !!harness.harness && props.sandboxEnabled;
   const askedAside = useSideQuestions((s) => (privateChat.sessionId && s.asked[privateChat.sessionId]?.length) || 0);
@@ -421,7 +422,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
           // The outside agent's own agents (Codex profiles, Claude Code's
           // agents); until the harness is read it has no choices to list.
           <PickRow
-            title={text("Agent", "智能体")}
+            title={text("Agent", "Agent")}
             value={harnessAgents.currentId}
             disabled={!harness.entry}
             groups={harnessAgents.shown.map((group) => ({
@@ -434,7 +435,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         {/* Rows, not a fragment: the list puts only its rows in its <ul>. */}
         {harness.harness ? null : (
           <PickRow
-            title={text("Agent", "智能体")}
+            title={text("Agent", "Agent")}
             value={agent.currentId ?? ""}
             groups={[
               { label: agent.liveAgents.length ? text("Chat", "对话") : undefined, options: agent.chatAgents.map((a) => ({ value: a.id, label: a.name || a.id, disabled: (agent.running && a.id !== agent.currentId) || agent.isCrossMode(a) })) },
@@ -461,14 +462,14 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         <ToggleRow title={text("Unattended", "无人值守")} on={props.unattended} flip={props.toggleUnattended} />
         {/* Before the first message; after it, the mark over the input box ends the chat. */}
         {privateChat.chatKey && !privateChat.written ? (
-          <ToggleRow title={text("Private chat", "私密对话")} note={privateChat.detail} on={privateChat.on} flip={privateChat.toggle} />
+          <ToggleRow title={text("Private chat", "私密对话")} note={privateHint} on={privateChat.on} flip={privateChat.toggle} />
         ) : null}
       </List>
       {knowledge.available(harness.harness) && knowledge.collections.length ? (
         <>
           <BlockTitle>{text("Knowledge", "知识库")}</BlockTitle>
           <List strong inset dividersIos>
-            <ToggleRow title={text("As the project and Agent", "跟随项目和智能体")} on={knowledge.choice === null}
+            <ToggleRow title={text("As the project and Agent", "跟随项目和 Agent")} on={knowledge.choice === null}
               flip={() => knowledge.choose(knowledge.choice === null ? knowledge.used.map((item) => item.id) : null)} />
             {knowledge.collections.map((item) => (
               <ToggleRow key={item.id} title={item.name} on={knowledge.used.some((used) => used.id === item.id)} flip={() => knowledge.toggle(item.id)} />
@@ -483,7 +484,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
             link="#"
             title={text("Compare models", "比较模型")}
             footer={text("Your next message goes to two to four models. You choose the reply to go on with.", "下一条消息会发给两到四个模型，由你选择从哪条回复继续。")}
-            onClick={() => { close(); openCompare(props.chat!); }}
+            onClick={() => { close(); toggleCompare(props.chat!, true); }}
           />
           <ListItem
             link="#"

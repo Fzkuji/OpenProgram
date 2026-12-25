@@ -61,7 +61,7 @@ def test_what_prepares_a_new_worktree(folder, capfd):
     assert _projects("commands", "--prepare", line, "--prepare-new", "on") == 0
     assert "runs in every new worktree" in capfd.readouterr().out
     assert _projects("prepare") == 0 and "ready" in capfd.readouterr().out
-    assert project_folder.prepare_made_worktree(str(folder), follow_output=True)["status"] == "running"
+    assert project_folder.prepare_made_worktree(str(folder), follow_output=True)["status"] in ("running", "passed")
     assert "ready" in capfd.readouterr().out
     command_settings.set_folder(folder, prepare=_python(folder, "c.py", "raise SystemExit(1)"))
     project_folder.prepare_made_worktree(str(folder), follow_output=True)

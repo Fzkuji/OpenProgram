@@ -16,7 +16,12 @@ import logging
 import re
 from typing import Any
 
-from . import command, control, export, notes, state
+from openprogram.host._platform.lean_imports import on_use
+
+from . import command, control, notes, state
+
+# Loaded when a report is sent, not with the tools.
+export = on_use(f"{__package__}.export")
 
 _log = logging.getLogger(__name__)
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 
 USAGE = ("Usage: /keybindings [set ACTION KEYS | add ACTION KEYS | remove ACTION | reset ACTION|all]. "
          "KEYS is like mod+shift+t, or a chord: mod+k mod+s.")

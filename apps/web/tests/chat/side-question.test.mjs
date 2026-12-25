@@ -18,11 +18,9 @@ const storage = (held) => ({ getItem: (key) => held.get(key) ?? null, setItem: (
 globalThis.window = { sessionStorage: storage(kept), addEventListener() {}, dispatchEvent() {} };
 globalThis.localStorage = storage(new Map());
 const { setPrivateChat } = await import("../../lib/chat/private-chats.ts");
-const {
-  askSideQuestion, askSideQuestionAgain, clearSideQuestions, forgetSideQuestions, setSideQuestionDraft, stopSideQuestion,
-  toggleSideQuestions, useSideQuestions,
-} =
-  await import("../../lib/chat/side-question.ts");
+const { askSideQuestion, askSideQuestionAgain, stopSideQuestion } = await import("../../lib/chat/side-question.ts");
+const { clearSideQuestions, forgetSideQuestions, setSideQuestionDraft, toggleSideQuestions, useSideQuestions } =
+  await import("../../lib/chat/side-question-state.ts");
 
 const { setSocket } = await import("../../lib/net/ws/socket.ts");
 
@@ -120,6 +118,6 @@ test("the shortcut, the command and the button are wired", () => {
   assert.deepEqual(table.actions.find((action) => action.id === "chat.sideQuestion")?.keys, ["mod+;"]);
   assert.match(read("components/chat/composer/slash/slash-commands.ts"), /name: "\/btw"/);
   const composer = read("components/chat/composer/index.tsx");
-  assert.match(composer, /<SideQuestionPanel /);
+  assert.match(read("components/chat/composer/composer-cards.tsx"), /<SideQuestionPanel /);
   assert.match(composer, /sideQuestionShown = \(isRunning \|\| sideQuestionsAsked\)/);
 });

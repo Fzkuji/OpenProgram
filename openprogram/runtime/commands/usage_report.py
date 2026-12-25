@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 DEFAULT_DAYS = 30
 MAX_DAYS = 365

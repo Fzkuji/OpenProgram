@@ -61,6 +61,7 @@ Design: docs/reference/design/integrations/computer-use/machines-and-targets.htm
 - **`here.py`** — Whether an address reaches this computer
 - **`kinds.py`** — Connection methods: how a device is reached
 - **`peer.py`** — Another OpenProgram: a machine reached through its own Worker
+- **`proof.py`** — Whether the computer at an address is the one that gave a credential, asked before the credential goes there
 - **`remote.py`** — File access on a machine whose shell keeps files there (``Shell.remote_files`` in ``host.backend``)
 - **`search.py`** — Finding files and text on a machine that keeps its own files, through its shell
 - **`shells.py`** — The connection methods commands run through, ``ssh``, ``wsl`` and ``docker``, as machine kinds

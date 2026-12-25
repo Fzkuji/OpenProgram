@@ -1,6 +1,7 @@
 """Where other devices reach this computer's OpenProgram: the local network and anywhere.
 
-Two ways in, each switched on from Settings → Devices:
+Two ways in, each switched on from Settings → Devices (the third, an own
+address, needs nothing here; ``ways_in`` has all of them):
 
 * **Same Wi-Fi.** A second listener on this computer's local-network
   address (``interfaces/server/lan_listener.py``, ``web.lan``). Plain HTTP,
@@ -37,7 +38,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.runtime_layout import running_base
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host.security import http_proxy
 
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not
@@ -242,6 +243,20 @@ def _socket_lan_candidates(*, include_hostname: bool = True) -> list[str]:
     return candidates
 
 
+def _windows_addresses() -> tuple[str, ...]:
+    """All that Windows answers about this computer's addresses without a process."""
+    found = _socket_lan_candidates(include_hostname=False)
+    try:
+        found += sorted({str(item[4][0]) for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)})
+    except (OSError, UnicodeError):
+        pass
+    return tuple(found)
+
+
+# These addresses, and which of them ``ipconfig`` named: asked every minute, it is run again only when they change.
+_windows_lan: tuple[tuple[str, ...], str] | None = None
+
+
 def lan_address() -> str:
     """This computer's address on its local network, or "" when it has none.
 
@@ -250,7 +265,11 @@ def lan_address() -> str:
     are never chosen ahead of a real Wi-Fi/Ethernet interface, using default
     route probes only to break ties among physical gateway interfaces.
     """
+    global _windows_lan
     if sys.platform == "win32":
+        now = _windows_addresses()
+        if _windows_lan is not None and _windows_lan[0] == now:
+            return _windows_lan[1]
         ipconfig_text = _windows_ipconfig_text()
         if ipconfig_text:
             ranked, virtual_ips = parse_windows_ipconfig_lan_candidates(ipconfig_text)
@@ -258,10 +277,14 @@ def lan_address() -> str:
                 default_candidates = _socket_lan_candidates(include_hostname=False)
                 for candidate in default_candidates:
                     if candidate in ranked and candidate not in virtual_ips:
-                        return candidate
-                return ranked[0]
-            # ipconfig reported adapters, none of them a non-virtual LAN interface.
-            return ""
+                        break
+                else:
+                    candidate = ranked[0]
+            else:
+                # ipconfig reported adapters, none of them a non-virtual LAN interface.
+                candidate = ""
+            _windows_lan = now, candidate
+            return candidate
     candidates = _socket_lan_candidates(include_hostname=True)
     return next((address for address in candidates if _lan(address)), "")
 
@@ -525,8 +548,10 @@ def parse_line(line: str) -> dict[str, Any] | None:
         return None
     text = {key: (data[key] if isinstance(data.get(key), str) and data[key] else None)
             for key in ("url", "login_url", "enable_url", "message")}
+    expires = str(data.get("expires"))
     # A sidecar of an earlier version does not mark what comes from the tailnet, and does not say so either.
-    return {"state": data["state"], **text, **({"marks_tailnet": True} if data.get("marks_tailnet") == "yes" else {})}
+    return {"state": data["state"], **text, "expires": int(expires) if re.fullmatch(r"[0-9]{1,12}", expires) else None,
+            **({"marks_tailnet": True} if data.get("marks_tailnet") == "yes" else {})}
 
 
 class Anywhere:
@@ -547,11 +572,13 @@ class Anywhere:
         self._state: dict[str, Any] = {"state": "off"}
         self._address = ""
         self._mark = ""
-        # When the current sidecar started, until it first reports anything past "starting".
+        # Since when the current sidecar is at "starting", None while it is past that.
         self._waiting_since: float | None = None
 
     def status(self) -> dict[str, Any]:
-        """The ``anywhere`` object of ``GET /api/auth/remote-access``."""
+        """The ``anywhere`` object of ``GET /api/auth/remote-access``.
+
+        ``expires`` is when the sign-in to Tailscale runs out; while it still runs, ``login_url`` then renews it."""
         on = anywhere_configured()
         with self._lock:
             state = dict(self._state)
@@ -567,9 +594,10 @@ class Anywhere:
             "on": on,
             "state": name,
             "address": state.get("url") if name == "running" else None,
-            "login_url": state.get("login_url") if name == "needs_login" else None,
+            "login_url": state.get("login_url") if name in ("needs_login", "running") else None,
             "enable_url": state.get("enable_url") if name == "needs_funnel" else None,
             "message": state.get("message"),
+            "expires": state.get("expires"),
         }
 
     def address(self) -> str:
@@ -736,6 +764,8 @@ class Anywhere:
             self._state = state
             if state["state"] != "starting":
                 self._waiting_since = None
+            elif self._waiting_since is None:
+                self._waiting_since = time.monotonic()
         self._set_address(state["url"] if state["state"] == "running" and state["url"] else "")
 
     def _set_address(self, address: str) -> None:

@@ -107,10 +107,10 @@ def test_a_view_calls_its_own_server(monkeypatch):
         client = _client()
         await client.start()
         monkeypatch.setitem(registry._clients, "counter", client)
-        monkeypatch.setattr(apps, "_request_for", lambda session_id: SimpleNamespace())
+        monkeypatch.setattr(apps, "_request_for", lambda session_id, authority: SimpleNamespace())
         monkeypatch.setattr(apps, "_decide", lambda name, req, args: Decision("allow", "MODE_UNRESTRICTED", "mode"))
         try:
-            result = await apps.call_from_app("s1", "counter", "increment", {"count": 4, "by": 2})
+            result = await apps.call_from_app("s1", "counter", "increment", {"count": 4, "by": 2}, authority={})
             assert result["structuredContent"] == {"count": 6}
             label = await apps.read_for_app("counter", "counter://label")
             assert label["contents"][0]["text"] == "count"

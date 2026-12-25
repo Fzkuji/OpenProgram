@@ -50,7 +50,7 @@ export function HarnessUpdateRows({ harness }: { harness: Harness }) {
       const result = await updateHarness(sessionId, harness.id);
       if (result.harness) {
         const updated = result.harness;
-        queryClient.setQueryData<Harness[]>(harnessQueryKey(machineId),
+        queryClient.setQueriesData<Harness[]>({ queryKey: harnessQueryKey(machineId) },
           (list) => list?.map((h) => (h.id === updated.id ? updated : h)));
       }
       if (!result.ok) {

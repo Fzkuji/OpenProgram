@@ -28,8 +28,7 @@ import {
   fileResponseMatchesOwner,
   noteFileMtime,
 } from "@/lib/files/files-shared";
-import { FILE_SEARCH_WAIT_MS } from "@/lib/files/use-project-file-search";
-import { searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
+import { FILE_SEARCH_WAIT_MS, searchProblemText, type SearchProblem } from "@/lib/files/search-problem";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import {
   reconcileWsMutation,
@@ -39,7 +38,6 @@ import { navigate } from "@/lib/nav/navigate";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { TreeContextMenu, treeClipboard } from "../explorer/tree-context-menu";
-import { MoveToDialog } from "../explorer/move-to-dialog";
 import { rememberMoveTarget } from "../explorer/move-targets";
 import {
   ExplorerHeader,
@@ -49,7 +47,7 @@ import {
   matchingIndexes,
 } from "../explorer/explorer-search";
 import { baseOf, joinPath, parentOf, projectAbsPath, projectPathCache } from "./file-tree-query";
-import { TextSearchResults, lineAt } from "../explorer/text-search-results";
+import { lineAt } from "../explorer/text-search-match";
 import { useTextSearch } from "../explorer/use-text-search";
 import { runFileOperation, type FileOperation } from "./file-tree-operation";
 import { createFileTreeActions } from "./file-tree-actions";
@@ -58,11 +56,15 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import styles from "../files-panel.module.css";
 import { PierreFileTree, PierreSearchTree, type PierreTreeEntry, type PierreTreeHandle } from "../explorer/pierre-file-tree";
-import { uploadFiles, type IncomingFile } from "@/lib/files/uploads";
+import { useUploads, type IncomingFile } from "@/lib/files/uploads-state";
 import { chosenFiles, collectDroppedFiles } from "./file-tree-drop";
-import { UploadStatus } from "./upload-status";
+import { shellPart } from "@/components/shell-part";
 import { ProjectLocationNotice } from "../project-location-notice";
 import { showToast } from "@/lib/format-utils/toast";
+
+const MoveToDialog = shellPart(() => import("../explorer/move-to-dialog").then((m) => m.MoveToDialog));
+const TextSearchResults = shellPart(() => import("../explorer/text-search-results").then((m) => m.TextSearchResults));
+const UploadStatus = shellPart(() => import("./upload-status").then((m) => m.UploadStatus));
 
 /** One row per name, the first one listed: pages of a folder that changed
  *  between two of them can overlap. */
@@ -144,6 +146,7 @@ export const FileTree = memo(function FileTree({
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const uploadFolder = useRef("");
+  const uploading = useUploads((s) => s.items.some((item) => item.projectId === projectId));
   const openFileTab = useCenterTabs((s) => s.openFileTab);
   const recordFileNavigation = useCenterTabs((s) => s.recordFileNavigation);
   const fileNavigationEntry = useCenterTabs(s => s.fileNavigationRestore);
@@ -792,7 +795,7 @@ export const FileTree = memo(function FileTree({
   async function addFiles(files: IncomingFile[], dir: string) {
     if (!files.length) return;
     if (dir) expandChain(dir);
-    await uploadFiles(projectId, dir, files, text);
+    await (await import("@/lib/files/uploads")).uploadFiles(projectId, dir, files, text);
   }
 
   /** Opens the system's file dialog; the choice is added to `dir`. */
@@ -1312,7 +1315,7 @@ export const FileTree = memo(function FileTree({
         )}
       </div>
 
-      <UploadStatus projectId={projectId} />
+      {uploading ? <UploadStatus projectId={projectId} /> : null}
       <input ref={filesInput} type="file" multiple hidden onChange={event => void addFiles(chosenFiles(event.currentTarget), uploadFolder.current)} />
       <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: "" }} onChange={event => void addFiles(chosenFiles(event.currentTarget), uploadFolder.current)} />
 

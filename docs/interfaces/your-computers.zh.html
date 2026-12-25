@@ -7,6 +7,7 @@
   <li class="flow-end"><strong>在另一台电脑上继续</strong><small>在会话的菜单里</small></li>
 </ol>
 <p>两台电脑都需要安装 OpenProgram，传输时都要开着。内容直接在两台电脑之间传输，不经过任何服务。</p>
+<p>此功能用于<a href="other-devices.html">你自己的设备</a>之间。只连接了这台电脑的其他电脑不会提供。还没有问过你、或你还没有回答的电脑，会在<strong>设置 → 设备</strong>中注明。</p>
 
 <h2 id="same-setup">相同配置</h2>
 <p>在<strong>设置 → 设备</strong>中，打开某台电脑旁的<strong>所有电脑使用相同配置</strong>开关。首先会列出每一项差异以及将如何处理。在你点击<strong>开启</strong>之前不会有任何改动。</p>
@@ -25,7 +26,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">类别</th><th scope="col">一起同步</th><th scope="col">留在所在电脑</th></tr></thead>
 <tbody>
-<tr><th scope="row">设置</th><td>智能体的工作方式、记忆、搜索、权限规则、hook、键盘快捷键、语音、已关闭的工具和技能</td><td>端口、沙箱、Shell、备份、更新、桌面控制、存储</td></tr>
+<tr><th scope="row">设置</th><td>Agent 的工作方式、记忆、搜索、权限规则、hook、键盘快捷键、语音、已关闭的工具和技能</td><td>端口、沙箱、Shell、备份、更新、桌面控制、存储</td></tr>
 <tr><th scope="row">技能、命令</th><td>你自己的，连同其中的文件</td><td>项目或插件的</td></tr>
 <tr><th scope="row">MCP 服务器</th><td>程序或地址，以及选项</td><td>它们的机密和登录状态；属于项目的服务器；另一台电脑上没有的程序</td></tr>
 <tr><th scope="row">指令</th><td>你的 <code translate="no">AGENTS.md</code> 和输出风格</td><td>项目的</td></tr>
@@ -33,10 +34,10 @@
 <tr><th scope="row">密钥</th><td>默认关闭，见下文</td><td>登录状态始终不同步：每台电脑各自登录</td></tr>
 </tbody>
 </table>
-<p>你创建的智能体留在所在电脑，因为它们的记忆、常驻工作和聊天应用都属于那台电脑。如果某个技能或命令是指向其他位置的链接，不会通过链接写入。</p>
+<p>你创建的 Agent 留在所在电脑，因为它们的记忆、常驻工作和聊天应用都属于那台电脑。如果某个技能或命令是指向其他位置的链接，不会通过链接写入。</p>
 
 <h3 id="keys">密钥</h3>
-<p>API 密钥，以及 MCP 服务器和模型服务的机密，只有同时满足以下三项才会一起同步：</p>
+<p>API 密钥，以及 MCP 服务器和模型服务的机密，只在你自己的电脑之间，并且同时满足以下三项时才会一起同步：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">条件</th><th scope="col">位置</th></tr></thead>
 <tbody>
@@ -45,6 +46,7 @@
 <tr><th scope="row">连接已加密</th><td>通过<a href="other-devices.html#ways-in">任何地方</a>。只用<strong>同一 Wi-Fi</strong> 时，密钥留在原处</td></tr>
 </tbody>
 </table>
+<p>在此之前，命令中带有密码（例如 <code translate="no">--password</code>）的 MCP 服务器或 hook 会整项留在所在电脑。</p>
 
 <h3 id="undo">撤销和关闭</h3>
 <table class="stack fixed">
@@ -64,34 +66,35 @@
 <thead><tr><th scope="col">那台电脑上的项目</th><th scope="col">文件放在哪里</th></tr></thead>
 <tbody>
 <tr><th scope="row">存在，没有自己的改动，且在同一分支</th><td>放入该项目，并更新到你的提交</td></tr>
-<tr><th scope="row">存在，但有改动或历史不同</th><td>放入旁边的 Git 工作树，使用类似 <code translate="no">main-from-Studio</code> 的分支。该项目自己的文件不受影响</td></tr>
+<tr><th scope="row">存在，但有改动或历史不同</th><td>放入旁边的 Git worktree，使用类似 <code translate="no">main-from-Studio</code> 的分支。该项目自己的文件不受影响</td></tr>
 <tr><th scope="row">不存在</th><td>放入由你命名的新文件夹，包含历史和远程仓库地址</td></tr>
 <tr><th scope="row"><strong>仅移动会话</strong></th><td>文件留在原处；会话在没有项目的情况下继续</td></tr>
 </tbody>
 </table>
-<p>你的提交会一起移动，未提交和未跟踪的文件也是，到那边后仍是未提交状态。不会覆盖另一台电脑上的任何文件或提交。没有 Git 的文件夹会整个复制，并在那边带有包含一次提交的 Git 历史。</p>
+<p>你的提交会一起移动，未提交和未跟踪的文件也是，到那边后仍是未提交状态。不会覆盖另一台电脑上的任何文件或提交。</p>
+<p>如果那里被 Git 忽略的文件会被替换，则不改动任何内容，请选择 worktree 或新文件夹。没有 Git 的文件夹会整个复制，并在那边带有包含一次提交的 Git 历史。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">一起移动</th><th scope="col">留在原处</th></tr></thead>
 <tbody>
-<tr><td>所有消息和分支、附件、任务、目标、模型、思考强度和权限模式</td><td>已删除的消息、正在运行的命令、终端和子智能体、定时任务、打开的浏览器标签页、其他工作文件夹</td></tr>
+<tr><td>所有消息和分支、附件、任务、目标、模型、思考强度和权限模式</td><td>已删除的消息、正在运行的命令、终端和子 Agent、定时任务和提醒、打开的浏览器标签页、其他工作文件夹</td></tr>
 <tr><td>项目的提交和未提交的文件，以及你勾选的被 Git 忽略的文件，例如 <code translate="no">.env</code></td><td>被 Git 忽略的文件夹，例如 <code translate="no">node_modules</code>；其他分支和贮藏（stash）；文件夹中的其他 Git 仓库；子模块和 Git LFS 文件，由 Git 在那边获取</td></tr>
 </tbody>
 </table>
 <p>被忽略的文件每个最大 1 MB，并且只能通过加密连接移动，因为其中常含有密钥。目标位置已有的同名文件会保留。</p>
-<p>如果那台电脑上没有设置该模型或智能体，会话会使用那台电脑上选择的继续。Codex 等外部智能体会在那里开始自己的新会话，并得知之前的对话内容。</p>
+<p>如果那台电脑上没有设置该模型或 Agent，会话会使用那台电脑上选择的继续。Codex 等外部 Agent 会在那里开始自己的新会话，并得知之前的对话内容。</p>
 
 <h3 id="after">移动之后</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">你会看到</th></tr></thead>
 <tbody>
-<tr><th scope="row">那台电脑上的会话</th><td>停在同一条消息，标有<strong>从</strong>这台电脑<strong>继续</strong>。智能体会得知一次新的文件夹位置</td></tr>
+<tr><th scope="row">那台电脑上的会话</th><td>停在同一条消息，标有<strong>从</strong>这台电脑<strong>继续</strong>。Agent 会得知一次新的文件夹位置</td></tr>
 <tr><th scope="row">这里的会话</th><td>已归档，标有<strong>已在</strong>另一台<strong>上继续</strong>。可以<strong>打开那一份</strong>、<strong>移回这台电脑</strong>，或仍<strong>使用这一份</strong></td></tr>
 <tr><th scope="row">移回之后</th><td>它取代已归档的那一份，并完整包含其内容</td></tr>
 </tbody>
 </table>
 <p>移动过程中可以关闭对话框；<strong>设置 → 设备</strong>会显示进度，到达时会有提示。</p>
 <p>如果连接中断，<strong>重试</strong>会从中断处继续，重启之后也一样，并使用重试时的文件内容。在会话到达之前，<strong>取消</strong>不会在另一台电脑上留下任何内容。</p>
-<p>如果正在接收会话的电脑上 OpenProgram 退出，它会在重新启动后完成接收；会话在完整之后才出现在列表中。期间您在原来那台电脑上修改的文件不会随之移动：此时会话在两台电脑上各有一份，页面会加以说明。</p>
+<p>如果正在接收会话的电脑上 OpenProgram 退出，它会在重新启动后完成接收；会话在完整之后才出现在列表中。期间你在原来那台电脑上修改的文件不会随之移动：此时会话在两台电脑上各有一份，页面会加以说明。</p>
 <p>以下会话不能移动：正在工作的、私密的、还没有消息的，以及回复聊天应用的会话，因为那些消息会送达这台电脑。</p>
 
 <h2 id="places">在每个客户端中</h2>
@@ -127,6 +130,8 @@
 <tr><th scope="row">无法连接</th><td>唤醒另一台电脑并在那里打开 OpenProgram。不在家时，请在那台电脑上打开<a href="other-devices.html#ways-in">任何地方</a></td></tr>
 <tr><th scope="row">请先更新</th><td>更新另一台电脑上的 OpenProgram</td></tr>
 <tr><th scope="row">已吊销这台电脑</th><td>重新配对</td></tr>
+<tr><th scope="row">它是你的吗？</th><td>在<strong>设置 → 设备</strong>中回答提问。如果那里没有提问，请重新配对这两台电脑</td></tr>
+<tr><th scope="row">这台电脑不在那边的你的设备中</th><td>在另一台电脑上回答同一个提问；在此之前不包含密钥</td></tr>
 <tr><th scope="row">已经在保持相同的配置</th><td>在另一台电脑上已开启相同配置。两台中有一台开启即可</td></tr>
 <tr><th scope="row">项目超过 4 GB</th><td>先在另一台电脑上克隆它，之后只会移动它没有的部分。未提交的文件也计算在内：请让 Git 忽略大文件，或仅移动会话</td></tr>
 <tr><th scope="row">会话已在另一台电脑上</th><td>只是响应丢失了。<strong>重试</strong>会标记这里的副本，不会产生第二份</td></tr>

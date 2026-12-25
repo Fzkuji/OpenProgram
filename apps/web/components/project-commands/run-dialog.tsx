@@ -83,7 +83,7 @@ function Shown({ run, state, target, onAsk, onClose }: {
       </div>
       <DialogFooter>
         {run.status === "failed" ? (
-          <Button variant="elevated" onClick={() => void ask()}>{text("Ask the Agent About This Failure", "让智能体处理这次失败")}</Button>
+          <Button variant="elevated" onClick={() => void ask()}>{text("Ask the Agent About This Failure", "让 Agent 处理这次失败")}</Button>
         ) : null}
         {running
           ? <Button variant="destructive" disabled={Boolean(state.busy)} onClick={() => void state.stop(run.name)}>{text("Stop", "停止")}</Button>

@@ -15,6 +15,7 @@
 - **`safe_http.py`** — Consumer declarations and peer-constrained Runtime HTTP clients
 - **`safe_http_network.py`** — Network backends that only connect to the addresses a URL decision resolved
 - **`url_policy.py`** — Pure URL normalization and address policy for Runtime-owned HTTP
+- **`ways_in.py`** — The addresses at which other devices reach this computer now
 - **`webhook_signatures.py`** — Multi-provider inbound webhook signature verification helpers
 - **`websocket_proxy.py`** — WebSockets dialled through an HTTP proxy, when the proxy or the far end gives up
 

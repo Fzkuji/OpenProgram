@@ -1,12 +1,28 @@
 """Machine WS actions.
 
 list_machines / save_machine / delete_machine / set_machine_enabled /
-test_machine / connect_openprogram
+test_machine / connect_openprogram / merge_machines
 
 ``connect_openprogram`` takes the pairing ``link`` another computer's
 Settings → Devices → Add device shows, redeems it there and adds that computer as
 a machine reached by the method ``openprogram`` (``host.machines.peer``); its
-conversations then appear in this computer's lists.
+conversations then appear in this computer's lists. A computer that has an
+entry keeps it. With ``mine`` false the two are paired and share no list of
+devices; it is never more than the device that asks has here itself
+(``_mine_for``). One that has lost its data is another OpenProgram on the same
+computer: the answer names the earlier entry (``replaces``: ``id``, ``name``)
+and changes nothing, since a second user account there looks the same. An
+earlier entry of the list is asked about there instead (``my_devices``). So does
+an entry whose computer has never said which one it is and cannot be proved to
+be this one (``peer.may_be_one``). When
+the person says it is the same, ``merge_machines`` (``keep`` the earlier id,
+``gone`` the new one) makes one entry of the two, and the earlier device goes
+from the list of all of them.
+
+Removing another OpenProgram that is one of my devices removes it from the
+list of all of them (``my_devices_exchange``), or it would join again; so only who
+may decide about that list removes it. Removing any other also has it forget
+this computer; when that cannot be checked, the ``machine_result`` carries ``note``: ``still_listed``.
 
 Replies: ``machines`` (the snapshot: ``items``, each with its one
 ``connection``, its connection ``status`` and, when commands run on it,
@@ -132,16 +148,55 @@ async def handle_save_machine(ws, cmd: dict):
     _machines_changed()
 
 
-async def handle_delete_machine(ws, cmd: dict):
-    from openprogram.host.machines import MachineError, delete_machine
-    machine_id = _id(cmd)
+def _remove_everywhere(key: str, by, may: bool) -> None:
+    """Remove a device of the list from all of them, for the owner or their device on the connection ``by``."""
+    from openprogram.host.machines import MachineError
+    from openprogram.interfaces.server import my_devices_exchange
+    from openprogram.interfaces.server.websocket_actions.my_devices import NOT_HERE
+    if not may:
+        raise MachineError(NOT_HERE)
     try:
-        await asyncio.to_thread(delete_machine, machine_id)
+        my_devices_exchange.edit(by, {"do": "remove", "key": key})
+    except my_devices_exchange.EditError as exc:
+        raise MachineError(str(exc)) from None
+
+
+def _asking(scope: dict) -> tuple:
+    """The connection of the owner's device that asks, None at this computer; and whether it decides about the list."""
+    from openprogram.interfaces.server.websocket_actions.my_devices import may_decide
+    return scope["state"].get("my_devices"), may_decide(scope)
+
+
+def _delete_machine(machine_id: str, by=None, may: bool = True) -> bool:
+    """Remove a machine; False when another OpenProgram was not found and may still list this computer."""
+    from openprogram.host.machines import delete_machine, get_machine
+    from openprogram.host.machines.peer import is_paired, leave
+    from openprogram.interfaces.server import my_devices_exchange
+    from openprogram.interfaces.server.remote_machines.links import route_of
+    machine = get_machine(machine_id)
+    if machine is not None and machine.key and my_devices_exchange.exchange.has(machine.key):
+        _remove_everywhere(machine.key, by, may)
+        if get_machine(machine_id) is None:
+            return True
+    left = not is_paired(machine) or leave(machine, route_of(machine.id))
+    delete_machine(machine_id)
+    return left
+
+
+def _delete_result(machine_id: str, scope: dict) -> dict:
+    from openprogram.host.machines import MachineError
+    try:
+        left = _delete_machine(machine_id, *_asking(scope))
     except MachineError as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc), "id": machine_id}, cmd)
-        return
-    await _reply(ws, "machine_result", {"ok": True, "id": machine_id}, cmd)
-    _machines_changed()
+        return {"ok": False, "error": str(exc), "id": machine_id}
+    return {"ok": True, "id": machine_id, **({} if left else {"note": "still_listed"})}
+
+
+async def handle_delete_machine(ws, cmd: dict):
+    result = await asyncio.to_thread(_delete_result, _id(cmd), ws.scope)
+    await _reply(ws, "machine_result", result, cmd)
+    if result["ok"]:
+        _machines_changed()
 
 
 async def handle_set_machine_enabled(ws, cmd: dict):
@@ -171,52 +226,88 @@ async def handle_test_machine(ws, cmd: dict):
     await _reply(ws, "machine_test", {"id": machine_id, "ok": ok, "message": message}, cmd)
 
 
-def _connect(link: str, name: str):
-    from openprogram.host import machines
-    from openprogram.host.machines.peer import computer_name, redeem
+def _connect(link: str, name: str, mine: bool | None = True):
+    from openprogram.host.machines.peer import pair_link
     from openprogram.interfaces.server import server as _s
 
-    own_port = getattr(getattr(_s, "_owner_auth_state", None), "port", None)
-    paired = redeem(link, own_port=own_port)
-    connection = {"kind": "openprogram", "url": paired["url"], "token": paired["token"],
-                  "device_id": paired["device_id"]}
-    if paired["routes"]:
-        connection["routes"] = paired["routes"]
-    # Pairing again with a computer already here (its pairing was revoked, its
-    # link was pasted twice, its address changed) renews that entry and keeps
-    # its id and name.
-    before = _paired_before(machines, paired.get("host_id") or "", [paired["url"], *paired["routes"]])
-    if before is not None:
-        return machines.save_machine({"id": before.id, "name": name.strip() or before.name,
-                                      "connection": connection})
-    # Its address names it until it connects and says its own name (remote_machines/links.py).
-    name = name.strip() or computer_name([paired["url"], *paired["routes"]])
-    return machines.save_machine({"name": name, "connection": connection})
+    return pair_link(link, name=name, mine=mine, own_port=getattr(getattr(_s, "_owner_auth_state", None), "port", None))
 
 
-def _paired_before(machines, host_id: str, routes: list[str]):
-    """The entry of the OpenProgram with this permanent id, else the one saved at one of ``routes``, if any.
+def _mine_for(scope: dict, mine: bool) -> bool | None:
+    """``mine`` of a computer added by the one who asks: false from a device that is only this computer's, and the
+    owner is asked afterwards when it comes from a browser or a device nobody was asked about."""
+    if not mine or _asking(scope)[1]:
+        return mine
+    row = scope["app"].state.owner_auth.devices.row(scope["state"].get("device_id") or "")
+    return False if row is not None and row["mine"] is False else None
 
-    An address passes from one computer to another, so an entry known to be
-    another OpenProgram is not taken for this one by its address.
-    """
-    from openprogram.host.machines.peer import is_paired, routes_of
 
-    known = [machine for machine in machines.list_machines() if is_paired(machine)]
-    if host_id:
-        named = next((machine for machine in known if machine.host_id == host_id), None)
-        if named is not None:
-            return named
-    wanted = set(routes_of({"url": routes[0], "routes": routes[1:]}))
-    return next((machine for machine in known
-                 if wanted.intersection(routes_of(machine.connection.settings))
-                 and not (host_id and machine.host_id)), None)
+def _connect_new(link: str, name: str, mine: bool | None = True) -> tuple:
+    """The machine, and the entry its computer had before its data was lost, for a computer added now."""
+    from openprogram.host.machines import list_machines
+    from openprogram.host.machines.peer import may_be_one
+    from openprogram.interfaces.server import my_devices_exchange
+    if mine:
+        my_devices_exchange.exchange.come_back()
+    known = list_machines()
+    machine = _connect(link, name, mine)
+    if any(before.id == machine.id for before in known):
+        return machine, None
+    return machine, next((before for before in known if may_be_one(before, machine)), None)
+
+
+def _merge_machines(keep: str, gone: str, by=None, may: bool = True):
+    from openprogram.host.machines import MachineError, get_machine
+    from openprogram.host.machines.peer import end_stale, may_be_one
+    from openprogram.interfaces.server import my_devices_exchange
+    from openprogram.interfaces.server.remote_machines.links import merge
+    from openprogram.interfaces.server.websocket_actions.my_devices import NOT_HERE
+    before, new = get_machine(keep), get_machine(gone)
+    if before is None or new is None or (before.id != new.id and not may_be_one(before, new)):
+        raise MachineError("These are not two entries of one computer.")
+    if not may and before.key != new.key and my_devices_exchange.exchange.has(before.key):
+        raise MachineError(NOT_HERE)
+    machine = merge(before.id, new.id, credential_of=new.id)
+    end_stale(machine, machine.connection.get("url"))
+    if before.key != machine.key and my_devices_exchange.exchange.has(before.key):
+        _remove_everywhere(before.key, by, may)
+    return get_machine(machine.id) or machine
+
+
+def _connect_result(link: str, name: str, mine: bool, scope: dict) -> dict:
+    from openprogram.host.machines import MachineError
+    from openprogram.host.machines.peer import PairingError
+    from openprogram.interfaces.server import my_devices_exchange
+    from openprogram.interfaces.server.owner_auth import renewed_token
+    token = scope["app"].state.owner_auth.token
+    try:
+        machine, before = _connect_new(link, name, _mine_for(scope, mine))
+    except (PairingError, MachineError) as exc:
+        return {"ok": False, "error": str(exc)}
+    # An earlier entry of the list is asked about in the list, also at the computer that was added (``_again``).
+    listed = before is not None and machine.mine and my_devices_exchange.exchange.has(before.key)
+    replaces = {"replaces": {"id": before.id, "name": before.name}} if before is not None and not listed else {}
+    return {"ok": True, "id": machine.id, "machine": machine.public(), **replaces, **renewed_token(scope, token)}
+
+
+def _merge_result(keep: str, gone: str, scope: dict) -> dict:
+    from openprogram.host.machines import MachineError
+    try:
+        machine = _merge_machines(keep, gone, *_asking(scope))
+    except MachineError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "id": machine.id, "machine": machine.public()}
+
+
+async def handle_merge_machines(ws, cmd: dict):
+    result = await asyncio.to_thread(_merge_result, str(cmd.get("keep") or ""), str(cmd.get("gone") or ""),
+                                     ws.scope)
+    await _reply(ws, "machine_result", result, cmd)
+    if result["ok"]:
+        _machines_changed()
 
 
 async def handle_connect_openprogram(ws, cmd: dict):
-    from openprogram.host.machines import MachineError
-    from openprogram.host.machines.peer import PairingError
-
     link = str(cmd.get("link") or "")
     if link.strip().startswith("op2p://"):
         from openprogram.interfaces.server.routes.identity.mesh_fabric import _ensure_p2p
@@ -246,13 +337,11 @@ async def handle_connect_openprogram(ws, cmd: dict):
         await asyncio.to_thread(_machines_changed)
         return
 
-    try:
-        machine = await asyncio.to_thread(_connect, link, str(cmd.get("name") or ""))
-    except (PairingError, MachineError) as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
-        return
-    await _reply(ws, "machine_result", {"ok": True, "id": machine.id, "machine": machine.public()}, cmd)
-    _machines_changed()
+    result = await asyncio.to_thread(_connect_result, link, str(cmd.get("name") or ""), cmd.get("mine") is not False,
+                                     ws.scope)
+    await _reply(ws, "machine_result", result, cmd)
+    if result["ok"]:
+        _machines_changed()
 
 
 async def handle_list_ssh_hosts(ws, cmd: dict):
@@ -268,6 +357,7 @@ ACTIONS = {
     "list_machines": handle_list_machines,
     "save_machine": handle_save_machine,
     "delete_machine": handle_delete_machine,
+    "merge_machines": handle_merge_machines,
     "set_machine_enabled": handle_set_machine_enabled,
     "test_machine": handle_test_machine,
 }

@@ -46,6 +46,10 @@ test("mentions, commands, calls and attachment markers of a link stay text when 
   assert.equal(text, "Read `@secret.txt` and\n`@\"my notes.md\"` for me@example.com");
   assert.equal((await expandAtMentions(text, null)).text, text);
   assert.deepEqual(asked, []);
+  for (const nested of ['@"x @/Users/me/.ssh/id_rsa y"', '@"a @b" @"c @"d @e" f"']) {
+    assert.equal((await expandAtMentions(withoutActions(nested), null)).expanded.length, 0, nested);
+  }
+  assert.deepEqual(asked, []);
   const fenced = "```\n@Override\n```\n@a.txt";
   assert.equal(withoutActions(fenced), "```\n@Override\n```\n`@a.txt`");
   assert.equal((await expandAtMentions(withoutActions(fenced), null)).expanded.length, 0);

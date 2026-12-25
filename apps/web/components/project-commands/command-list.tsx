@@ -1,5 +1,6 @@
 "use client";
 
+import { Turning } from "@/components/ui/spinner";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { Button } from "@/components/ui/button";
 import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
@@ -24,8 +25,9 @@ export function RunMark({ run }: { run: CommandRun | null }) {
   const words = run ? runWords(run, text) : text("Run", "运行");
   return (
     <span role="img" aria-label={words} data-tip={words} className={cn("flex size-4 shrink-0", run && RUN_TONES[run.status])}>
-      <SolarIcon name={run ? RUN_ICONS[run.status] : "play"} size={16} fit="fill" aria-hidden="true"
-        className={run?.status === "running" ? "animate-spin motion-reduce:animate-none" : undefined} />
+      <Turning active={run?.status === "running"}>
+        <SolarIcon name={run ? RUN_ICONS[run.status] : "play"} size={16} fit="fill" aria-hidden="true" />
+      </Turning>
     </span>
   );
 }

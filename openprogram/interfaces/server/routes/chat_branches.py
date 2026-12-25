@@ -32,10 +32,13 @@ from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.interfaces.server.rbac import (
     authorize_session_tenant,
+    limited_access,
     require_route_scope,
 )
+from openprogram.state.authority import normalize_authority
 
 _log = logging.getLogger(__name__)
 
@@ -114,7 +117,7 @@ def _fork_response(result: dict) -> JSONResponse:
 def _fork_user_turn_and_run(
     session_id: str, pivot_id: str, new_content: str | None,
     attachments: list[dict] | None = None, client_request_id: str | None = None,
-    lookup_only: bool = False,
+    lookup_only: bool = False, authority: dict | None = None, from_owner: bool = True,
 ) -> dict:
     """Shared engine for retry / edit.
 
@@ -183,10 +186,10 @@ def _fork_user_turn_and_run(
             local_owner_authority,
             restricted_mesh_peer_authority,
         )
-        turn_authority = restricted_mesh_peer_authority() or local_owner_authority()
+        authority = authority or restricted_mesh_peer_authority() or local_owner_authority()
         try:
             plan = plan_fork(rows_of_fork(_db_for_retry(), session_id, pivot_id), pivot_id, new_content,
-                             authority=turn_authority)
+                             authority=authority)
         except ForkError as exc:
             return {"__error__": (str(exc), exc.status)}
         src_user, new_user, new_msg_id = plan.source, plan.message, plan.msg_id
@@ -225,7 +228,7 @@ def _fork_user_turn_and_run(
             session_dir = _db_for_retry()._session_dir(session_id)  # noqa: SLF001
             if attachments:
                 new_user["content"] = _persist_attachments(
-                    session_id, attachments, str(new_user.get("content") or ""),
+                    session_id, attachments, str(new_user.get("content") or ""), named_here=from_owner,
                 )
             else:
                 # A retry sends the pictures its message sent, where they stood.
@@ -239,7 +242,6 @@ def _fork_user_turn_and_run(
                 media = records_for_attachments(session_dir, dispatch_attachments, first_index)
                 if media:
                     new_user["media"] = media
-        authority = turn_authority
         # A retry or an edit makes a new branch that starts with a copy of
         # the settings the branch it leaves from has now (model, effort,
         # permission, Sandbox, Agent), never the settings the old turn ran
@@ -403,7 +405,7 @@ def _fork_user_turn_and_run(
     }
 
 
-async def _fork_once(body: dict, session_id: str, pivot_id: str, **fork: Any) -> JSONResponse:
+async def _fork_once(request: Request | None, body: dict, session_id: str, pivot_id: str, **fork: Any) -> JSONResponse:
     """Run a retry or an edit off the event loop, a repeat of it after its first attempt."""
     from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import run_one_attempt
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import client_request_id_of
@@ -411,6 +413,9 @@ async def _fork_once(body: dict, session_id: str, pivot_id: str, **fork: Any) ->
     request_id = client_request_id_of(body)
     if request_id:
         fork["client_request_id"] = request_id
+    if isinstance(request, Request):  # a direct unit-test call has none
+        fork["authority"] = normalize_authority(authority_of(request.scope))
+        fork["from_owner"] = not limited_access(request.scope)
     result = await run_one_attempt(
         session_id, request_id, _fork_user_turn_and_run, session_id, pivot_id, **fork,
     )
@@ -441,7 +446,7 @@ async def post_chat_retry(request: Request = None, body: dict = None):
     if tenant_err is not None:
         return tenant_err
     # Same blocking store and admission work as edit; keep it off the loop.
-    return await _fork_once(body, session_id, pivot_id, new_content=None)
+    return await _fork_once(request, body, session_id, pivot_id, new_content=None)
 
 
 REWIND_MODES = ("code_and_conversation", "conversation", "code")
@@ -465,7 +470,7 @@ def _rewind_plan(session_id: str, msg_id: str, mode: str, restore_observed: list
     )
     return {key: plan.get(key) for key in (
         "status", "mode", "files", "summary", "has_changes", "skipped",
-        "observed", "shell_gaps", "no_snapshots", "snapshot_limits", "beside",
+        "observed", "shell_gaps", "no_snapshots", "snapshot_limits", "snapshot_left_out", "beside",
         "code_available", "code_unavailable_reason", "checkpoint", "conflicts",
         "unavailable", "plan_hash", "plan_hashes", "idempotency_key", "user_text",
         "attachments", "linked_impacts", "turns_reverted", "error", "error_code",
@@ -734,7 +739,7 @@ async def post_chat_edit(request: Request = None, body: dict = None):
         return JSONResponse(content={"error": "Message content or attachments required"}, status_code=400)
     # File persistence and admission perform blocking disk IO. Keep the event
     # loop available for other sessions while the reservation owns this edit.
-    return await _fork_once(body, session_id, pivot_id,
+    return await _fork_once(request, body, session_id, pivot_id,
                             new_content=new_content, attachments=attachments)
 
 

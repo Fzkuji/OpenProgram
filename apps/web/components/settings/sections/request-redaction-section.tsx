@@ -27,6 +27,7 @@ import { REQUEST_REDACTION_URL } from "@/lib/settings/settings-urls";
 import { SettingsRow, SettingsSection } from "../settings-ui";
 
 const LAST = { dateStyle: "medium", timeStyle: "short" } as const;
+const WHEN = { en: new Intl.DateTimeFormat(undefined, LAST), zh: new Intl.DateTimeFormat("zh-CN", LAST) };
 
 export function RequestRedactionSection() {
   const { text, locale } = useTranslation();
@@ -81,7 +82,7 @@ export function RequestRedactionSection() {
       setBusy(false);
     }
   };
-  const when = (at: number) => new Date(at * 1000).toLocaleString(locale === "zh" ? "zh-CN" : undefined, LAST);
+  const when = (at: number) => WHEN[locale].format(at * 1000);
   const named = (row: { label: string; label_zh: string; name: string }) => (
     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
       {text(row.label, row.label_zh)}

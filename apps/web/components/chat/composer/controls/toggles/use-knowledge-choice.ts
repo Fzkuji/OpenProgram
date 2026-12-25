@@ -12,8 +12,8 @@ import { showToast } from "@/lib/format-utils/toast";
 import { useChatFilesHere } from "@/lib/files/files-here";
 import { useTranslation } from "@/lib/i18n";
 import {
-  KNOWLEDGE_TOPIC, chooseCollections, readUse, refusalText, type CollectionChoice, type CollectionUse,
-} from "@/lib/knowledge/collections";
+  KNOWLEDGE_TOPIC, chooseCollections, readUse, type CollectionChoice, type CollectionUse,
+} from "@/lib/knowledge/conversation-use";
 import { LOCAL_ID } from "@/lib/machines/machine-form";
 import { withoutHostTools } from "@/lib/models/harnesses";
 import { useChanged } from "@/lib/net/ws/changes";
@@ -75,7 +75,10 @@ export function useKnowledgeChoice(open: boolean) {
     asked.current += 1;
     chooseCollections(stored, branch, next).then(
       (answer) => patchSettings({ knowledge: answer.choice }),
-      (error) => { patchSettings({ knowledge: before }); showToast(refusalText(error, text), { tone: "error" }); },
+      (error) => {
+        patchSettings({ knowledge: before });
+        void import("@/lib/knowledge/collections").then(({ refusalText }) => showToast(refusalText(error, text), { tone: "error" }));
+      },
     );
   }, [stored, branch, choice, patchSettings, text]);
   const toggle = useCallback((id: string) => {

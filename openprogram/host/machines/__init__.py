@@ -77,6 +77,14 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 SECRET_MARKER = {"secret": True}
 # What ``Machine.public`` adds to the connection for display; never stored.
 _DISPLAY_KEYS = ("label", "label_zh", "where", "known")
+# What an entry holds beside what a client edits: what the computer said of itself, the earlier ids of the
+# entry (``also``), whether it has proved itself (``machines.proof``), the rows of credentials it gave
+# before, to be ended there (``stale``), whose credential this is in a copied data folder (``copy_of``,
+# ``holder``), the key it has proved (``key``) and whether it is the owner's own (``mine``, false included).
+_KEPT_KEYS = ("system", "host_id", "host_machine", "host_profile", "proves", "stale", "copy_of", "holder", "key",
+              "mine")
+# Beside a machine's secrets: credentials it had before of which a copy is not renewed yet.
+_OWED = "replaced"
 _DEFAULT_PORTS = {"http": 80, "https": 443, "vnc": 5900, "ssh": 22}
 
 
@@ -119,6 +127,24 @@ class Machine:
     # The permanent id of the OpenProgram it is (``handshake.host_identity``), kept from when it last said so;
     # "" unknown. It tells that a machine found at another address is this one.
     host_id: str = ""
+    # The computer that OpenProgram runs on and its profile there ("" the usual one), as it said them.
+    host_machine: str = ""
+    host_profile: str = ""
+    # The ids of entries merged into this one: each still names it.
+    also: tuple[str, ...] = ()
+    # The other OpenProgram has proved that it gave the credential, so an address that does not is not it.
+    proves: bool = False
+    # Rows of earlier credentials that the other OpenProgram may still list.
+    stale: tuple[str, ...] = ()
+    # The computer that this one's data folder was copied from, when the other OpenProgram knows the credential
+    # as that one's: it is not ended there from here.
+    copy_of: str = ""
+    # The computer and profile that the credential was given to (``peer.holder``); "" from an older version.
+    holder: str = ""
+    # The other OpenProgram's own key (``host/my_devices/key.py``) once it has proved it, "" until then.
+    key: str = ""
+    # Whether the owner counts it among their own devices; None when never asked, False for this computer only.
+    mine: Optional[bool] = None
 
     @property
     def method(self) -> str:
@@ -198,6 +224,14 @@ class Machine:
             data["system"] = self.system
         if self.host_id:
             data["host_id"] = self.host_id
+        if self.host_profile:
+            data["host_profile"] = self.host_profile
+        if self.also:
+            data["also"] = list(self.also)
+        if self.copy_of:
+            data["copy_of"] = self.copy_of
+        if self.mine is not None:
+            data["mine"] = self.mine
         if self.discovered:
             data["discovered"] = True
         return data
@@ -230,6 +264,10 @@ def _local() -> Machine:
     return Machine(LOCAL_ID, "This computer", Connection("local"), system=here.own_system())
 
 
+def _texts(raw: Any) -> tuple[str, ...]:
+    return tuple(item for item in raw if isinstance(item, str) and item) if isinstance(raw, list) else ()
+
+
 def _from_item(raw: Any) -> Optional[Machine]:
     if not isinstance(raw, dict):
         return None
@@ -241,7 +279,11 @@ def _from_item(raw: Any) -> Optional[Machine]:
         return None
     return Machine(machine_id, str(raw.get("name") or machine_id).strip() or machine_id, connection,
                    enabled=raw.get("enabled") is not False, system=here.system_name(raw.get("system")),
-                   host_id=str(raw.get("host_id") or ""))
+                   host_id=str(raw.get("host_id") or ""), host_machine=str(raw.get("host_machine") or ""),
+                   host_profile=str(raw.get("host_profile") or ""), also=_texts(raw.get("also")),
+                   proves=raw.get("proves") is True, stale=_texts(raw.get("stale")),
+                   copy_of=str(raw.get("copy_of") or ""), holder=str(raw.get("holder") or ""),
+                   key=str(raw.get("key") or ""), mine=raw["mine"] if isinstance(raw.get("mine"), bool) else None)
 
 
 def list_machines(cfg: Optional[dict[str, Any]] = None) -> list[Machine]:
@@ -258,12 +300,23 @@ def list_machines(cfg: Optional[dict[str, Any]] = None) -> list[Machine]:
 
 
 def get_machine(machine_id: Optional[str], cfg: Optional[dict[str, Any]] = None) -> Optional[Machine]:
+    """The machine with this id, or the one that the machine with this id became part of (``merge_machines``)."""
     if not machine_id:
         return None
-    for machine in list_machines(cfg):
-        if machine.id == machine_id:
-            return machine
-    return None
+    known = list_machines(cfg)
+    return next((machine for machine in known if machine.id == machine_id), None) or next(
+        (machine for machine in known if machine_id in machine.also), None)
+
+
+def canonical_id(machine_id: str) -> str:
+    """The id its machine has now; an id that names none stays as it is. Two ids are compared by this."""
+    machine = get_machine(machine_id)
+    return machine.id if machine is not None else machine_id
+
+
+def _ids(cfg: Optional[dict[str, Any]] = None) -> set[str]:
+    """Every id that names a machine, earlier ones included."""
+    return {machine_id for machine in list_machines(cfg) for machine_id in (machine.id, *machine.also)}
 
 
 def local_machine(cfg: Optional[dict[str, Any]] = None) -> Machine:
@@ -277,7 +330,7 @@ def discovered_machines(cfg: Optional[dict[str, Any]] = None) -> list[Machine]:
     where a list is built for a person or a turn, not on every tool call.
     A discovered machine whose id a configured one already uses is left out.
     """
-    taken = {machine.id for machine in list_machines(cfg)}
+    taken = _ids(cfg)
     found: list[Machine] = []
     for kind in kinds.all_kinds():
         if kind.discover is None:
@@ -341,6 +394,20 @@ def _write_secrets(machine_id: str, values: dict[str, str]) -> None:
 def secret(machine: Machine, key: str) -> str:
     """A secret setting of the machine's connection, read from the state directory's ``auth/machines``."""
     return str(_read_secrets(machine.id).get(key) or "")
+
+
+def owed(machine: Machine) -> list[str]:
+    """Credentials the machine had before of which a copy could not be renewed: they are not ended yet."""
+    return secret(machine, _OWED).split()
+
+
+def _with_owed(values: dict[str, str], tokens: list[str]) -> dict[str, str]:
+    rest = {key: value for key, value in values.items() if key != _OWED}
+    return {**rest, _OWED: " ".join(dict.fromkeys(tokens))} if tokens else rest
+
+
+def owe(machine: Machine, tokens: list[str]) -> None:
+    _write_secrets(machine.id, _with_owed(_read_secrets(machine.id), tokens))
 
 
 # ---- changes -------------------------------------------------------------------
@@ -413,9 +480,19 @@ def _normalize_payload(payload: dict[str, Any], held: dict[str, str],
     if not isinstance(raw, dict):
         raise MachineError("connection must be an object with a kind")
     item["connection"], secrets = _normalize_connection(raw, stored.get("connection"), held)
-    if item["connection"].get("kind") == (stored.get("connection") or {}).get("kind"):
-        item.update({key: stored[key] for key in ("system", "host_id") if stored.get(key)})
     return item, secrets
+
+
+def _keep(item: dict[str, Any], stored: dict[str, Any]) -> None:
+    """Take over from the stored entry what a client does not edit; what a computer said of itself only while
+    it is reached the same way."""
+    same = item["connection"].get("kind") == (stored.get("connection") or {}).get("kind")
+    item.update({key: stored[key] for key in (*(_KEPT_KEYS if same else ()), "also") if _says(stored, key)})
+
+
+def _says(raw: dict[str, Any], key: str) -> bool:
+    """Whether an entry says something under ``key``: of ``mine``, "no" is an answer too."""
+    return bool(raw.get(key)) or key == "mine" and raw.get(key) is False
 
 
 def _writable(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -430,7 +507,7 @@ def _writable(cfg: dict[str, Any]) -> dict[str, Any]:
 def new_machine_id(name: str) -> str:
     """An id for a machine added without one: its name in id form, made unique."""
     base = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-_")[:40] or "machine"
-    taken = {machine.id for machine in list_machines()} | {machine.id for machine in _discovered_safely()}
+    taken = _ids() | {machine.id for machine in _discovered_safely()}
     candidate, number = base, 2
     while candidate in taken:
         candidate, number = f"{base}-{number}", number + 1
@@ -512,15 +589,20 @@ def save_machine(payload: dict[str, Any]) -> Machine:
         payload = {**payload, "id": new_machine_id(payload["name"])}
     machine_id = str(payload.get("id") or "").strip().lower()
     known = _ID_RE.match(machine_id) is not None
-    item, secrets = _normalize_payload(payload, _read_secrets(machine_id) if known else {},
-                                       _stored_item(machine_id) if known else {})
+    held = _read_secrets(machine_id) if known else {}
+    item, secrets = _normalize_payload(payload, held, _stored_item(machine_id) if known else {})
     if any(found.id == item["id"] for found in _discovered_safely()):
         raise MachineError(f"{item['id']!r} is the name of a discovered device; choose another id")
     _refuse_shared_screen(item["id"], item)
     _admit(item, secrets)
 
     def mutate(cfg: dict[str, Any]) -> None:
+        owner = get_machine(item["id"], cfg)
+        if owner is not None and owner.id != item["id"]:
+            raise MachineError(f"{item['id']!r} is an earlier id of machine {owner.id!r}; choose another id")
         section = _writable(cfg)
+        _keep(item, next((raw for raw in section["items"]
+                          if isinstance(raw, dict) and raw.get("id") == item["id"]), {}))
         kept = [raw for raw in section["items"] if not (isinstance(raw, dict) and raw.get("id") == item["id"])]
         position = next((index for index, raw in enumerate(section["items"])
                          if isinstance(raw, dict) and raw.get("id") == item["id"]), len(kept))
@@ -528,7 +610,7 @@ def save_machine(payload: dict[str, Any]) -> Machine:
         section["items"] = kept
 
     cfg = user_config.update_config(mutate)
-    _write_secrets(item["id"], secrets)
+    _write_secrets(item["id"], _with_owed(secrets, held.get(_OWED, "").split()))
     machine = get_machine(item["id"], cfg)
     assert machine is not None
     if not machine.enabled:
@@ -536,23 +618,130 @@ def save_machine(payload: dict[str, Any]) -> Machine:
     return machine
 
 
-def note_host(machine_id: str, *, name: str = "", system: str = "", host_id: str = "") -> bool:
-    """Keep what a machine said about itself, so it shows while it is away too. Its name replaces the stored
-    one only where the caller found that nobody chose it. True when something changed."""
-    system = here.system_name(system)
-    stored = _stored_item(machine_id)
-    fresh = {key: value for key, value in (("name", name.strip()), ("system", system),
-                                               ("host_id", host_id.strip())) if value}
-    if not stored or all(stored.get(key) == value for key, value in fresh.items()):
-        return False
-
+def change_entry(machine_id: str, change: Callable[[dict[str, Any]], None]) -> None:
+    """Apply ``change`` to a machine's stored entry as it is on disk now."""
     def mutate(cfg: dict[str, Any]) -> None:
         for raw in _writable(cfg)["items"]:
             if isinstance(raw, dict) and raw.get("id") == machine_id:
-                raw.update(fresh)
+                change(raw)
+                for key in _KEPT_KEYS:
+                    if not _says(raw, key):
+                        raw.pop(key, None)
 
     user_config.update_config(mutate)
+
+
+def note_host(machine_id: str, *, name: str = "", system: str = "", host_id: str = "", host_machine: str = "",
+              host_profile: str = "") -> bool:
+    """Keep what a machine said about itself, so it shows while it is away too. Its name replaces the stored
+    one only where the caller found that nobody chose it. True when something changed."""
+    stored = _stored_item(machine_id)
+    fresh = {key: value for key, value in (("name", name.strip()), ("system", here.system_name(system)),
+                                           ("host_id", host_id.strip())) if value}
+    if host_id.strip():
+        fresh.update(host_machine=host_machine, host_profile=host_profile)
+    if not stored or all((stored.get(key) or "") == value for key, value in fresh.items()):
+        return False
+    change_entry(machine_id, lambda raw: raw.update(fresh))
     return True
+
+
+# Told ``(the old one, the new one, the computer's addresses)`` when the credential for another OpenProgram is
+# replaced, before the old one is ended there: the layers above that kept a copy put the new one in its place.
+# The old one is "" for a computer that had no entry; its addresses are given when it was just paired.
+credential_listeners: list[Callable[[str, str, list[str]], None]] = []
+
+
+def credential_replaced(old: str, new: str, routes: list[str] | None = None) -> bool:
+    """False when a copy was not renewed, so the old credential must not end yet (``owe``)."""
+    done = True
+    if old == new:
+        return done
+    for listener in list(credential_listeners):
+        try:
+            listener(old, new, routes or [])
+        except Exception:
+            _log.warning("a copy of a replaced credential was not renewed", exc_info=True)
+            done = False
+    return done
+
+
+#: Held while the entry of another OpenProgram is made, renewed or merged, so two at once do not lose a credential.
+pairing_lock = threading.Lock()
+
+
+def merge_machines(keep: str, gone: str, *, credential_of: str = "", said: str = "") -> Machine:
+    """Make one entry of two that lead to the same OpenProgram; returns it.
+
+    The entry ``keep`` keeps its id and place, and the id ``gone`` names it
+    from then on (``also``), so what was written down under either still
+    works. It has the addresses of both, the credential of ``credential_of``
+    (the one that has just worked; ``keep`` when left out) and the name a
+    person typed: one that is neither read off an address nor ``said``, the
+    computer's own. The other credential is only noted (``stale``);
+    ``peer.end_stale`` ends it with the kept one.
+    """
+    from openprogram.host.machines import peer
+
+    with pairing_lock:
+        kept, other = get_machine(keep), get_machine(gone)
+        if kept is None or other is None:
+            raise MachineError(f"unknown machine {(gone if kept else keep)!r}")
+        if kept.id == other.id:
+            return kept  # Merged already.
+        if not (peer.is_paired(kept) and peer.is_paired(other)):
+            raise MachineError("only two pairings with one OpenProgram become one device")
+        worked, replaced = (other, kept) if canonical_id(credential_of) == other.id else (kept, other)
+        token, old = secret(worked, "token"), secret(replaced, "token")
+        routes = peer.routes_of({"routes": [*peer.routes_of(worked.connection.settings),
+                                            *peer.routes_of(replaced.connection.settings)]})
+        # A credential in a copied data folder is the other computer's, which goes on using it.
+        stale = sorted({row for machine in (kept, other) if not peer.is_copied(machine)
+                        for row in (*machine.stale, *peer.rows_of(machine))} - {peer.own_row(worked)})
+
+        # A name a person typed, else the one the computer said, else one read off an address.
+        def worth(machine: Machine) -> int:
+            return 1 if machine.name == said else 0 if peer.named_by_address(machine) else 2
+
+        named = max((kept, other), key=worth)
+        # A computer that has lost its data has a new key, which is seen at its next connection.
+        proved = worked.key or (replaced.key if peer.same_id(worked, replaced) or not worked.host_id else "")
+        told = worked if worked.host_id else replaced
+
+        def mutate(cfg: dict[str, Any]) -> None:
+            section = _writable(cfg)
+            raws = {raw["id"]: raw for raw in section["items"] if isinstance(raw, dict) and raw.get("id")}
+            if kept.id not in raws or other.id not in raws:
+                raise MachineError("one of the two devices was removed")
+            raw = raws[kept.id]
+            connection = {**raws[worked.id]["connection"], "url": routes[0], "routes": routes[1:],
+                          "device_id": peer.own_row(worked)}
+            if not routes[1:]:
+                del connection["routes"]
+            raw.update(name=named.name, connection=connection, stale=stale, proves=worked.proves,
+                       copy_of=worked.copy_of, holder=worked.holder, key=proved,
+                       mine=worked.mine if worked.mine is not None else replaced.mine,
+                       system=worked.system or replaced.system, host_id=told.host_id,
+                       host_machine=told.host_machine, host_profile=told.host_profile,
+                       also=list(dict.fromkeys([*kept.also, other.id, *other.also])))
+            if kept.enabled or other.enabled:
+                raw.pop("enabled", None)
+            for key in _KEPT_KEYS:
+                if not _says(raw, key):
+                    raw.pop(key, None)
+            section["items"] = [item for item in section["items"] if item is not raws[other.id]]
+
+        left = [*owed(kept), *owed(other)]
+        if not credential_replaced(old, token):
+            left.append(old)
+        # The kept entry has a credential that works at every moment: first that, then the entries, then the
+        # file of the other one goes. The copies are renewed before: once the entry is written the old one ends.
+        _write_secrets(kept.id, _with_owed(_read_secrets(worked.id), left))
+        cfg = user_config.update_config(mutate)
+        _write_secrets(other.id, {})
+    machine = get_machine(kept.id, cfg)
+    assert machine is not None
+    return machine
 
 
 def _discovered_safely() -> list[Machine]:
@@ -567,6 +756,7 @@ def delete_machine(machine_id: str, *, wait: bool = False) -> None:
     exit before a background removal ends)."""
     if machine_id == LOCAL_ID:
         raise MachineError("'local' is this computer; it is built in and cannot be removed")
+    machine_id = canonical_id(machine_id)
 
     def mutate(cfg: dict[str, Any]) -> None:
         section = _writable(cfg)
@@ -588,6 +778,7 @@ def set_enabled(machine_id: str, enabled: bool, *, wait: bool = False) -> Machin
         raise MachineError("this computer cannot be switched off")
     if get_machine(machine_id) is None:
         raise MachineError(f"unknown machine {machine_id!r}")
+    machine_id = canonical_id(machine_id)
 
     def mutate(cfg: dict[str, Any]) -> None:
         section = _writable(cfg)
@@ -810,7 +1001,11 @@ __all__ = [
     "MachineError",
     "SECRET_MARKER",
     "bind_turn_environment",
+    "canonical_id",
+    "change_entry",
     "connection_address",
+    "credential_listeners",
+    "credential_replaced",
     "current_environment",
     "delete_machine",
     "discovered_machines",
@@ -821,6 +1016,7 @@ __all__ = [
     "list_environments",
     "list_machines",
     "local_machine",
+    "merge_machines",
     "new_machine_id",
     "releasers",
     "remove_instances",

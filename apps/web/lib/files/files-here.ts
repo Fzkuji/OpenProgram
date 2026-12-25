@@ -2,7 +2,7 @@
  *  default app and a page opened from disk take paths of this computer
  *  only; a project or a chat can be on another one, where the same path
  *  names another file or none. */
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import {
   LOCAL_ID,
@@ -31,13 +31,29 @@ export function useFolderHere(project: FolderOwner | null | undefined): boolean 
   return useMachines((s) => !project || projectFolderHere(project, s.items));
 }
 
+/** Told when the shown chat, or its list of projects, is another one. */
+function followShownProjects(notify: () => void): () => void {
+  let shown = useSessionStore.getState().currentSessionId;
+  let stop = subscribeSessionProjects(shown, notify);
+  const stopShown = useSessionStore.subscribe(({ currentSessionId }) => {
+    if (currentSessionId === shown) return;
+    shown = currentSessionId;
+    stop();
+    stop = subscribeSessionProjects(shown, notify);
+    notify();
+  });
+  return () => { stopShown(); stop(); };
+}
+
 /** Whether the project's folder is on this computer's disk. True for a
- *  project no list has named yet. */
+ *  project no list has named yet. Another chat or a new list that names the
+ *  same machine draws nothing again. */
 export function useProjectFolderHere(projectId: string): boolean {
-  const sessionId = useSessionStore((s) => s.currentSessionId);
-  const subscribe = useCallback((notify: () => void) => subscribeSessionProjects(sessionId, notify), [sessionId]);
-  const listing = useSyncExternalStore(subscribe, () => peekSessionProjects<Listing>(sessionId), () => null);
-  return useFolderHere(listing?.projects?.find((each) => each.id === projectId));
+  const machineId = useSyncExternalStore(followShownProjects, () => {
+    const listing = peekSessionProjects<Listing>(useSessionStore.getState().currentSessionId);
+    return projectMachineId(listing?.projects?.find((each) => each.id === projectId));
+  }, () => LOCAL_ID);
+  return useFolderHere({ machine_id: machineId });
 }
 
 /** The files a chat names are here unless another computer's OpenProgram

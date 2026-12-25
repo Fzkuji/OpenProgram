@@ -60,6 +60,9 @@ test("a project without snapshots opens the dialog and says why; a choice of the
   const [line] = logic.snapshotLines({ ...plan, no_snapshots: [], beside }, text);
   assert.match(line, /“Tidy up”, one that is private or deleted\. Some of these changes can be theirs/);
   assert.deepEqual(logic.snapshotLines({ status: "ready" }, text), []);
+  const leftOut = { status: "ready", no_snapshots: [], snapshot_left_out: ["references", "data"] };
+  assert.match(logic.snapshotLines(leftOut, text)[0], /^Changes in references, data are not listed/);
+  assert.match(logic.snapshotLines(leftOut, zh)[0], /^references、data 里的改动没有列出/);
 });
 
 test("what has the place of a file is named, with what to do", () => {

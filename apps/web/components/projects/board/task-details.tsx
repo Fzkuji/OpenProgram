@@ -10,6 +10,7 @@ import { useSimpleView } from "@/lib/interface-view/store";
 import {
   moneyText, problemText, readBoardHistory, stateLabel, stateTone, type BoardEvent, type BoardTask, type TaskAction,
 } from "@/lib/projects/project-board";
+import { resultsText } from "@/lib/worktrees/worktree-model";
 import { TaskActions } from "./board-card";
 
 type Text = (en: string, zh: string) => string;
@@ -30,7 +31,7 @@ export function eventText(event: BoardEvent, text: Text): string {
     case "review": return event.note === "restored" ? text("Restored", "已恢复") : event.note === "not continued" ? text("Could not go on", "未能继续")
       : text("Finished, waits to be accepted", "已完成，等待验收");
     case "done": return event.note === "accepted" ? text("Accepted", "已验收") : event.note === "marked as done" ? text("Marked as done", "标记为已完成")
-      : event.note === "accepted by the coordinator" ? text("Accepted by the coordinating agent", "由协调智能体验收") : event.note === "restored" ? text("Restored", "已恢复")
+      : event.note === "accepted by the coordinator" ? text("Accepted by the coordinating agent", "由协调 Agent 验收") : event.note === "restored" ? text("Restored", "已恢复")
       : event.note === "its parts are done" ? text("Its parts are done", "各部分均已完成") : text("Done", "已完成");
     case "cancelled": return text("Removed", "已移除");
     case "open": return event.note === "reopened" ? text("Reopened", "重新打开") : event.note === "restored" ? text("Restored", "已恢复")
@@ -51,6 +52,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
   const tone = stateTone(task.state);
   const names = task.changes?.names ?? [];
   const merged = task.changes?.worktree_status;
+  const results = resultsText(task.changes ?? {}, text);
   const section = "text-fs-sm font-medium text-text-secondary";
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -62,7 +64,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
               <Badge variant={tone ?? "muted"} dot>{stateLabel(task.state, text)}</Badge>
               {(task.agent_name ?? task.agent) && <span>{task.agent_name ?? task.agent}</span>}
               {task.cost_usd > 0 && <span>{moneyText(task.cost_usd)}</span>}
-              {task.from_agent && <span>{text("Added by an agent", "由智能体添加")}</span>}
+              {task.from_agent && <span>{text("Added by an agent", "由 Agent 添加")}</span>}
             </div>
           </DialogDescription>
         </DialogHeader>
@@ -108,6 +110,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
                 )}
               </ul>
             ) : <p className="text-fs-base text-text-secondary">{text("No file was changed.", "没有改动文件。")}</p>}
+            {results && <p className="text-fs-base break-words">{results}</p>}
           </section>
         )}
         {(history.data?.length ?? 0) > 0 && (

@@ -1,5 +1,6 @@
 import { useFunctions } from "@/lib/abilities/functions-store";
 import { onMachinesMessage } from "@/lib/machines/store";
+import { onMyDevices } from "@/lib/my-devices/store";
 import { dispatchChanged } from "@/lib/net/ws/changes";
 import { noteFrontendBuild } from "@/lib/net/ws/frontend-reload";
 import { missedSinceLoad } from "@/lib/net/ws/missed-since-load";
@@ -51,6 +52,9 @@ export const catalogFrames: FrameHandlers = {
   },
   machines: ({ data: d }) => {
     onMachinesMessage(d);
+  },
+  my_devices_view: ({ data: d }) => {
+    onMyDevices(d);
   },
   frontend_build: ({ data: d }) => {
     // Static import: after a swap this page's lazy chunks no longer exist.

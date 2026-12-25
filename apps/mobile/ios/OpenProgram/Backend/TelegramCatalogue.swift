@@ -71,6 +71,17 @@ final class TelegramCatalogue {
     var refused: ((TelegramWorld) -> Void)?
     /// The computer with this id proved that it gave the phone its credential.
     var proved: ((String) -> Void)?
+    /// The computer proved its device key.
+    var bound: ((String, String) -> Void)?
+    /// The newest card of the computer with this key names these ways to it. It answers at the last one now.
+    var moved: ((String, [String], String?) -> Void)?
+    /// A computer of the person's list gave the phone a credential, at this address.
+    var letIn: ((Computer, String, String) -> Void)?
+    /// The person said whether a computer is one of their own (nil: it is to be asked), or removed the device with this key.
+    var owned: ((String, Bool?) -> Void)?
+    var dropped: ((String) -> Void)?
+    /// The person is asked something about their devices.
+    var asks: ((DeviceQuestion) -> Void)?
     /// What Telegram's screens say about the computers changed (`marks`).
     var remarked: (([Mark]) -> Void)?
 
@@ -78,6 +89,7 @@ final class TelegramCatalogue {
     var arrangement = TelegramArrangement.kept()
 
     private(set) var worlds: [TelegramWorld] = []
+    private(set) lazy var devices = MyDevices(catalogue: self)
     private(set) var projects: [Project] = []
     /// The tabs over the projects, as Telegram knows them.
     private var shownTabs: [Tab] = []
@@ -128,6 +140,31 @@ final class TelegramCatalogue {
                 ComputerStore.shared.proved(id)
             }
         }
+        self.bound = { id, key in
+            DispatchQueue.main.async {
+                ComputerStore.shared.learn(id, key: key)
+            }
+        }
+        self.moved = { key, ways, address in
+            DispatchQueue.main.async {
+                ComputerStore.shared.move(key, to: ways, answering: address)
+            }
+        }
+        self.letIn = { computer, token, address in
+            DispatchQueue.main.async {
+                ComputerStore.shared.join(computer, token: token, at: address)
+            }
+        }
+        self.owned = { id, mine in
+            DispatchQueue.main.async {
+                ComputerStore.shared.own(id, mine)
+            }
+        }
+        self.dropped = { key in
+            DispatchQueue.main.async {
+                ComputerStore.shared.forget(key: key)
+            }
+        }
         self.refused = { [weak self] world in
             guard let self else {
                 return
@@ -158,6 +195,7 @@ final class TelegramCatalogue {
                 .sink { [weak self] in
                     self?.queue.async {
                         self?.worlds.forEach { $0.connection.wake() }
+                        self?.devices.wake()
                         // A time said in words may be another day's by now.
                         self?.remark()
                     }
@@ -205,6 +243,7 @@ final class TelegramCatalogue {
                 world.connection.follow(item.routes, last: item.last)
             }
         }
+        self.devices.computersChanged()
     }
 
     /// A computer's state, with what the phone kept of it.
@@ -226,9 +265,13 @@ final class TelegramCatalogue {
         self.remark()
     }
 
-    /// The app is not in front any more.
+    /// The app is not in front any more, and may be ended without another
+    /// word: what the next run goes on from is written when this is over.
+    /// Without its numbers a message Telegram has would get another one, and
+    /// without its page a new reply could pass for the last one.
     func rest() {
         self.worlds.forEach { $0.rest() }
+        self.identity.finish()
     }
 
     /// What waits until Telegram has read the chat list: before that it

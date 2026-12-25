@@ -351,6 +351,8 @@
 <tr><th scope="row">仍在运行</th><td>命令在调用返回后继续运行时，它最近的一次快照保留在 <code translate="no">running/</code>。<code translate="no">write_stdin</code>、一轮的开始和结束，以及回退计划会建立下一次快照；Git 没有回答时，由其中的下一个来建立。不同之处记到正在运行的轮次；没有正在运行的轮次时，记到命令运行期间最后的那一轮。</td></tr>
 <tr><th scope="row">智能体继续工作、Worker 结束</th><td>外部智能体在一轮结束后继续工作时也这样处理：直到下一轮开始，或在停止或失败 5 秒之后。Worker 结束时正在运行的内容，在它下次启动时记录</td></tr>
 <tr><th scope="row">覆盖范围</th><td>整个项目，命令在它的某个子文件夹里运行时也一样；<code translate="no">.gitignore</code> 里的文件也包括在内。不包含依赖、缓存和构建文件夹、<code translate="no">.git</code>、链接和超过 10 MB 的文件，Git 跟踪的文件除外</td></tr>
+<tr><th scope="row">被忽略的大文件夹</th><td>项目接近 50,000 个文件或 2 GB 的上限时，不再包含 Git 忽略的文件夹中最大的几个，直到其余内容低于上限。被忽略的小文件夹仍然包括在内。<code translate="no">folder.json</code> 在 <code translate="no">left_out</code> 中列出它们；设置、回退和 <code translate="no">/rewind</code> 会显示它们。Git 是否仍忽略它们，最多每十分钟在命令之前检查一次</td></tr>
+<tr><th scope="row">内容只在线上</th><td>内容不在本机的文件（macOS 的 iCloud 云盘、Windows 的 OneDrive）不读取，因此不会引起下载；它的改动列为没有保存内容</td></tr>
 <tr><th scope="row">内容</th><td>逐字节保存：不应用换行规则、过滤器，也不读取用户的配置。权限位、只读标记和空文件夹写在 notes 里，回退时重新设置。在 macOS 和 Linux 上，notes 还保存文件夹的权限，供回退重新创建文件夹时使用。只改变权限位的命令记为该文件的一次改动，没有改动的行</td></tr>
 <tr><th scope="row">链接</th><td>notes 保存每个链接指向哪里。新的链接、改为指向别处的链接和已消失的链接列为未保存：回退不会建立或删除链接</td></tr>
 <tr><th scope="row">从别处移进来的文件</th><td>与<a href="#shell-scan">扫描</a>之后一样，比命令更早、而命令之前不在项目里的文件记为 <code translate="no">moved_in</code>，回退保留它。它占了已有文件的位置时，根据 inode 识别，并且建立第一次快照的 Worker 必须仍在运行。Windows 的文件夹列表不包含 inode，因此在那里只有创建时间与原有文件不同时才能识别</td></tr>
@@ -362,8 +364,8 @@
 <tr><th scope="row">已停止的轮次</th><td>停止一轮时仍在建立的快照，建立完成后连同它在 <code translate="no">running/</code> 中的标记一起丢弃</td></tr>
 <tr><th scope="row">私密对话</th><td>对话结束时，<code translate="no">project_snapshots.forget</code> 从每个存储中删除它的改动、标记和快照，以及没有其他记录指向的内容。完成之前在 <code translate="no">forget/</code> 中留有记录，因此存储正在使用或 Worker 中途结束时，会在一天内补做。其他对话在同一文件夹中记录的改动保留，其中的文件内容是当时的状态</td></tr>
 <tr><th scope="row">同时进行</th><td>每个存储一把锁，让所有对话和进程的快照依次进行。两条命令都看到的改动记录在两个对话里，并各自注明另一个对话</td></tr>
-<tr><th scope="row">保留时间</th><td>30 天；仍有对话的某一轮用到它时更久。所有项目合计 5 GB，超过后先清理最大的存储里最早的改动。每天检查一次，一个项目里每有 512 MB 的文件改动也检查一次。清理旧快照期间开始的命令由扫描覆盖</td></tr>
-<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 关闭了它。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
+<tr><th scope="row">保留时间</th><td>30 天；仍有对话的某一轮用到它时更久。所有项目合计 5 GB，超过后先清理最大的存储里最早的改动。文件夹消失满一周的存储先于其他存储清理，工作树的存储随工作树一起删除。每天检查一次，一个项目里每有 512 MB 的文件改动也检查一次。清理旧快照期间开始的命令由扫描覆盖</td></tr>
+<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、不计被忽略的大文件夹仍超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 关闭了它。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
 <tr><th scope="row">向用户说明</th><td>提示的检查点里的 <code translate="no">no_snapshots</code> 保存一轮没有快照的原因。回退计划和 Review 的轮次或分支列表返回这些原因、<code translate="no">snapshot_limits</code> 和 <code translate="no">beside</code>，后者是工作时间重叠的其他对话。私密、已删除或属于其他项目的对话只计数，不写名称</td></tr>
 <tr><th scope="row">说明的位置</th><td>Web 对话框、Review 和终端里的 <code translate="no">/rewind</code>。用户自己的选择（<code translate="no">off</code>，或聊天没有项目）不会单独打开对话框</td></tr>
 <tr><th scope="row">设置</th><td><code translate="no">GET /api/project-snapshots</code> 列出每个项目占用的空间，<code translate="no">DELETE /api/project-snapshots/&lt;id&gt;</code> 删除一个存储，只对所有者开放。有命令正在运行，或外部智能体仍在工作时拒绝删除。对话保留自己的记录，其中的文件此后为 <code translate="no">no_backup</code></td></tr>

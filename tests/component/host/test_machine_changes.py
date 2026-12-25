@@ -101,6 +101,21 @@ def test_a_rewind_puts_the_files_of_a_turn_back_on_the_machine(box):
     assert box.fs.mode(f"{box.project.path}/gone.sh") == "755"
 
 
+def test_a_program_edited_and_then_deleted_comes_back_as_a_program(box):
+    _fill(box)
+
+    def act():
+        _remote.read(box.fs, "gone.sh", 1, 100)
+        assert _remote.edit(box.fs, "gone.sh", "sh", "bash", False).startswith("Edited box:")
+        assert _remote.apply_patch(box.fs, [("delete", f"{box.project.path}/gone.sh", [])]).startswith("Deleted")
+
+    _turn(box.sessions, act)
+    plan = plan_rewind("s", "u1")
+    rewind_to("s", "u1", idempotency_key=plan["idempotency_key"], expected_plan_hash=plan["plan_hash"])
+    assert _texts(box.folder) == BEFORE
+    assert box.fs.mode(f"{box.project.path}/gone.sh") == "755"
+
+
 def test_a_patch_deletes_only_a_file_as_it_was_read(box):
     _fill(box)
     fs, delete = box.fs, [("delete", f"{box.project.path}/a.py", [])]

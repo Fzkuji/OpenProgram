@@ -40,7 +40,6 @@ final class TelegramWaitItem {
     }
 
     let id: String
-    let orderIndex: Int
     let sessionId: String
     var kind: String
     var executionId: String
@@ -78,13 +77,12 @@ final class TelegramWaitItem {
     var closed = false
     var resolvedSummary: String?
 
-    init?(from dict: [String: Any], orderIndex: Int) {
+    init?(from dict: [String: Any]) {
         guard let id = dict["id"] as? String, !id.isEmpty,
               let sessionId = dict["session_id"] as? String, !sessionId.isEmpty else {
             return nil
         }
         self.id = id
-        self.orderIndex = orderIndex
         self.sessionId = sessionId
         self.kind = (dict["kind"] as? String) ?? "question"
         self.executionId = (dict["execution_id"] as? String) ?? ""
@@ -298,6 +296,11 @@ final class TelegramWaitItem {
         self.waitGeneration = max(self.waitGeneration, (dict["wait_generation"] as? Int) ?? 0)
     }
 
+    /// The button that opens a protected form.
+    static var fillTitle: String {
+        return Self.isChinese ? "填写" : "Fill In"
+    }
+
     /// Says that `summary` was not accepted and why. `code` is the computer's
     /// rejection code; nil when no result came.
     static func refusal(of summary: String, code: String?) -> String {
@@ -324,7 +327,7 @@ final class TelegramWaitItem {
         case "secure_input_not_text":
             reason = zh ? "每一项只能是一行文字" : "an entry is one line of text"
         case "secure_input_busy":
-            reason = zh ? "agent 正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
+            reason = zh ? "智能体正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
         case "secure_input_moved_on":
             reason = zh ? "提问之后页面或命令已经变化，没有填入任何内容" : "the page or the command has changed since the question, so nothing was filled in"
         case "secure_input_failed":
@@ -606,8 +609,8 @@ final class TelegramWaitItem {
         let name = "opw:\(self.id)"
         let decline = Content.Button(title: zh ? "拒绝回答" : "Decline", payload: "\(name):decline")
         if self.secureForm != nil {
-            content.parts.append(.hint(zh ? "请用下面的按钮填写。发到聊天里的文字会交给 agent。" : "Use the button below. Text sent to the chat goes to the agent."))
-            content.rows.append([Content.Button(title: zh ? "填写" : "Fill In", payload: "\(name):form")])
+            content.parts.append(.hint(zh ? "请用下面的按钮填写。发到聊天里的文字会交给智能体。" : "Use the button below. Text sent to the chat goes to the agent."))
+            content.rows.append([Content.Button(title: Self.fillTitle, payload: "\(name):form")])
             content.rows.append([decline])
             return
         }

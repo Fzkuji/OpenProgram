@@ -17,6 +17,7 @@ _KINDS = {"settings": "Settings", "skills": "Skills", "commands": "Commands", "m
           "instructions": "Instructions", "models": "Model services", "keys": "Keys"}
 _NOTICES = {
     "keys_off": "{name} does not give out its keys. Allow it there: openprogram config set own_computers.give_keys true",
+    "not_mine_there": "Keys are left out: this computer is not among your devices on {name}. Say there in Settings > Devices that it is yours.",
     "not_encrypted": "Keys are left out: {name} is reached without encryption.",
     "unreadable_here": "{kind}: the file on this computer is damaged, so nothing of it is changed on either one.",
     "unreadable_there": "{kind}: the file on {name} is damaged, so nothing of it is changed on either one.",
@@ -54,7 +55,7 @@ class _Here:
     """No worker runs: this process does it."""
 
     def ask(self, method: str, path: str = "", body: Any = None) -> dict[str, Any]:
-        from openprogram.operations.own_computers import moves, sharing
+        from openprogram.operations.own_computers import computer, moves, sharing
         from openprogram.operations.own_computers.computer import Away
         from openprogram.operations.own_computers.conversation import NoSuchConversation
         from openprogram.operations.own_computers.departures import CannotGo
@@ -85,7 +86,7 @@ class _Here:
                 conversation.fields(body["session_id"])
                 departures.go_on_here(body["session_id"])
                 return {"session_id": body["session_id"]}
-            return {"computers": sharing.overview(), "runs": sharing.history(), "moves": moves.recent()}
+            return {"computers": sharing.overview(), "not_asked": computer.not_asked(), "runs": sharing.history(), "moves": moves.recent()}
         except (Away, CannotGo, NotPlaced) as exc:
             raise _Refused(exc.message) from exc
         except NoSuchConversation as exc:
@@ -106,10 +107,18 @@ def _service() -> Any:
     return _Here() if endpoint is None else _Worker(endpoint)
 
 
+def _whose(computers: list[dict[str, str]]) -> str:
+    names = " and ".join(computer["name"] for computer in computers)
+    return (f"nobody has said yet whether {names} {'is' if len(computers) == 1 else 'are'} yours; answer that in Settings > Devices, "
+            "or pair again if nothing is asked there")
+
+
 def _computer(state: dict[str, Any], named: str | None) -> dict[str, Any]:
     computers = state["computers"]
     if not computers:
-        raise _Refused("no other computer is paired; pair one in Settings > Devices")
+        if state["not_asked"]:
+            raise _Refused(_whose(state["not_asked"]))
+        raise _Refused("no other computer of yours is paired; pair one in Settings > Devices")
     if named is None:
         if len(computers) == 1:
             return computers[0]
@@ -155,8 +164,11 @@ def _list(service: Any, args: Any) -> int:
     if args.json:
         emit_json(state)
         return 0
-    if not state["computers"]:
-        print("No other computer is paired. Pair one in Settings > Devices.")
+    if state["not_asked"]:
+        said = _whose(state["not_asked"])
+        print(f"{said[0].upper()}{said[1:]}.")
+    elif not state["computers"]:
+        print("No other computer of yours is paired. Pair one in Settings > Devices.")
     for computer in state["computers"]:
         last = computer["last"] or {}
         said = ("off" if not computer["on"] else last.get("message") if last.get("error") else

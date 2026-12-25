@@ -55,7 +55,7 @@ def test_every_kind_is_counted_once_and_a_link_leads_nowhere(state, tmp_path):
     _file(state / "config.json", 5000)
     _file(state / "logs" / "runtime.log", 9000)
     _file(state / "worker.log.1", 6000)
-    _file(state / "cache" / "file-thumbnails" / "a.png", 20_000)
+    _file(state / "cache" / "file-thumbnails" / "a.png", 20_480)
     _file(state / "cache" / "other" / "b", 7000)
     _file(state / "runtime" / "toolchain" / "cache" / "npm" / "c", 30_000)
     _file(state / "runtime" / "versions" / "v" / "d", 40_000)
@@ -96,7 +96,7 @@ def test_the_page_says_what_each_kind_is_and_what_is_lost(state):
 
 
 def test_clearing_caches_frees_them_and_nothing_else(state):
-    _file(state / "cache" / "file-thumbnails" / "a.png", 20_000)
+    _file(state / "cache" / "file-thumbnails" / "a.png", 20_480)
     _file(state / "repo_index" / "a.sqlite", 8000)
     _file(state / "runtime" / "toolchain" / "node_modules" / "c", 30_000)
     kept = _file(state / "config.json", 5000)
@@ -153,23 +153,23 @@ def test_a_cleared_kind_does_not_offer_what_has_to_stay(state):
     from openprogram.state.store.record.removal import FORMER
 
     _file(state / FORMER / "one" / "messages.json", 9000)
-    note = _file(state / FORMER / "projects.json", 3000)
-    video = _file(state / "computer-use" / "video" / "a.mp4", 40_000)
-    _file(state / "browser-states" / "cookies", 5000)
+    note = _file(state / FORMER / "projects.json", 4096)
+    video = _file(state / "computer-use" / "video" / "a.mp4", 40_960)
+    _file(state / "browser-states" / "cookies", 8192)
     report.measure_here()
 
-    assert clearing.clear("former")["freed"] >= 9000 and clearing.clear("browser")["freed"] == 40_000
+    assert clearing.clear("former")["freed"] >= 9000 and clearing.clear("browser")["freed"] == 40_960
 
     shown = _by_id(report.view())
     assert note.exists() and not video.exists()
-    assert shown["former"]["bytes"] == 3000 and shown["former"]["clearable"] == 0
-    assert shown["browser"]["bytes"] == 5000 and shown["browser"]["clearable"] == 0
+    assert shown["former"]["bytes"] == 4096 and shown["former"]["clearable"] == 0
+    assert shown["browser"]["bytes"] == 8192 and shown["browser"]["clearable"] == 0
     report.measure_here()
     assert _by_id(report.view())["former"]["clearable"] == 0, "nor after the next measurement"
 
 
 def test_what_is_cleared_during_a_measurement_is_not_shown_again(state, monkeypatch):
-    _file(state / "cache" / "file-thumbnails" / "a.png", 20_000)
+    _file(state / "cache" / "file-thumbnails" / "a.png", 20_480)
     report.measure_here()
     walks = []
 
@@ -197,7 +197,7 @@ def test_what_is_cleared_during_a_measurement_is_not_shown_again(state, monkeypa
     run = report._running = report._Run()
     report._measure(run)
 
-    assert walks == [20_000, 0] and report._running is None
+    assert walks == [20_480, 0] and report._running is None
     assert _by_id(report.view())["caches"]["bytes"] == 0
 
 
@@ -224,6 +224,21 @@ def test_the_trash_keeps_what_was_deleted_a_moment_ago(state):
     done = clearing.clear("trash")
 
     assert not old.exists() and new.exists() and done["left"] == 1 and done["freed"] >= 9000
+
+
+def test_a_session_of_another_agent_deleted_a_moment_ago_stays_in_the_trash(state):
+    from openprogram.models.usage.harnesses import manage
+
+    folders = {}
+    for id, ago in (("old", 3600), ("new", 60)):
+        folders[id] = state / "trash" / "sessions" / "claude_code" / f"20261224T000000Z-{id}"
+        _file(folders[id] / "files" / "a.jsonl", 9000)
+        (folders[id] / manage.MANIFEST).write_text(json.dumps(
+            {"agent": "claude_code", "id": id, "deleted": time.time() - ago, "items": [{"name": "a.jsonl", "from": "/a.jsonl"}]}))
+
+    done = clearing.clear("trash")
+
+    assert not folders["old"].exists() and folders["new"].exists() and done["left"] == 1
 
 
 def test_conversations_by_size(state):

@@ -66,6 +66,7 @@ def overview(
     """
     projects = [p for p in projects if not p.get("hidden")]
     machines = list(machines)
+    now_part_of = {old: str(machine["id"]) for machine in machines for old in machine.get("also") or ()}
     owner = {sid: p for p in projects for sid in p.get("session_ids") or ()}
     home = next((p for p in projects if p.get("is_default")), None)
     found: list[dict] = []
@@ -77,6 +78,7 @@ def overview(
         project = owner.get(row["id"]) or (home if machine == LOCAL else None)
         if project and not project.get("is_default"):
             machine = project.get("machine_id") or machine
+        machine = now_part_of.get(machine, machine)
         found.append({
             "id": row["id"],
             "title": " ".join(str(row.get("title") or row.get("preview") or row["id"]).split()),

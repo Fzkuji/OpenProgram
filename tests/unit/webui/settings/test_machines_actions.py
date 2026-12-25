@@ -18,6 +18,8 @@ from openprogram.interfaces.server.websocket_actions import machines as actions
 
 
 class _WS:
+    scope = {"state": {"authority": {"speaker_kind": "owner"}}}    # The owner at this computer.
+
     def __init__(self):
         self.sent: list[dict] = []
 

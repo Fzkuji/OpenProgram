@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 
 from openprogram.host import runtime_facts
 from openprogram.host._platform.disk_space import is_disk_full
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 
 from .. import client_language, server as state
 from ..websocket_actions import interface

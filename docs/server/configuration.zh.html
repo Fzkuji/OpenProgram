@@ -45,7 +45,7 @@
 <tr><th scope="row"><code translate="no">limits.auto_continue</code></th><td>中断对话的<a href="../models/providers.zh.html#after-a-usage-limit">用量限制</a>重置后自动继续</td><td>true</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">execution.prevent_idle_sleep</code></th><td>agent 执行期间阻止系统空闲睡眠；Linux 需要 <code translate="no">systemd-inhibit</code></td><td>false</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>直接删除，不移入<a href="../capabilities/permissions.zh.html#deleted-files">回收站</a></td><td>false</td><td>立即</td></tr>
-<tr><th scope="row"><code translate="no">execution.file_snapshots</code></th><td>命令、不报告文件改动的工具或外部智能体的一轮之后，回退时从哪里恢复：项目的快照（<code translate="no">snapshots</code>），或只扫描 512 KB 以内的文件（<code translate="no">scan</code>）；<code translate="no">compare</code> 两种都做，并把只有扫描发现的改动写入日志。<a href="backup.zh.html#project-snapshots">设置 → 备份</a>显示占用的空间</td><td>snapshots</td><td>立即</td></tr>
+<tr><th scope="row"><code translate="no">execution.file_snapshots</code></th><td>命令、不报告文件改动的工具或外部 Agent 的一轮之后，回退时从哪里恢复：项目的快照（<code translate="no">snapshots</code>），或只扫描 512 KB 以内的文件（<code translate="no">scan</code>）；<code translate="no">compare</code> 两种都做，并把只有扫描发现的改动写入日志。<a href="backup.zh.html#project-snapshots">设置 → 备份</a>显示占用的空间</td><td>snapshots</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>一次运行删掉的文件保留几天；0 表示一直保留</td><td>30</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>本机回收站超过这个大小就先清最早的运行；0 表示不限</td><td>5120</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">storage.warn_free_gb</code></th><td><a href="storage.zh.html#full">磁盘</a>可用空间低于此值时提醒；0 表示不提醒</td><td>2</td><td>立即</td></tr>
@@ -75,7 +75,7 @@
 </tbody>
 </table>
 <p class="note">后三项防止你访问的网页向 <code translate="no">127.0.0.1</code> 打开 WebSocket 驱动 agent，或把自己的域名重新解析到回环地址。已存储的 API key 无法读回：旧的 reveal 路由返回 410。</p>
-<pre translate="no"><code># 你自己的反向代理；下次启动生效
+<pre translate="no"><code># 你自己的反向代理；一分钟内生效，在 设置 → 设备 → 自己的地址 里修改立即生效
 openprogram config set web.allowed_origins '["https://agent.example.com"]'      # macOS、Linux
 openprogram config set web.allowed_origins '[\"https://agent.example.com\"]'    # PowerShell</code></pre>
 

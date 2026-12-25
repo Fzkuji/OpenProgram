@@ -166,6 +166,50 @@ def test_a_paired_computers_address_takes_its_device_credential(fake, monkeypatc
     assert created["ok"] and remote.key_of(created["id"]) == "device-credential-of-studio"
 
 
+def test_a_computer_paired_again_keeps_its_remote_working(fake, monkeypatch):
+    from openprogram.host.machines import credential_replaced
+    from openprogram.interfaces.server.remote_machines import links  # noqa: F401  tells this layer
+    from openprogram.models.providers.settings.storage import create_custom_provider
+    monkeypatch.setattr(remote, "paired_key", lambda address: "device-credential-of-studio")
+    paired = create_custom_provider("", "Studio", ADDRESS)["id"]
+    credential_replaced("another-credential", "device-credential-of-omen")
+    assert remote.key_of(paired) == "device-credential-of-studio"
+    credential_replaced("device-credential-of-studio", "device-credential-renewed")
+    assert remote.key_of(paired) == "device-credential-renewed"
+
+
+def test_a_computer_removed_and_added_again_opens_its_remotes_again(fake, monkeypatch):
+    from openprogram.host.machines import credential_replaced, delete_machine, save_machine
+    from openprogram.interfaces.server.remote_machines import links  # noqa: F401  tells this layer
+    from openprogram.models.auth.store import get_store
+    from openprogram.models.providers.settings.storage import create_custom_provider
+
+    def credential(letter: str) -> str:
+        return f"opd1.{letter * 16}.{letter * 43}"
+
+    def entry(name: str, address: str, letter: str) -> None:
+        save_machine({"id": name, "name": name, "connection": {
+            "kind": "openprogram", "url": address, "token": credential(letter), "device_id": letter * 16}})
+
+    monkeypatch.setattr(remote, "paired_key", lambda address: credential("a"))
+    paired = create_custom_provider("", "Studio", ADDRESS)["id"]
+    entry("studio", ADDRESS, "a")
+    # Another computer paired at that address: Studio's credential is still in use elsewhere.
+    credential_replaced("", credential("b"), [ADDRESS])
+    assert remote.key_of(paired) == credential("a")
+
+    delete_machine("studio", wait=True)
+    credential_replaced("", credential("c"), ["http://192.168.7.7:18100"])
+    assert remote.key_of(paired) == credential("a")
+    credential_replaced("", credential("d"), [ADDRESS])
+    assert remote.key_of(paired) == credential("d")
+    # One without a key, as the development version gets it from the usual one, takes it as well.
+    for cred in list(get_store().get(paired).credentials):
+        get_store().remove_credential(paired, cred.id)
+    credential_replaced("", credential("e"), [ADDRESS])
+    assert remote.key_of(paired) == credential("e")
+
+
 def test_public_provider_list_marks_only_remote_openprogram_custom_entries(fake):
     from openprogram.models.listing import listing
     from openprogram.models.providers.settings.storage import create_custom_provider

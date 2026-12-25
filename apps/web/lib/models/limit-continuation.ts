@@ -45,7 +45,7 @@ export function limitContinuationText(
     return { line: {
       helper: text(
         "A sub-agent does not continue by itself; the agent that started it was told about the limit",
-        "子 agent 不会自动继续；启动它的 agent 已收到限制信息",
+        "子 Agent 不会自动继续；启动它的 Agent 已收到限制信息",
       ),
       check_in: text("The next check-in goes on with this", "下一次检查会接着处理"),
       one_shot: text(

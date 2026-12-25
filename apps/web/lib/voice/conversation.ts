@@ -19,9 +19,9 @@
  *
  * While someone dictates, in any window, the conversation neither listens nor
  * speaks. One that begins in another window ends this one (microphone-use.ts).
+ *
+ * The page loads this with the first conversation (on-demand.ts).
  */
-import { create } from "zustand";
-
 import { isLive, isSettled } from "@/lib/chat/transcript/model/row-status";
 import { showToast, type ToastLink } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -33,8 +33,9 @@ import { VOICE_STATUS_URL } from "@/lib/settings/settings-urls";
 import { BargeIn } from "./barge-in";
 import { microphoneErrorText } from "./microphone-error";
 import {
-  openReading, pauseReading, resumeReading, stopReading, systemVoicesReady, unlockVoices, useReadAloud, type SpokenText,
+  openReading, pauseReading, resumeReading, stopReading, systemVoicesReady, type SpokenText,
 } from "./read-aloud";
+import { NOT_TALKING, useReadAloud, useVoiceConversation, type ConversationPhase } from "./on-demand";
 import { dictating, onConversationElsewhere, reportConversation } from "./microphone-use";
 import { FRAME_MS, VoiceRecorder } from "./recorder";
 import { joinPhrase } from "./segmenter";
@@ -42,44 +43,6 @@ import { SpeechFeed } from "./speech-feed";
 import { recognizerOf, recognizerProblem, transcribePhrase, VOICE_SETTINGS, type VoiceStatus } from "./speech-service";
 import { spokenCommand } from "./spoken-commands";
 import { SpokenRequest, type RequestInfo, type SpokenPick } from "./spoken-request";
-
-export type ConversationPhase =
-  | "starting"
-  /** Waits for the user to speak. */
-  | "listening"
-  /** The user speaks. */
-  | "hearing"
-  /** What was said is turned into text. */
-  | "transcribing"
-  /** The agent works and says nothing. */
-  | "working"
-  | "speaking"
-  /** A request in the chat waits for the user's decision. */
-  | "deciding"
-  /** Someone dictates, here or in another window. */
-  | "held";
-
-interface VoiceConversationState {
-  /** The chat talked with; null while there is no conversation. */
-  chat: string | null;
-  phase: ConversationPhase;
-  /** The microphone's loudness, 0..1 in tenths. */
-  level: number;
-  /** The engine that writes down the user's words: openai, groq or local. */
-  recognizer: string;
-  /** The service that reads replies aloud; "none" is the system voice. */
-  reader: string;
-  /** How the request that waits is decided: by voice, or on the screen only. */
-  request: "voice" | "screen" | null;
-  /** What just happened and is worth a word on the card; "" most of the time. */
-  note: string;
-}
-
-const OFF: VoiceConversationState = {
-  chat: null, phase: "starting", level: 0, recognizer: "", reader: "", request: null, note: "",
-};
-
-export const useVoiceConversation = create<VoiceConversationState>(() => OFF);
 
 /** The composer of the chat. */
 export interface ConversationHost {
@@ -130,10 +93,8 @@ let host: ConversationHost | null = null;
 
 export async function startVoiceConversation(chat: string): Promise<void> {
   endVoiceConversation();
-  // Called on the user's own press, the only moment a phone lets a page unlock its voices.
-  unlockVoices();
   const conversation = current = new Conversation(chat);
-  useVoiceConversation.setState({ ...OFF, chat });
+  useVoiceConversation.setState({ ...NOT_TALKING, chat });
   await conversation.open();
 }
 
@@ -141,12 +102,7 @@ export function endVoiceConversation(): void {
   const ending = current;
   current = null;
   ending?.close();
-  if (ending) useVoiceConversation.setState(OFF);
-}
-
-/** Stop the voice; the rest of this reply is not read. */
-export function stopSpeaking(): void {
-  stopReading();
+  if (ending) useVoiceConversation.setState(NOT_TALKING);
 }
 
 /** Tells the conversation which request waits for the user's decision. */

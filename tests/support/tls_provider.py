@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import datetime as dt
+from functools import lru_cache
 import ipaddress
 import json
 from pathlib import Path
@@ -84,6 +85,11 @@ def trust(monkeypatch: Any, pem: Path) -> None:
     """Have the managed HTTP clients and the WebSocket client accept :func:`certificate`'s."""
     import certifi
 
+    from openprogram.host.security import safe_http
+
+    # A context that this process made before knows only the usual certificates, and one made now only this one.
+    contexts = lru_cache(maxsize=8)(safe_http._shared_tls_context.__wrapped__)
+    monkeypatch.setattr(safe_http, "_shared_tls_context", contexts)
     monkeypatch.setattr(certifi, "where", lambda: str(pem))
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")

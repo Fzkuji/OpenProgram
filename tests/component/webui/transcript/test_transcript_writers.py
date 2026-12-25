@@ -20,6 +20,7 @@ from openprogram.state.store.record.write import Write
 from openprogram.state.store.session.nodes import Call
 from openprogram.state.store.session.session_store import SessionStore
 from tests.support.conversations import bytes_written
+from tests.support.owner_client import OWNER_SCOPE
 
 
 @pytest.fixture
@@ -354,7 +355,7 @@ def test_a_stop_after_a_finished_message_stores_the_partial_text(store):
 
 def _chat_request(cmd):
     return SimpleNamespace(
-        text="typed", cmd=cmd, user_attachments=None, attachments=None, recording_meta=None,
+        text="typed", cmd=cmd, user_attachments=None, attachments=None, recording_meta=None, comparison=None,
     )
 
 
@@ -419,6 +420,8 @@ def test_a_local_command_forwards_the_send_id(monkeypatch):
     monkeypatch.setattr("openprogram.interfaces.server.routes.chat.run_agent_method_call", run)
 
     class _Socket:
+        scope = OWNER_SCOPE
+
         async def send_text(self, _text):
             return None
 

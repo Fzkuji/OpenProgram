@@ -2,6 +2,9 @@
  *  The codes are those of `/api/file-search` (`incomplete`) and of the
  *  `project_file_search` and `project_text_search` replies (`error_code`). */
 
+/** A folder of 200,000 files takes the Worker several seconds. */
+export const FILE_SEARCH_WAIT_MS = 60_000;
+
 export interface SearchProblem {
   code: string;
   /** The Worker's own words: why a machine cannot be reached, what is wrong with a pattern. */

@@ -51,6 +51,7 @@ def _post(client, **body):
 
 
 def test_without_a_sign_in_nothing_is_answered(client, tmp_path):
+    assert client.get("/api/chat-folder", params={"session_id": "s1"}).status_code in (401, 403)
     for path in ("/api/project-commands", "/api/folder-trust"):
         assert client.get(path, params={"path": str(tmp_path)}).status_code in (401, 403)
         assert client.post(path, json={"path": str(tmp_path)}).status_code in (401, 403)
@@ -61,6 +62,26 @@ def test_an_api_key_is_refused(client, owner, monkeypatch, tmp_path):
     for path in ("/api/project-commands", "/api/folder-trust"):
         assert client.get(path, params={"path": str(tmp_path)}).status_code == 403
         assert client.post(path, json={"path": str(tmp_path), "answer": "always"}).status_code == 403
+
+
+def test_a_window_asks_once_about_the_folder_and_the_conversation_it_opens(client, owner, project, monkeypatch):
+    from openprogram.interfaces.server.routes.execution import processes
+
+    monkeypatch.setattr(processes, "_authorize", lambda *_a, **_k: None)
+    put_in_project("s1", project.id)
+    shown = client.get("/api/chat-folder", params={"session_id": "s1"}).json()
+    assert shown["commands"] == client.get("/api/project-commands", params={"session_id": "s1"}).json()
+    assert shown["trust"] == client.get("/api/folder-trust", params={"session_id": "s1"}).json()
+    assert [row["path"] for row in shown["trust"]["pending"]] == ["AGENTS.md"]
+    assert shown["previews"] == {"previews": [], "found": []} and shown["secrets"]["secrets"] == []
+
+    # A part that cannot be read, or that the caller may not read, does not take the others with it.
+    monkeypatch.setattr(routes, "_commands_view", lambda _folder: 1 / 0)
+    monkeypatch.setattr(processes, "_authorize", lambda *_a, **_k: 1 / 0)
+    shown = client.get("/api/chat-folder", params={"session_id": "s1"}).json()
+    assert shown["commands"] is None and shown["previews"] is None and shown["trust"]["pending"]
+    monkeypatch.setattr(rbac, "require_route_scope", lambda *_a, **_k: ({**owner, "speaker_kind": "api_key"}, None, None))
+    assert client.get("/api/chat-folder", params={"session_id": "s1"}).status_code == 403
 
 
 def test_the_folder_is_that_of_the_conversation_the_project_or_the_path(client, owner, project):

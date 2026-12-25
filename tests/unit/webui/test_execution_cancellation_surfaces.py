@@ -63,7 +63,7 @@ def test_surfaces_send_execution_cancel_and_use_cancel_copy():
     tui_cancel = (
         ROOT / "apps/cli/src/screens/repl/cancelExecution.ts"
     ).read_text(encoding="utf-8")
-    assert "pushSystem('Cancel execution')" in tui_cancel
+    assert "pushSystem(tr('Cancel execution', '取消执行'))" in tui_cancel
     assert "action: 'execution.cancel'" in tui_cancel
     assert "command_id: commandId" in tui_cancel
     assert "expected_version: version" in tui_cancel

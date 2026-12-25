@@ -61,14 +61,16 @@ import { useBoundChat } from "../bound-chat";
 import { notifyGitChanged, useGitRepoClaim, usePullRequestsOpener } from "./git-chip-registry";
 import { GROUP_LABEL, MENU_PANEL, MENU_SEPARATOR, MENU_TAG, itemCls } from "@/components/ui/menu/menu-styles";
 import { checksLabel, fixChecksPrompt, type PrChecks } from "@/lib/git/pr-checks";
-import { describeProblem, type Refusal } from "@/lib/git/github-problems";
+import type { Refusal } from "@/lib/git/github-problems";
 import { openInBrowser } from "@/lib/desktop/open-in-browser";
 import { capital, hostWords, isSupportedHost, type GitHost } from "@/lib/git/hosts";
 import type { PullRequestRepair } from "@/lib/git/pull-requests";
 import { findMachine, useMachines } from "@/lib/machines/store";
-import { ProblemCard } from "../pull-requests/problem-card";
+import { shellPart } from "@/components/shell-part";
 import type { PullRequestPlace } from "../pull-requests/pull-requests-view";
 
+const ProblemCard = shellPart(() => import("../pull-requests/problem-card").then((m) => m.ProblemCard));
+const ProblemTitle = shellPart(() => import("../pull-requests/problem-card").then((m) => m.ProblemTitle));
 const PullRequestsDialog = lazy(() => import("../pull-requests/pull-requests-dialog").then((m) => ({ default: m.PullRequestsDialog })));
 
 /** Each folder's git status as last read, so a chip drawn again shows it at once. */
@@ -444,7 +446,7 @@ export function GitChip({
       <>
         <span className="folder-pill-divider" aria-hidden="true" />
         <Popover open={open} onOpenChange={onOpenChange}>
-          <HoverTip label={<TipBody title={describeProblem(refusal, text).title} detail={text("Click to see how to allow it", "点击查看如何允许")} />}>
+          <HoverTip label={<TipBody title={<ProblemTitle refusal={refusal} />} detail={text("Click to see how to allow it", "点击查看如何允许")} />}>
             <PopoverTrigger asChild>
               <button type="button" className="folder-pill-seg git-seg git-seg-blocked" aria-label={label}>
                 <SolarIcon name="git-branch" size={16} fit="fill" className="git-icon" />
@@ -713,7 +715,7 @@ export function GitChip({
           ) : null}
           {status.pr_problem && !prBlocked && supported ? (
             <div className="git-menu-note">
-              {text(`${capital(one)} not looked up: ${describeProblem(status.pr_problem, text).title}.`, `未能查找${gap}${zh}：${describeProblem(status.pr_problem, text).title}。`)}
+              {text(`${capital(one)} not looked up: `, `未能查找${gap}${zh}：`)}<ProblemTitle refusal={status.pr_problem} />{text(".", "。")}
             </div>
           ) : null}
           {openPr?.checks ? (
@@ -741,7 +743,7 @@ export function GitChip({
           {dirty && !openPr && supported ? (
             <MenuAction onClick={askAgentForPr}>
               <SolarIcon name="chat-round-dots" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">{isGitLab ? text("Commit & open merge request with the agent…", "让 agent 提交并创建合并请求…") : text("Commit & open PR with the agent…", "让 agent 提交并创建 PR…")}</span>
+              <span className="min-w-0 flex-1 truncate">{isGitLab ? text("Commit & open merge request with the agent…", "让 Agent 提交并创建合并请求…") : text("Commit & open PR with the agent…", "让 Agent 提交并创建 PR…")}</span>
             </MenuAction>
           ) : null}
           {prBlocked && !openPr && supported ? <div className="git-menu-note">{prBlocked}</div> : null}

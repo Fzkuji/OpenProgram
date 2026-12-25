@@ -31,7 +31,7 @@ from openprogram.runtime.commands.own_names import is_own
 from openprogram.state import paths, settings
 from openprogram.state.files.private import PrivateAtomicWriteError, _private_atomic_update
 from openprogram.state.files.text_encoding import decoded, text_or_none
-from openprogram.state.user import output_style
+from openprogram.state import output_style
 
 from . import plugin_packages
 from .found import COMMAND, NEW, PRESENT, SKILL, TAKEN, UPDATE, Found, NotImported, PartlyImported

@@ -1,39 +1,28 @@
 "use client";
 
 /**
- * Talking with the assistant (lib/voice/conversation.ts): the button before
- * the send button of an empty input box, and the card above the box while a
- * conversation goes on. The card says what is happening and which services
- * write down the user's words and read the replies aloud.
+ * The card above the input box while a voice conversation goes on
+ * (lib/voice/conversation.ts), loaded with the first one. It says what is
+ * happening and which services write down the user's words and read the
+ * replies aloud, and lets the conversation send through the composer. The
+ * button that begins one is in voice-conversation-button.tsx.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { AudioLines, VolumeX, X } from "lucide-react";
+import { VolumeX, X } from "lucide-react";
 
-import { Button, buttonVariants } from "@/components/ui/button";
-import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { Button } from "@/components/ui/button";
 import { addToDraft } from "@/lib/chat/add-to-draft";
 import { openDecisionFor, sendWaitAnswer } from "@/lib/chat/decisions/answer-wait";
 import { useDecisionDrafts, type DecisionDraft } from "@/lib/chat/decisions/decision-drafts";
 import { useDecisionSubmissions } from "@/lib/chat/decisions/decision-submissions";
 import { translateText, useTranslation } from "@/lib/i18n";
-import { useShortcut, useShortcutLabel } from "@/lib/keybindings/use-keybindings";
 import { useSessionStore } from "@/lib/session-store";
-import { cn } from "@/lib/utils";
-import {
-  endVoiceConversation, joinConversation, setOpenRequest, startVoiceConversation, stopSpeaking, useVoiceConversation,
-  type ConversationPhase,
-} from "@/lib/voice/conversation";
-import { useReadAloud } from "@/lib/voice/read-aloud";
+import { joinConversation, setOpenRequest } from "@/lib/voice/conversation";
+import { endVoiceConversation, stopSpeaking, useReadAloud, useVoiceConversation, type ConversationPhase } from "@/lib/voice/on-demand";
 import type { RequestInfo, SpokenPick } from "@/lib/voice/spoken-request";
 import type { RunningSendMode, SubmitPayload } from "../submit/use-chat-submit";
 import { requestInfo } from "./request-info";
-import { toggleVoiceConversation } from "./toggle-voice";
 import styles from "./voice-conversation.module.css";
-
-/** Whether the voice conversation is with this chat. */
-export function useTalking(chat: string | null): boolean {
-  return useVoiceConversation((s) => chat !== null && s.chat === chat);
-}
 
 const NEW_DRAFT: DecisionDraft = {
   answers: [], stepIndex: 0, collapsed: false, discussionOpen: false, feedback: "", feedbackLocked: false,
@@ -55,25 +44,19 @@ function showPicks({ decision }: RequestInfo, picks: readonly SpokenPick[]): voi
   });
 }
 
-/** The shortcut starts and ends a voice conversation with the chat in front. */
-export function useVoiceConversationShortcut(chat: string | null, inFront: boolean, enabled: boolean): void {
-  useShortcut("chat.voiceConversation", () => {
-    if (!chat || !inFront) return false;
-    toggleVoiceConversation(chat);
-    return true;
-  }, Boolean(chat) && enabled);
+interface ComposerPart {
+  /** Something else uses the microphone here. */
+  blocked: boolean;
+  submit: (mode: RunningSendMode, own: SubmitPayload) => Promise<boolean>;
+  /** The composer's Stop. */
+  stop: () => void;
 }
 
 /** Lets the conversation send through this composer while it is with `chat`. */
 export function useConversationComposer({ chat, talking, blocked, submit, stop }: {
   chat: string | null;
   talking: boolean;
-  /** Something else uses the microphone here. */
-  blocked: boolean;
-  submit: (mode: RunningSendMode, own: SubmitPayload) => Promise<boolean>;
-  /** The composer's Stop. */
-  stop: () => void;
-}): void {
+} & ComposerPart): void {
   const latest = useRef({ submit, stop });
   useLayoutEffect(() => { latest.current = { submit, stop }; });
   useEffect(() => {
@@ -104,37 +87,13 @@ export function useConversationComposer({ chat, talking, blocked, submit, stop }
     // `openDecisionFor` reads both stores.
   }, [chat, talking, pending, submissions, text]);
   useEffect(() => { if (talking) setOpenRequest(request); }, [talking, request]);
-  useEffect(() => { if (talking && blocked) endVoiceConversation(); }, [talking, blocked]);
+  useEffect(() => { if (talking && blocked) void endVoiceConversation(); }, [talking, blocked]);
 }
 
-export function VoiceConversationButton({ chat }: { chat: string }) {
-  const { text } = useTranslation();
-  const key = useShortcutLabel("chat.voiceConversation");
-  const label = text("Voice conversation", "语音对话");
-  return (
-    <HoverTip
-      label={(
-        <TipBody
-          title={key ? `${label} (${key})` : label}
-          detail={text(
-            "Speak and pause: your words are sent and the reply is read aloud. Speak again to interrupt it.",
-            "说完停顿一下就会发送，回复会读给你听；再次开口即可打断。",
-          )}
-        />
-      )}
-    >
-      <button
-        type="button"
-        className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), styles.button)}
-        data-composer-conversation=""
-        aria-label={label}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => void startVoiceConversation(chat)}
-      >
-        <AudioLines aria-hidden="true" />
-      </button>
-    </HoverTip>
-  );
+/** The conversation of the composer's chat: its card, and its part in the composer. */
+export function VoiceConversation({ chat, ...composer }: { chat: string | null } & ComposerPart) {
+  useConversationComposer({ chat, talking: true, ...composer });
+  return <VoiceConversationCard />;
 }
 
 export function VoiceConversationCard() {
@@ -173,12 +132,12 @@ export function VoiceConversationCard() {
         ) : null}
       </div>
       {phase === "speaking" || (phase === "deciding" && sounding) ? (
-        <Button variant="ghost" size="xs" onClick={stopSpeaking}>
+        <Button variant="ghost" size="xs" onClick={() => void stopSpeaking()}>
           <VolumeX aria-hidden="true" />
           {text("Stop reading", "停止朗读")}
         </Button>
       ) : null}
-      <Button variant="ghost" size="xs" onClick={endVoiceConversation}>
+      <Button variant="ghost" size="xs" onClick={() => void endVoiceConversation()}>
         <X aria-hidden="true" />
         {text("End", "结束")}
       </Button>

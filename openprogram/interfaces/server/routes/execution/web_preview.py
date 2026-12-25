@@ -57,18 +57,32 @@ def _unsent_project(request: Request, session_id: str, project_id: str, action: 
     return project_id
 
 
+def _view(request: Request, session_id: str, project_id: str, find: bool) -> dict:
+    processes._authorize(request, session_id)
+    from openprogram.host import web_preview
+
+    body = {"previews": web_preview.listed(session_id)}
+    if find:
+        folder = _folder(session_id, _unsent_project(request, session_id, project_id, "execution.snapshot"))
+        body["found"] = [item.public() for item in web_preview.detect(folder)] if folder else []
+    return body
+
+
+def shown(request: Request, session_id: str, project_id: str = "") -> dict | None:
+    """The previews and the commands found, for an answer that holds more than them; ``None`` when refused."""
+    try:
+        return _view(request, session_id, project_id, True)
+    except Exception:  # noqa: BLE001 - the chip's own address says why
+        _log.debug("previews of %s not read", session_id, exc_info=True)
+        return None
+
+
 def register(app):
     @app.get("/api/session/{session_id}/web-preview")
     def session_web_previews(session_id: str, request: Request, find: bool = True, project_id: str = ""):
         """The previews that run and, with ``find``, the commands found in the project."""
         try:
-            processes._authorize(request, session_id)
-            from openprogram.host import web_preview
-
-            body = {"previews": web_preview.listed(session_id)}
-            if find:
-                folder = _folder(session_id, _unsent_project(request, session_id, project_id, "execution.snapshot"))
-                body["found"] = [item.public() for item in web_preview.detect(folder)] if folder else []
+            body = _view(request, session_id, project_id, find)
             return JSONResponse(body, headers=_NO_STORE)
         except Exception as exc:
             return processes._error(exc)

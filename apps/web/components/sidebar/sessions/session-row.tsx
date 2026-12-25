@@ -11,7 +11,7 @@ import { labelFor, type LegacyConv } from "./helpers";
 import { projectKeeper } from "@/lib/projects/machine-sections";
 import { exportConversation, type ExportFormat } from "@/lib/chat/export-conversation";
 import { saveAsRoutine } from "@/lib/routines/menu-actions";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { ListContext, type MoveTarget } from "./list-context";
 
 /** A project's chats move to every project but their own that the same OpenProgram keeps. */

@@ -20,7 +20,7 @@ test("a workbench thumbnail keeps its layout's proportions, centred, groups unde
 
 test("History lists each project's workbenches in a tab of their own", () => {
   const page = read("components/projects/projects-page.tsx");
-  assert.match(page, /PROJECT_TABS: ProjectTab\[\] = \["chats", "workbenches",/);
+  assert.match(page, /PROJECT_TABS: ProjectTab\[\] = \["chats", "board", "workbenches",/);
   assert.match(page, /<ProjectWorkbenches key=\{selected\.id\} projectId=\{selected\.id\} query=\{query\} \/>/);
   const tab = read("components/workbench/project-workbenches.tsx");
   assert.match(tab, /\/api\/projects\/\$\{encodeURIComponent\(projectId\)\}\/workbenches/);

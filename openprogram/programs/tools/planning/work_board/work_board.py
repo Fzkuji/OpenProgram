@@ -96,6 +96,15 @@ def _board_text(view: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _of_another() -> bool:
+    """Whether the calling turn has less than the owner's rights. The board starts tasks as the owner, so what
+    such a turn writes waits until a person starts it."""
+    from openprogram.runtime.agent.turns.request import get_turn_request
+
+    request = get_turn_request()
+    return request is not None and getattr(request, "authority_tier", None) not in (None, "owner")
+
+
 def _task_action(act: str, project_id: str, own_project: str, args: dict[str, Any]) -> ToolReturn:
     from openprogram.programs.tools.planning.work_board import runs, service, tasks
 
@@ -176,7 +185,7 @@ def _work_board_impl(
             return _task_action(act, project_id, own_project, {
                 "item_id": item_id, "title": title or None, "description": description or None, "note": note,
                 "depends_on": depends_on, "agent": agent, "worktree": worktree, "parent_id": parent_id,
-                "before_id": before_id, "parts": parts, "made_by": session_id})
+                "before_id": before_id, "parts": parts, "made_by": session_id, **({"hold": True} if _of_another() else {})})
         except (KeyError, ValueError, RuntimeError) as exc:
             return _err(str(exc))
     try:
@@ -191,6 +200,7 @@ def _work_board_impl(
                 priority=int(priority),
                 required_skills=tuple(required_skills or ()),
                 depends_on=dep_ids,
+                metadata={"hold": True} if _of_another() else None,
             )
             return _ok_json(asdict(item))
         if act == "list":

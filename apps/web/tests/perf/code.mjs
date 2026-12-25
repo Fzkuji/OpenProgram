@@ -37,10 +37,15 @@ const owner = (module) => /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(module)?.[
 const counted = {};
 function count(name, modules, outputs) {
   const by = counted[name] = { script_bytes: {}, style_bytes: {} };
+  // esbuild writes a style sheet again for every part that is loaded on demand and shows it; a page loads it once.
+  const styled = new Set();
   for (const [file, { inputs: parts }] of Object.entries(outputs)) {
-    const kind = by[file.endsWith(".css") ? "style_bytes" : "script_bytes"];
+    const style = file.endsWith(".css");
+    const kind = by[style ? "style_bytes" : "script_bytes"];
     for (const [module, { bytesInOutput }] of Object.entries(parts)) {
-      if (modules.has(module) && bytesInOutput) kind[owner(module)] = (kind[owner(module)] ?? 0) + bytesInOutput;
+      if (!modules.has(module) || !bytesInOutput || (style && styled.has(module))) continue;
+      if (style) styled.add(module);
+      kind[owner(module)] = (kind[owner(module)] ?? 0) + bytesInOutput;
     }
   }
 }

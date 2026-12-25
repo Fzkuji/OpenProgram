@@ -60,7 +60,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   harnesses: [
     "third-party", "clients", "claude code", "codex", "antigravity", "agy",
     "cursor", "sessions", "gateway", "trash", "acp", "opencode", "grok build", "goose", "copilot",
-    "pi", "agent client protocol", "sign in", "signed in", "environment variables", "登录", "环境变量", "智能体",
+    "pi", "agent client protocol", "sign in", "signed in", "environment variables", "登录", "环境变量", "Agent",
     "gemini cli", "hermes", "deepseek harness", "第三方", "客户端", "会话", "网关",
   ],
   memory: [

@@ -13,7 +13,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
 import { exportConversation } from "@/lib/chat/export-conversation";
-import { openShareDialog } from "@/lib/share/shared-links";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { saveAsRoutine } from "@/lib/routines/menu-actions";
 import { copyText } from "@/lib/clipboard";
 import {
@@ -28,7 +28,7 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { cn } from "@/lib/utils";
 import { navigate } from "@/lib/nav/navigate";
-import { reportPath, useSessionResearch } from "@/lib/research/research-state";
+import { reportPath, useSessionResearch } from "@/lib/research/session-research";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RenameDialog } from "@/components/chat/pane/rename-dialog";
 import { useTranslation } from "@/lib/i18n";

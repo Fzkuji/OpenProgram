@@ -231,7 +231,7 @@ class Upstream:
             owner = links.owner_of(session_id)
             if owner is None:
                 links.claim(session_id, self.machine_id)
-            elif owner != self.machine_id:
+            elif owner != links.current_id(self.machine_id):
                 return
         _claim_execution_refs(frame, self.machine_id)
         try:

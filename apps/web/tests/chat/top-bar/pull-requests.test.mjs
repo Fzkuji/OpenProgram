@@ -514,10 +514,11 @@ test("a form without gh is read again when the window comes back to the front", 
 });
 
 test("what was typed is there after the page is loaded again", async () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 350));
+  await settle(); // what the tests before this one still had to write
   const saved = new Map();
   globalThis.localStorage = { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: (key) => saved.delete(key) };
   const page = (name) => import(`../../../components/chat/top-bar/pull-requests/kept-text.ts?${name}`);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 350));
   const [first, other] = [await page("first"), await page("other")];
   first.keptDrafts.set("/repo", { title: "T", body: "B", base: "main", draft: false });
   other.keptEdits.set("u", { title: "E", body: "", before: { title: "", body: "" } });

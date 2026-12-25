@@ -962,6 +962,7 @@ def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation import surface_context
+    from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.runtime.permissions.policy import can_approve, nobody_answers
 
     monkeypatch.setattr(surface_context, "capture", lambda ref, ws, session_id=None: None)
@@ -979,7 +980,7 @@ def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
     )
 
     _parsed, authority, _surface, _release = chat_turn._capture_turn_inputs(
-        server, None, req, "m1")
+        server, types.SimpleNamespace(scope={"state": {"authority": local_owner_authority()}}), req, "m1")
 
     assert authority["interaction"] == expected
     assert authority["authority_tier"] == "owner"

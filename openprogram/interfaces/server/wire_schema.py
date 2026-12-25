@@ -1,8 +1,8 @@
 """The frames of a send, a command and a question: one definition of their fields.
 
 Holds the ``chat`` command and what answers it (``chat_ack``, the refusal,
-the turn's result or error), ``execution.command.updated``, ``question.*``
-and ``history_fragment``. The commands themselves are in
+the turn's result or error), ``execution.command.updated``, ``question.*``,
+``history_fragment``, and ``my_devices`` with its view and edits. The commands themselves are in
 ``runtime/execution/control/command_schema.py``; transcript rows are in
 ``transcript/schema.py``. ``scripts/generators/wire_types.py`` generates the
 TypeScript and Swift types from both command and frame definitions.
@@ -95,12 +95,60 @@ class ChatCommand(TypedDict):
     peer: NotRequired[str]
 
 
+class MyDevicesCommand(TypedDict):
+    """A paired device to this computer: who it is, the proof of its key, its card, the list.
+
+    Once per connection it names itself (``me``), and with the capability ``device_keys`` also its ``key`` and a
+    ``nonce``; then it proves the key (``bind``). The other fields count only after that."""
+
+    action: Literal["my_devices"]
+    request_id: NotRequired[str]
+    # ``id``, ``kind``, ``name``, ``system``, ``machine`` and ``profile``, as the device says them.
+    me: NotRequired[dict[str, str]]
+    # The 43 characters of its public key, and 32 random bytes in base64url.
+    key: NotRequired[str]
+    nonce: NotRequired[str]
+    # Its signature for ``bind-client`` over both keys, both nonces and the id of its entry.
+    bind: NotRequired[str]
+    # Signed envelopes, ``b`` and ``s``, are passed on as they came (``host/my_devices/facts.py``).
+    card: NotRequired[dict[str, str]]
+    # Whether the person counts the receiver among their own devices, null when never asked.
+    mine: NotRequired[bool | None]
+    # A ``DeviceList``.
+    list: NotRequired[dict[str, Any]]
+
+
+class MyDevicesViewCommand(TypedDict):
+    """Asks for the list of my devices as a screen shows it."""
+
+    action: Literal["my_devices_view"]
+    request_id: NotRequired[str]
+
+
+class MyDevicesEditCommand(TypedDict):
+    """What the person decided about the list. The answer is the new view."""
+
+    action: Literal["my_devices_edit"]
+    do: Literal["add", "remove", "yes", "no", "connect_all", "only", "start_again", "leave"]
+    request_id: NotRequired[str]
+    # The device to add or remove.
+    key: NotRequired[str]
+    # The question or the piece of news that is answered.
+    of: NotRequired[str]
+    # Of the devices asked about, those that are the person's own.
+    keys: NotRequired[list[str]]
+    # The person lost the device that is removed.
+    lost: NotRequired[bool]
+
+
 class ServerHost(TypedDict):
     # Permanent: of this OpenProgram, and of the computer it and other profiles run on ("" unknown).
     id: str
     machine: str
     name: str
     system: str
+    # The named profile, such as "dev", or "" for the usual one; missing from an older version.
+    profile: NotRequired[str]
 
 
 class ServerIdentity(TypedDict):
@@ -381,6 +429,116 @@ class HistoryFragment(TypedDict):
     final: bool
 
 
+class DeviceList(TypedDict):
+    """The list of my devices as devices hand it on; a phone keeps it unread (``host/my_devices/store.py``)."""
+
+    id: str
+    # The ids of the lists it took the place of.
+    was: list[str]
+    facts: list[dict[str, str]]
+    good: list[str]
+    cards: list[dict[str, str]]
+    # The day each device was seen last, counted from 1970.
+    seen: dict[str, int]
+    # Which computers have heard of which removal: the numbers of the facts, by the key of the computer.
+    heard: NotRequired[dict[str, list[str]]]
+    # The lists the sender left with "start again": whoever is still in one of them leaves it too.
+    again: NotRequired[list[str]]
+    # The facts the receiver, a phone, shows when it joins a computer (``/api/auth/join``).
+    join: NotRequired[list[str]]
+    # The receiver takes over this list in place of its own.
+    adopt: NotRequired[bool]
+    # Which part this is, from 1, and of how many.
+    part: NotRequired[list[int]]
+
+
+class MyDevicesAnswer(TypedDict):
+    """This computer to a paired device: the same fields as the command, and the proof of its own key."""
+
+    me: NotRequired[dict[str, str]]
+    key: NotRequired[str]
+    nonce: NotRequired[str]
+    # Its signature for ``bind-server`` over both keys, both nonces and the id of the device's entry.
+    sig: NotRequired[str]
+    card: NotRequired[dict[str, str]]
+    mine: NotRequired[bool | None]
+    list: NotRequired[DeviceList]
+    # The device whose credential this is, when another one uses it.
+    copy_of: NotRequired[str]
+    request_id: NotRequired[str]
+    action: NotRequired[str]
+
+
+#: One device a card is known of. ``in`` is a word of Python, so it is written this way.
+MyDevice = TypedDict("MyDevice", {
+    "key": str,
+    "name": str,
+    # ``computer`` or ``phone``.
+    "kind": str,
+    "system": NotRequired[str],
+    "label": NotRequired[str],
+    # It is this computer.
+    "here": NotRequired[bool],
+    # It is in the list.
+    "in": bool,
+    # Its pairings here (``/api/auth/devices``) and its entry in the list of machines.
+    "row_ids": NotRequired[list[str]],
+    "machine_id": NotRequired[str],
+    # ``none`` when no address of it answers this computer, ``started_again`` when it left the list, else "".
+    "reach": NotRequired[str],
+    # It was in the list this computer left with "start again", and is to be paired again.
+    "again": NotRequired[bool],
+    # The person said here that it is theirs, and has yet to say so on it.
+    "waits": NotRequired[bool],
+    # The names of the computers that have not heard yet that it was removed.
+    "unaware": NotRequired[list[str]],
+    # ``by`` which device it was added, ``on`` which computer, and ``at`` what time.
+    "added": NotRequired[dict[str, Any] | None],
+    # Its addresses, each with ``way`` and ``url``.
+    "ways": NotRequired[list[dict[str, str]]],
+})
+
+
+class MyDevicesQuestion(TypedDict):
+    """Something the person decides (``my_devices_edit`` with ``of``).
+
+    ``add`` and ``remove``: a removed device had done this with ``id`` (``by`` it, ``on`` that computer). ``connect``:
+    the device ``id`` has others as well; ``names`` is everybody who would be in. ``mine``: whose the ``devices``
+    are. ``moved``: whether this is still the computer ``name``. ``again``: ``id`` is on the computer ``name`` that
+    ``of`` is on, and may take its place. The key of a removed device as ``of`` closes the notice about it."""
+
+    t: Literal["add", "remove", "connect", "mine", "moved", "again"]
+    of: str
+    id: NotRequired[str]
+    on: NotRequired[str]
+    by: NotRequired[str]
+    names: NotRequired[list[str]]
+    # Each with ``key``, ``name``, ``kind``, ``last_used_at`` and whether it is ``ticked`` at first.
+    devices: NotRequired[list[dict[str, Any]]]
+    name: NotRequired[str]
+
+
+class MyDevicesNews(TypedDict):
+    """Something to tell once: ``id`` was ``added`` or ``kept_out`` by the fact ``of``, or this computer ``joined``
+    the list ``of`` that ``on`` offered."""
+
+    t: Literal["added", "kept_out", "joined"]
+    of: str
+    id: str
+    on: str
+    by: str
+
+
+class MyDevicesView(TypedDict):
+    devices: list[MyDevice]
+    questions: list[MyDevicesQuestion]
+    news: list[MyDevicesNews]
+    # The computer that removed this one, or "".
+    removed_by: str
+    # A new owner token, for the page in which the owner had this computer leave its list.
+    token: NotRequired[str]
+
+
 class NumberedFrame(TypedDict):
     # Numbered by the replay buffer when the frame goes to every client of a conversation.
     seq: NotRequired[int]
@@ -433,3 +591,13 @@ class QuestionRejectedFrame(NumberedFrame):
 class HistoryFragmentFrame(TypedDict):
     type: Literal["history_fragment"]
     data: HistoryFragment
+
+
+class MyDevicesFrame(TypedDict):
+    type: Literal["my_devices"]
+    data: MyDevicesAnswer
+
+
+class MyDevicesViewFrame(TypedDict):
+    type: Literal["my_devices_view"]
+    data: MyDevicesView

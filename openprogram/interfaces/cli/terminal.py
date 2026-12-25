@@ -16,7 +16,7 @@ import unicodedata
 from contextlib import contextmanager
 from typing import Any, Iterable
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import decoded
 
 MARKS = {

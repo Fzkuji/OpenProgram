@@ -47,7 +47,7 @@ function FileRow({ file, checked, onCheck, startOpen, whole }: {
         <pre className="mt-1 max-h-[280px] overflow-auto rounded-md bg-muted p-3 font-mono text-fs-xs whitespace-pre-wrap break-words" tabIndex={0}>{shown.text}</pre>
         {shown.marked ? <p className="mt-1 text-fs-sm text-[var(--accent-orange)]">{text(
           "This file holds characters that are not visible to you but are read by the agent. They are written as [U+…] above.",
-          "这个文件中有您看不到、但智能体会读取的字符，上面以 [U+…] 的形式写出。")}</p> : null}
+          "这个文件中有你看不到、但 Agent 会读取的字符，上面以 [U+…] 的形式写出。")}</p> : null}
         {shown.cut ? (
           <div className="mt-1 flex flex-wrap items-center gap-2 text-fs-sm text-text-muted">
             <span>{text(`Only the beginning is shown; the file has ${file.size.toLocaleString()} bytes.`, `只显示开头部分，文件共 ${file.size.toLocaleString()} 字节。`)}</span>
@@ -96,7 +96,7 @@ export function FolderTrustDialog({ state, onClose }: { state: ReviewState; onCl
             <code>{review.folder}</code>{review.computer ? text(` on ${review.computer}`, `（位于 ${review.computer}）`) : null}<br />
             {waiting ? text(
               "Whoever wrote these files decides what they say. They instruct the agent or run programs on that computer without asking again. Until you agree they are not used.",
-              "这些文件的内容由编写它们的人决定。它们会向智能体下达指令，或在该电脑上直接运行程序。在您同意之前不会使用它们。",
+              "这些文件的内容由编写它们的人决定。它们会向 Agent 下达指令，或在该电脑上直接运行程序。在你同意之前不会使用它们。",
             ) : reviewWords(review, text)}
           </DialogDescription>
         </DialogHeader>
@@ -121,7 +121,7 @@ export function FolderTrustDialog({ state, onClose }: { state: ReviewState; onCl
           ) : null}
           {review.partial ? <p className="mt-2 text-fs-sm text-text-muted">{text(
             "The folder is too large to be looked through completely: the agent may come upon a file that is not listed here.",
-            "文件夹过大，无法完整查看：智能体可能会遇到未在此列出的文件。")}</p> : null}
+            "文件夹过大，无法完整查看：Agent 可能会遇到未在此列出的文件。")}</p> : null}
           {error ? <p role="alert" className="mt-2 text-[var(--accent-orange)]">{error}</p> : null}
         </div>
         {review.by === "setting" ? null : (

@@ -9,11 +9,10 @@ from typing import Any
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.interfaces.server.rbac import authorize_route_actor, caller_tenant
 from openprogram.operations.forge.common import scrub_forge_text
 from openprogram.operations.forge_plane import get_forge_control_plane
 from openprogram.state.audit_chain import get_audit_chain_store
-from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.forge_connections import get_forge_connection_store
 from openprogram.state.secrets.vault import get_secret_vault
 
@@ -22,15 +21,6 @@ _MAX_FORGE_BODY_BYTES = 256 * 1024
 
 def _safe_error_msg(exc: BaseException, workspace_id: str = "default") -> str:
     return scrub_forge_text(str(exc), workspace_id=workspace_id, max_chars=512)
-
-
-def _caller_tenant(actor: dict[str, Any] | None) -> tuple[str, str | None, bool]:
-    if not isinstance(actor, dict):
-        return "default", None, True
-    ws = str(actor.get("workspace_id") or "default").strip() or "default"
-    org = str(actor.get("org_id")).strip() if isinstance(actor.get("org_id"), str) and actor.get("org_id").strip() else None
-    unrestricted = actor.get("speaker_kind") not in SCOPED_SPEAKER_KINDS or "*" in (actor.get("scopes") or ())
-    return ws, org, unrestricted
 
 
 def _authorize_any(request: Request, *scopes: str) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -91,7 +81,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "workflows:run", "executions:write", "sandboxes:manage")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -152,7 +142,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rows = await asyncio.to_thread(
             get_forge_connection_store().list_installations,
             workspace_id=None if unrestricted else ws,
@@ -166,7 +156,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "sandboxes:manage")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         deleted = await asyncio.to_thread(
             get_forge_connection_store().delete_installation,
             installation_id,
@@ -215,7 +205,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             rows = await asyncio.to_thread(
                 get_forge_connection_store().list_webhook_jobs,
@@ -232,7 +222,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         job = await asyncio.to_thread(
             get_forge_connection_store().get_webhook_job,
             job_id,
@@ -247,7 +237,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "workflows:run", "sandboxes:manage")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -293,7 +283,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "sandboxes:manage")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -347,7 +337,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         rows = await asyncio.to_thread(
             get_forge_connection_store().list_pr_bindings,
             workspace_id=None if unrestricted else ws,
@@ -363,7 +353,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "workflows:run", "sandboxes:manage")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -389,7 +379,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "sandboxes:manage")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             res = await asyncio.to_thread(
                 get_forge_control_plane().rebase_stack,
@@ -409,7 +399,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "executions:write", "workflows:run")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr

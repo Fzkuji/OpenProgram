@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from openprogram.host.language import speaking, tr
+from openprogram.host._platform.language import speaking, tr
 
 _log = logging.getLogger(__name__)
 
