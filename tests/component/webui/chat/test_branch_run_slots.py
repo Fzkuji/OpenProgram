@@ -132,7 +132,7 @@ def two_branches(tmp_path, monkeypatch):
     branch_b = next(key for key, ref in row["branch_refs"].items() if ref["head_id"] == "r2")
 
     monkeypatch.setattr(server, "_get_or_create_session",
-                        lambda *_args, **_kwargs: {"id": session_id, "messages": []})
+                        lambda *_args, **_kwargs: {"id": session_id})
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda _session_id: "main")
     monkeypatch.setattr(session_actions, "broadcast_sessions_list", lambda: None)
     frames: list[dict] = []
@@ -547,7 +547,7 @@ def test_replayed_chat_keeps_the_admitted_branch_after_another_view_switches(two
 def test_a_draft_receives_its_first_branch_on_ack_and_replay(two_branches, monkeypatch, guard):
     h = two_branches
     sid = "local_new_branch"
-    monkeypatch.setattr(h.server, "_get_or_create_session", lambda *a, **kw: {"id": sid, "messages": []})
+    monkeypatch.setattr(h.server, "_get_or_create_session", lambda *a, **kw: {"id": sid})
     draft = SimpleNamespace(session_id=sid)
     assert not h.sessions.is_created(sid)
     command = {"client_request_id": "first-send", **guard}

@@ -272,7 +272,7 @@ def real_agent_chat(tmp_path, monkeypatch):
     monkeypatch.setattr(
         server,
         "_get_or_create_session",
-        lambda *_args, **_kwargs: {"id": session_id, "messages": []},
+        lambda *_args, **_kwargs: {"id": session_id},
     )
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda _session_id: "main")
     monkeypatch.setattr(

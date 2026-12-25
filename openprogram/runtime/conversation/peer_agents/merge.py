@@ -480,16 +480,6 @@ def process_merge_turn(
     )
 
 
-def still_selected(session_id: str, branch_id: str | None) -> bool:
-    """Whether the merge's branch is still the selected one, so the
-    conversation's head may follow its reply. A merge on a branch the person
-    left only moves that branch (the store already did)."""
-    if not branch_id:
-        return True
-    from openprogram.runtime.context.session_database import default_db
-    return (default_db().get_session(session_id) or {}).get("active_branch_id") == branch_id
-
-
 def _target_branch(session: dict, branch_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     """The merge's target branch and its tip: the named branch's record,
     else the selected branch and the conversation's head."""

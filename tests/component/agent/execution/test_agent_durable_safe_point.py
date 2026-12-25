@@ -125,7 +125,7 @@ def public_chat(tmp_path, monkeypatch):
     session_store = SessionStore(tmp_path / "sessions-git")
     session_id = "safe-point-session"
     session_store.create_session(session_id, "main")
-    conversation = {"id": session_id, "messages": []}
+    conversation = {"id": session_id}
     monkeypatch.setattr(session_db, "default_db", lambda: session_store)
     monkeypatch.setattr(session_store_module.shared, "_default_store", session_store)
     monkeypatch.setattr(

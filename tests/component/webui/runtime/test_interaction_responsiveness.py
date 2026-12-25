@@ -165,7 +165,7 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
     monkeypatch.setattr(server, "_get_provider_info", lambda _sid=None: {})
     monkeypatch.setattr(server, "_is_run_active", lambda _sid: False)
     monkeypatch.setattr(server, "_sessions", {
-        "s": {"id": "s", "messages": [], "head_id": None},
+        "s": {"id": "s"},
     })
     monkeypatch.setattr(
         "openprogram.runtime.conversation.session_settings.session_config.load_session_run_config",
@@ -215,7 +215,6 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
             await asyncio.sleep(0)
             heartbeat += 1
         assert heartbeat == 5
-        server._sessions["s"]["head_id"] = "newer"
         store.append_message("s", {
             "id": "new", "role": "assistant", "content": "late",
             "predecessor": "a",
@@ -225,7 +224,7 @@ def test_handle_load_session_offloads_slow_history_and_keeps_new_head(
         await task
         frames = [json.loads(frame) for frame in ws.frames]
         [loaded] = [frame["data"] for frame in frames if frame["type"] == "session_loaded"]
-        assert server._sessions["s"]["head_id"] == "newer"
+        assert server._selected_head("s") == "new"
         assert loaded["window"]["head_id"] == "a"
         assert loaded["head_id"] == loaded["window"]["head_id"]
         publisher.release(ws)

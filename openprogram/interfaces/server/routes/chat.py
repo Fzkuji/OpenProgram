@@ -292,9 +292,9 @@ def register(app):
 
         New model: fork = move HEAD to the pivot in the same session.
         The next user turn from there writes a sibling, forking the
-        DAG naturally. No new session, no history copy. Same backend
-        op as ``/api/chat/checkout`` (the sibling navigator); kept as a
-        separate endpoint for back-compat with older clients.
+        DAG naturally. No new session, no history copy. The same as
+        ``/api/chat/checkout`` (the sibling navigator); the SDK's
+        ``fork_at`` calls this one.
         """
         from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.rbac import (
@@ -326,35 +326,10 @@ def register(app):
 
         from openprogram.state.store.session.conversation_work import run_for_conversation
 
-        def move_head() -> bool:
-            # Under the conversation's lock: runs in its lane, off the loop.
-            from openprogram.runtime.context.session_database import default_db
-            db = default_db()
-            if not db.message_exists(session_id, pivot_id):
-                return False
-            db.set_head(session_id, pivot_id)
-            with _s._sessions_lock:
-                conv = _s._sessions.get(session_id)
-                if conv is not None:
-                    conv["head_id"] = pivot_id
-                    try:
-                        conv["messages"] = db.get_branch(session_id) or []
-                    except Exception:
-                        # The head move already landed in the DB; a failed reload
-                        # leaves the cached transcript on the old branch until the
-                        # next load.
-                        _log.warning(
-                            "transcript not reloaded after checkout for session %s",
-                            session_id, exc_info=True)
-            _s._save_session(session_id)
-            return True
+        from .chat_branches import _checkout
 
-        if not await run_for_conversation(session_id, move_head):
-            return JSONResponse(content={"error": "unknown msg"}, status_code=404)
-        return JSONResponse(content={
-            "session_id": session_id,
-            "head_id": pivot_id,
-        })
+        # Under the conversation's lock: runs in its lane, off the loop.
+        return await run_for_conversation(session_id, _checkout, _s, session_id, pivot_id, body)
 
     async def _set_archived(body: dict | None, archived: bool):
         """Shared body of the archive / unarchive endpoints.

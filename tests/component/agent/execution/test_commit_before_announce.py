@@ -708,7 +708,7 @@ def test_a_worker_stopping_before_the_end_is_recorded_announces_nothing(
 def test_a_retry_right_after_a_failed_turn_is_accepted(real_agent_chat, ending, monkeypatch):
     h = real_agent_chat
     # The route looks the conversation up in the server's session cache.
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     monkeypatch.setattr(h.server, "_save_session", lambda *_a, **_k: None)
     h.provider.add_response(ScriptedText("an earlier answer"))
     h.provider.add_response(ScriptedError("provider said no", error_reason="invalid_request", retryable=False))

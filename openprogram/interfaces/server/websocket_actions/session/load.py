@@ -25,8 +25,6 @@ _HISTORY_PAGE_KEYS = ("history_before", "history_after", "history_around", "hist
 _SLOW_LOAD_MS = 100.0
 #: Optional hook for tests/diagnostics to observe every completed load_session trace.
 _on_load_trace: Callable[[dict[str, Any]], None] | None = None
-#: In-flight background branch mirror tasks coalesced by ``(loop_id, session_id, head)``.
-_mirror_inflight: dict[tuple[int, str, Any], asyncio.Task] = {}
 #: In-flight context refresh tasks coalesced by ``(loop_id, session_id, head)``.
 _context_inflight: dict[tuple[int, str, Any], asyncio.Task] = {}
 
@@ -617,22 +615,15 @@ async def _replay_open_waits(ws, _s, session_id) -> None:
 
 
 async def _after_session_loaded(
-    ws, _s, session_id, run_task, refresh_context_after_load: bool,
-    *, mirror: tuple[Any, dict, Any, Any] | None = None, head=None,
+    ws, _s, session_id, run_task, refresh_context_after_load: bool, *, head=None,
 ) -> None:
-    """What follows the transcript of a first read: the running task, open waits, deferred mirror, then context stats."""
+    """What follows the transcript of a first read: the running task, open waits, then context stats."""
     trace = _active_trace.get()
     t0 = time.monotonic()
     await _send_running_task_state(ws, _s, session_id, run_task)
     await _replay_open_waits(ws, _s, session_id)
     if trace is not None:
         trace.add_stage("after_replay_ms", time.monotonic() - t0)
-    if mirror is not None:
-        db, conv, m_head, load_started_head = mirror
-        t_m = time.monotonic()
-        await _mirror_branch(_s, db, conv, session_id, m_head, load_started_head)
-        if trace is not None:
-            trace.add_stage("mirror_ms", time.monotonic() - t_m)
     # Cold context accounting is cache warming, not session hydration, and
     # comes last: the controls a running turn or an open question needs
     # never wait for it. refresh_context_stats broadcasts its own
@@ -689,32 +680,7 @@ async def _read_transcript_page(db, view, cmd: dict, *, fast_continuation: bool)
     )
 
 
-async def _mirror_branch(_s, db, conv: dict, session_id, head, load_started_head) -> None:
-    """Keep the in-memory conversation on the head this read showed, coalesced per ``(session, head)``."""
-    with _s._sessions_lock:
-        if (_s._sessions.get(session_id) is not conv
-                or conv.get("head_id") not in (load_started_head, head)
-                or (head == load_started_head and conv.get("messages") and conv.get("_messages_hydrated", True))):
-            return
-    loop = asyncio.get_running_loop()
-    key = (id(loop), str(session_id or ""), head)
-
-    async def _do_mirror() -> None:
-        try:
-            branch = await _session_io(db.get_branch_outline, session_id, head) or []
-        except Exception as exc:  # noqa: BLE001  # the mirror is a cache; the read already succeeded
-            _log.warning("[load_session] mirror of %s not refreshed: %r", session_id, exc)
-            return
-        with _s._sessions_lock:
-            if _s._sessions.get(session_id) is conv and conv.get("head_id") in (load_started_head, head):
-                conv["messages"] = branch
-                conv["head_id"] = head
-                conv["_messages_hydrated"] = True
-
-    await _share_read(_mirror_inflight, key, _do_mirror)
-
-
-async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_history_page: bool, load_started_head, end_parking, _attempt=0) -> None:
+async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_history_page: bool, end_parking, _attempt=0) -> None:
     """Answer a protocol 3 read: turns and window straight from the store."""
     from openprogram.interfaces.server.transcript import publisher, reader, resume
     from openprogram.interfaces.server.transcript.turn_index import get_view
@@ -790,16 +756,9 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
     except _SelectionChanged:
         if _attempt:
             raise OperationError("session_read_failed", scope="session", retryable=True)
-        return await _serve_transcript(ws, _s, cmd, conv, session_id, is_history_page,
-                                       conv.get("head_id"), end_parking, _attempt=1)
+        return await _serve_transcript(ws, _s, cmd, conv, session_id, is_history_page, end_parking, _attempt=1)
     end_parking()
-    # Defer full-branch in-memory mirroring until after the first-screen
-    # snapshot has been sent and row parking released: neither first-screen
-    # rendering nor immediate message submission depends on conv["messages"].
-    await _after_session_loaded(
-        ws, _s, session_id, run_task, refresh_context_after_load,
-        mirror=(db, conv, head, load_started_head), head=head,
-    )
+    await _after_session_loaded(ws, _s, session_id, run_task, refresh_context_after_load, head=head)
 
 
 def _flat_read_snapshot(db, view, byte_limit):
@@ -810,7 +769,7 @@ def _flat_read_snapshot(db, view, byte_limit):
         return rows, view.head_id, deepcopy(view.spawned_branch)
 
 
-async def _serve_flat_rows(ws, _s, cmd: dict, conv: dict, session_id, load_started_head, _attempt=0) -> None:
+async def _serve_flat_rows(ws, _s, cmd: dict, conv: dict, session_id, _attempt=0) -> None:
     """Answer a client that reads no turns: the branch as plain rows.
 
     A reply sink with ``flat_row_byte_limit`` (the HTTP command route) gets
@@ -825,7 +784,6 @@ async def _serve_flat_rows(ws, _s, cmd: dict, conv: dict, session_id, load_start
         rows, head, spawned_branch = await _session_io(_flat_read_snapshot, db, view, getattr(ws, "flat_row_byte_limit", None))
     except Exception as exc:
         raise _read_failed(session_id, exc) from exc
-    await _mirror_branch(_s, db, conv, session_id, head, load_started_head)
     try:
         run_task, refresh_context_after_load = await _send_session_loaded(
             ws, _s, cmd, conv, session_id, {"messages": rows}, head, spawned_branch, selection,
@@ -834,7 +792,7 @@ async def _serve_flat_rows(ws, _s, cmd: dict, conv: dict, session_id, load_start
         from openprogram.interfaces.server.ws_errors import OperationError
         if _attempt:
             raise OperationError("session_read_failed", scope="session", retryable=True)
-        return await _serve_flat_rows(ws, _s, cmd, conv, session_id, conv.get("head_id"), _attempt=1)
+        return await _serve_flat_rows(ws, _s, cmd, conv, session_id, _attempt=1)
     await _after_session_loaded(ws, _s, session_id, run_task, refresh_context_after_load)
 
 
@@ -917,11 +875,6 @@ async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
         follower = sys.modules.get("openprogram.state.store.session.external_import.live")
         if refresh := getattr(follower, "request_refresh", None):
             refresh(session_id)
-    # A chat turn can advance this mirror while the bounded hydration
-    # reads run in worker threads. Keep the load payload tied to the
-    # captured request, but never let an older load overwrite a newer
-    # in-memory head when it returns.
-    load_started_head = conv.get("head_id")
     # Hydration is also a recovery boundary.  A worker restart marker can
     # be written during the handoff from a resolved wait to its next
     # continuation; canonical execution state must repair that projection
@@ -938,10 +891,10 @@ async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
     except Exception as exc:
         _s._log(f"[load_session] canonical projection repair {session_id}: {exc}")
     if is_protocol_3:
-        await _serve_transcript(ws, _s, cmd, conv, session_id, is_history_page, load_started_head, end_parking)
+        await _serve_transcript(ws, _s, cmd, conv, session_id, is_history_page, end_parking)
         return
     if is_history_page:
         # Pages are a protocol 3 read; other clients get the whole branch.
         from openprogram.interfaces.server.ws_errors import OperationError
         raise OperationError("invalid_request", scope="session")
-    await _serve_flat_rows(ws, _s, cmd, conv, session_id, load_started_head)
+    await _serve_flat_rows(ws, _s, cmd, conv, session_id)

@@ -165,7 +165,7 @@ def test_a_held_conversation_delays_only_its_own_request(held, monkeypatch, acti
     server = held.server
     monkeypatch.setattr(server, "refresh_context_stats", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_sessions", {
-        SID: {"id": SID, "messages": [], "head_id": "a1"},
+        SID: {"id": SID},
     })
     handler, cmd, answer = {
         "load_session": (handle_load_session, {"session_id": SID}, "session_loaded"),
@@ -316,7 +316,7 @@ def test_a_conversation_read_route_waits_off_the_loop(held, monkeypatch, path):
     from fastapi import FastAPI
     from openprogram.interfaces.server.routes.files import tree
 
-    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID, "head_id": "a1"}})
+    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID}})
     app = FastAPI()
     tree.register(app)
     [endpoint] = [route.endpoint for route in app.routes if getattr(route, "path", "") == path]
@@ -485,7 +485,7 @@ def test_every_conversation_handler_waits_off_the_loop(held, monkeypatch, tmp_pa
     server = held.server
     monkeypatch.setattr(server, "refresh_context_stats", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_sessions", {
-        SID: {"id": SID, "messages": [], "head_id": "a1"},
+        SID: {"id": SID},
     })
     monkeypatch.setattr(
         "openprogram.runtime.conversation.turn_runtime.trigger_compaction",
@@ -525,7 +525,7 @@ def test_every_conversation_route_waits_off_the_loop(held, monkeypatch, name):
     from openprogram.interfaces.server.routes import chat, chat_branches
     from openprogram.interfaces.server.routes.files import export
 
-    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID, "head_id": "a1"}})
+    monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID}})
     call = {
         "chat_branch": lambda: _route(chat, "/api/chat/branch")(None, {"session_id": SID, "msg_id": "u1"}),
         "export": lambda: _route(export, "/api/sessions/{session_id}/export", "GET")(SID, "md"),

@@ -36,15 +36,8 @@ def _set_active_head(
     branch-checkout / branch-delete / attach / rewind UIs — every path
     that moves HEAD must come through here.
 
-    Writes SessionDB.sessions.head_id (so cross-process readers and the
-    dispatcher's next get_branch see the new head), re-reads the new
-    branch into the in-memory ``conv["head_id"]`` / ``conv["messages"]``
-    mirror, and invalidates the messages cache.
-
-    The ``conv["messages"]`` refresh is not optional: ``_save_session``
-    flushes that list and ``conv["head_id"]`` straight back into
-    SessionDB, so a mirror left on the old branch silently reverts the
-    head move on the next save.
+    Moves the stored head and puts the settings of the branch selected now
+    on the open conversation; a switch of branches closes its runtime.
     """
     try:
         from openprogram.runtime.context.session_database import default_db
@@ -79,12 +72,6 @@ def _set_active_head(
         # Read after acquiring the mirror lock so an older operation cannot
         # replace a newer operation's displayed selection or configuration.
         selected = db.get_session(session_id) or {}
-        selected_head = selected.get("head_id")
-        branch = None
-        try:
-            branch = db.get_branch(session_id, selected_head) or []
-        except Exception as e:
-            state._log(f"_set_active_head: get_branch failed for {session_id}: {e}")
         conv = state._sessions.get(session_id)
         if conv is not None:
             if update:
@@ -97,15 +84,53 @@ def _set_active_head(
                 conv[key] = selected.get(key)
             conv["provider_name"] = selected.get("provider_override")
             conv["active_branch_id"] = selected.get("active_branch_id")
-            conv["head_id"] = selected_head
-            if branch is not None:
-                conv["messages"] = branch
     if old_runtime is not None and hasattr(old_runtime, "close"):
         try:
             old_runtime.close()
         except Exception:
             state._log("_set_active_head: previous runtime could not be closed")
     return True
+
+
+def append_user_message(conv: dict, msg: dict) -> None:
+    """Store the user message that starts a turn and move the head to it.
+
+    The conversation's row is created with its first message. A message that
+    names no predecessor continues the head; an explicit ``None`` forks at the
+    root. A failed write is raised: the caller refuses the turn instead of
+    running one whose message is gone on reload.
+    """
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store import SessionNodeWriter
+    from openprogram.state.store.session.nodes import Call, ROLE_USER
+
+    db, session_id = default_db(), conv["id"]
+    session = db.get_session(session_id)
+    if "predecessor" not in msg:
+        msg["predecessor"] = (session or {}).get("head_id") or "ROOT"
+    if session is None:
+        fields = {name: msg[name] for name in ("source", "peer_display") if msg.get(name)}
+        fields.update({name: conv[name] for name in (
+            "tools_override", "thinking_effort", "permission_mode", "sandbox_enabled",
+        ) if conv.get(name) is not None})
+        db.create_session(session_id, msg.get("agent_id") or state._default_agent_id(), **fields)
+    try:
+        if not db.message_exists(session_id, "ROOT"):
+            # The root marker is no branch's message: a conversation whose
+            # earlier messages were written without it keeps its branch where
+            # it is, and this message continues it.
+            SessionNodeWriter(db, session_id, advance_head=False).append(Call(
+                id="ROOT", role=ROLE_USER, output="", metadata={"display": "root"},
+            ))
+        SessionNodeWriter(db, session_id).append(Call(
+            id=msg["id"], role=ROLE_USER, output=msg.get("content") or "",
+            caller="ROOT", predecessor=msg["predecessor"] or "ROOT",
+            metadata={key: value for key, value in msg.items() if value is not None
+                      and key not in {"id", "role", "content", "timestamp", "predecessor"}},
+        ))
+    except Exception:
+        db.append_message(session_id, msg)
+    db.set_head(session_id, msg["id"])
 
 
 def _emit_running_task_event(
@@ -343,13 +368,11 @@ def _saved_context_stats(stats):
 
 
 def _save_session(session_id: str):
-    """Persist one conversation's meta + messages under its agent.
+    """Persist what an open conversation holds: its settings, runtime and usage.
 
-    Per-function execution trees are written incrementally by
-    append_tree_event in the tree event callback — we do not rewrite
-    them here. An empty conversation (no messages yet, no session row
-    in SessionDB) is skipped entirely so the user doesn't see "ghost"
-    history rows for chats they never typed in.
+    Its messages and its head are written by the store alone. A
+    conversation with no stored row is skipped, so a chat nobody typed in
+    leaves no row in the list.
     """
     if not session_id:
         return
@@ -357,23 +380,12 @@ def _save_session(session_id: str):
         conv = state._sessions.get(session_id)
         if conv is None:
             return
-        # Skip persistence for brand-new conversations the user hasn't
-        # actually used. Once _append_msg lands the first message it
-        # creates the session row, and from that point on this guard
-        # passes (db.get_session is non-None) and we save normally.
-        if not conv.get("messages"):
-            try:
-                from openprogram.runtime.context.session_database import default_db
-                if default_db().get_session(session_id) is None:
-                    return
-            except Exception:
-                # Unknown row state: save anyway rather than drop the
-                # conversation.
-                _log.debug("session row check failed for %s", session_id, exc_info=True)
+        from openprogram.runtime.context.session_database import default_db
+        row = default_db().get_session(session_id)
+        if row is None:
+            return
         runtime = conv.get("runtime")
-        from openprogram.runtime.context.session_database import default_db as _save_db
-        _db_sess = _save_db().get_session(session_id)
-        agent_id = (_db_sess or {}).get("agent_id") or state._default_agent_id()
+        agent_id = row.get("agent_id") or state._default_agent_id()
         meta = {
             "id": session_id,
             "agent_id": agent_id,
@@ -387,22 +399,12 @@ def _save_session(session_id: str):
             "_last_context_stats": _saved_context_stats(conv.get("_last_context_stats")),
             "_last_exec_session": conv.get("_last_exec_session"),
             "_last_exec_cumulative_usage": conv.get("_last_exec_cumulative_usage"),
-            # No head_id here — the conv dict is a display mirror and
-            # HEAD has exactly one writer, SessionStore.set_head
-            # (context/compaction.md §5). Writing the mirror's head back
-            # was the phantom head-move path: a stale mirror (restored
-            # from an old save, or advanced by a transcript-only row
-            # like a compaction marker) silently overwrote real moves.
             "tools_override": conv.get("tools_override"),
             "thinking_effort": conv.get("thinking_effort"),
             "permission_mode": conv.get("permission_mode"),
         }
     try:
         state._persist.save_meta(agent_id, session_id, meta)
-        # No save_messages: every real row reaches the store through
-        # db.append_message at write time (_append_msg / dispatcher);
-        # the mirror's extra rows are transcript-only (status lines,
-        # compaction markers) and must never become store nodes.
     except Exception as e:
         state._log(f"[save_conversation] {session_id} error: {e}")
 

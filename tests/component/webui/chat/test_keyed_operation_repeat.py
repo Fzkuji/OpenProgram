@@ -32,8 +32,7 @@ def world(tmp_path, monkeypatch):
         raising=False,
     )
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
-    # The head mirror and context figures are the page's; nothing here reads them.
-    monkeypatch.setattr(server, "_set_active_head", lambda *_a, **_k: None)
+    # The context figures are the page's; nothing here reads them.
     monkeypatch.setattr(server, "refresh_context_stats", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_broadcast", lambda *_a, **_k: None)
     yield store

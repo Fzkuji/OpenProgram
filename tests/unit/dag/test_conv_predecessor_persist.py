@@ -31,7 +31,7 @@ def db(tmp_path: Path) -> SessionStore:
 
 
 def _write_user_turn(db: SessionStore, sid: str, uid: str, text: str) -> None:
-    """Mirror the fixed webui _append_msg user-node write: caller=ROOT,
+    """Mirror the fixed webui append_user_message user-node write: caller=ROOT,
     predecessor resolved from the authoritative store head."""
     shim = SessionNodeWriter(db, sid)
     if not db.message_exists(sid, "ROOT"):

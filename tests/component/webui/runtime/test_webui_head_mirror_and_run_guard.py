@@ -1,19 +1,6 @@
-"""Webui head-mirror and run-guard regressions.
-
-Four related defects, one root pattern: the store HEAD and the webui's
-in-memory mirror (``_sessions[sid]["head_id"]`` / ``["messages"]``) must
-move together, and turn entry points must not race a run in flight.
-
-1. ``/merge`` (slash path, ``slash_actions.run_merge``): process_user_turn
-   advanced the store HEAD but the mirror stayed pre-merge, so the
-   ``_save_session`` right after execution flushed the old head back
-   and orphaned the merge reply.
-2. WS ``merge_branches``: same story, different entry point.
-3. ``rewind``: the handler only synced the mirror when ``errors`` was
-   empty — but ``rewind_to`` moves the head unconditionally, so a
-   file-restore failure left mirror and store split.
-4. WS ``chat``: the only turn entry point with no ``_is_run_active``
-   guard; two racing clients could advance the same HEAD concurrently.
+"""A merge tells the open views once it is stored, a rewind measures the
+context again only when the head moved, and a chat message is refused while
+the branch it goes to has a run.
 """
 from __future__ import annotations
 
@@ -41,85 +28,20 @@ class _FakeWS:
 
 @pytest.fixture
 def server_events(monkeypatch):
-    """Record _set_active_head calls and broadcasts in arrival order."""
+    """Record context counts and broadcasts in arrival order."""
     from openprogram.interfaces.server import server as _s
     events: list[tuple] = []
-    monkeypatch.setattr(
-        _s, "_set_active_head",
-        lambda sid, head: events.append(("head", sid, head)),
-    )
     monkeypatch.setattr(
         _s, "_broadcast",
         lambda msg, **_kw: events.append(("broadcast", json.loads(msg).get("type"))),
     )
-    monkeypatch.setattr(_s, "refresh_context_stats", lambda sid: None)
+    monkeypatch.setattr(_s, "refresh_context_stats", lambda sid: events.append(("counted", sid)))
     return events
-
-
-def _merge_result(**overrides):
-    base = dict(
-        target_session_id="s1",
-        target_assistant_id="asst_m",
-        merged_from=[{"session_id": "s1", "head_id": "p1"}],
-        final_text="merged",
-        failed=False,
-        error=None,
-        base_peer=None,
-        branch_id=None,
-    )
-    base.update(overrides)
-    return types.SimpleNamespace(**base)
-
-
-# --- 1. /merge slash path ---------------------------------------------------
-
-def test_run_merge_syncs_mirror_head_on_success(monkeypatch, server_events):
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.conversation.turn_runtime.slash_actions import run_merge as _run_merge
-    import openprogram.runtime.conversation.peer_agents.merge as merge_mod
-
-    responses: list[dict] = []
-    monkeypatch.setattr(
-        _s, "_broadcast_chat_response",
-        lambda sid, mid, resp: responses.append(resp),
-    )
-    monkeypatch.setattr(
-        merge_mod, "process_merge_turn", lambda **kw: _merge_result(),
-    )
-
-    _run_merge(session_id="s1", msg_id="m1",
-               kwargs={"sub_sessions": ["peer_x"], "message": "go"},
-               agent_id="main")
-
-    assert ("head", "s1", "asst_m") in server_events, \
-        "merge reply head never reached the webui mirror — the next " \
-        "_save_session flushes the pre-merge head back (orphaned reply)"
-    assert responses and responses[-1]["type"] == "result"
-
-
-def test_run_merge_does_not_touch_head_on_failure(monkeypatch, server_events):
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.conversation.turn_runtime.slash_actions import run_merge as _run_merge
-    import openprogram.runtime.conversation.peer_agents.merge as merge_mod
-
-    monkeypatch.setattr(_s, "_broadcast_chat_response",
-                        lambda sid, mid, resp: None)
-    monkeypatch.setattr(
-        merge_mod, "process_merge_turn",
-        lambda **kw: _merge_result(failed=True, error="boom",
-                                   target_assistant_id=None),
-    )
-
-    _run_merge(session_id="s1", msg_id="m1",
-               kwargs={"sub_sessions": ["peer_x"], "message": "go"},
-               agent_id="main")
-
-    assert not [e for e in server_events if e[0] == "head"]
 
 
 # --- 2. WS merge_branches ---------------------------------------------------
 
-def test_merge_branches_syncs_mirror_before_views_are_told(
+def test_merge_branches_tells_the_open_views(
     monkeypatch, server_events,
 ):
     from openprogram.interfaces.server import server as _s
@@ -147,11 +69,7 @@ def test_merge_branches_syncs_mirror_before_views_are_told(
     result = ws.sent[0]
     assert result["type"] == "merge_branches_result"
     assert not result["data"]["failed"]
-    head_moves = [e for e in server_events if e[0] == "head"]
-    assert head_moves == [("head", "t1", "asst1")]
-    # Mirror sync must precede the notice that sends open views to read
-    # again — otherwise they read the stale branch.
-    assert server_events.index(head_moves[0]) < server_events.index(("merged", "t1"))
+    assert ("merged", "t1") in server_events
 
 
 # --- 3. rewind partial failure ---------------------------------------------
@@ -166,7 +84,7 @@ def _rewind_payload(**overrides):
     return base
 
 
-def test_rewind_file_failure_does_not_sync_mirror(monkeypatch, server_events):
+def test_a_rewind_that_could_not_restore_a_file_counts_nothing(monkeypatch, server_events):
     from openprogram.interfaces.server import server as _s
     import openprogram.runtime.conversation.rewinds.rewind as rewind_mod
     from openprogram.interfaces.server.websocket_actions.chat import handle_rewind
@@ -186,13 +104,13 @@ def test_rewind_file_failure_does_not_sync_mirror(monkeypatch, server_events):
         "idempotency_key": "failure", "plan_hash": "sha256:test",
     }))
 
-    assert not [event for event in server_events if event[0] == "head"]
+    assert ("counted", "s1") not in server_events
     frame = ws.sent[0]
     assert frame["type"] == "rewind_result"
     assert frame["data"]["errors"] == ["restore failed: f.txt"]
 
 
-def test_rewind_full_failure_leaves_mirror_alone(monkeypatch, server_events):
+def test_a_rewind_of_an_unknown_message_counts_nothing(monkeypatch, server_events):
     from openprogram.interfaces.server import server as _s
     import openprogram.runtime.conversation.rewinds.rewind as rewind_mod
     from openprogram.interfaces.server.websocket_actions.chat import handle_rewind
@@ -214,7 +132,7 @@ def test_rewind_full_failure_leaves_mirror_alone(monkeypatch, server_events):
         "idempotency_key": "full-failure", "plan_hash": "sha256:test",
     }))
 
-    assert not [e for e in server_events if e[0] == "head"]
+    assert ("counted", "s1") not in server_events
 
 
 # --- 4. chat run-active guard ----------------------------------------------
@@ -228,8 +146,7 @@ def test_handle_chat_rejects_while_run_active(monkeypatch, server_events):
     give_back("s1")
     assert have("s1", "typed")
     appended: list = []
-    monkeypatch.setattr(_s, "_append_msg",
-                        lambda conv, msg, **_kw: appended.append(msg))
+    monkeypatch.setattr(_s, "append_user_message", lambda conv, msg: appended.append(msg))
 
     ws = _FakeWS()
     asyncio.run(handle_chat(ws, {"text": "hi", "session_id": "s1"}))
@@ -357,7 +274,7 @@ def test_chat_startup_failure_fails_exact_admission_and_clears_task(
     import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     session_id = f"startup-failure-{failure_phase}"
-    conv = {"id": session_id, "messages": []}
+    conv = {"id": session_id}
     failures: list[tuple[str, str]] = []
     released: list[object] = []
     events: list[dict] = []
@@ -397,7 +314,7 @@ def test_chat_startup_failure_fails_exact_admission_and_clears_task(
 
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: conv)
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda _sid: "main")
-    monkeypatch.setattr(_s, "_append_msg", lambda target, msg, **_kw: target["messages"].append(msg))
+    monkeypatch.setattr(_s, "append_user_message", lambda _conv, _msg: None)
     monkeypatch.setattr(_s, "_emit_running_task_event", lambda _sid, **kw: events.append(kw))
     monkeypatch.setattr(session_actions, "broadcast_sessions_list", lambda: None)
     monkeypatch.setattr(session_db, "default_db", lambda: _DB())
@@ -442,12 +359,11 @@ def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
     import openprogram.interfaces.server.websocket_actions.session as session_actions
 
     session_id = "ack-disconnected"
-    conv = {"id": session_id, "messages": []}
+    conv, stored = {"id": session_id}, []
     give_back(session_id)
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: conv)
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda sid: "main")
-    monkeypatch.setattr(_s, "_append_msg",
-                        lambda target, msg, **_kw: target["messages"].append(msg))
+    monkeypatch.setattr(_s, "append_user_message", lambda _conv, msg: stored.append(msg))
     monkeypatch.setattr(_s, "_emit_running_task_event", lambda sid, **_ids: None)
     monkeypatch.setattr(session_actions, "broadcast_sessions_list", lambda: None)
     monkeypatch.setattr(
@@ -494,14 +410,14 @@ def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
 
     assert len(started) == 1, \
         "the persisted user turn must still start when its ACK cannot be delivered"
-    assert conv["messages"] and conv["messages"][0]["content"] == "hi"
+    assert [m["content"] for m in stored] == ["hi"]
 
     competing_ws = _FakeWS()
     asyncio.run(handle_chat(
         competing_ws, {"text": "second", "session_id": session_id},
     ))
     assert competing_ws.sent[0]["data"]["code"] == "run_active"
-    assert [m["content"] for m in conv["messages"]] == ["hi"]
+    assert [m["content"] for m in stored] == ["hi"]
     give_back(session_id)
 
 
@@ -522,7 +438,7 @@ def test_chat_ack_exposes_only_a_durable_cancellable_execution(
     session_id = "durable-chat-ack"
     store = SessionStore(tmp_path / "sessions-git")
     store.create_session(session_id, "main")
-    conv = {"id": session_id, "messages": []}
+    conv = {"id": session_id}
     monkeypatch.setattr(session_db, "default_db", lambda: store)
     monkeypatch.setattr(store_module.shared, "_default_store", store)
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: conv)
@@ -625,7 +541,7 @@ def test_chat_ack_echoes_the_default_when_missing_or_invalid(
     session_id = "perm-ack"
     store = SessionStore(tmp_path / "sessions-git")
     store.create_session(session_id, "main")
-    conv = {"id": session_id, "messages": []}
+    conv = {"id": session_id}
     monkeypatch.setattr(session_db, "default_db", lambda: store)
     monkeypatch.setattr(store_module.shared, "_default_store", store)
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: conv)

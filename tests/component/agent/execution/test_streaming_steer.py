@@ -106,8 +106,7 @@ def test_stop_with_pending_steer_keeps_reply_in_cold_history(real_agent_chat):
         assert "already generated" in str(branch)
         assert h.store.get_command("pending-steer").rejection_code == "superseded_by_cancel"
         # A subsequent explicit send must link to the retained reply.
-        conv = {"id": h.session_id, "head_id": source.user_message_id, "messages": []}
-        h.server._append_msg(conv, {"id": "next-user", "role": "user", "content": "continue"})
+        h.server.append_user_message({"id": h.session_id}, {"id": "next-user", "role": "user", "content": "continue"})
         branch = SessionStore(h.sessions.root_path).get_branch(h.session_id)
         assert [m["id"] for m in branch][-2:] == [source.assistant_message_id, "next-user"]
         from openprogram.runtime.execution.event_effects import ExecutionEventEffects

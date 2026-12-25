@@ -172,7 +172,7 @@ def _retried(h, monkeypatch) -> None:
     from openprogram.interfaces.server.routes.chat_branches import _fork_user_turn_and_run
 
     h.sessions.append_message(h.session_id, {"id": "msg-1", "role": "user", "content": "hello"})
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     started = _fork_user_turn_and_run(h.session_id, "msg-1", None)
     assert "execution_id" in started, started
     _wait(lambda: not h.server._is_run_active(h.session_id), timeout=20)

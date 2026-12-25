@@ -194,6 +194,7 @@ from .server_runtime.session_persistence import (  # noqa: F401 -- server namesp
     _emit_running_task_event,
     _emit_branch_running_task_event,
     _save_session,
+    append_user_message,
     _default_agent_id,
 )
 from .server_runtime.broadcasts import (  # noqa: F401 -- server namespace, read as server.<name>
@@ -226,7 +227,6 @@ from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespac
     cancel_operation,
 )
 from .server_runtime.context_stats import (  # noqa: F401 -- server namespace, read as server.<name>
-    _append_msg,
     _broadcast_context_stats,
     _resolve_context_window,
     _build_context_occupancy,
@@ -395,18 +395,6 @@ from openprogram.interfaces.server.function_catalog import (  # noqa: F401 -- se
 RUN_ACTIVE_ERROR = (
     "a run is currently active in this session — wait for it to finish "
     "or stop it first"
-)
-
-
-# DAG helpers live in openprogram.runtime.context.git. We keep ``advance_head``
-# as the in-memory mutation primitive but wrap it in ``_append_msg``
-# below so every webui write also flows into SessionDB. That makes the
-# dispatcher / channels worker / TUI see writes from the webui WS
-# handlers without waiting for the next ``_save_session``.
-from openprogram.runtime.context.git import (  # noqa: E402, F401 -- server namespace, read as server.<name>
-    advance_head as _raw_advance_head,
-    head_or_tip as _head_or_tip,
-    linear_history as _linear_history,
 )
 
 

@@ -481,7 +481,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
         }
         # Write the pointer onto the ANCHOR session (where the card is
         # supposed to appear), not necessarily the source session.
-        head_before = anchor_sess.get("head_id")
         db.append_message(anchor_session_id, attach_msg, advance_head=False)
         # Manual attach consumes the source branch — its content is
         # now embedded into the anchor lane, so the sub-branch should
@@ -495,13 +494,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
                 # The attach landed; the source branch just stays listed.
                 _log.warning(
                     "attached branch not marked merged in session %s", session_id, exc_info=True)
-        # The attach row landed in the anchor session's DAG, so
-        # conv["messages"] is now missing it. Re-pin the pre-attach head
-        # through _set_active_head to re-read the branch into the mirror:
-        # without this, _save_session later writes the pre-attach message
-        # list back and the card vanishes until a refresh.
-        if head_before:
-            _s._set_active_head(anchor_session_id, head_before)
         ok = True
     except Exception as e:  # noqa: BLE001
         error = f"{type(e).__name__}: {e}"

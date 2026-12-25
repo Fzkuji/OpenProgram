@@ -353,8 +353,8 @@ def _open_session(_s, req: _ChatRequest) -> dict:
     session_id = req.session_id = conv["id"]
 
     # Project binding MUST happen before the first DB write below (the
-    # title backfill / run-config / _append_msg all update_session with
-    # create_if_missing=True, which would materialise the session repo
+    # title backfill / run-config / append_user_message all update_session
+    # with create_if_missing=True, which would materialise the session repo
     # at the home root). create_session is the only path that can place
     # the repo inside the project (<project>/.openprogram/sessions/<id>/),
     # so when the composer sent the picker's project_id with the first
@@ -1051,7 +1051,7 @@ def _write_user_message(_s, turn: _AdmittedTurn, user_msg: dict) -> None:
         # message goes on the branch it was sent to, not the one now shown.
         _append_side_branch_message(turn, user_msg, turn.branch_id)
     else:
-        _s._append_msg(turn.conv, user_msg, strict=True)
+        _s.append_user_message(turn.conv, user_msg)
 
 
 def _announce_user_message(_s, req: _ChatRequest, turn: _AdmittedTurn) -> None:

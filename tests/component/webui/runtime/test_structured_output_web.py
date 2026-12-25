@@ -70,7 +70,7 @@ def test_web_chat_threads_normalized_response_format_to_existing_dispatch(
 
     give_back("s1")
     fake_threads_started_by(monkeypatch, 'openprogram.runtime.conversation.turn_admission.start_turn', Thread)
-    monkeypatch.setattr("openprogram.interfaces.server.server._append_msg", lambda *args, **kwargs: None)
+    monkeypatch.setattr("openprogram.interfaces.server.server.append_user_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "openprogram.interfaces.server.server._emit_running_task_event", lambda *args, **ids: None
     )

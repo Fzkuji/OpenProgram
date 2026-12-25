@@ -39,7 +39,7 @@ def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     import openprogram.runtime.permissions.rule as rules
     from openprogram.runtime.execution.branch_holder import Claim
     user = {'id': 'u', 'role': 'user', 'content': 'original', 'predecessor': 'ROOT'}
-    conv = {'id': 's', 'messages': [user], 'agent_id': 'main'}
+    conv, stored = {'id': 's', 'agent_id': 'main'}, []
     captured = []
     class Adapter:
         def __init__(self, **kw): pass
@@ -51,7 +51,7 @@ def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     monkeypatch.setattr(server, 'reserve_operation', lambda *a, **kw: (None, Claim('s')))
     monkeypatch.setattr(server, '_emit_running_task_event', lambda *a, **kw: None)
     monkeypatch.setattr(server, '_save_session', lambda *a: None)
-    monkeypatch.setattr(server, '_append_msg', lambda c, m, **_kw: c['messages'].append(m))
+    monkeypatch.setattr(server, 'append_user_message', lambda _conv, m: stored.append(m))
     # The edited message's pictures are kept in the session folder, so later
     # requests send them again (store.session.media).
     session_dir = tmp_path / 'session'
@@ -73,6 +73,6 @@ def test_edit_persists_then_dispatches_images_only(monkeypatch, tmp_path):
     assert captured[0].attachments == [batch[1]]
     assert 'a.txt' in captured[0].user_text
     assert json.dumps(str(tmp_path))[1:-1] in captured[0].user_text, captured[0].user_text
-    assert conv['messages'][-1]['content'] == captured[0].user_text
-    assert len(conv['messages'][-1]['media']) == 1
+    assert stored[-1]['content'] == captured[0].user_text
+    assert len(stored[-1]['media']) == 1
     assert user['content'] == 'original'

@@ -80,7 +80,7 @@ def chat_env(monkeypatch):
     appended: list[dict] = []
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: {"id": sid})
     monkeypatch.setattr(
-        _s, "_append_msg", lambda conv, msg, **kw: appended.append(msg),
+        _s, "append_user_message", lambda conv, msg: appended.append(msg),
     )
     return appended
 

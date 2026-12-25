@@ -78,10 +78,6 @@ def session_on_screen(session_id: str) -> bool:
     )
 
 
-def set_active_head(session_id: str, head_id: str) -> bool:
-    return _server()._set_active_head(session_id, head_id)
-
-
 def document_file(page: str) -> str:
     """The built Markdown copy in the served export, else the HTML source."""
     from openprogram.interfaces.server.frontend import out_dir, web_dir

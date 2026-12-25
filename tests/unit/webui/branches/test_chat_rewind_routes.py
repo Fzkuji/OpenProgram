@@ -64,14 +64,13 @@ def _reserve(monkeypatch, order, allowed=True, scopes=None):
     monkeypatch.setattr(server, "reserve_operation", reserve)
 
 
-def test_rewind_applies_the_confirmed_plan_and_moves_head(monkeypatch):
+def test_rewind_applies_the_confirmed_plan(monkeypatch):
     from openprogram.interfaces.server import server
     from openprogram.runtime.conversation.rewinds import rewind, rewind_marks as marks
     order = []
     _reserve(monkeypatch, order)
     monkeypatch.setattr(marks, "list_rewind_marks", lambda sid: [])
-    monkeypatch.setattr(server, "_set_active_head", lambda sid, head: order.append(("head", head)))
-    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: None)
+    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: order.append("counted"))
     monkeypatch.setattr(rewind, "rewind_to", lambda sid, msg, **kw: order.append(("rewind", msg, kw)) or {
         "status": "committed", "head_changed": True, "new_head_id": "before-u",
         "turns_reverted": 1, "user_text": "make notes",
@@ -90,51 +89,30 @@ def test_rewind_applies_the_confirmed_plan_and_moves_head(monkeypatch):
             "idempotency_key": "k", "expected_plan_hash": "sha256:p", "mode": "code_and_conversation",
             "restore_observed": ["/w/b.py"],
         }),
-        ("head", "before-u"),
+        "counted",
         "release",
     ]
 
 
-def _repeat_a_rewind(monkeypatch, stored_head):
-    """The same Rewind sent twice: the second finds the first's outcome."""
+def test_a_repeated_rewind_answers_as_the_first_did(monkeypatch):
+    """The same Rewind sent twice: the second finds the first's outcome and moves no head."""
     from openprogram.interfaces.server import server
-    from openprogram.runtime.context import session_database
     from openprogram.runtime.conversation.rewinds import rewind, rewind_marks as marks
 
-    class _Store:
-        def get_session(self, session_id):
-            return {"head_id": stored_head}
-
-    moves: list = []
     answers = iter([False, True])
     _reserve(monkeypatch, [])
     monkeypatch.setattr(marks, "list_rewind_marks", lambda sid: [])
-    monkeypatch.setattr(session_database, "default_db", lambda: _Store())
-    monkeypatch.setattr(server, "_set_active_head", lambda sid, head: moves.append(head))
-    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: moves.append("stats"))
+    monkeypatch.setattr(server, "_set_active_head", lambda *a: (_ for _ in ()).throw(AssertionError("no head move")))
+    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: None)
     monkeypatch.setattr(rewind, "rewind_to", lambda sid, msg, **kw: {
         "status": "committed", "head_changed": True, "new_head_id": "before-u",
         "turns_reverted": 1, "user_text": "make notes", "replayed": next(answers),
     })
     request = {"session_id": "s", "msg_id": "u", "plan_hash": "sha256:p", "idempotency_key": "k"}
     first = asyncio.run(routes.post_chat_rewind(dict(request)))
-    del moves[:]
     second = asyncio.run(routes.post_chat_rewind(dict(request)))
-    return first, second, moves
-
-
-def test_a_repeated_rewind_answers_as_the_first_did(monkeypatch):
-    first, second, moves = _repeat_a_rewind(monkeypatch, stored_head="before-u")
     assert first.status_code == second.status_code == 200
     assert _body(second) == _body(first) and _body(first)["head_changed"] is True
-    # The head is still where the rewind left it: mirroring it again changes nothing.
-    assert moves == ["before-u", "stats"]
-
-
-def test_a_repeated_rewind_does_not_pull_back_a_conversation_that_moved_on(monkeypatch):
-    first, second, moves = _repeat_a_rewind(monkeypatch, stored_head="a-later-reply")
-    assert _body(second) == _body(first)
-    assert moves == []
 
 
 def test_a_stale_plan_rewinds_nothing(monkeypatch):
@@ -163,12 +141,10 @@ def test_rewind_waits_for_a_running_turn(monkeypatch):
 
 
 def test_only_a_rewind_that_restores_files_holds_the_whole_conversation(monkeypatch):
-    from openprogram.interfaces.server import server
     from openprogram.runtime.conversation.rewinds import rewind, rewind_marks as marks
     scopes: list = []
     _reserve(monkeypatch, [], scopes=scopes)
     monkeypatch.setattr(marks, "list_rewind_marks", lambda sid: [])
-    monkeypatch.setattr(server, "_set_active_head", lambda *a: None)
     monkeypatch.setattr(rewind, "rewind_to", lambda *a, **kw: {"status": "committed"})
     for mode in ("code_and_conversation", "code", "conversation"):
         asyncio.run(routes.post_chat_rewind({
@@ -194,19 +170,18 @@ def test_a_refused_file_rewind_names_the_branch_to_stop(monkeypatch):
     assert "nightly" in body["error"]
 
 
-def test_undo_reserves_the_run_and_moves_head(monkeypatch):
+def test_undo_reserves_the_run_and_counts_again(monkeypatch):
     from openprogram.interfaces.server import server
     from openprogram.runtime.conversation.rewinds import rewind_marks as marks
     order = []
     _reserve(monkeypatch, order)
-    monkeypatch.setattr(server, "_set_active_head", lambda sid, head: order.append(head))
-    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: None)
+    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: order.append("counted"))
     monkeypatch.setattr(marks, "undo_rewind", lambda sid, **kw: {
         "status": "committed", "head_changed": True, "new_head_id": "tail",
     })
     response = asyncio.run(routes.post_chat_rewind_undo({"session_id": "s"}))
     assert response.status_code == 200
-    assert order == ["reserve", "tail", "release"]
+    assert order == ["reserve", "counted", "release"]
 
 
 def test_rewind_needs_the_plan_it_was_shown():

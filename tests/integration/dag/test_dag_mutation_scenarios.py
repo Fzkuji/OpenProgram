@@ -77,7 +77,7 @@ def test_chat_appends_keep_the_branch_walkable(store):
 def test_fork_and_checkout_between_branches(store):
     _seed(store, "s", 3)               # tip u2_reply
     # Fork off turn 0's reply — a second branch from mid-chain. The
-    # production fork paths (dispatcher / _append_msg) set head
+    # production fork paths (dispatcher / append_user_message) set head
     # explicitly after writing the fork's user node; append itself only
     # advances head on chain extension (context/compaction.md §5).
     store.append_message("s", {"id": "f0", "role": "user",

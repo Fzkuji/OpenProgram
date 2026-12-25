@@ -16,9 +16,8 @@ The same ``idempotency_key`` again deletes nothing more and gets the first answe
 
 The store does the splice and keeps what undoes it for a day
 (``session_store/node_deletion.py``); this layer only refuses while a
-turn runs and re-syncs the server's head/message cache. The transcript
-publisher tells every open view its window went stale, so transcript and
-graph both redraw.
+turn runs and measures the context again. The transcript publisher tells
+every open view its window went stale, so transcript and graph both redraw.
 """
 from __future__ import annotations
 
@@ -28,18 +27,9 @@ import uuid
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 
-def _after_graph_change(session_id: str, head_after) -> None:
-    from openprogram.interfaces.server import server as _s
-
-    # Always through _set_active_head, even when HEAD stayed: a splice
-    # rewrites the active branch itself, and only that call re-reads
-    # conv["messages"] (invalidating alone leaves the deleted rows in it).
-    _s._set_active_head(session_id, head_after)
-    _s.refresh_context_stats(session_id)
-
-
 def _apply(session_id: str, op) -> dict:
-    """Run ``op`` and refresh what the graph change touched."""
+    """Run ``op`` and measure the changed context again."""
+    from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
@@ -47,8 +37,7 @@ def _apply(session_id: str, op) -> dict:
     copies = [{"session_id": other, "title": (db.get_session_meta(other) or {}).get("title") or ""}
               for other in journal.get("copies") or ()]
     journal = {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
-    head = (db.get_session(session_id) or {}).get("head_id")
-    _after_graph_change(session_id, head)
+    _s.refresh_context_stats(session_id)
     return journal
 
 

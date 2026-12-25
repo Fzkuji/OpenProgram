@@ -44,7 +44,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SessionStore
 def server(monkeypatch: pytest.MonkeyPatch):
     from openprogram.interfaces.server import server as srv
 
-    monkeypatch.setattr(srv, "_sessions", {SID: {"id": SID, "messages": []}})
+    monkeypatch.setattr(srv, "_sessions", {SID: {"id": SID}})
     monkeypatch.setattr(srv, "_sessions_lock", threading.Lock())
     monkeypatch.setattr(srv, "_save_session", lambda sid: None)
     monkeypatch.setattr(srv, "refresh_context_stats", lambda sid: None)

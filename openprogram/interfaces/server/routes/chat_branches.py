@@ -182,9 +182,8 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
     from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
 
     with _srv._sessions_lock:
-        # conv["messages"] only holds the current head's linear chain.
         # Retry/edit commonly target a sibling that is by definition
-        # off-chain, so look up against the whole conversation.
+        # off the head's chain, so look up against the whole conversation.
         from openprogram.runtime.context.session_database import default_db as _db_for_retry
         # Which message the new turn sends is decided in the runtime, so
         # every surface (``--print`` too) forks the same way.
@@ -268,7 +267,7 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
             if new_content is not None or has_assistant_child:
                 if client_request_id:
                     new_user["client_request_id"] = client_request_id
-                _srv._append_msg(conv, new_user, strict=True)
+                _srv.append_user_message(conv, new_user)
 
         admission = adapter.admit(
             request,
@@ -443,12 +442,13 @@ def _apply_rewind(
                 "__error__": (result.get("error") or "Could not restore the files", 409),
                 "status": result.get("status"),
             }
-        mirror_rewound_head(_srv, session_id, result)
+        if result.get("head_changed"):
+            _srv.refresh_context_stats(session_id)
         result["marks"] = list_rewind_marks(session_id)
         return result
 
     from openprogram.interfaces.server.websocket_actions.chat.rewind import (
-        mirror_rewound_head, rewind_scope, rewind_slot_key,
+        rewind_scope, rewind_slot_key,
     )
     return _with_reserved_run(session_id, apply, scope=rewind_scope(mode),
                               key=rewind_slot_key(idempotency_key))
@@ -463,7 +463,6 @@ def _switch_rewind(session_id: str, edge_id, expected_head_id, undo: bool) -> di
             session_id, edge_id=edge_id, expected_head_id=expected_head_id,
         )
         if result.get("head_changed"):
-            _srv._set_active_head(session_id, result.get("new_head_id"))
             _srv.refresh_context_stats(session_id)
         return result
 
@@ -701,9 +700,7 @@ def _checkout(_srv, session_id: str, target_id: str, body: dict):
     from openprogram.runtime.context.session_database import default_db
     db = default_db()
     # Validate target_id against the FULL DAG, not the current linear
-    # chain — that's the whole point of checkout. Looking it up in
-    # conv["messages"] (which only holds the head's chain) means
-    # off-branch clicks always 404'd.
+    # chain — that's the whole point of checkout.
     if not db.message_exists(session_id, target_id):
         return JSONResponse(content={"error": "unknown msg"}, status_code=404)
     # Reject checkout to function-internal nodes — a node whose
