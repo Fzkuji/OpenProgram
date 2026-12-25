@@ -15,50 +15,48 @@ function hidden(): boolean {
 }
 
 /** Run `refresh` when any of `topics` changes for one of `keys` (or for
- *  anything when `keys` is omitted). While the window is hidden the change is
- *  held, and `refresh` runs once when it shows. Changes that arrive while a
- *  refresh is running cause one more after it. */
+ *  anything when `keys` is omitted). It gets the keys that changed, or null
+ *  for anything. While the window is hidden or a refresh is running they are
+ *  gathered, and one `refresh` follows. */
 export function useChanged(
   topics: string | readonly string[],
-  refresh: () => unknown,
+  refresh: (changed: readonly string[] | null) => unknown,
   keys?: readonly string[] | null,
 ): void {
-  const latest = useRef(refresh);
-  latest.current = refresh;
-  const keyList = keys ? [...keys].sort().join("\n") : null;
+  const latest = useRef({ refresh, keys });
+  latest.current = { refresh, keys };
   const topicList = (typeof topics === "string" ? [topics] : [...topics]).join("\n");
   useEffect(() => {
-    const wanted = keyList === null ? null : new Set(keyList ? keyList.split("\n") : []);
-    let held = false;
+    // What changed and was not read since: some keys, or null for anything.
+    let changed: ReadonlySet<string> | null = new Set();
     let running = false;
-    let again = false;
     let disposed = false;
     const run = async () => {
-      if (disposed) return;
-      if (hidden()) { held = true; return; }
-      if (running) { again = true; return; }
+      if (disposed || running || hidden() || changed?.size === 0) return;
       running = true;
+      const told = changed && [...changed];
+      changed = new Set();
       try {
-        await latest.current();
+        await latest.current.refresh(told);
       } catch {
         /* the next change reads again */
       }
       running = false;
-      if (again && !disposed) { again = false; void run(); }
+      void run();
     };
-    const onChange: Handler = changed => {
-      if (wanted !== null && changed !== null && !changed.some(key => wanted.has(key))) return;
+    const onChange: Handler = told => {
+      const { keys: wanted } = latest.current;
+      const mine = wanted && told ? told.filter(key => wanted.includes(key)) : told;
+      changed = mine && changed && new Set([...changed, ...mine]);
       void run();
     };
     const offs = topicList.split("\n").map(topic => onChanged(topic, onChange));
-    const onVisible = () => {
-      if (held && !hidden()) { held = false; void run(); }
-    };
+    const onVisible = () => { void run(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       disposed = true;
       offs.forEach(off => off());
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [topicList, keyList]);
+  }, [topicList]);
 }

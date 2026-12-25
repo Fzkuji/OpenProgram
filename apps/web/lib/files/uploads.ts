@@ -193,7 +193,6 @@ export async function uploadFiles(projectId: string, folder: string, files: Inco
   };
   await Promise.all(Array.from({ length: AT_ONCE }, sender));
 
-  window.dispatchEvent(new CustomEvent("project-files-changed", { detail: { project_id: projectId } }));
   const where = folder || text("the project root", "项目根目录");
   if (stop.signal.aborted) {
     showToast(text(`Stopped. ${added} of ${files.length} files were added to ${where}.`, `已停止。${files.length} 个文件中已有 ${added} 个添加到 ${where}。`));

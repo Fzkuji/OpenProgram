@@ -1,12 +1,13 @@
 import { IndexedDbDocumentDraftStore, type DocumentDraftPending, type DocumentDraftRecord } from "../drafts/file-draft-store";
-import { invalidateFileRead } from "../files-shared";
 import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
-import { documentIdentityKey, isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
+import { changedText, documentIdentityKey, isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
 import { describeFileFormat } from "@/lib/documents/file-formats";
 import { translateText as text } from "@/lib/i18n";
 
-export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "conflict" | "closed";
+export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "closed";
+/** `status` is the HTTP status of the answer that said so, `code` the Worker's name for the reason. */
+export type DocumentError = Error & { status?: number; code?: string };
 export interface DocumentControllerState {
   identity: DocumentIdentity;
   snapshot: DocumentSnapshot | null;
@@ -14,9 +15,11 @@ export interface DocumentControllerState {
   generation: number;
   editorRevision: number;
   status: DocumentStatus;
-  error: string | null;
+  /** What failed last, until a save succeeds or the file is read again. */
+  error: DocumentError | null;
   restoring: boolean;
   renaming: boolean;
+  /** The file has another content than the version the draft was made from. */
   externalChanged: boolean;
 }
 export type DocumentListener = (state: DocumentControllerState) => void;
@@ -31,13 +34,14 @@ const blobOf = (value: Blob | Uint8Array | string): Blob => value instanceof Blo
   : new Blob([typeof value === "string" ? value : new Uint8Array(value)],
     typeof value === "string" ? { type: TEXT_TYPE } : undefined);
 /** What the Worker answered. It names an encoding exactly when that is a text. */
-async function contentOf(response: Response): Promise<Pick<DocumentSnapshot, "bytes" | "encoding">> {
+async function contentOf(response: Response): Promise<Pick<DocumentSnapshot, "bytes" | "encoding" | "fits">> {
   const encoding = response.headers.get("x-document-encoding") ?? undefined;
+  const fits = response.headers.get("x-document-fits")?.split(",").filter(Boolean);
   const bytes = await response.blob();
-  return { bytes: bytes.slice(0, bytes.size, encoding ? TEXT_TYPE : "application/octet-stream"), encoding };
+  return { bytes: bytes.slice(0, bytes.size, encoding ? TEXT_TYPE : "application/octet-stream"), encoding, fits };
 }
 const revisionValid = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{64}|absent)$/.test(value);
-const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+const asError = (error: unknown): DocumentError => error instanceof Error ? error : new Error(String(error));
 
 function identityFor(options: DocumentControllerOptions): DocumentIdentity {
   // Absolute attachment paths are not project-relative paths and must stay absolute.
@@ -79,7 +83,6 @@ export class DocumentController {
   private unstored: string | null = null;
   private pending: DocumentDraftPending | undefined;
   private closeRequested = false;
-  private persistenceError: string | null = null;
   private richEditor: RichDocumentEditor | null = null;
   private richGeneration = 0;
   private richDirty = false;
@@ -127,8 +130,8 @@ export class DocumentController {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener(this.state);
   }
-  private fail(error: unknown, conflict = false): void {
-    this.setState({ status: conflict ? "conflict" : "error", error: errorMessage(error) });
+  private fail(error: unknown): void {
+    this.setState({ status: "error", error: asError(error) });
   }
   private clearTimers(): void {
     if (this.timer) clearTimeout(this.timer);
@@ -161,12 +164,8 @@ export class DocumentController {
         this.storageVersion = await this.store.put(record);
       }
       if (generation === this.state.generation) this.dropLeftDraft();
-      this.persistenceError = null;
     });
-    this.storageQueue = task.catch((error) => {
-      this.persistenceError = errorMessage(error);
-      this.fail(error);
-    });
+    this.storageQueue = task.catch((error) => { this.fail(error); });
     return task;
   }
 
@@ -216,24 +215,29 @@ export class DocumentController {
     const snapshot = { ...input, bytes: blobOf(input.bytes) };
     if (!this.state.draft && !this.pending) this.baselineRevision = input.revision;
     this.initialized = true;
-    this.setState({ snapshot, status: this.state.draft ? "dirty" : "idle", error: null });
+    this.setState({ snapshot, status: this.state.draft ? "dirty" : "idle", error: null,
+      // An operation that was never answered may be what changed the file; sending it again tells.
+      externalChanged: Boolean(this.state.draft) && !this.pending && this.baselineRevision !== input.revision });
     if (this.identity.kind === "project" && !revisionValid(this.baselineRevision))
-      this.fail(new Error(text("It is not known which version of the file this draft was made from. Export the draft or discard it.", "无法确定此草稿基于文件的哪个版本。请导出或丢弃草稿。")), true);
+      this.fail(new Error(text("It is not known which version of the file this draft was made from. Export the draft or discard it.", "无法确定此草稿基于文件的哪个版本。请导出或丢弃草稿。")));
   }
 
-  async readDisk(signal?: AbortSignal): Promise<DocumentSnapshot> {
+  /** `readAs` is the encoding the person chose for a file whose own is not known. */
+  async readDisk(signal?: AbortSignal, readAs = this.state.snapshot?.readAs): Promise<DocumentSnapshot> {
     const identity = this.identity;
     const params = identity.kind === "project"
       ? new URLSearchParams({ project_id: identity.projectId, path: identity.path })
       : new URLSearchParams({ session_id: identity.sessionId, path: identity.path });
     if (describeFileFormat(identity.path).mayBeText) params.set("text", "true");
+    if (readAs) params.set("encoding", readAs);
     const response = await this.fetcher(`${identity.kind === "project" ? "/api/documents/content" : "/api/file-raw"}?${params}`, { cache: "no-store", signal });
     const diskVersion = response.headers.get("x-document-version") || undefined;
     if (!response.ok) throw Object.assign(new Error(text(`Unable to read document (${response.status}).`, `无法读取文件（${response.status}）。`)), { status: response.status });
     if (identity.kind === "attachment") return { ...await contentOf(response), revision: "", diskVersion };
     const revision = response.headers.get("x-document-revision");
     if (!revisionValid(revision)) throw new Error("The document revision is missing or invalid.");
-    return { ...await contentOf(response), revision, diskVersion };
+    const content = await contentOf(response);
+    return { ...content, readAs: readAs && content.fits?.includes(readAs) ? readAs : undefined, revision, diskVersion };
   }
 
   load(): Promise<DocumentSnapshot> {
@@ -255,13 +259,13 @@ export class DocumentController {
     if (!this.initialized) { this.fail(new Error("Wait for the document to finish loading before editing.")); return; }
     const draft = blobOf(value);
     this.unstored = typeof value === "string" ? value : null;
-    this.setState({ draft, generation: this.state.generation + 1, status: "dirty", error: null });
+    this.setState({ draft, generation: this.state.generation + 1, status: "dirty" });
     // The draft reaches the store when typing pauses, or at once when it is
     // left (keepDraft), closed or saved.
     const save = () => {
-      // A save on its way takes this draft up only when it is answered, and
-      // after one that failed since the last letter none is sent.
-      if (this.request || this.state.status !== "dirty") this.writeDraft();
+      // A save on its way takes this draft up only when it is answered. After
+      // one that failed since the last letter, and over a changed file, none is sent.
+      if (this.request || this.state.status !== "dirty" || this.state.externalChanged) this.writeDraft();
       void this.drain(false).catch(() => undefined);
     };
     if (this.timer) clearTimeout(this.timer);
@@ -288,7 +292,7 @@ export class DocumentController {
   markRichEditorDirty(dirty: boolean, editor?: RichDocumentEditor): void {
     if (editor && editor !== this.richEditor) return;
     this.richDirty = dirty;
-    if (dirty && this.state.status !== "closed") this.setState({ status: "dirty", error: null });
+    if (dirty && this.state.status !== "closed") this.setState({ status: "dirty" });
     if (dirty) this.scheduleRichExport();
   }
   private scheduleRichExport(): void {
@@ -312,7 +316,7 @@ export class DocumentController {
       this.richDirty = Boolean(editor.getState?.().dirty);
     }).catch((error) => { this.fail(error); throw error; }).finally(() => {
       this.richExport = null;
-      if (this.richDirty && this.state.status !== "error" && this.state.status !== "conflict") this.scheduleRichExport();
+      if (this.richDirty && this.state.status !== "error") this.scheduleRichExport();
     });
     await this.richExport;
   }
@@ -341,18 +345,26 @@ export class DocumentController {
     if (!this.richEditor || this.richLeaseRevoked || generation !== this.richGeneration || this.state.status === "closed")
       throw new Error("The Office editor generation is no longer active.");
     const draft = blobOf(bytes);
-    this.setState({ draft, generation: this.state.generation + 1, status: "dirty", error: null });
+    this.setState({ draft, generation: this.state.generation + 1, status: "dirty" });
     await this.persistCurrent();
     void this.drain(false).catch(() => undefined);
   }
 
-  private drain(retry: boolean): Promise<void> {
+  /** Send what is not saved. `asked` is false for the automatic save, which sends nothing after a failure or over a
+   *  file that has changed; one that was asked for is sent, and the Worker compares. */
+  private drain(asked: boolean): Promise<void> {
     if (this.request) return this.request;
+    // Before a request is installed: whoever waits for that one takes the draft for saved.
+    if (!asked && (this.state.status === "error" || this.state.externalChanged)) return Promise.resolve();
     // Install the serial request before digest, persistence, or network awaits.
     const task = Promise.resolve().then(async () => {
       if (this.state.status === "closed") return;
-      if (!retry && (this.state.status === "error" || this.state.status === "conflict")) return;
-      if (!this.pending && !this.state.draft) { await this.persistCurrent(); return; }
+      if (!this.pending && !this.state.draft) {
+        await this.persistCurrent();
+        // Nothing is left to save, so nothing is left that failed.
+        if (this.state.status === "error" && this.state.snapshot) this.setState({ status: "idle", error: null });
+        return;
+      }
       if (!revisionValid(this.baselineRevision) && this.identity.kind === "project") {
         await this.persistCurrent();
         throw new Error("The original document revision is unavailable; the draft was retained.");
@@ -366,7 +378,7 @@ export class DocumentController {
         };
         // One that could not be stored was not sent: the next save starts anew.
         await this.persistCurrent().catch((error) => { this.pending = waiting; throw error; });
-        this.setState({ status: "saving", error: null });
+        this.setState({ status: "saving" });
         const result = await this.send(operation);
         // A saved text gets the encoding of its file, a restored version has its own.
         const encoding = operation.kind === "restore" ? operation.encoding : this.state.snapshot?.encoding;
@@ -374,14 +386,10 @@ export class DocumentController {
         this.pending = undefined;
         const newer = this.state.generation !== operation.generation;
         this.setState({ snapshot: { bytes: operation.bytes, encoding, revision: result.revision, mtime: result.mtime },
-          draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null });
-        if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
+          draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null, externalChanged: false });
         await this.persistCurrent();
       }
-    }).catch((error) => {
-      if (this.state.status !== "conflict") this.fail(error);
-      throw error;
-    });
+    }).catch((error) => { this.fail(error); throw error; });
     this.request = task.finally(() => { this.request = null; this.release(); });
     return this.request;
   }
@@ -397,7 +405,7 @@ export class DocumentController {
   hasUnsavedChanges(): boolean {
     return Boolean(this.state.draft || this.pending || this.richDirty
       || this.richEditor?.getState?.().dirty
-      || this.state.status === "dirty" || this.state.status === "error" || this.state.status === "conflict");
+      || this.state.status === "dirty" || this.state.status === "error");
   }
 
   /** A close has begun: the document is on its way out and a new view of
@@ -411,46 +419,46 @@ export class DocumentController {
     return !this.hasLocalChanges();
   }
 
-  async checkForUpdates(signal?: AbortSignal): Promise<void> {
-    if (this.state.status === "closed" || !this.state.snapshot) return;
-    const before = this.state.snapshot;
-    // A confirmed save carries a content revision, but no disk metadata. Bind
-    // metadata only after reading and matching those same bytes.
-    if (!before.diskVersion) {
-      if (this.identity.kind === "attachment") return;
-      const disk = await this.readDisk(signal);
-      if (signal?.aborted || this.getState().status === "closed" || this.state.snapshot !== before) return;
-      if (disk.revision !== before.revision) this.setState({ externalChanged: true });
-      else this.setState({ snapshot: { ...before, diskVersion: disk.diskVersion }, externalChanged: false });
-      return;
-    }
+  /** What the Worker says of the file without reading it, asked for within four seconds. */
+  private async stat(signal?: AbortSignal): Promise<{ version?: unknown; watch?: unknown }> {
     const identity = this.identity;
     const params = identity.kind === "project"
       ? new URLSearchParams({ project_id: identity.projectId, path: identity.path })
       : new URLSearchParams({ session_id: identity.sessionId, path: identity.path });
-    const response = await this.fetcher(`/api/documents/stat?${params}`, { cache: "no-store", signal });
+    const soon = AbortSignal.timeout(4000);
+    const response = await this.fetcher(`/api/documents/stat?${params}`, { cache: "no-store", signal: signal ? AbortSignal.any([signal, soon]) : soon });
     if (!response.ok) throw new Error(`Unable to check file updates (${response.status}).`);
-    const result = await response.json() as { version?: unknown };
-    if (typeof result.version !== "string" || !result.version) throw new Error("File update status is unavailable.");
-    if (signal?.aborted || this.getState().status === "closed" || this.state.snapshot !== before) return;
-    this.setState({ externalChanged: result.version !== before.diskVersion });
+    return await response.json() as { version?: unknown; watch?: unknown };
+  }
+
+  /** Compare the file with the version the draft was made from. A file that
+   *  is known to have changed is not looked at again until it is read. */
+  async checkForUpdates(signal?: AbortSignal): Promise<void> {
+    if (this.request) await this.request.catch(() => undefined);
+    const { snapshot, status, externalChanged } = this.state;
+    // The answer to an operation still to be sent again says whether the file is its own.
+    if (!snapshot || status === "closed" || externalChanged || this.pending) return;
+    const { version } = await this.stat(signal);
+    if (typeof version !== "string" || !version) throw new Error("File update status is unavailable.");
+    if (version === snapshot.diskVersion) return;
+    // An attachment has no revision: its version alone says that it changed.
+    const disk = this.identity.kind === "project" ? await this.readDisk(signal) : null;
+    if (signal?.aborted) return;
+    // Saved or read again meanwhile: what was read here is compared with neither.
+    if (this.request || this.state.snapshot !== snapshot) return this.checkForUpdates(signal);
+    if (disk?.revision === this.baselineRevision) this.setState({ snapshot: { ...snapshot, diskVersion: disk.diskVersion } });
+    else this.setState({ externalChanged: true });
   }
 
   /** Ask the Worker to announce changes to this file; returns the key its
-   *  `documents` change frames carry (interfaces/server/routes/files/document_changes.py). */
+   *  `files` change frames carry (openprogram/host/file_changes.py). */
   async follow(signal?: AbortSignal): Promise<string | null> {
-    const identity = this.identity;
-    const params = identity.kind === "project"
-      ? new URLSearchParams({ project_id: identity.projectId, path: identity.path })
-      : new URLSearchParams({ session_id: identity.sessionId, path: identity.path });
-    const response = await this.fetcher(`/api/documents/stat?${params}`, { cache: "no-store", signal });
-    if (!response.ok) throw new Error(`Unable to follow file updates (${response.status}).`);
-    const result = await response.json() as { watch?: unknown };
-    return typeof result.watch === "string" && result.watch ? result.watch : null;
+    const { watch } = await this.stat(signal);
+    return typeof watch === "string" && watch ? watch : null;
   }
 
   /** Read disk again without publishing or discarding an editor's local state. */
-  refresh(): Promise<void> {
+  refresh(readAs?: string): Promise<void> {
     if (this.refreshTask) return this.refreshTask;
     const task = (async () => {
       await this.load();
@@ -459,16 +467,42 @@ export class DocumentController {
       this.setState({ restoring: true });
       this.richEditor?.setInputEnabled?.(false);
       try {
-        const disk = await this.readDisk();
+        const disk = await this.readDisk(undefined, readAs);
         if (this.hasLocalChanges()) throw new Error(text("Your local changes have been kept. Refresh again after saving.", "本地修改已保留。请在保存后重新刷新。"));
         await this.resetRichEditor();
         this.baselineRevision = disk.revision;
         this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
-        if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
       } finally { this.richEditor?.setInputEnabled?.(true); this.setState({ restoring: false }); }
     })();
     this.refreshTask = task.finally(() => { this.refreshTask = null; this.release(); });
     return this.refreshTask;
+  }
+
+  /** Store the text in UTF-8, whatever the file is in, and read the file again: a declaration in it names utf-8 now.
+   *  Until both are done the draft is as it was. */
+  async saveAsUtf8(): Promise<void> {
+    if (this.refreshTask) await this.refreshTask.catch(() => undefined);
+    this.setState({ restoring: true });
+    this.richEditor?.setInputEnabled?.(false);
+    this.keepDraft();
+    try {
+      await this.flushRichEditor();
+      if (this.request) await this.request.catch(() => undefined);
+      const bytes = this.state.draft ?? this.state.snapshot?.bytes;
+      if (!bytes) throw new Error("Wait for the document to finish loading before saving it.");
+      const task = (async () => {
+        await this.send({ kind: "content", bytes, baseline: this.baselineRevision, key: crypto.randomUUID(),
+          editor: this.editorId, close: true, generation: this.state.generation }, this.identity, "utf-8");
+        const disk = await this.readDisk();
+        await this.resetRichEditor();
+        this.baselineRevision = disk.revision;
+        this.pending = undefined;
+        this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
+        await this.persistCurrent();
+      })();
+      this.request = task.finally(() => { this.request = null; this.release(); });
+      await this.request;
+    } finally { this.richEditor?.setInputEnabled?.(true); this.setState({ restoring: false }); }
   }
 
   async publishNewDocument(path: string, bytes: Blob, idempotencyKey: string): Promise<void> {
@@ -479,7 +513,7 @@ export class DocumentController {
       editor: this.editorId, close: true, generation: 0 }, identity);
   }
 
-  private async send(operation: DocumentDraftPending, identity: DocumentIdentity = this.identity): Promise<{ revision: string; mtime?: number }> {
+  private async send(operation: DocumentDraftPending, identity: DocumentIdentity = this.identity, textForm: "true" | "utf-8" = "true"): Promise<{ revision: string; mtime?: number }> {
     if (identity.kind !== "project") throw new Error("This attachment is read-only.");
     const url = operation.kind === "restore" ? "/api/documents/history/restore"
       : `/api/documents/content?${new URLSearchParams({ project_id: identity.projectId, path: identity.path })}`;
@@ -493,8 +527,8 @@ export class DocumentController {
       headers: { "content-type": operation.bytes.type || "application/octet-stream",
         "x-baseline-revision": operation.baseline, "idempotency-key": operation.key,
         "x-editor-id": operation.editor, "x-history-close": String(operation.close),
-        // The file keeps its own encoding and line ends.
-        ...(isTextBlob(operation.bytes) ? { "x-document-text": "true" } : {}) },
+        // The file keeps its own encoding and line ends, and with "utf-8" the line ends alone.
+        ...(isTextBlob(operation.bytes) ? { "x-document-text": textForm } : {}) },
     };
     let response: Response | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -504,15 +538,16 @@ export class DocumentController {
     }
     if (!response?.ok) {
       const answer = await response?.json().catch(() => null) as { error?: string; error_code?: string; message?: string } | null | undefined;
-      const conflict = answer?.error === "CONFLICT" || answer?.error_code === "CONFLICT";
+      const code = answer?.error_code ?? answer?.error;
+      const conflict = code === "CONFLICT";
       const refused = response?.status === 422;
-      const error = new Error((refused && answer?.message) || (conflict
-        ? identity === this.identity ? text("The file changed on disk. Your draft has been kept.", "磁盘上的文件已被修改。草稿已保留。")
+      const error: DocumentError = Object.assign(new Error((refused && answer?.message) || (conflict
+        ? identity === this.identity ? changedText(text, Boolean(this.state.draft))
           : text("The destination already exists. Choose a different file path.", "目标文件已存在。请选择其他路径。")
-        : text(`The file may not have been saved (${response?.status ?? "offline"}).`, `无法确认文件是否已保存（${response?.status ?? "离线"}）。`)));
+        : text(`The file may not have been saved (${response?.status ?? "offline"}).`, `无法确认文件是否已保存（${response?.status ?? "离线"}）。`))), { status: response?.status, code });
       // The answer is about this content: what is written next is saved in its place.
       if ((refused || conflict) && this.pending === operation) { this.pending = undefined; this.writeDraft(); }
-      if (conflict && identity === this.identity) this.fail(error, true);
+      if (conflict && identity === this.identity) this.setState({ externalChanged: true, error });
       throw error;
     }
     const result = await response.json() as { ok?: boolean; status?: string; revision?: string; mtime?: number };
@@ -555,7 +590,6 @@ export class DocumentController {
     this.storageVersion = 0;
     this.pending = undefined;
     this.dropLeftDraft();
-    this.persistenceError = null;
     this.richDirty = false;
     this.setState({ draft: null, status: "idle", error: null });
   }
@@ -606,7 +640,7 @@ export class DocumentController {
       await this.persistCurrent();
       await this.drain(true);
       await this.resetRichEditor();
-    }).catch((error) => { this.fail(error, this.state.status === "conflict"); throw error; });
+    });
     this.restoreTask = task.finally(() => { this.restoreTask = null; this.richEditor?.setInputEnabled?.(true); this.setState({ restoring: false }); });
     return this.restoreTask;
   }
@@ -629,7 +663,7 @@ export class DocumentController {
         await editor?.destroy();
         if (this.richEditor === editor) this.richEditor = null;
         this.evict();
-      } catch (error) { this.setState({ error: errorMessage(error) }); }
+      } catch (error) { this.setState({ error: asError(error) }); }
     } else this.setState({ renaming: false });
   }
   async close(): Promise<void> {
@@ -648,7 +682,7 @@ export class DocumentController {
       } catch (error) {
         this.closeRequested = false;
         editor?.setInputEnabled?.(true);
-        this.fail(error, this.state.status === "conflict");
+        this.fail(error);
         throw error;
       }
       this.setState({ status: "closed" });

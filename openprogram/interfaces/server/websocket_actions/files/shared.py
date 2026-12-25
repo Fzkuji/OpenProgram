@@ -7,7 +7,7 @@ Wire format::
     out: {"type": "project_file_tree_result",
           "data": {"project_id", "path",
                    "entries": [{"name", "type": "file"|"dir", "size", "mtime"}],
-                   "snapshot_id", "next_cursor", "total", "error"?}}
+                   "snapshot_id", "next_cursor", "total", "watch", "error"?}}
 
     in:  {"action": "project_file_search", "project_id": "...", "path": "",
           "query": "needle", "mode"?: "contains", "type"?: "all",
@@ -20,7 +20,7 @@ Wire format::
 
     in:  {"action": "project_file_read", "project_id": "...", "path": "src/x.py"}
     out: {"type": "project_file_read_result",
-          "data": {"project_id", "path", "content"?, "size", "mtime", "revision"?,
+          "data": {"project_id", "path", "content"?, "size", "mtime", "watch", "revision"?,
                    "truncated"?, "binary"?, "too_large"?, "error"?}}
 
     in:  {"action": "project_file_create", "project_id": "...",
@@ -48,6 +48,9 @@ Wire format::
           "data": {"project_id", "path", "ok"?, "error"?}}
     # Opens the OS file manager selecting the entry; never blocks,
     # launch failures come back as ``error``, never raised.
+
+``watch`` is the key under which topic "files" tells that the folder or the
+file changed (``host.file_changes``).
 
 ``path`` is always project-relative ("" = project root). Directory entries are
 sorted dirs-first, then files, each alphabetically (case-insensitive), and
@@ -380,11 +383,11 @@ def _owner_process_alive(row: dict) -> bool:
     return _process_alive(pid) and process_started_as(pid, start, process_start_identity) is not False
 
 
-def _invalidate_size_samples(project_id, payload, result):
+def _tell_written(project_id, payload, result):
     if result.get('ok'):
-        from .metadata import invalidate_cached_sizes
-        invalidate_cached_sizes(project_id, [payload.get('path', ''),
-                                            *([payload['new_path']] if 'new_path' in payload else [])])
+        from .metadata import files_written
+        files_written(project_id, [payload.get('path', ''),
+                                   *([payload['new_path']] if 'new_path' in payload else [])])
 
 
 def _durable_file_action(project_id: str, action: str, key: object,
@@ -393,7 +396,7 @@ def _durable_file_action(project_id: str, action: str, key: object,
     if not isinstance(key, str) or not key:
         with _workspace_mutation_lock(project_id):
             result = fn()
-            _invalidate_size_samples(project_id, payload, result)
+            _tell_written(project_id, payload, result)
             return result
     from openprogram.state.store.file_operations import (
         FileOperationConflict, default_file_operation_store, fingerprint,
@@ -475,7 +478,7 @@ def _durable_file_action(project_id: str, action: str, key: object,
                 result["operation_id"] = operation_id
                 return result
             result = _normalise_result(result)
-            _invalidate_size_samples(project_id, payload, result)
+            _tell_written(project_id, payload, result)
             store.complete(operation_id, result)
             result = dict(result)
             result["operation_id"] = operation_id

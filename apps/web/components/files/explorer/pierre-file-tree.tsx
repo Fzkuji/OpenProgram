@@ -294,7 +294,8 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       if (pendingRename.current && !nameEditor()) model.startRenaming(pendingRename.current);
       return;
     }
-    if (drafting.current?.path !== draftEntry?.path) {
+    const sameDraft = drafting.current?.path === draftEntry?.path;
+    if (!sameDraft) {
       draftName.current = "";
       if (draftEntry && !drafting.current) {
         const active = document.activeElement;
@@ -302,7 +303,8 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       }
     }
     drafting.current = draftEntry;
-    // Resetting the rows ends an open name editor; reopen the one in use.
+    // A name editor on a row that is still there stays open with what was typed.
+    if (sameDraft && nameEditor()) return;
     if (draftEntry) {
       model.startRenaming(modelPath(draftEntry), { removeIfCanceled: true });
       model.scrollToPath(modelPath(draftEntry), { offset: "center" });

@@ -55,7 +55,11 @@ installDom();
 const { createElement: h } = await import("react");
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
-const { DocumentController, documentIdentityKey } = await import("../../../lib/files/document/document-controller.ts");
+const { documentNotice } = await import("../../../lib/files/document/document-notice.ts");
+const toasts = [];
+window.addEventListener("op:toast", (event) => toasts.push(event.detail.message));
+const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
+const { documentIdentityKey } = await import("../../../lib/files/document/document-types.ts");
 
 function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg" })) {
   const state = {
@@ -77,6 +81,8 @@ function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg
     getState: () => state,
     subscribe: () => () => {},
     load: async () => {},
+    follow: async () => null,
+    checkForUpdates: async () => {},
     flush: async () => {},
     reload: async () => {},
     listVersions: async () => [],
@@ -175,15 +181,16 @@ test("an image opened as a file is named to the chat after its edits are saved",
   assert.match(draft(), /^Typed before\.\n\nEdit the image "\/work\/p1\/img\/a\.png"\. Change:/);
 
   const before = draft();
-  controller.flush = async () => { throw new Error("The file changed on disk"); };
+  toasts.length = 0;
+  controller.flush = async () => { throw new Error("The file cannot be saved"); };
   await press();
   assert.equal(draft(), before, "the tool would read the picture without the edits");
-  assert.match(view.container.querySelector('[role="alert"]').textContent, /The file changed on disk/);
+  assert.deepEqual(toasts.splice(0), ["The file cannot be saved"]);
   await view.unmount();
   documentControllers.delete(key);
 });
 
-test("a text of 6 MB is saved, and a draft that is in conflict can be saved as a copy", async () => {
+test("a text of 6 MB is saved, and a draft of a file that another program changed can be saved as a copy", async () => {
   const { createHash } = await import("node:crypto");
   const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
   const database = globalThis.indexedDB = fakeDatabase();
@@ -209,17 +216,29 @@ test("a text of 6 MB is saved, and a draft that is in conflict can be saved as a
 
   controller.update("mine");
   files.set("notes/a.txt", "theirs");
-  await assert.rejects(controller.flush(), /changed on disk/);
+  await assert.rejects(controller.flush(), /Another program changed this file/);
   const view = await render(h(DocumentWindow, { projectId: "p1", path: "notes/a.txt" }));
   const button = (label) => [...view.container.querySelectorAll("button")].find((each) => each.textContent === label);
   assert.equal(button("Retry"), undefined, "the file has another content, so the same save fails again");
-  await view.act(async () => { button("Save a copy").click(); });
-  const dialog = view.container.querySelector('[role="dialog"]');
-  assert.equal(dialog.querySelector("input").value, "notes/a 2.txt");
-  await view.act(async () => {
-    dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  });
+  const saveCopy = async () => {
+    await view.act(async () => { button("Save a copy").click(); });
+    const dialog = view.container.querySelector('[role="dialog"]');
+    assert.equal(dialog.querySelector("input").value, "notes/a 2.txt");
+    await view.act(async () => {
+      dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+  };
+  files.set("notes/a 2.txt", "taken");
+  toasts.length = 0;
+  await saveCopy();
+  assert.deepEqual([toasts.length, files.get("notes/a 2.txt")], [1, "taken"]);
+  assert.match(toasts[0], /destination already exists/);
+  const notices = [...view.container.querySelectorAll("[data-document-notice]")];
+  assert.deepEqual(notices.map((notice) => [...notice.querySelectorAll("button")].map((each) => each.textContent)),
+    [["Save a copy", "View disk version", "Export draft", "Discard draft"]]);
+  files.delete("notes/a 2.txt");
+  await saveCopy();
   assert.deepEqual([...files], [["notes/a.txt", "theirs"], ["notes/a 2.txt", "mine"]]);
   assert.ok(useCenterTabs.getState().tabs.some((tab) => tab.path === "notes/a 2.txt"));
   assert.equal(controller.hasLocalChanges(), false);
@@ -227,6 +246,35 @@ test("a text of 6 MB is saved, and a draft that is in conflict can be saved as a
   await view.unmount();
   leave();
   delete globalThis.indexedDB;
+});
+
+test("for every state of a file the window has at most one notice, and a changed file comes first", async () => {
+  const path = "notes/states.txt";
+  const controller = makeController(path, new Blob(["text"], { type: "text/plain" }));
+  let show;
+  controller.subscribe = (listener) => { show = listener; return () => {}; };
+  const key = documentIdentityKey(controller.identity);
+  documentControllers.set(key, controller);
+  const view = await render(h(DocumentWindow, { projectId: "p1", path }));
+  const failure = (more) => Object.assign(new Error("reason"), more);
+  const idle = { reading: false, changed: false };
+  for (const externalChanged of [false, true]) for (const draft of [null, new Blob(["mine"], { type: "text/plain" })])
+    for (const error of [null, failure({ status: 409, code: "CONFLICT" }), failure({ status: 422, code: "NOT_IN_ENCODING" }), failure({ status: 503 }), new TypeError("offline")])
+      for (const encoding of ["utf-8", "unknown", null]) {
+        const { snapshot } = controller.getState();
+        const state = { ...controller.getState(), externalChanged, draft, error, status: error ? "error" : draft ? "dirty" : "idle",
+          snapshot: encoding && { ...snapshot, encoding } };
+        const expected = externalChanged ? "changed" : error?.status === 422 ? "encoding" : error && (encoding || error.status === 409) ? "failed" : encoding === "unknown" ? "unknown-encoding" : null;
+        await view.act(async () => { show(state); });
+        const drawn = [...view.container.querySelectorAll("[data-document-notice]")];
+        assert.deepEqual(drawn.map((each) => each.getAttribute("data-document-notice")), expected ? [expected] : []);
+        assert.equal(documentNotice(state, idle)?.kind ?? null, expected);
+        if (expected === "changed") assert.equal(drawn[0].querySelector("button").textContent, draft ? "Save a copy" : "Refresh");
+        assert.equal(documentNotice(state, { reading: true, changed: false })?.kind ?? null, externalChanged ? null : expected, "the window reads the change itself");
+        assert.equal(documentNotice(state, { reading: false, changed: true }).kind, expected ?? "read-change");
+      }
+  await view.unmount();
+  documentControllers.delete(key);
 });
 
 test("BROW-04: OfficeSurface hides its editor host while the content is shown in its place", () => {

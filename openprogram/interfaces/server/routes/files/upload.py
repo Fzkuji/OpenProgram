@@ -125,9 +125,9 @@ def _machine_of(project_id: str):
 
 
 def _arrived(project_id: str, path: str) -> JSONResponse:
-    from openprogram.interfaces.server.websocket_actions.files.metadata import invalidate_cached_sizes
+    from openprogram.interfaces.server.websocket_actions.files.metadata import files_written
 
-    invalidate_cached_sizes(project_id, [path])
+    files_written(project_id, [path], new_folders=True)
     return JSONResponse({"ok": True, "status": "ready", "project_id": project_id, "path": path})
 
 

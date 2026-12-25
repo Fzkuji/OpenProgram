@@ -214,7 +214,7 @@ def test_a_file_there_keeps_its_encoding(distribution):
     assert opened["revision"] == hashlib.sha256(declared.read_bytes()).hexdigest()
     with pytest.raises(DocumentHistoryError, match="世") as refused:
         remote.replace(there, "old.py", "# coding: latin-1\n世", opened["revision"])
-    assert refused.value.code == "NOT_STORABLE"
+    assert refused.value.code == "NOT_IN_ENCODING"
 
 
 def _git(folder: Path, *args: str) -> None:
@@ -337,7 +337,8 @@ def test_the_file_viewer_and_a_drop_use_the_folder_there(distribution, monkeypat
     assert read.content == "hello 世界\n".encode()
     assert read.headers["x-document-revision"] == hashlib.sha256(read.content).hexdigest()
     stat = client.get("/api/documents/stat", params=asked).json()
-    assert stat == {"version": read.headers["x-document-version"]}
+    assert stat == {"version": read.headers["x-document-version"],
+                    "watch": remote.target(project.id).key("README.md")}
     assert client.get("/api/documents/history", params=asked).json()["entries"] == []
 
     def save(raw: bytes, baseline: str):

@@ -197,7 +197,7 @@ function PdfToolbarBody(props: {
   const { ready, scale } = props;
   const status = props.saveStatus === "idle" ? text("Saved", "已保存") : props.saveStatus === "saving" ? text("Saving…", "保存中…")
     : props.saveStatus === "dirty" ? text("Unsaved changes", "有未保存的修改")
-      : props.saveStatus === "error" || props.saveStatus === "conflict" ? text("Save failed", "保存失败") : "";
+      : props.saveStatus === "error" ? text("Save failed", "保存失败") : "";
   return <>
     <ToolbarButton icon={PanelLeft} label={text("Pages and outline", "页面和目录")} pressed={props.sidebar} onClick={props.onSidebar} />
     <ToolbarSeparator />

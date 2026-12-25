@@ -44,6 +44,8 @@ installLoader({
   },
 });
 installDom();
+const toasts = [];
+window.addEventListener("op:toast", (event) => toasts.push(event.detail.message));
 window.getSelection = () => ({ isCollapsed: true, removeAllRanges() {}, toString: () => "" });
 globalThis.getComputedStyle ??= () => ({ overflowY: "visible" });
 
@@ -187,7 +189,7 @@ test("a file that is not the one in the editor any more gets no request, and an 
   const { disk, view, controller } = await inEditor("moved.docx", "One", { certain: true, places: [PLACE] });
   Object.assign(disk, { text: "Zero\nOne", version: 2 });
   await press(view, "Ask for a change");
-  assert.match(view.container.textContent, /has changed and was read again/);
+  assert.match(toasts.pop(), /has changed and was read again/);
   assert.equal(view.container.querySelector("textarea"), null);
   assert.equal(await controller.getState().snapshot.bytes.text(), "Zero\nOne", "the editor opens the file as it is now");
   await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: true })); });
@@ -196,14 +198,14 @@ test("a file that is not the one in the editor any more gets no request, and an 
   Object.assign(disk, { text: "One", version: 3 });
   await press(view, "Send");
   assert.deepEqual(globalThis.__delivered, []);
-  assert.match(view.container.textContent, /has changed and was read again/);
+  assert.match(toasts.pop(), /has changed and was read again/);
   await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: true })); });
   await press(view, "Ask for a change");
   assert.equal(view.container.querySelector("textarea").value, "Two", "what was typed stays");
   await press(view, "Ask for a change");
   await view.act(async () => { globalThis.__office.onEditor(async () => ({ touched: true, busy: true })); });
   await press(view, "Ask for a change");
-  assert.match(view.container.textContent, /Finish the cell/);
+  assert.match(toasts.pop(), /Finish the cell/);
   await view.unmount();
 });
 
@@ -226,7 +228,7 @@ test("a change nobody asked for from here is shown when the user wants to see it
   Object.assign(disk, { text: "Two", version: 2 });
   await view.act(() => getOrCreateDocumentController({ projectId: "p", path: "other.docx" }).checkForUpdates());
   await settle(view);
-  assert.match(view.container.textContent, /File changed on disk\./);
+  assert.match(view.container.textContent, /Another program changed this file\./);
   await press(view, "Show what changed");
   assert.match(view.container.textContent, /TwoBefore: One/);
   await press(view, "Keep");
@@ -298,10 +300,12 @@ test("a change from elsewhere before the request is not taken back with it, and 
   assert.equal(globalThis.__delivered.length, 1);
   Object.assign(disk, { text: "Two", version: 3 });
   const answer = globalThis.fetch;
-  globalThis.fetch = async (url, init) => String(url).includes("/stat?") || String(url).startsWith("/api/settings") ? answer(url, init) : Promise.reject(new TypeError("offline"));
+  let reads = 0;
+  globalThis.fetch = async (url, init) => String(url).includes("/documents/content?") && ++reads > 1 ? Promise.reject(new TypeError("offline")) : answer(url, init);
   await view.act(() => controller.checkForUpdates());
   await settle(view);
-  assert.match(view.container.textContent, /File changed\. Refresh[\s\S]*offline/);
+  assert.match(view.container.textContent, /Another program changed this file\.Refresh/);
+  assert.equal(toasts.pop(), "offline");
   globalThis.fetch = answer;
   await press(view, "Refresh");
   await press(view, "Undo");

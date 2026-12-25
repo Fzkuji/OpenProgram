@@ -19,7 +19,7 @@ const {
 } = await import("../../components/chat/messages/list/transcript-read-status.tsx");
 const { archiveListRefused } = await import("../../components/chat/messages/attachments/file-card-previews.tsx");
 const { subAgentReadRefused } = await import("../../lib/chat/transcript/sub-agent-transcripts.ts");
-const { documentReadOutcome } = await import("../../components/files/surfaces/document-window.tsx");
+const { documentReadOutcome } = await import("../../lib/files/document/document-notice.ts");
 const { reviewScopeIsEmpty } = await import("../../components/center-tabs/review/review-tab-pane.tsx");
 
 const quietly = async (run) => {

@@ -641,13 +641,14 @@ def test_changed_file_banner_and_refresh_keep_unsaved_edits(browser_page):
     _wait_until(page, lambda: state["requests"].count("/api/documents/stat") == 2)
     state["body"] = b"external"
     state["revision"] = hashlib.sha256(state["body"]).hexdigest()
-    page.evaluate("dispatchChanged('documents', ['another-file'])")
-    page.evaluate("dispatchChanged('documents', ['p:notes'])")
-    expect(page.get_by_text("File changed. Refresh to load the latest version.", exact=True)).to_be_visible()
+    page.evaluate("dispatchChanged('files', ['another-file'])")
+    page.evaluate("dispatchChanged('files', ['p:notes'])")
+    notice = page.locator('[data-document-notice="changed"]')
+    expect(notice).to_contain_text("Another program changed this file.")
     assert state["requests"].count("/api/documents/stat") == 3, "only this file's change is looked at"
-    page.get_by_role("button", name="Refresh", exact=True).click()
+    notice.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.get_by_text("external", exact=True)).to_be_visible()
-    expect(page.get_by_text("File changed. Refresh to load the latest version.", exact=True)).to_have_count(0)
+    expect(notice).to_have_count(0)
     state["put_status"] = 503
     page.get_by_role("button", name="Edit", exact=True).click()
     editor = page.locator("textarea:visible")

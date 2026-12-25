@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from openprogram.host.file_changes import follow_folder
 from openprogram.host._platform.filesystem import (
     deep_directory,
     directory_handle,
@@ -67,6 +68,8 @@ class _QuerySnapshot:
     rows: tuple
     created_at: float
     include_ignored: bool = False
+    #: The key a change of the folder is told under (``host.file_changes``).
+    watch: str | None = None
 
     @cached_property
     def footprint(self) -> tuple[int, int]:
@@ -581,6 +584,7 @@ def _query_page(snapshot: _QuerySnapshot, offset: int, page_size: int,
             "page_size": page_size,
             "total": len(snapshot.rows),
             "sort": snapshot.sort,
+            "watch": snapshot.watch,
             "error_code": None,
             "status": "ready",
             field: list(rows),
@@ -678,6 +682,7 @@ def _tree_query(project_id: str, path: object, page_size: object,
             code, message = _fs_query_failure(exc)
             return _query_error(project_id, canonical_path or "", code=code,
                                 message=message, kind="directory")
+        watch = remote.key(canonical_path or "")
     else:
         try:
             fd = _open_query_dir(project_id, canonical_path or "")
@@ -689,6 +694,8 @@ def _tree_query(project_id: str, path: object, page_size: object,
             return _query_error(project_id, canonical_path or "", code=code,
                                 message=message, kind="directory")
         try:
+            # Before the listing, so that no change falls between.
+            watch = follow_folder(os.path.join(_project_info(project_id)[0], *(canonical_path or "").split("/")))
             entries, basis = _directory_snapshot_fd(fd)
         except OSError as exc:
             code, message = _fs_query_failure(exc)
@@ -752,7 +759,7 @@ def _tree_query(project_id: str, path: object, page_size: object,
         snapshot_id=secrets.token_urlsafe(18), kind="directory",
         project_id=project_id, path=canonical_path or "", query="", mode="",
         entry_type="all", sort=sort_name, basis=basis, rows=tuple(entries),
-        created_at=time.monotonic(),
+        created_at=time.monotonic(), watch=watch,
     )
     try:
         _remember_snapshot(snapshot)

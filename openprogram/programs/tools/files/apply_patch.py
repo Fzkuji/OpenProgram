@@ -39,7 +39,7 @@ from typing import Any
 
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.text_encoding import FileText, UndecodableText, UnwritableText, file_text
+from openprogram.state.files.text_encoding import FileText, UnwritableText, file_text
 
 
 NAME = "apply_patch"
@@ -382,7 +382,7 @@ def _plan(place, sections: list[tuple[str, str, str | None, list[str]]]) -> tupl
             errors.append(str(exc))
             if isinstance(exc.__cause__, ConnectionError):
                 break  # The machine does not answer; it is not asked again for each file.
-        except (UndecodableText, UnwritableText) as exc:
+        except UnwritableText as exc:
             errors.append(f"Error: {shown} {exc}")
         except (OSError, ValueError) as exc:
             errors.append(f"Error applying {op} to {shown}: {type(exc).__name__}: {exc}")

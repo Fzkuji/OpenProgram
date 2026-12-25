@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from openprogram.host.machines.remote import TooLarge
-from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, holds_text
+from openprogram.state.files.text_encoding import UnwritableText, holds_text
 from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
 
 from .diff_shared import _reviewed
@@ -126,8 +126,8 @@ def _reverted(read: Callable[[], bytes], save: Callable[[bytes, str], dict],
         if reverted is None:
             return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
         after = before.encoded(reverted[0])
-    except (UndecodableText, UnwritableText) as exc:
-        return {"status": "error", "error_code": "NOT_STORABLE", "error": f"the file {exc}"}
+    except UnwritableText as exc:
+        return {"status": "error", "error_code": "NOT_IN_ENCODING", "error": exc.for_person()}
     try:
         result = save(after if isinstance(after, bytes) else after.encode("utf-8"), hashlib.sha256(raw).hexdigest())
     except DocumentHistoryError as exc:
