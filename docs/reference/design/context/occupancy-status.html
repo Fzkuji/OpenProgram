@@ -23,7 +23,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Written by</th><td>The turn's end (<code translate="no">_broadcast_context_stats</code>) and every graph change (<code translate="no">refresh_context_stats</code>), compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> in the conversation's folder with the breakdown and the HEAD it was counted at. The panel's own reads store nothing</td></tr>
+<tr><th scope="row">Written by</th><td>The turn's end (<code translate="no">_broadcast_context_stats</code>) and every graph change (<code translate="no">refresh_context_stats</code>), compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> in the conversation's folder with the breakdown and the HEAD it was counted at; while the reply at HEAD is still being written, that is the message it answers, because the reply grows under the same id. The panel's own reads store nothing</td></tr>
 <tr><th scope="row">Fields</th><td><code translate="no">context_head_id</code>, <code translate="no">context_tokens</code>, <code translate="no">context_window</code>, <code translate="no">breakdown</code></td></tr>
 <tr><th scope="row">Opening at that HEAD</th><td><code translate="no">load_session</code> reads the record and counts nothing, and so does the panel when it asks before the conversation is open</td></tr>
 <tr><th scope="row">HEAD moved on along the chain</th><td>Only the messages after the stored HEAD are counted, at most 64, found by walking back from HEAD (<code translate="no">SessionStore.get_branch_since</code>); the result is marked <code translate="no">counted_since</code></td></tr>

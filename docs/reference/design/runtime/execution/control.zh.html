@@ -50,7 +50,7 @@
 <thead><tr><th scope="col">方面</th><th scope="col">选中分支上的轮次</th><th scope="col">其他分支上的轮次</th></tr></thead>
 <tbody>
 <tr><th scope="row">占用的分支</th><td>消息到达时选中的分支</td><td>消息指名的分支；另一轮次（包括定时运行）占用它时拒绝</td></tr>
-<tr><th scope="row">写入</th><td>移动 head 和选中分支</td><td>写在该分支末端下，只移动该分支的记录；head、选中状态和内存镜像不动</td></tr>
+<tr><th scope="row">写入</th><td>移动 head 和选中分支</td><td>写在该分支末端下，只移动该分支的记录；head 和选中状态不动</td></tr>
 <tr><th scope="row">模型输入</th><td>选中分支</td><td>自己分支的历史和设置（Agent、模型、权限）</td></tr>
 <tr><th scope="row">会话状态</th><td>状态、未读点、模型、token 数、标题、频道回复</td><td>都不改；仍是选中分支的</td></tr>
 <tr><th scope="row">分支状态</th><td colspan="2">每一轮超出预算时压缩自己的链（摘要落在这条链上，head 不动），并把最后一次请求的占用记在自己的分支记录上（<code translate="no">last_prompt_tokens</code>）；会话上的数字是选中分支的。后台签到两样都不做：它只读有界的尾部。</td></tr>
@@ -119,7 +119,7 @@
 <tbody>
 <tr><th scope="row">执行回退</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">等第一个结束（最多一分钟，与存储的锁预算相同），再占用分支；存储返回第一个记下的结果（<a href="../session/storage-consistency.zh.html">存储一致性</a>），文件和 head 只变一次，两个调用方拿到同一个结果，包括 <code translate="no">head_changed</code></td></tr>
 <tr><th scope="row">撤销、重新应用</th><td><code translate="no">idempotency_key</code> 加该轮</td></tr>
-<tr><th scope="row">回退之后的 head</th><td><code translate="no">idempotency_key</code></td><td>执行回退的那个请求在释放分支前把新 head 同步到服务端并重新测量上下文。重复的请求只有在存储的 head 仍是这次回退留下的那个时才再同步一次，所以之后又往前走的对话不会被拉回去</td></tr>
+<tr><th scope="row">回退之后的 head</th><td><code translate="no">idempotency_key</code></td><td>回退移动存储的 head，执行它的请求在释放分支前重新测量上下文。重复的请求返回同样的结果，不移动 head，所以之后又往前走的对话不会被拉回去</td></tr>
 <tr><th scope="row">聊天发送、函数运行</th><td><code translate="no">client_request_id</code></td><td><a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">重复发送</a>沿用原请求 ID。Worker 区分尚在受理、已有匹配回执（包括已结束的执行）、输入冲突和消息未保存。这些回复都不包含 <code translate="no">retry_query</code>。</td></tr>
 <tr><th scope="row">键不同或没有键</th><td>任意</td><td>拒绝，<code translate="no">run_active</code>。先占用分支再查存储，所以在占用这一步也认得重复</td></tr>
 </tbody>

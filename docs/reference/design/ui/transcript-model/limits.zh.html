@@ -105,7 +105,7 @@
 <tr><th scope="row">Stop 时从令牌退役处唤醒发布器</th><td>终态行绝不被扣留，所以没有东西在等标志清除。</td></tr>
 <tr><th scope="row">HTTP 路由取整条分支</th><td><code translate="no">CommandReply</code> 拒绝超过 4 MiB，所以该路由保持有界，而 CLI、<code translate="no">worker_turn</code> 和 <code translate="no">rehearsal</code> 取整条分支。</td></tr>
 <tr><th scope="row">checkout 使用 <code translate="no">is_checkout_target</code></th><td><code translate="no">/api/chat/checkout</code> 已经应用它（<code translate="no">chat_branches.py:595</code>）；attach 行符合该规则，所以 F23 靠箭头不再指向它们来关闭。</td></tr>
-<tr><th scope="row"><code translate="no">linear_history</code> 兜底让 F42 仍未关闭</th><td>断裂的旧链仍必须显示，而这个遍历喂给同一投影，形状不会不同；<code translate="no">session_persistence.py:108</code> 和 <code translate="no">routes/chat.py:81</code> 只填服务端镜像，版本 3 的会话记录从不读取它。</td></tr>
+<tr><th scope="row"><code translate="no">linear_history</code> 兜底让 F42 仍未关闭</th><td>断裂的旧链仍必须显示，而这个遍历喂给同一投影，形状不会不同。</td></tr>
 <tr><th scope="row">基于一个客户端会话记录折叠构建</th><td>它保留客户端合并决策，正是本设计要消除的缺陷类别；它提供的交付顺序由服务端优先的步骤满足。</td></tr>
 </tbody>
 </table>

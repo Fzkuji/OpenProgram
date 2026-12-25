@@ -32,10 +32,7 @@ def _set_active_head(
 ) -> bool:
     """Switch the conversation's active branch leaf.
 
-    Used by retry / edit / sibling-checkout / deepest-leaf jump /
-    branch-checkout / branch-delete / attach / rewind UIs — every path
-    that moves HEAD must come through here.
-
+    Used by ``switch_branch`` and by the deletion of the selected branch.
     Moves the stored head and puts the settings of the branch selected now
     on the open conversation; a switch of branches closes its runtime.
     """

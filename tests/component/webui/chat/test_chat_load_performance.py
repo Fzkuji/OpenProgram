@@ -114,7 +114,8 @@ def test_protocol3_first_screen_emits_a_stage_trace_and_keeps_no_copy(tmp_path, 
         for stage in ('hydrate_ms', 'selection_ms', 'view_ms', 'read_ms', 'payload_ms', 'encode_ms', 'send_ms'):
             assert stage in trace['stages']
         assert trace['bytes'] > 0 and trace['rows'] > 0
-# @@KEYS@@
+        with server._sessions_lock:
+            assert not {'messages', 'head_id'} & server._sessions['fast-first'].keys()
     finally:
         from openprogram.interfaces.server.transcript import publisher
         publisher.release(ws)
