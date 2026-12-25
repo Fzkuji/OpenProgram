@@ -204,13 +204,13 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
 Judged = tuple[str, dict, str | None]
 
 
-def _amounts_to(name: str, args: dict) -> tuple[list[Judged], Iterator[Judged]]:
+def _amounts_to(name: str, args: dict, shell: str | None = None) -> tuple[list[Judged], Iterator[Judged]]:
     """The calls that ``name`` with ``args`` amounts to: itself with the call it types or
     sets up, and ``read``, ``edit`` or ``write`` of each file those name."""
     from openprogram.runtime.permissions.file_safety import written_targets
     from openprogram.runtime.permissions.rule import files_named, is_command
 
-    calls: list[Judged] = [(name, args, None)]
+    calls: list[Judged] = [(name, args, shell)]
     if (later := tool_profiles.later_call(name, args)) is not None:
         # Whatever program holds the terminal reads what is typed: on Windows it can be any shell.
         calls.append((*later, "windows" if os.name == "nt" and is_command(*later) else None))
@@ -228,7 +228,8 @@ def _amounts_to(name: str, args: dict) -> tuple[list[Judged], Iterator[Judged]]:
     return calls, files()
 
 
-def rule_for_call(rules, name: str, args: dict, *, session_id: str | None = None) -> tuple[str | None, str | None]:
+def rule_for_call(rules, name: str, args: dict, *, shell: str | None = None,
+                  session_id: str | None = None) -> tuple[str | None, str | None]:
     """The owner's rule that decides a call, as :func:`match_rule` gives it.
 
     An allow rule is read for the call's own name. A deny or ask rule also holds
@@ -237,12 +238,12 @@ def rule_for_call(rules, name: str, args: dict, *, session_id: str | None = None
     word of a reading command may be no file, so a deny rule for ``read`` asks there.
     """
     if rules is None or not isinstance(args, dict):
-        return match_rule(rules, name, args, session_id=session_id)
+        return match_rule(rules, name, args, shell=shell, session_id=session_id)
     from openprogram.runtime.permissions.modes import PermissionRules
     from openprogram.runtime.permissions.rule import parse_rule
 
-    found = match_rule(rules, name, args, session_id=session_id)
-    calls, files = _amounts_to(name, args)
+    found = match_rule(rules, name, args, shell=shell, session_id=session_id)
+    calls, files = _amounts_to(name, args, shell)
     on_files = PermissionRules(**{behavior: [
         raw for raw in getattr(rules, behavior) if (named := parse_rule(raw)).pattern is not None
         and any(_tool_name_matches(named.tool_name, tool) for tool in ("read", "edit", "write"))
@@ -412,7 +413,7 @@ def _ask_or_nobody(agent_tool, req, args, code: str, layer: str, rule: str | Non
     ), rule=rule)
 
 
-def _free_code(agent_tool, req, args, *, mode_override: str | None = None) -> str | None:
+def _free_code(agent_tool, req, args, *, mode_override: str | None = None, shell: str | None = None) -> str | None:
     """Calls that need no decision in any mode, by the reason they need none."""
     name = agent_tool.name
     mode = mode_override or req.permission_mode
@@ -434,7 +435,7 @@ def _free_code(agent_tool, req, args, *, mode_override: str | None = None) -> st
     if req.source in {"cron", "scheduler"} and name in identity.SCHEDULED_MEMORY_TOOLS:
         return "SCHEDULED_MEMORY"
     from openprogram.runtime.permissions.auto_mode.classifier import safe_call
-    if safe_call(name, args):
+    if safe_call(name, args, shell):
         return "SAFE_TOOL"
     return None
 
@@ -444,7 +445,7 @@ _TAINT_ESCALATED_ALLOW_TOOLS = frozenset({"web_fetch", "send_file", "chat_send",
 _TAINT_REVIEWED_TOOLS = frozenset({"web_fetch"})
 
 
-def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -> Decision:
+def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None, shell: str | None = None) -> Decision:
     name = agent_tool.name
     mode = mode_override or req.permission_mode
     if mode == "bypass":
@@ -456,7 +457,7 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
         # In the array in every mode (the array does not follow the mode);
         # outside Plan mode there is no plan to leave.
         return _deny(refusal.not_in_plan(name, args))
-    free = _free_code(agent_tool, req, args, mode_override=mode)
+    free = _free_code(agent_tool, req, args, mode_override=mode, shell=shell)
     if free == "SAFE_TOOL" and mode == "auto" and name in _TAINT_ESCALATED_ALLOW_TOOLS:
         from openprogram.runtime.security.taint import session_taint
 
@@ -536,7 +537,7 @@ def _resolve_effective_org_policy(
     )
 
 
-def permission_decision(agent_tool, req, args: dict) -> Decision:
+def permission_decision(agent_tool, req, args: dict, *, runs: tool_profiles.NamedCall | None = None) -> Decision:
     """One synchronous decision for both wait publication and execution.
 
     Auto classification runs only during execution. A malformed call never
@@ -544,10 +545,11 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
 
     A call that runs another tool is known under both names. What refuses or
     asks about either one holds, a rule that allows either one allows the
-    call, and the mode decides on the tool that will run.
+    call, and the mode decides on the tool that will run. ``runs`` is that call
+    for a tool that has no profile: one of an outside agent.
     """
-    own = _decide(agent_tool, req, args)
-    other = tool_profiles.named_call(agent_tool.name, args)
+    own = _decide(agent_tool, req, args, shell=runs.shell if runs else None)
+    other = runs or tool_profiles.named_call(agent_tool.name, args)
     by_mode = own.layer == "mode"
     if other is None or (own.outcome == "deny" and not by_mode):
         return own
@@ -555,7 +557,7 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     held = args.get(other.held_in)
     what_runs = _decide(
         other.tool, req, {**other.arguments, **held} if isinstance(held, Mapping) else other.arguments,
-        allowed_by=own.rule if own.outcome == "allow" and not by_mode else None,
+        allowed_by=own.rule if own.outcome == "allow" and not by_mode else None, shell=other.shell,
     )
     if own.outcome == "ask" and not by_mode and what_runs.outcome != "deny":
         return own
@@ -576,8 +578,9 @@ def _reads_for_a_task(name: str, args: Any, req: Any, found: Any) -> bool:
     return name == "web_fetch" and isinstance(args, Mapping) and found_addresses.found(req.session_id, str(args.get("url") or ""))
 
 
-def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> Decision:
-    """The decision on a call under its tool's own name. ``allowed_by`` is an allow rule it matched by another."""
+def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell: str | None = None) -> Decision:
+    """The decision on a call under its tool's own name. ``allowed_by`` is an allow rule it matched by
+    another, ``shell`` the one its command runs in when that is an outside agent's."""
     name = agent_tool.name
 
     # 1. Identity. Never fires for the owner's own turns; a check-in keeps off
@@ -629,7 +632,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
         from openprogram.runtime import program_host
         from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
-        if not safe_call(name, args) or "plan" in program_host.host().unsafe_in_for(name):
+        if not safe_call(name, args, shell) or "plan" in program_host.host().unsafe_in_for(name):
             return _deny(
                 refusal.rule_deny(
                     name,
@@ -759,7 +762,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     from openprogram.runtime.permissions.rule import rule_origin
     from openprogram.runtime import program_host
     _rules = getattr(req, "permission_rules", None)
-    verdict, rule = rule_for_call(_rules, name, args, session_id=_req_sid)
+    verdict, rule = rule_for_call(_rules, name, args, shell=shell, session_id=_req_sid)
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # Plan's read-only promise outranks the owner's ask and allow rules. The
@@ -780,7 +783,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
         if _preset == "workspace":
             from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
-            if not safe_call(name, args) and not identity.path_is_safe(name, args, req):
+            if not safe_call(name, args, shell) and not identity.path_is_safe(name, args, req):
                 return _deny(
                     refusal.rule_deny(
                         name,
@@ -794,4 +797,4 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
         return _allow("rule", "RULE_ALLOW", rule)
 
     # 3. The bottom mode.
-    return _mode_decision(agent_tool, req, args, mode_override=_mode_override)
+    return _mode_decision(agent_tool, req, args, mode_override=_mode_override, shell=shell)

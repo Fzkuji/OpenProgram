@@ -1,23 +1,31 @@
-"""Shared OpenProgram permission-mode and rule evaluation for external harnesses.
+"""An outside agent's tool calls, decided as OpenProgram's own.
 
-Ensures ACP-based harnesses (DeepSeek, Hermes, Gemini CLI) and CLI harnesses
-(Cursor, Antigravity) honor ``req.permission_rules`` (``deny > ask > allow``)
-and all five permission modes (``plan``, ``ask``, ``acceptEdits``, ``auto``,
-``bypass``) consistently with :mod:`openprogram.runtime.permissions.policy`.
+An agent has names of its own for its tools and their arguments. They are
+translated here (:func:`known_calls`), and ``policy.permission_decision``
+decides, under the agent's name and under OpenProgram's. Three things only
+this side knows: what the agent asks is answered here only in Auto and Bypass
+(:func:`live_verdict`), a command or file the agent did not send is asked
+about, and Plan refuses every call that does not read, also of a tool
+OpenProgram has no name for.
 """
 from __future__ import annotations
 
+import copy
 import os
 import shlex
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
-from openprogram.runtime.permissions import identity
+from openprogram.runtime import program_host
+from openprogram.runtime.permissions import file_safety, policy, refusal
+from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 from openprogram.runtime.permissions.modes import global_default_permission
-from openprogram.runtime.permissions.policy import _tool_name_matches, match_rule
+from openprogram.runtime.permissions.refusal import Decision
 from openprogram.runtime.permissions.rule import parse_rule
+from openprogram.runtime.permissions.tool_profiles import NamedCall
 
 _READ_KINDS = frozenset({"read", "search", "fetch", "think"})
-_EDIT_KINDS = frozenset({"edit", "write"})
 _MUTATING_KINDS = frozenset({"execute", "edit", "write", "delete", "move"})
 
 _TOOL_NAME_MAP: dict[str, str] = {
@@ -38,7 +46,7 @@ _TOOL_NAME_MAP: dict[str, str] = {
     "replace_file_content": "edit",
     "multi_replace_file_content": "edit",
     "patch": "edit",
-    "apply_patch": "edit",
+    "apply_patch": "apply_patch",
     "write": "write",
     "write_file": "write",
     "write_to_file": "write",
@@ -54,30 +62,34 @@ _TOOL_NAME_MAP: dict[str, str] = {
     "search": "read",
     "find_by_name": "read",
     "grep_search": "read",
+    "fetch": "web_fetch",
+    "web_fetch": "web_fetch",
 }
 
-_READ_NAMES = frozenset(k for k, v in _TOOL_NAME_MAP.items() if v == "read")
-_EDIT_NAMES = frozenset(k for k, v in _TOOL_NAME_MAP.items() if v in {"edit", "write"})
 #: The names agents give the argument that is a shell call's command line.
 _COMMAND_KEYS = ("command", "cmd", "command_line", "commandLine", "CommandLine", "shell_command", "script")
 _PATH_KEYS = ("path", "file_path", "target_file", "file", "notebook_path")
+_FOLDER_KEYS = ("workdir", "cwd", "directory", "dir_path")
 
 
-def normalize_acp_tool_name(tool: str, kind: str = "") -> str:
-    """Normalize an ACP tool title/kind into OpenProgram's canonical rule name."""
-    raw = str(tool or "").strip().lower()
-    if raw in _TOOL_NAME_MAP:
-        return _TOOL_NAME_MAP[raw]
-    kind_low = str(kind or "").strip().lower()
+def _known_name(tool: str, kind: str = "") -> str:
+    """OpenProgram's name for an agent's tool, by the kind and the name the agent gives it."""
+    raw = str(tool or "").strip()
+    low, kind_low = raw.lower(), str(kind or "").strip().lower()
     if kind_low == "execute":
+        # The title of such a call can be the command itself, such as ``ls``.
         return "bash"
-    if kind_low in ("edit", "write"):
-        return kind_low
+    if low in _TOOL_NAME_MAP:
+        return _TOOL_NAME_MAP[low]
+    if kind_low in ("edit", "write", "move"):
+        return "write" if kind_low == "write" else "edit"
+    if kind_low == "fetch":
+        return "web_fetch"
     if kind_low in _READ_KINDS:
         return "read"
     if kind_low == "delete":
         return "delete"
-    return raw or kind_low or "tool"
+    return raw if raw and program_host.host().get(raw) is not None else low or kind_low or "tool"
 
 
 def names_a_tool(name: str) -> bool:
@@ -86,8 +98,11 @@ def names_a_tool(name: str) -> bool:
 
 
 def _with_command(args: dict[str, Any]) -> dict[str, Any]:
-    """A shell call's arguments with its command line as ``command``, which the rules and the risk
-    tiers read. An agent may name it otherwise, or send a program and a list of its arguments."""
+    """A shell call's arguments with its command line as ``command`` and its folder as ``workdir``, as ``bash``
+    has them. An agent may name them otherwise, or send a program and a list of its arguments."""
+    folder = next((args[key] for key in _FOLDER_KEYS if isinstance(args.get(key), str) and args[key]), None)
+    if folder:
+        args = {**args, "workdir": folder}
     for key in _COMMAND_KEYS:
         value = args.get(key)
         words = value if isinstance(value, list) else None
@@ -100,10 +115,10 @@ def _with_command(args: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in args.items() if key != "command"}
 
 
-def _rules_read_the_command(rules: Any, names: tuple[str, ...]) -> bool:
-    """Whether a deny or ask rule for the shell depends on what the command is."""
+def _needed_by_rules(rules: Any, names: tuple[str, ...]) -> bool:
+    """Whether a deny or ask rule for one of these tools depends on what the call is about."""
     parsed = [parse_rule(raw) for raw in (*(getattr(rules, "deny", None) or ()), *(getattr(rules, "ask", None) or ()))]
-    return any(rule.pattern is not None and any(_tool_name_matches(rule.tool_name, name) for name in names if name)
+    return any(rule.pattern is not None and any(policy._tool_name_matches(rule.tool_name, name) for name in names)
                for rule in parsed)
 
 
@@ -120,7 +135,7 @@ def command_shell_of(tool: str, kind: str = "") -> str | None:
         return "powershell"
     if raw == "cmd":
         return "cmd"
-    if os.name != "nt" or raw in ("bash", "sh", "zsh") or normalize_acp_tool_name(tool, kind) != "bash":
+    if os.name != "nt" or raw in ("bash", "sh", "zsh") or _known_name(tool, kind) != "bash":
         return None
     return "windows"
 
@@ -130,70 +145,42 @@ def is_read_only_acp_call(tool: str, kind: str = "") -> bool:
     kind_low = str(kind or "").strip().lower()
     if kind_low in _MUTATING_KINDS:
         return False
-    if kind_low in _READ_KINDS:
-        return True
-    raw = str(tool or "").strip().lower()
-    return raw in _READ_NAMES or normalize_acp_tool_name(tool, kind) == "read"
+    return kind_low in _READ_KINDS or _known_name(tool, kind) == "read"
 
 
-def is_edit_acp_call(tool: str, kind: str = "") -> bool:
-    """Return True when an ACP tool call modifies files without arbitrary shell execution."""
-    kind_low = str(kind or "").strip().lower()
-    if kind_low in ("execute", "delete", "move"):
-        return False
-    if kind_low in _EDIT_KINDS:
-        return True
-    raw = str(tool or "").strip().lower()
-    return raw in _EDIT_NAMES or normalize_acp_tool_name(tool, kind) in {"edit", "write"}
+def known_calls(tool: str, arguments: dict[str, Any] | None = None, kind: str = "") -> list[NamedCall]:
+    """The OpenProgram calls an agent's call is: one, or one for each file it names."""
+    args = arguments if isinstance(arguments, dict) else {}
+    name = _known_name(tool, kind)
+    patch = next((args[key] for key in ("patch", "input") if str(args.get(key) or "").lstrip().startswith("*** Begin Patch")), None)
+    forms = [args]
+    if name in ("edit", "apply_patch") and patch is not None:
+        name, forms = "apply_patch", [{"patch": patch}]
+    elif name == "bash":
+        forms = [_with_command(args)]
+    elif name in ("read", "edit", "write"):
+        listed = args["paths"] if isinstance(args.get("paths"), list) else []
+        files = dict.fromkeys(path for path in (*listed, *map(args.get, _PATH_KEYS)) if isinstance(path, str) and path.strip())
+        forms = [{**args, "path": path, "file_path": path} for path in files] or forms
+    return [NamedCall(_tool(name), form, shell=command_shell_of(tool, kind)) for form in forms]
 
 
-def _edit_paths_are_safe(args: dict[str, Any], req: Any) -> bool:
-    """Check whether all target file paths in ``args`` stay inside safe writable dirs."""
-    paths = args.get("paths")
-    if isinstance(paths, list) and paths:
-        checked = False
-        for entry in paths:
-            if isinstance(entry, str) and entry.strip():
-                checked = True
-                if not identity.path_is_safe("edit", {"path": entry}, req):
-                    return False
-        if checked:
-            return True
-    for key in _PATH_KEYS:
-        val = args.get(key)
-        if isinstance(val, str) and val.strip():
-            return identity.path_is_safe("edit", {"path": val}, req)
-    return True
+def known_call(tool: str, arguments: dict[str, Any] | None = None, kind: str = "") -> tuple[str, dict[str, Any]]:
+    """An agent's call by OpenProgram's name for it, whose danger its card shows."""
+    call = known_calls(tool, arguments, kind)[0]
+    return call.tool.name, call.arguments
 
 
-def _match_rules_across_names(
-    rules: Any,
-    candidates: tuple[str, ...],
-    args: dict[str, Any],
-    shell: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Evaluate permission rules over raw and normalized tool names (deny > ask > allow)."""
-    if rules is None:
-        return None, None
-    seen: list[str] = []
-    for name in candidates:
-        if name and name not in seen:
-            seen.append(name)
-    best_ask: tuple[str, str | None] | None = None
-    best_allow: tuple[str, str | None] | None = None
-    for name in seen:
-        verdict, rule = match_rule(rules, name, args, shell=shell)
-        if verdict == "deny":
-            return "deny", rule
-        if verdict == "ask" and best_ask is None:
-            best_ask = ("ask", rule)
-        elif verdict == "allow" and best_allow is None:
-            best_allow = ("allow", rule)
-    if best_ask is not None:
-        return best_ask
-    if best_allow is not None:
-        return best_allow
-    return None, None
+def _tool(name: str) -> Any:
+    return program_host.host().get(name) or SimpleNamespace(name=name)
+
+
+def _mode(req: Any) -> str:
+    return str(getattr(req, "permission_mode", None) or global_default_permission())
+
+
+#: The outcomes of a decision, the strictest first.
+_STRICTEST = ("deny", "ask", "auto", "allow")
 
 
 def evaluate_harness_permission(
@@ -202,85 +189,45 @@ def evaluate_harness_permission(
     tool: str,
     arguments: dict[str, Any] | None = None,
     kind: str = "",
-) -> tuple[str, str]:
-    """Return ``(verdict, reason)`` where ``verdict`` is ``allow``, ``deny``, or ``ask``.
+) -> Decision:
+    """The decision on an outside agent's call: ``allow``, ``deny`` or ``ask``.
 
-    Precedence matches native :func:`permission_decision`:
-    1. Explicit ``deny`` rules (even in ``bypass`` mode).
-    2. ``plan`` mode denies non-read-only operations (outranking ``ask``/``allow`` rules).
-    3. Explicit ``ask`` then ``allow`` rules.
-    4. Active permission mode fallback (``bypass``, ``plan``, ``acceptEdits``, ``auto``, ``ask``).
-
-    A shell call whose command the agent did not send cannot be compared with a rule or rated: where
-    either would decide, the person is asked.
+    It is that of the same call of OpenProgram's own agent. A call that names several files is
+    decided for each, and the strictest holds.
     """
-    mode = str(getattr(req, "permission_mode", None) or global_default_permission())
-    rules = getattr(req, "permission_rules", None)
-    args = arguments if isinstance(arguments, dict) else {}
-    norm = normalize_acp_tool_name(tool, kind)
-
-    names = (str(tool or ""), norm)
-    if norm == "bash":
-        args = _with_command(args)
-    unseen = norm == "bash" and not args.get("command")
-
-    verdict, _rule = _match_rules_across_names(rules, names, args, command_shell_of(tool, kind))
-    if verdict == "deny":
-        return "deny", "RULE_DENY"
-    if mode == "plan" and not is_read_only_acp_call(tool, kind):
-        return "deny", "PLAN_READ_ONLY"
-    if verdict == "ask":
-        return "ask", "RULE_ASK"
-    if unseen and _rules_read_the_command(rules, names):
-        return "ask", "COMMAND_UNKNOWN"
-    if verdict == "allow":
-        return "allow", "RULE_ALLOW"
-
-    if mode == "bypass":
-        return "allow", "MODE_UNRESTRICTED"
-    if mode == "plan":
-        return "allow", "PLAN_READ_ONLY_SAFE"
-    if mode == "acceptEdits":
-        if is_read_only_acp_call(tool, kind):
-            return "allow", "SAFE_READ"
-        if is_edit_acp_call(tool, kind) and _edit_paths_are_safe(args, req):
-            return "allow", "SAFE_EDIT"
-        return "ask", "MODE_APPROVAL"
-    if mode == "auto":
-        if is_read_only_acp_call(tool, kind):
-            return "allow", "SAFE_READ"
-        if unseen:
-            return "ask", "COMMAND_UNKNOWN"
-        return _auto_verdict(req, norm, args)
-    return "ask", "MODE_APPROVAL"
-
-
-def _auto_verdict(req: Any, norm: str, args: dict[str, Any]) -> tuple[str, str]:
-    """Auto mode for an outside agent's call, by the risk tiers OpenProgram's own
-    calls go by: the person is asked only about what is destructive, or what
-    follows suspicious outside input, or what is high-risk (sudo, a recursive
-    delete, a forced push). With ``tools.auto_mode_review`` = ``model`` a high-risk
-    call is reviewed first and asked about only when the review does not pass it."""
-    from openprogram.runtime.security.taint import session_taint
-    from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
-
-    session_id = getattr(req, "session_id", None)
-    try:
-        assessment = assess_tool_risk(norm, args, taint=session_taint(session_id))
-    except Exception:  # noqa: BLE001 - what cannot be assessed is asked about
-        return "ask", "MODE_APPROVAL"
-    if assessment.escalation == "ask":
-        return "ask", "TAINT_ESCALATION" if assessment.tainted else "AUTO_HIGH_RISK"
-    if assessment.tier != "high":
-        return "allow", "AUTO_LOW_RISK"
-    from openprogram.runtime.permissions.modes import auto_review_by_model
-    if auto_review_by_model() and _reviewed_safe(norm, args, session_id):
-        return "allow", "AUTO_CLASSIFIER_ALLOW"
-    return "ask", "AUTO_HIGH_RISK"
+    req = copy.copy(req)
+    req.permission_mode = mode = _mode(req)
+    tool = str(tool or "") or "tool"
+    calls = known_calls(tool, arguments, kind)
+    decided = [
+        policy.permission_decision(call.tool, req, call.arguments) if call.tool.name == tool
+        else policy.permission_decision(_tool(tool), req, call.arguments, runs=call) for call in calls]
+    decision, call = min(zip(decided, calls), key=lambda pair: _STRICTEST.index(pair[0].outcome))
+    if decision.outcome == "deny":
+        return decision
+    name = call.tool.name
+    args = call.arguments if len(calls) == 1 else dict(arguments or {})
+    changes = str(kind or "").strip().lower() in _MUTATING_KINDS
+    if mode == "plan" and not is_read_only_acp_call(tool, kind) and (changes or not safe_call(name, args, call.shell)):
+        return policy._deny(refusal.plan(tool, args))
+    if name == "bash":
+        unsent, judged = not args.get("command"), (tool, "bash")
+    else:
+        unsent = file_safety.names_written_files(name) and not file_safety.written_targets(name, call.arguments)
+        judged = (tool, name, "edit", "write")
+    if unsent and decision.outcome != "ask" and (
+            decision.layer == "mode" and mode != "bypass" or _needed_by_rules(getattr(req, "permission_rules", None), judged)):
+        # A rule, the rating or the check of the written files would decide on what is missing.
+        return policy._ask_or_nobody(call.tool, req, args, "NOT_SENT", "mode")
+    if decision.outcome != "auto":
+        return decision
+    if _reviewed_safe(name, args, getattr(req, "session_id", None)):
+        return policy._allow("mode", "AUTO_CLASSIFIER_ALLOW")
+    return policy._ask_or_nobody(call.tool, req, args, "AUTO_REVIEW", "mode")
 
 
 def _reviewed_safe(norm: str, args: dict[str, Any], session_id: Any) -> bool:
-    """Whether the Auto review passes a high-risk call. It runs on a thread of
+    """Whether the Auto review passes a call. It runs on a thread of
     its own (the engine's thread may hold a running loop); no answer is a no."""
     import asyncio
     import threading
@@ -301,7 +248,7 @@ def _reviewed_safe(norm: str, args: dict[str, Any], session_id: Any) -> bool:
     return bool(passed and passed[0])
 
 
-#: How long a high-risk call waits for its review before the person is asked.
+#: How long a call waits for its review before the person is asked.
 _REVIEW_SECONDS = 40.0
 
 #: Modes in which an agent that asks anyway (its own mode did not take, or the
@@ -319,24 +266,21 @@ def current_request(req: Any) -> Any:
         return req
 
 
-def live_verdict(req: Any, *, tool: str, arguments: dict[str, Any] | None = None,
-                 kind: str = "") -> tuple[str, str]:
+def live_verdict(req: Any, *, tool: str, arguments: dict[str, Any] | None = None, kind: str = "") -> Decision:
     """What to answer an agent that has its own permission modes (Claude Code,
     Codex) when it asks: ``allow`` or ``deny`` without a card, or ``ask``.
 
-    Such an agent decides by itself what to ask about, so outside Auto and
-    Bypass the person is asked as before. In Auto and Bypass the mode chosen
-    here decides: the agent asks when its own mode did not take (Claude Code
-    without its auto mode asks about every call) or was changed mid-turn.
+    Such an agent decides by itself what to ask about, so what a mode other
+    than Auto and Bypass says of the call is left to the person, where there
+    is one to ask. In Auto and Bypass the mode chosen here decides: the agent
+    asks when its own mode did not take (Claude Code without its auto mode
+    asks about every call) or was changed mid-turn.
     """
     current = current_request(req)
-    verdict, reason = evaluate_harness_permission(current, tool=tool, arguments=arguments, kind=kind)
-    if reason == "RULE_DENY":
-        return "deny", reason
-    mode = str(getattr(current, "permission_mode", None) or global_default_permission())
-    if verdict == "allow" and (mode in _ANSWERED_HERE or reason == "RULE_ALLOW"):
-        return "allow", reason
-    return "ask", reason
+    decision = evaluate_harness_permission(current, tool=tool, arguments=arguments, kind=kind)
+    if decision.layer != "mode" or _mode(current) in _ANSWERED_HERE or not policy.can_approve(current):
+        return decision
+    return replace(decision, outcome="ask", refusal=None)
 
 
 def allowed_now(req: Any, *, tool: str, arguments: dict[str, Any] | None = None,
@@ -345,11 +289,8 @@ def allowed_now(req: Any, *, tool: str, arguments: dict[str, Any] | None = None,
     (Bypass, or a rule). Auto is not asked again: it already sent the card."""
     def check() -> bool:
         current = current_request(req)
-        mode = str(getattr(current, "permission_mode", None) or global_default_permission())
-        if mode != "bypass":
-            return False
-        verdict, _ = evaluate_harness_permission(current, tool=tool, arguments=arguments, kind=kind)
-        return verdict == "allow"
+        return _mode(current) == "bypass" and evaluate_harness_permission(
+            current, tool=tool, arguments=arguments, kind=kind).outcome == "allow"
     return check
 
 
@@ -361,8 +302,7 @@ def has_deny_rules(req: Any) -> bool:
 
 def plan_mode_prefix(req: Any) -> str:
     """Return the read-only instruction prefix when ``req.permission_mode == 'plan'``."""
-    mode = str(getattr(req, "permission_mode", None) or global_default_permission())
-    if mode == "plan":
+    if _mode(req) == "plan":
         return (
             "[Plan mode: read-only. Inspect and plan only; "
             "do not edit files, create/delete files, or run mutating commands.]"
@@ -375,11 +315,11 @@ __all__ = [
     "command_shell_of",
     "current_request",
     "evaluate_harness_permission",
+    "known_call",
+    "known_calls",
     "live_verdict",
     "names_a_tool",
     "has_deny_rules",
-    "is_edit_acp_call",
     "is_read_only_acp_call",
-    "normalize_acp_tool_name",
     "plan_mode_prefix",
 ]

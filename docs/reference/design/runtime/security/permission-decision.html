@@ -81,6 +81,13 @@
 <p>The answer to an ask is the state of its durable wait: resolved is yes, declined is no. <code translate="no">execution/waits.py</code> accepts only an explicit yes (<code translate="no">APPROVAL_ANSWERS</code>) and only a scope the card offers, whichever client sends it. The wait's <code translate="no">expires_at</code> is the only deadline, and zero means none. <code translate="no">approvals/escalation.py</code> reminds of an approval nobody has answered; it ends none.</p>
 <p>A Program runs in a process of its own. Where the model calls one, the decision lies around that process: a call that is refused or declined starts none.</p>
 <p id="two-names">A call of the <code translate="no">program</code> tool is decided for <code translate="no">program</code> and for the Program it names (<a href="../core-boundary.html#two-names">why</a>). What denies or asks about either holds, and an allow rule for either allows the call. Past the rules only the Program counts: its <code translate="no">unsafe_in</code>, then the mode. The card names the Program and shows the whole call.</p>
+<p id="outside-agents">A call of an outside agent (Codex, Claude Code, an ACP agent) takes the same path, for the agent's own tool name and for the OpenProgram tool it is. <code translate="no">harnesses/permissions.py</code> translates the name, the arguments and the shell. Three things are decided there:</p>
+<ul>
+<li><strong>Who answers</strong>: when Codex or Claude Code asks, rules, identity and the firewall answer in every mode. The mode answers only in Auto and Bypass, or where nobody can answer a card; otherwise the person is asked.</li>
+<li><strong>What was not sent</strong>: a command or a written file the agent does not name is asked about (<code translate="no">NOT_SENT</code>) in Accept edits and Auto, and in every mode where a deny or ask rule for commands or files needs it.</li>
+<li><strong>Plan</strong> refuses every call that does not read, also of a tool OpenProgram has no name for.</li>
+</ul>
+<p>A call that names several files is decided for each, and the strictest decision holds. The danger on the card is the rating of the same call (<code translate="no">risk_tier.card_level</code>).</p>
 
 <details>
 <summary>The Decision value</summary>

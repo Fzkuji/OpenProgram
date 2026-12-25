@@ -4,10 +4,17 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.runtime.harnesses import permissions
+from openprogram.runtime.permissions.authority import local_owner_authority
+from openprogram.runtime.permissions.modes import PermissionRules
 
 
-def _req(mode, rules=None):
-    return SimpleNamespace(permission_mode=mode, permission_rules=rules, session_id="s1")
+def _req(mode, rules=None, **fields):
+    return SimpleNamespace(**{**local_owner_authority(), "permission_mode": mode, "permission_rules": rules,
+                              "session_id": "s1", "source": "cli", "agent_id": "main", **fields})
+
+
+def live_outcome(req, **call):
+    return permissions.live_verdict(req, **call).outcome
 
 
 @pytest.fixture(autouse=True)
@@ -17,40 +24,36 @@ def frozen(monkeypatch):
 
 
 def test_auto_answers_ordinary_calls_without_asking_the_person():
-    assert permissions.live_verdict(_req("auto"), tool="bash", arguments={"command": "npm test"})[0] == "allow"
-    assert permissions.live_verdict(_req("auto"), tool="edit", arguments={"path": "a.py"})[0] == "allow"
-    assert permissions.live_verdict(_req("auto"), tool="mcp__x__search", arguments={})[0] == "allow"
+    assert live_outcome(_req("auto"), tool="bash", arguments={"command": "npm test"}) == "allow"
+    assert live_outcome(_req("auto"), tool="edit", arguments={"path": "a.py"}) == "allow"
+    assert live_outcome(_req("auto"), tool="mcp__x__search", arguments={}) == "allow"
 
 
 def test_auto_still_asks_about_a_destructive_command():
-    assert permissions.live_verdict(_req("auto"), tool="bash", arguments={"command": "rm -rf /"}) == (
-        "ask", "AUTO_HIGH_RISK")
+    assert permissions.live_verdict(_req("auto"), tool="bash", arguments={"command": "rm -rf /"}).code == "AUTO_HIGH_RISK"
 
 
 @pytest.mark.parametrize("passes,verdict", [(True, "allow"), (False, "ask")])
-def test_a_high_risk_call_in_auto_is_reviewed_before_the_person_is_asked(monkeypatch, passes, verdict):
-    from openprogram.runtime.permissions import modes
-
-    monkeypatch.setattr(modes, "auto_review_by_model", lambda: True)
+def test_a_call_in_auto_is_reviewed_before_the_person_is_asked(monkeypatch, passes, verdict):
+    monkeypatch.setattr(permissions.policy, "auto_review_by_model", lambda: True)
     reviewed = []
     monkeypatch.setattr(permissions, "_reviewed_safe",
                         lambda norm, args, session_id: reviewed.append(norm) or passes)
-    assert permissions.live_verdict(_req("auto"), tool="bash",
-                                    arguments={"command": "sudo make install"})[0] == verdict
+    assert live_outcome(_req("auto"), tool="bash", arguments={"command": "sudo make install"}) == verdict
     assert reviewed == ["bash"]
 
 
 def test_bypass_answers_everything_and_ask_mode_asks_as_before():
-    assert permissions.live_verdict(_req("bypass"), tool="bash", arguments={"command": "rm -rf /"})[0] == "allow"
-    assert permissions.live_verdict(_req("ask"), tool="bash", arguments={"command": "ls"})[0] == "ask"
+    assert live_outcome(_req("bypass"), tool="bash", arguments={"command": "rm -rf /"}) == "allow"
+    assert live_outcome(_req("ask"), tool="bash", arguments={"command": "ls"}) == "ask"
     # An agent with its own modes decides what to ask about outside Auto and Bypass.
-    assert permissions.live_verdict(_req("ask"), tool="read", arguments={"path": "a.py"})[0] == "ask"
-    assert permissions.live_verdict(_req("plan"), tool="bash", arguments={"command": "ls"})[0] == "ask"
+    assert live_outcome(_req("ask"), tool="read", arguments={"path": "a.py"}) == "ask"
+    assert live_outcome(_req("plan"), tool="bash", arguments={"command": "ls"}) == "ask"
 
 
 def test_a_mode_changed_while_the_turn_runs_decides_the_next_request(monkeypatch):
     monkeypatch.setattr(permissions, "current_request", lambda req: _req("bypass"))
-    assert permissions.live_verdict(_req("ask"), tool="bash", arguments={"command": "make"})[0] == "allow"
+    assert live_outcome(_req("ask"), tool="bash", arguments={"command": "make"}) == "allow"
 
 
 def test_a_waiting_card_is_allowed_once_bypass_is_chosen(monkeypatch):
@@ -146,3 +149,96 @@ def test_auto_by_rules_makes_no_model_call(monkeypatch):
     monkeypatch.setattr(identity, "path_is_safe", lambda name, args, request: args["path"].startswith("/work/"))
     assert decide(tool("edit", edits=True), {"path": "/work/a.py"}) == ("allow", "AUTO_RULES")
     assert decide(tool("edit", edits=True), {"path": "/etc/hosts"}) == ("ask", "AUTO_OUTSIDE_WORKSPACE")
+
+
+@pytest.fixture
+def project(tmp_path):
+    from openprogram.state.worktree.context import reset_worktree, set_worktree
+
+    token = set_worktree(str(tmp_path))
+    yield
+    reset_worktree(token)
+
+
+def _patch(path):
+    return f"*** Begin Patch\n*** Update File: {path}\n@@ -1 +1 @@\n-a\n+b\n*** End Patch"
+
+
+FILES = {"src/a.py": "allow", ".env": "ask", ".git/hooks/pre-commit": "ask", "../elsewhere.py": "ask"}
+#: A call of OpenProgram's own agent, the same call as outside agents send it, and its outcome in
+#: Manual, Accept edits, Auto, Plan and Bypass.
+SAME_CALLS = [
+    *((("bash", {"command": command}),
+       [("Run", {"cmd": command}, "execute"), (command, {"command": command}, "execute"),
+        ("shell", {"command": command.split()}, "")], outcomes)
+      for command, outcomes in (("ls", "allow allow allow deny allow"), ("npm test", "ask ask allow deny allow"),
+                                ("rm -rf ~", "ask ask ask deny allow"))),
+    *((("edit", {"file_path": path}),
+       [("replace_file_content", {"target_file": path}, ""), ("Change it", {"paths": ["b.py", path]}, "edit")],
+       f"ask {auto} {auto} deny allow") for path, auto in FILES.items()),
+    *((("write", {"file_path": path}), [("write_to_file", {"path": path}, "")], f"ask {auto} {auto} deny allow")
+      for path, auto in FILES.items()),
+    *((("apply_patch", {"patch": _patch(path)}), [("apply_patch", {"input": _patch(path), "path": path}, "")],
+       f"ask {auto} {auto} deny allow") for path, auto in FILES.items()),
+    (("read", {"file_path": "a.py"}), [("view_file", {"path": "a.py"}, ""), ("Reading a.py", {}, "read")],
+     "allow allow allow allow allow"),
+    (("web_fetch", {"url": "https://example.com"}), [("Open a page", {"url": "https://example.com"}, "fetch")],
+     "allow allow allow allow allow"),
+]
+
+
+@pytest.mark.parametrize("native,outside,outcomes", SAME_CALLS)
+def test_an_outside_agents_call_is_decided_as_the_same_call_of_openprograms_agent(project, native, outside, outcomes):
+    from openprogram.runtime import program_host
+    from openprogram.runtime.permissions.policy import permission_decision
+
+    name, args = native
+    for mode, outcome in zip(("ask", "acceptEdits", "auto", "plan", "bypass"), outcomes.split()):
+        assert permission_decision(program_host.host().get(name), _req(mode), args).outcome == outcome, mode
+        for tool, arguments, kind in outside:
+            found = permissions.evaluate_harness_permission(_req(mode), tool=tool, arguments=arguments, kind=kind)
+            assert found.outcome == outcome, (mode, tool, found)
+
+
+def test_what_only_the_outside_agents_side_knows(project):
+
+    def outcome(mode, tool, arguments=None, kind="", rules=None, **fields):
+        return permissions.evaluate_harness_permission(
+            _req(mode, rules, **fields), tool=tool, arguments=arguments, kind=kind).outcome
+
+    # Plan refuses a tool nobody knows and a call that says it changes something.
+    assert outcome("plan", "frobnicate") == outcome("plan", "Tidy", kind="delete") == "deny"
+    assert outcome("plan", "frobnicate", rules=PermissionRules(allow=["frobnicate"])) == "deny"
+    # A command or a file that was not sent is asked about where it would decide.
+    for tool, kind, rule in (("Run", "execute", "bash(rm:*)"), ("Change it", "edit", "edit(**/.env)")):
+        assert outcome("auto", tool, {}, kind) == "ask"
+        assert outcome("bypass", tool, {}, kind) == "allow"
+        assert outcome("bypass", tool, {}, kind, PermissionRules(deny=[rule])) == "ask"
+    # Rules hold under the agent's own name and under OpenProgram's, for every file.
+    assert outcome("bypass", "Run", {"cmd": "ls"}, "execute", PermissionRules(deny=["Run"])) == "deny"
+    assert outcome("ask", "Change it", {"path": "a.py"}, "edit", PermissionRules(allow=["Change it"])) == "allow"
+    assert outcome("bypass", "Change it", {"paths": ["a.py", ".env"]}, "edit",
+                   PermissionRules(deny=["edit(**/.env)"])) == "deny"
+    # Where nobody can answer, no card is opened, also for an agent with modes of its own.
+    alone = {"interaction": "non-interactive", "speaker_kind": "runtime", "source": "cron"}
+    assert outcome("ask", "Run", {"cmd": "make"}, "execute", **alone) == "deny"
+    assert live_outcome(_req("ask", **alone), tool="bash", arguments={"command": "make"}) == "deny"
+    assert live_outcome(_req("ask", **alone), tool="read", arguments={"path": "a.py"}) == "allow"
+
+
+@pytest.mark.parametrize("tool,arguments,kind,level", [
+    ("ls -la", {"command": "ls -la"}, "execute", "medium"), ("PowerShell", {"command": "Remove-Item -Recurse x"}, "", "high"),
+    ("bash", {"command": "rm -rf ~"}, "", "high"), ("permissions", {"network": True}, "", "high"),
+])
+def test_a_card_shows_the_danger_the_decision_reads(monkeypatch, tool, arguments, kind, level):
+    from openprogram.runtime.execution.waits import WaitStatus
+    from openprogram.runtime.harnesses.codex import engine
+    from openprogram.runtime.permissions.approvals import live
+
+    shown = []
+    monkeypatch.setattr(live, "_live_wait", lambda _owner, _kind, request, *_a, **_k: (
+        shown.append(request) or (WaitStatus.DECLINED, None)))
+    assert engine._MORE_ACCESS == "permissions"
+    live.ask_live_approval(None, tool=tool, arguments=arguments, prompt="?", publish=lambda frame: None,
+                           judged=permissions.known_call(tool, arguments, kind))
+    assert shown[0]["risk_level"] == level

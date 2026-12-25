@@ -20,6 +20,7 @@ from openprogram.runtime.permissions.approvals.file_state import capture as capt
 
 from openprogram.runtime import program_host
 from openprogram.runtime.permissions import refusal, site_rules, tool_profiles
+from openprogram.runtime.permissions.auto_mode.risk_tier import card_level
 from openprogram.runtime.permissions.identity import RISKY_TOOLS, page_script
 from openprogram.runtime.permissions.policy import can_approve, kept_rules, kept_text, one_shot_approval, permission_decision
 
@@ -258,7 +259,7 @@ def wrap_with_approval(
                 "tool": name, "args": args, "tool_call_id": str(call_id),
                 **({"shown_args": shown} if shown is not args else {}),
                 **_asker_metadata(req),
-                "risk_level": _risk_level(name, args),
+                "risk_level": card_level(name, args),
                 "approval_reason": reason,
                 **({"reason": why} if why else {}),
                 "kept_rules": kept,
@@ -566,14 +567,6 @@ def _asker_metadata(req) -> dict:
         # caller's, where the person waits (waits.list_open).
         out["asked_in_session"] = str(route["session_id"])
     return out
-
-
-def _risk_level(tool_name: str, args: dict) -> str:
-    """审批卡片的危险分级 "low"|"medium"|"high"，驱动前端高亮。"""
-    from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
-
-    tier = assess_tool_risk(tool_name, args).tier
-    return "high" if tier in {"high", "critical"} else tier
 
 
 def _self_update_retry(tool_name: str, args) -> bool:

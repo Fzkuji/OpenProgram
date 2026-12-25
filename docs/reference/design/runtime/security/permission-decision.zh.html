@@ -81,6 +81,13 @@
 <p>对询问的回答就是持久等待的状态：resolved 是同意，declined 是拒绝。无论由哪个客户端提交，<code translate="no">execution/waits.py</code> 只接受明确的同意（<code translate="no">APPROVAL_ANSWERS</code>）和卡片提供的范围。等待的 <code translate="no">expires_at</code> 是唯一的截止时间，零表示没有。<code translate="no">approvals/escalation.py</code> 提醒还没有人回答的审批，不会结束它。</p>
 <p>程序在自己的进程里运行。模型调用程序时，判定包在这个进程外面：被拒绝或被用户否决的调用不会启动进程。</p>
 <p id="two-names">对 <code translate="no">program</code> 工具的调用，要就 <code translate="no">program</code> 和它点名的程序各判定一次（<a href="../core-boundary.zh.html#two-names">原因</a>）。对其中任一个的拒绝或询问都有效；对其中任一个的允许规则就放行这次调用。规则之外只看程序：它的 <code translate="no">unsafe_in</code>，以及当前模式对它的处理。卡片写明程序的名字，并给出完整调用。</p>
+<p id="outside-agents">外部 agent（Codex、Claude Code、ACP agent）的调用走同一条判定路径，按 agent 自己的工具名和对应的 OpenProgram 工具各判定一次。<code translate="no">harnesses/permissions.py</code> 转换工具名、参数和 shell。有三件事在这里判定：</p>
+<ul>
+<li><strong>由谁回答</strong>：Codex 或 Claude Code 发来询问时，规则、身份和防火墙的结论在任何模式下都直接回答。模式的结论只在 Auto 和绕过权限下，或者没有人能回答卡片时，才直接回答；其他情况问人。</li>
+<li><strong>没有发来的内容</strong>：agent 没有写明命令或要写入的文件时，在接受编辑和 Auto 下询问（<code translate="no">NOT_SENT</code>）；有针对命令或文件的拒绝或询问规则需要它时，任何模式下都询问。</li>
+<li><strong>Plan</strong> 拒绝所有不是读取的调用，OpenProgram 不认识的工具也一样。</li>
+</ul>
+<p>一次调用写明多个文件时逐个判定，采用最严格的结论。卡片上的危险等级是同一次调用的评级（<code translate="no">risk_tier.card_level</code>）。</p>
 
 <details>
 <summary>Decision 的字段</summary>

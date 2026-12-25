@@ -257,12 +257,13 @@ def test_auto_asks_the_owner_and_refuses_everyone_else(monkeypatch, command, rev
 @pytest.mark.parametrize("tool", ["bash", "PowerShell", "pwsh", "cmd"])
 def test_auto_asks_about_an_outside_agents_powershell_command(monkeypatch, tool):
     monkeypatch.setattr(harness_permissions, "current_request", lambda req: req)
-    req = SimpleNamespace(permission_mode="auto", permission_rules=None, session_id="s-windows-risk")
+    req = SimpleNamespace(**local_owner_authority(), permission_mode="auto", permission_rules=None,
+                          session_id="s-windows-risk", source="cli", agent_id="main")
     for command in (WHOLE_TREE[0], DOWNLOADED_SCRIPT[0], "rd /s /q build"):
-        assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": command}) == ("ask", "AUTO_HIGH_RISK")
-    assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "Get-Date"})[0] == "allow"
+        assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": command}).code == "AUTO_HIGH_RISK"
+    assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "Get-Date"}).outcome == "allow"
     req.permission_rules = PermissionRules(deny=["bash(git push:*)"])
-    assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "git push"})[0] == "deny"
+    assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "git push"}).outcome == "deny"
 
 
 def test_what_powershell_sends_after_suspicious_input_is_asked_about():

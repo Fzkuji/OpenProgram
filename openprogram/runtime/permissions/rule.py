@@ -471,9 +471,9 @@ def _reads(args: dict):
     return lambda command: inside and command_acts.only_reads(command)
 
 
-def command_only_reads(args: dict) -> bool:
+def command_only_reads(args: dict, shell: str | None = None) -> bool:
     """Whether every command of a call's text only reads."""
-    commands = _commands(args)
+    commands = _commands(args, shell)
     return bool(commands) and all(map(_reads(args), commands))
 
 

@@ -60,7 +60,7 @@ def ask_live_approval(
     reason: str = "",
     write_root: str = "",
     allowed_scopes: Sequence[str] = ("once", "session"),
-    risk_level: str = "medium",
+    judged: Optional[tuple[str, Mapping[str, Any]]] = None,
     publish: Callable[[dict], None],
     cancel_event: Optional[threading.Event] = None,
     timeout: Optional[float] = None,
@@ -68,6 +68,9 @@ def ask_live_approval(
     allowed_now: Optional[Callable[[], bool]] = None,
 ) -> LiveDecision:
     """Open an approval wait, show it, and block until it is settled.
+
+    ``judged`` is the call as OpenProgram names it, whose danger the card
+    shows, when an outside agent has other names for it.
 
     ``allowed_now`` says the permission mode chosen meanwhile allows the call
     (the person switched to Bypass with the card open): the card is taken
@@ -82,12 +85,13 @@ def ask_live_approval(
     withdrew it): the card is taken back and the wait ends ``cancelled``.
     """
     from openprogram.runtime.execution.waits import WaitStatus
+    from openprogram.runtime.permissions.auto_mode.risk_tier import card_level
 
     scopes = [scope for scope in allowed_scopes if scope in ("once", "session", "always")] or ["once"]
     request = {
         "prompt": prompt, "options": ["允许", "拒绝"], "multi": False, "allow_custom": False,
         "detail": detail, "schema": {}, "questions": [],
-        "tool": tool, "args": dict(arguments), "risk_level": risk_level,
+        "tool": tool, "args": dict(arguments), "risk_level": card_level(*(judged or (tool, arguments))),
         "allowed_scopes": scopes,
         **({"reason": reason} if reason else {}), **({"write_root": write_root} if write_root else {}),
     }

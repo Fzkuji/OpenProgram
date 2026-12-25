@@ -21,6 +21,7 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
+from openprogram.runtime.permissions import tool_profiles
 
 _log = logging.getLogger(__name__)
 
@@ -953,7 +954,7 @@ class CodexTurn:
             detail = "\n".join(part for part in (reason, f"Write access to {params['grantRoot']}"
                                                   if params.get("grantRoot") else "") if part)
         from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
-        verdict, _why = live_verdict(self.req, tool=tool, arguments=arguments)
+        verdict = live_verdict(self.req, tool=tool, arguments=arguments).outcome
         if verdict != "ask":
             # Codex asks when its own reviewer did not take the call, or the mode
             # was changed mid-turn: the mode chosen here answers, not the person.
@@ -962,7 +963,7 @@ class CodexTurn:
         decision = ask_live_approval(
             owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail=detail,
             reason=reason, write_root=str(params.get("grantRoot") or "") if tool == "apply_patch" else "",
-            allowed_scopes=("once", "session"), risk_level="high" if tool == "bash" else "medium",
+            allowed_scopes=("once", "session"),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(message["id"]),
             allowed_now=allowed_now(self.req, tool=tool, arguments=arguments),
         )
@@ -1031,10 +1032,10 @@ class CodexTurn:
             self.server.respond(request_id, {"permissions": wanted, "scope": "turn"})
             return
         decision = ask_live_approval(
-            owner, tool="permissions", arguments=wanted, prompt="允许额外权限？",
-            detail=str(params.get("reason") or ""), allowed_scopes=("once", "session"), risk_level="high",
+            owner, tool=_MORE_ACCESS, arguments=wanted, prompt="允许额外权限？",
+            detail=str(params.get("reason") or ""), allowed_scopes=("once", "session"),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
-            allowed_now=allowed_now(self.req, tool="permissions", arguments=wanted),
+            allowed_now=allowed_now(self.req, tool=_MORE_ACCESS, arguments=wanted),
         )
         if str(request_id) in self.resolved_requests:
             return  # Codex settled it itself
@@ -1069,6 +1070,10 @@ class CodexTurn:
                 self.followups.append(entries)
                 self.pending_ids.append(steer.message_id)
 
+
+#: The name on the card of a request for more access than the sandbox gives.
+_MORE_ACCESS = "permissions"
+tool_profiles.register(_MORE_ACCESS, tool_profiles.ToolProfile(danger=lambda _args: "access beyond the sandbox"))
 
 #: Codex's requests this engine answers itself; the rest get the client's default answer.
 _ANSWERED_REQUESTS = frozenset({"item/commandExecution/requestApproval", "item/fileChange/requestApproval",

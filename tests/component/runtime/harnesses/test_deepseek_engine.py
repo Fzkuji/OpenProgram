@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
+from openprogram.runtime.permissions.modes import PermissionRules
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_dsh_acp.py")
@@ -59,9 +61,10 @@ def dsh(tmp_path, monkeypatch):
 def _request(text="hello", *, msg="m1", mode="bypass", effort="high",
              model="deepseek-harness/deepseek-official:deepseek-pro"):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
         permission_mode=mode, thinking_effort=effort, attachments=None, branch_id=None,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 
@@ -183,7 +186,10 @@ def test_a_permission_request_waits_for_the_person(dsh, monkeypatch, outcome, op
     monkeypatch.setattr(live, "ask_live_approval", ask)
     monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
     dsh.script([[STREAM[1], {"permission": "c1"}, STREAM[2]]])
-    _run(_request(mode="ask"))
+    # ``ls`` only reads, so no mode asks about it.
+    request = _request(mode="ask")
+    request.permission_rules = PermissionRules(ask=["bash"])
+    _run(request)
     assert asked[0]["tool"] == "bash" and asked[0]["arguments"] == {"command": "ls"}
     [answer] = [row for row in dsh.log("in") if "result" in row and row.get("id", 0) >= 900]
     assert answer["result"]["outcome"]["optionId"] == option

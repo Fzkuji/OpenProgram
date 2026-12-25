@@ -233,6 +233,7 @@ _WANTED = {
     "PLAN_EXIT": "leaving Plan mode asks",
     "SANDBOX_ESCALATION": "this command asks to leave the sandbox",
     "SITE_ASK": "sign-in and payment pages are set to ask",
+    "NOT_SENT": "the agent did not say which command or file",
 }
 
 

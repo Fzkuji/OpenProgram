@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
+from openprogram.runtime.permissions.modes import PermissionRules
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_gemini_acp.py")
@@ -77,9 +79,10 @@ def gemini(tmp_path, monkeypatch):
 
 def _request(text="hello", *, msg="m1", mode="bypass", model="gemini-cli-harness/gemini-2.5-pro"):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
         permission_mode=mode, thinking_effort="high", attachments=None, branch_id=None,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 
@@ -264,8 +267,11 @@ def test_a_permission_request_opens_its_card_and_waits_for_the_person(gemini, mo
     gemini.sign_in()
     # Asked before any tool_call of it, as older Gemini CLI releases do.
     gemini.script([[{"permission": CALL}, DONE]])
-    (_, _, calls), frames, _ = _run(_request(mode="ask"))
-    assert asked[0]["tool"] == "ls -la" and asked[0]["risk_level"] == "high"
+    # ``ls`` only reads, so no mode asks about it.
+    request = _request(mode="ask")
+    request.permission_rules = PermissionRules(ask=["bash"])
+    (_, _, calls), frames, _ = _run(request)
+    assert asked[0]["tool"] == "ls -la" and asked[0]["judged"][0] == "bash"
     [answer] = [row for row in gemini.log("in") if "result" in row and row.get("id", 0) >= 900]
     assert answer["result"]["outcome"]["optionId"] == option
     assert [e["type"] for e in _events(frames)] == ["tool_use", "tool_result"]

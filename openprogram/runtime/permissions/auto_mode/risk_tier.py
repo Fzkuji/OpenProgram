@@ -222,4 +222,10 @@ def assess_tool_risk(
     )
 
 
-__all__ = ["EscalationAction", "RiskAssessment", "RiskTier", "assess_tool_risk"]
+def card_level(tool_name: str, args: dict[str, Any]) -> str:
+    """The danger an approval card shows: ``low``, ``medium`` or ``high``."""
+    tier = assess_tool_risk(tool_name, args).tier
+    return "high" if tier == "critical" else tier
+
+
+__all__ = ["EscalationAction", "RiskAssessment", "RiskTier", "assess_tool_risk", "card_level"]

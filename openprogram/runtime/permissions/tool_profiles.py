@@ -27,12 +27,15 @@ Arguments = Mapping[str, Any]
 
 @dataclass(frozen=True)
 class NamedCall:
-    """The call of another tool that a call runs: ``program`` runs the Program it names."""
+    """The call of another tool that a call runs: ``program`` runs the Program it names, and an
+    outside agent's own tool is one of OpenProgram's under another name (``harnesses.permissions``)."""
 
     tool: Any
     arguments: dict[str, Any]
     #: The argument of the outer call that holds ``arguments``.
-    held_in: str
+    held_in: str = ""
+    #: The shell an outside agent runs the command in, when it may be another than OpenProgram's own.
+    shell: str | None = None
 
 
 @dataclass(frozen=True)

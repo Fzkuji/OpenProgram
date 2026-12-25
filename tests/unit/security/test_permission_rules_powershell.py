@@ -201,9 +201,12 @@ def outside(tool: str, command: str, mode: str = "ask", kind: str = "", **rules)
     from types import SimpleNamespace
 
     from openprogram.runtime.harnesses.permissions import evaluate_harness_permission
+    from openprogram.runtime.permissions.authority import local_owner_authority
 
-    request = SimpleNamespace(permission_mode=mode, permission_rules=PermissionRules(**rules), session_id="s")
-    return evaluate_harness_permission(request, tool=tool, arguments={"command": command}, kind=kind)
+    request = SimpleNamespace(**local_owner_authority(), permission_mode=mode, permission_rules=PermissionRules(**rules),
+                              session_id="s", source="cli", agent_id="main")
+    found = evaluate_harness_permission(request, tool=tool, arguments={"command": command}, kind=kind)
+    return found.outcome, found.code
 
 
 @pytest.mark.parametrize("tool", ["PowerShell", "pwsh", "cmd"])
