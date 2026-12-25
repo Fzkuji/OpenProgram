@@ -109,13 +109,10 @@ def test_reading_a_conversation_for_the_first_time_holds_no_other_lookup(monkeyp
     reading = threading.Event()
 
     class SlowStore:
-        def get_branch_outline(self, session_id):
+        def get_session(self, session_id):
             if session_id == "slow-chat":
                 reading.set()
                 release.wait(5)
-            return []
-
-        def get_session(self, session_id):
             return {"agent_id": "main"}
 
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: SlowStore())
