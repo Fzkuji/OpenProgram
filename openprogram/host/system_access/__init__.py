@@ -759,7 +759,7 @@ def _windows_desktop_status() -> tuple[str, str, str]:
     default_instruction = Both(
         'Run in the intended signed-in desktop session. Locked screens, UAC secure desktop '
         'and higher-privilege applications may be inaccessible. Do not run the whole application as administrator.',
-        '请在已登录的桌面会话中运行。锁定的屏幕、UAC 安全桌面和权限更高的应用可能无法访问。不要以管理员身份运行整个应用。',
+        '请在已登录的桌面中运行。锁定的屏幕、UAC 安全桌面和权限更高的应用可能无法访问。不要以管理员身份运行整个应用。',
     )
     unverified = Both('Desktop access is verified when the target is opened.', '打开目标时才会确认桌面访问权限。')
     if not hasattr(ctypes, 'windll'):
@@ -771,8 +771,8 @@ def _windows_desktop_status() -> tuple[str, str, str]:
             return (
                 'unavailable',
                 Both('No interactive input desktop is attached to this session (locked screen, UAC secure desktop, or non-interactive service).',
-                     '当前会话没有可交互的桌面（屏幕已锁定、处于 UAC 安全桌面，或以非交互服务运行）。'),
-                Both('Run OpenProgram in your signed-in interactive Windows desktop session.', '请在已登录的 Windows 桌面会话中运行 OpenProgram。'),
+                     '当前登录没有可交互的桌面（屏幕已锁定、处于 UAC 安全桌面，或以非交互服务运行）。'),
+                Both('Run OpenProgram in your signed-in interactive Windows desktop session.', '请在已登录的 Windows 桌面中运行 OpenProgram。'),
             )
         user32.CloseDesktop(desktop)
     except Exception:
@@ -831,13 +831,13 @@ def _linux_desktop_status() -> tuple[str, str, str]:
         return (
             'unsupported',
             Both('The current desktop input backend does not provide Wayland portal authorization.', '当前的桌面输入后端不支持 Wayland portal 授权。'),
-            Both('Use a supported X11 desktop session or a browser/VM backend. Do not disable desktop security.', '请使用受支持的 X11 桌面会话，或使用浏览器、虚拟机后端。不要关闭桌面的安全机制。'),
+            Both('Use a supported X11 desktop session or a browser/VM backend. Do not disable desktop security.', '请使用受支持的 X11 桌面，或使用浏览器、虚拟机后端。不要关闭桌面的安全机制。'),
         )
     if not display:
         return (
             'unavailable',
             Both('No graphical desktop is configured for this process.', '这个进程没有可用的图形桌面。'),
-            Both('Run the desktop worker in the intended signed-in graphical session; browser and ordinary CLI tasks do not require desktop access.', '请在已登录的图形会话中运行 Worker；浏览器任务和普通命令行任务不需要桌面访问权限。'),
+            Both('Run the desktop worker in the intended signed-in graphical session; browser and ordinary CLI tasks do not require desktop access.', '请在已登录的图形桌面中运行 Worker；浏览器任务和普通命令行任务不需要桌面访问权限。'),
         )
     missing = []
     if shutil.which('xdotool') is None:
@@ -853,7 +853,7 @@ def _linux_desktop_status() -> tuple[str, str, str]:
     return (
         'granted',
         Both('X11 display, xdotool, and AT-SPI bindings are available.', 'X11 显示、xdotool 和 AT-SPI 绑定均可用。'),
-        Both('X11 desktop control is ready for this session.', '当前会话可以使用 X11 桌面控制。'),
+        Both('X11 desktop control is ready for this session.', '当前桌面可以使用 X11 桌面控制。'),
     )
 
 
@@ -933,7 +933,7 @@ def _mac_status(capability: str) -> dict:
     row = _mac_row(capability, macos_identity=macos_identity, **current)
     if capability == 'screen_recording' and screen_recording_restart_required(row['status']):
         row['restart_required'] = True
-        say(row, detail=Both('Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.', 'macOS 已开启屏幕录制权限，OpenProgram 正在重启后台录制会话以使其生效。'))
+        say(row, detail=Both('Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.', 'macOS 已开启屏幕录制权限，OpenProgram 正在重启后台录制进程以使其生效。'))
     from openprogram.host.system_access.identity import observe
     return observe(row)
 
@@ -976,7 +976,7 @@ def report() -> dict:
                 row = _declaration_row(spec, system, macos_identity=execution_identity)
             if spec.id == 'screen_recording' and screen_recording_restart_required(row['status']):
                 row['restart_required'] = True
-                say(row, detail=Both('Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.', 'macOS 已开启屏幕录制权限，OpenProgram 正在重启后台录制会话以使其生效。'))
+                say(row, detail=Both('Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.', 'macOS 已开启屏幕录制权限，OpenProgram 正在重启后台录制进程以使其生效。'))
                 process_restart_required = True
             if spec.id in _MAC:
                 from openprogram.host.system_access.identity import observe
