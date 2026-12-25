@@ -69,7 +69,7 @@ def _start_conversation(title: str, text: str, *, tools: list[str] | None,
         # The turn pins the chat model again at dispatch.
         _log.debug("chat model not pinned for versions session %s", session_id, exc_info=True)
     start_owner_turn(session_id, agent_id, text, tools=tools, name="versions-action",
-                     reason_code="versions_action_failed", guide_note=guide_note)
+                     guide_note=guide_note)
     return session_id
 
 

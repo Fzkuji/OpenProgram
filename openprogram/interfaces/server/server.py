@@ -680,7 +680,6 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                 "default",
                 content,
                 name="mesh-remote-turn",
-                reason_code="mesh_turn_activation_failed",
                 on_done=_on_done,
                 on_event=_on_event if emit_cb is not None else None,
                 source="mesh",

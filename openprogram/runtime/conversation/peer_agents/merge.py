@@ -370,12 +370,6 @@ def process_merge_turn(
         try:
             activated = asyncio.run(adapter.activate(admission))
         except Exception as e:  # noqa: BLE001
-            try:
-                adapter.fail_admission(
-                    admission, reason_code="agent_runner_error", failure_text=f"{type(e).__name__}: {e}",
-                )
-            except Exception:
-                _log.warning("merge admission not failed for session %s", target_session_id, exc_info=True)
             return MergeTurnResult(
                 target_session_id=target_session_id,
                 failed=True,

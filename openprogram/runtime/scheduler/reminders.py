@@ -313,7 +313,7 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
         started = start_owner_turn_when_free(
             session_id, str(session.get("agent_id") or payload["agent_id"]), wake_text(payload),
             wait_s=WAKE_WAIT_S, poll_s=_POLL_S, name=f"reminder-{payload['task_id']}",
-            reason_code="reminder_activation_failed", on_done=done, automation=automation,
+            on_done=done, automation=automation,
             msg_id=owner, give_up_when=give_up)
     if started is None:
         _log.info("reminder delivered without waking the agent in %s", session_id)

@@ -7,8 +7,11 @@ the new turn needs the Agent engine, so this module is the
 """
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 
 class _NothingCarriedOn:
@@ -133,16 +136,12 @@ def start_recovery_turn(store, execution, event):
         try:
             asyncio.run(adapter.activate(admission))
         except Exception:
-            # A concurrent activation/CAS must never fail the winning owner.
+            _log.warning("turn after a restart of session %s ended with an error",
+                         execution.session_id, exc_info=True)
             latest = store.get_execution(admission.execution_id)
-            if latest is None:
-                return
-            if latest.status is ExecutionStatus.QUEUED and latest.current_attempt_id is None:
-                adapter.fail_admission(admission, reason_code="restart_activation_failed")
+            if (latest is not None and latest.status is ExecutionStatus.FAILED
+                    and latest.reason_code == "activation_failed"):
                 restart.not_continued(store, latest)
-            elif latest.status is ExecutionStatus.FAILED and latest.reason_code == "activation_failed":
-                restart.not_continued(store, latest)
-            return
         finally:
             run_slot.finish(execution.session_id, owner_msg_id, execution_id=admission.execution_id)
             run_slot.release(execution.session_id, owner_msg_id)
@@ -150,7 +149,7 @@ def start_recovery_turn(store, execution, event):
     try:
         threading.Thread(target=activate, name="chat-restart", daemon=True).start()
     except Exception:
-        adapter.fail_admission(admission, reason_code="restart_activation_failed")
+        adapter.fail_admission(admission)
         latest = store.get_execution(admission.execution_id)
         if latest is not None:
             restart.not_continued(store, latest)

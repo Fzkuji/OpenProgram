@@ -345,6 +345,9 @@ def _fork_user_turn_and_run(
         import asyncio
         try:
             asyncio.run(_activate())
+        except Exception:
+            # The turn ended as failed where it could not start (``CanonicalAgentEntry.activate``).
+            _log.warning("retried turn of session %s ended with an error", session_id, exc_info=True)
         finally:
             if _srv._finish_owned_run(session_id, new_msg_id):
                 _srv._emit_running_task_event(

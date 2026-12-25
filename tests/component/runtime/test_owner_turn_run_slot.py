@@ -89,9 +89,9 @@ def test_owner_turn_holds_the_slot_until_it_ends(owner_turn_env):
         with env.server._running_tasks_lock:
             assert env.server._running_tasks[session_id]["execution_id"] == "e-owner"
 
-        # The turn ends (activation fails here): the slot is free again.
+        # The turn ends (it cannot start here): the slot is free again.
         env.started[0].target()
-        assert env.failed == ["owner_turn_activation_failed"]
+        assert env.failed == []  # ``activate`` ended it.
         assert not env.server._is_run_active(session_id)
     finally:
         _clear(env.server, session_id)

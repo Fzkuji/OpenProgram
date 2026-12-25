@@ -1290,7 +1290,6 @@ def run_agent_method_call(
                 else:
                     out = {"ok": True, "result": out}
             except BaseException as e:  # noqa: BLE001
-                _adapter.fail_admission(_admission, reason_code="agent_runner_error", failure_text=f"{type(e).__name__}: {e}")
                 _terminalize_pending_node("agent_runner_error", str(e))
                 _s._broadcast_chat_response(session_id, msg_id, {
                     "type": "error",

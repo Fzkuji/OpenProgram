@@ -956,9 +956,7 @@ def _run_turn_core(
             status_version=getattr(admission, "status_version", 0),
             runner=threading.current_thread(),
         ):
-            adapter.fail_admission(
-                admission, reason_code="channel_turn_activation_failed",
-            )
+            adapter.fail_admission(admission)
             slot["on_busy"]()
             if streamer is not None:
                 streamer.close()
@@ -981,16 +979,6 @@ def _run_turn_core(
             and _stopped_on_request(adapter.store, admission.execution_id)
             else _error_line(e)
         )
-        if slot["execution_id"]:
-            # 没能开始的轮次要收尾, 否则它的记录一直占着这个会话. 已经开始
-            # 过的轮次由 driver 收尾, 这里的版本号对不上, 什么也不改.
-            try:
-                adapter.fail_admission(
-                    admission, reason_code="channel_turn_activation_failed",
-                )
-            except Exception:  # noqa: BLE001
-                _log.debug("[%s:%s] admission already settled", channel,
-                           account_id, exc_info=True)
         if streamer is not None:
             streamer.close()
         if ambient:

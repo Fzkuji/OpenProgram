@@ -443,12 +443,6 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         raise
     if "error" in outcome:
         exc = outcome["error"]
-        # An activation that never began leaves its admission open; one
-        # that began is settled by the driver, and this is a no-op.
-        try:
-            adapter.fail_admission(admission, reason_code="cli_print_activation_failed")
-        except Exception:  # noqa: BLE001 - already settled by the driver
-            _log.debug("print admission already settled", exc_info=True)
         raise PrintTurnError(f"the run failed: {type(exc).__name__}: {exc}") from exc
     activated = outcome.get("value")
     if activated is None:

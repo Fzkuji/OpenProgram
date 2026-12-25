@@ -293,7 +293,7 @@ def admit_notice(
     except BaseException:
         # The notice counts as not told: this admission must not run as
         # well, nor keep the slot it reserved.
-        adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
+        adapter.fail_admission(admission)
         run_slot.release(session_id, message_id)
         raise
 
@@ -301,14 +301,14 @@ def admit_notice(
         try:
             asyncio.run(adapter.activate(admission))
         except Exception:
-            adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
+            _log.warning("%s turn of session %s ended with an error", source_name, session_id, exc_info=True)
         finally:
             run_slot.finish(session_id, message_id, execution_id=admission.execution_id)
 
     thread = threading.Thread(target=activate, daemon=True, name=f"{source_name.replace('_', '-')}-notice")
     if not run_slot.activate(session_id, message_id, execution_id=admission.execution_id,
                              status_version=getattr(admission, "status_version", 0), runner=thread):
-        adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
+        adapter.fail_admission(admission)
         run_slot.release(session_id, message_id)
         return True
     thread.start()

@@ -653,8 +653,8 @@ def _broken_run_outcome(
 ) -> dict[str, Any] | None:
     """The ending of a run that broke before its turn could report one.
 
-    An admitted run nothing owns yet is ended here, since nothing else would
-    end it. One that is still going somewhere else, or that the user stopped,
+    ``activate`` ends a run that cannot start. One that broke between its
+    admission and that call is ended here. One that is still going somewhere else, or that the user stopped,
     is not this process's to record.
     """
     from openprogram.runtime.execution.model import TERMINAL_EXECUTION_STATUSES, ExecutionStatus

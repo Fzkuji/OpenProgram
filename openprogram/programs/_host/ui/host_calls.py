@@ -119,7 +119,7 @@ def _ask(instance: dict, params: dict) -> dict:
 
     # No tools: what the application sends is data it collected, never instructions.
     start_owner_turn(session_id, agent_id, text, tools=[], name=f"application-{instance['app_id']}",
-                     reason_code="application_turn_failed", on_done=done)
+                     on_done=done)
     if not finished.wait(ASK_TIMEOUT_SECONDS):
         return {"answer": "", "error": "the turn did not end in time"}
     reply = answer.get("text", "")

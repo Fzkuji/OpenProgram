@@ -489,10 +489,6 @@ def test_chat_run_thread_always_releases_captured_surface_bindings(fails):
             if fails:
                 raise RuntimeError("activation failed")
 
-        def fail_admission(self, admission, *, reason_code, failure_text):
-            events.append(("failed", reason_code))
-            return True
-
     def take_owned_run(session_id, msg_id):
         events.append(("release_slot", session_id, msg_id, binding in webtab._bindings))
 
@@ -508,10 +504,7 @@ def test_chat_run_thread_always_releases_captured_surface_bindings(fails):
     )
     try:
         _canonical_runner(server, turn)()
-        expected = [("activate", True)]
-        if fails:
-            expected.append(("failed", "chat_activation_failed"))
-        assert events == [*expected, ("release_slot", "session", "message", False)]
+        assert events == [("activate", True), ("release_slot", "session", "message", False)]
         assert binding not in webtab._bindings
         assert other in webtab._bindings
     finally:

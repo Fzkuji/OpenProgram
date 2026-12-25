@@ -1822,14 +1822,13 @@ def start_next(store, previous_execution_id: str, *, expected: dict, changed: di
         try:
             asyncio.run(adapter.activate(admission))
         except Exception:
-            if queued():
-                adapter.fail_admission(admission, reason_code="goal_activation_failed")
+            logging.getLogger(__name__).warning("Goal turn of %s ended with an error", sid, exc_info=True)
         finally:
             _free_run_slot(sid, request["user_msg_id"], admission)
     try:
         threading.Thread(target=activate, daemon=True, name="goal-chat").start()
     except Exception:
-        adapter.fail_admission(admission, reason_code="goal_activation_failed")
+        adapter.fail_admission(admission)
         raise
 
 
@@ -1917,12 +1916,12 @@ def start_from_controls(session_id: str, *, source: str = "web", msg_id: str | N
         try:
             asyncio.run(adapter.activate(admission))
         except Exception:
-            adapter.fail_admission(admission, reason_code="goal_activation_failed")
+            logging.getLogger(__name__).warning("Goal turn of %s ended with an error", session_id, exc_info=True)
         finally:
             _free_run_slot(session_id, msg_id, admission)
     try:
         threading.Thread(target=activate, name="goal-chat", daemon=True).start()
     except Exception:
-        adapter.fail_admission(admission, reason_code="goal_activation_failed")
+        adapter.fail_admission(admission)
         raise
     return {"session_id": session_id, "msg_id": msg_id, "execution_id": admission.execution_id}

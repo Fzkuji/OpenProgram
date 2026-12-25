@@ -164,39 +164,9 @@ def _canonical_runner(_s, turn: _AdmittedTurn):
                     logging.getLogger(_TURN_LOGGER).exception(
                         "failed to record context stats for %s", session_id,
                     )
-        except Exception as exc:
-            # The turn was acknowledged and could not start (the conversation
-            # lock was held past the lease's wait, a lost race the starter
-            # does not yield to). Left alone its execution stays queued for
-            # good: the page shows it thinking, and every later send is
-            # refused as run_active. Fail it, as every other starter of an
-            # admitted turn does; a record another owner already settled is
-            # left as it is.
-            _log.warning("chat turn could not start for session %s", session_id, exc_info=True)
-            # The lock that stopped the start may still be held, and the
-            # record cannot be taken while it is: tried again for a while.
-            # False from the last try with the lock free means another
-            # owner settled the record, which is left as it is.
-            # Only a held lock is waited for: any other failure is tried
-            # once, so a turn that did start is not kept from its clear.
-            import time as _time
-            _held = type(exc).__name__ == "SessionLockTimeout"
-            for _wait in ((0.0, 2.0, 5.0, 15.0, 30.0) if _held else (0.0,)):
-                _time.sleep(_wait)
-                try:
-                    if _adapter.fail_admission(
-                        _admission, reason_code="chat_activation_failed",
-                        failure_text=f"The turn could not start: {exc}"[:500],
-                    ):
-                        break
-                except Exception:
-                    _log.warning("failed chat start not recorded for session %s", session_id, exc_info=True)
-                    break
-            else:
-                # Expected when the activation recorded its own failure; with
-                # the lock held to the end, nothing may have been written.
-                _log.log(logging.WARNING if _held else logging.INFO,
-                         "failed chat start of session %s was not recorded here", session_id)
+        except Exception:
+            # The turn ended as failed where it could not start (``CanonicalAgentEntry.activate``).
+            _log.warning("chat turn of session %s ended with an error", session_id, exc_info=True)
         finally:
             _release_surface(turn)
             try:

@@ -420,7 +420,7 @@
 <tr><th scope="row">有序停止、自更新检查点</th><td>都不碰别的进程拥有的一轮</td></tr>
 <tr><th scope="row">暂停或停止抢在启动方前面</th><td>启动一轮的每一步都是比较并交换（租约、激活），或是驱动可能拒绝的交接。无论哪一步输了，都由同一个检查重新读取执行，给它看到的控制意图让路。其他情况是启动方自己的失败。</td></tr>
 <tr><th scope="row">启动方输了时看到的情况</th><td>已暂停、没有检查点也没有尝试：什么也不写，之后的 Continue 再启动这一轮。取消中或已取消、没有尝试：由停止自己结束排队中的这一轮。取消中、尝试是启动方自己的且没有驱动收到过：这个尝试报告自己丢失，执行以已取消结束，取消命令生效，尝试以 <code translate="no">cancelled_during_activation</code> 结束。</td></tr>
-<tr><th scope="row">驱动没有启动</th><td>这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，重启不会再接手。Worker 正在停止时按 owner 丢失处理，留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
+<tr><th scope="row">一轮无法启动</th><td>无论在哪一步失败，都由 <code translate="no">CanonicalAgentEntry.activate</code> 把这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，然后抛出异常。调用方不再结束它，重启也不会再接手。会话的锁被其他写入方持有时，它在约一分钟内重试。Worker 正在停止时，这一轮留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
 <tr><th scope="row">报告 owner 丢失</th><td>由调用方说明重启后能否继续这一轮（<code translate="no">continuable</code>）：owner 随它的进程结束时可以；Worker 继续运行时不可以，例如被取消的一轮，或到达时限被结束的定时运行。不能继续的一轮就此结束。</td></tr>
 <tr><th scope="row">开始前已停止的一轮</th><td>激活不返回结果。每个调用方都把这一轮报告为开始前已停止：子 Agent、合并、定时签到、渠道回复、MCP 调用和函数调用。</td></tr>
 <tr><th scope="row">它的回复</th><td>聊天的一轮在开始时才打开回复，所以由停止来写：在消息后面写一条空的、已停止的回复。页面实时和刷新后都显示已停止的回复，和刚开始就停止时一样。消息要到开始时才写的一轮没有可关闭的内容。</td></tr>

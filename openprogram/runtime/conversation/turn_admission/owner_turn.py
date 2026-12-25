@@ -7,9 +7,12 @@ receives its result (``None`` when it never ran).
 """
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from typing import Any, Callable
+
+_log = logging.getLogger(__name__)
 
 # A wake waits this long for a running turn in its conversation.
 WAKE_WAIT_S = 600.0
@@ -51,7 +54,6 @@ def start_owner_turn(
     session_id: str, agent_id: str, text: str, *,
     tools: list[str] | None = None,
     name: str = "owner-turn",
-    reason_code: str = "owner_turn_activation_failed",
     on_done: Callable[[Any], None] | None = None,
     msg_id: str | None = None,
     quiet_finish: bool = False,
@@ -132,7 +134,7 @@ def start_owner_turn(
             # ``None``: a stop reached the turn before it ran; no result.
             result = activated[1] if activated is not None else None
         except Exception:
-            adapter.fail_admission(admission, reason_code=reason_code)
+            _log.warning("%s of session %s ended with an error", name, session_id, exc_info=True)
         finally:
             reset_snapshot(usage_token)
             run_slot.finish(session_id, msg_id, execution_id=admission.execution_id)
@@ -154,7 +156,7 @@ def start_owner_turn(
             raise run_slot.RunSlotBusy(session_id)
         thread.start()
     except BaseException:
-        adapter.fail_admission(admission, reason_code=reason_code)
+        adapter.fail_admission(admission)
         run_slot.finish(session_id, msg_id, execution_id=admission.execution_id)
         run_slot.release(session_id, msg_id)
         raise
