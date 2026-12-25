@@ -613,7 +613,7 @@ class DshTurn(HarnessTurn):
             self.refused[call_id] = refusal.outside_agent(tool, arguments, "NO_ONE_TO_APPROVE")
             self.server.respond(message["id"], reject)
             return
-        decision = self._ask(
+        decision = self.ask(
             ask_live_approval, owner, call_id, tool=tool, arguments=arguments,
             allowed_scopes=("once",), judged=known_call(tool, arguments, kind),
             ended=lambda server=self.server: server is None or not server.alive,

@@ -8,17 +8,8 @@ from typing import Any
 
 from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal, worker_client
+from openprogram.interfaces.wait_refusal import WAIT_REFUSALS
 
-_REFUSED = {
-    "secure_input_incomplete": ("Every field needs a value.", "请填写所有项目。"),
-    "secure_input_too_long": ("One of the entries is longer than its field takes.", "有一项超出了该输入框的长度。"),
-    "secure_input_not_text": ("An entry is one line of text.", "每一项只能是一行文字。"),
-    "secure_input_busy": ("The agent is using this page right now. Try again in a moment.", "Agent 正在使用此页面，请稍后重试。"),
-    "secure_input_moved_on": ("The page or the command has changed since the question, so nothing was filled in.",
-                              "提问之后页面或命令已发生变化，因此没有填入任何内容。"),
-    "secure_input_failed": ("The page or the command did not take it.", "页面或命令没有接受输入。"),
-    "secure_input_unavailable": ("The run that asked has ended. Nothing was filled in.", "发起询问的运行已结束，没有填入任何内容。"),
-}
 _KINDS = {"password": ("Password", "密码"), "pin": ("PIN", "PIN 码"), "code": ("One-time code", "一次性验证码")}
 
 
@@ -85,6 +76,8 @@ def fill(session_id: str, *, wait_id: str | None = None) -> int:
         print(tr("Filled in.", "已填入。"))
         return 0
     code = (command or {}).get("rejection_code") or (answer.get("error") if isinstance(answer, dict) else None)
-    print(tr(*_REFUSED.get(str(code), (f"Not accepted ({code or f'worker returned {status}'}).",
-                                       f"未被接受（{code or f'Worker 返回了 {status}'}）。"))), file=sys.stderr)
+    refusal = WAIT_REFUSALS.get(str(code))
+    print(tr(refusal["message"], refusal["message_zh"]) if refusal else
+          tr(f"Not accepted ({code or f'worker returned {status}'}).", f"未被接受（{code or f'Worker 返回了 {status}'}）。"),
+          file=sys.stderr)
     return 1

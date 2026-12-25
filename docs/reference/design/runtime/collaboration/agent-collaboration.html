@@ -244,10 +244,11 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">The branch is no longer there</th><td>Given back at once (<code translate="no">delivery.branch_deleted</code>)</td></tr>
 <tr><th scope="row">A resource limit refuses it and a wait does not change that</th><td>Given back at once (<code translate="no">delivery.refused</code>)</td></tr>
 <tr><th scope="row">Any other failure, such as a locked database</th><td>Tried again after 2, 4, 8, 16, 32, 60 and 60 seconds, as a result notice is (<code translate="no">notices.next_try</code>). The eighth failure gives it back (<code translate="no">delivery.not_started</code>). The tries are stored on the entry, so a restart does not begin again</td></tr>
+<tr><th scope="row">The whole conversation is stopped or deleted</th><td>Given back before its executions are cancelled (<code translate="no">delivery.stopped</code>, <code translate="no">delivery.deleted</code>; <code translate="no">inbox.clear</code>). What the conversation sent to itself ends with it, and nobody is told</td></tr>
 </tbody>
 </table>
 <ul>
-<li>Given back means that the message's Job ends as failed with that reason (<code translate="no">JobRunner.give_back</code>). The sender learns it as it learns any end: a conversation by a notice, <code translate="no">openprogram sessions send</code> and the MCP bridge by the Job they wait for. <code translate="no">agent_result.NOT_DELIVERED</code> is the only place that words the reasons.</li>
+<li>Given back means that the message's Job ends as failed with that reason (<code translate="no">JobRunner.give_back</code>). The sender learns it as it learns any end: a conversation by a notice, <code translate="no">openprogram sessions send</code> and the MCP bridge by the Job they wait for. The fallback of a steer has no Job; its sender gets the same notice (<code translate="no">notices.queue_returned</code>). <code translate="no">agent_result.NOT_DELIVERED</code> is the only place that words the reasons.</li>
 <li>The Job ends before the entry is removed; the next drain removes an entry that a crash left behind. The later messages of the branch go on in the same pass.</li>
 <li>To send it again, the sender sends the text again. Nothing has to be withdrawn, because nothing waits any more.</li>
 <li>A missing model, a refused sign-in or a missing file is found by the run, after the hand-over. It ends that Job and never holds the queue.</li>

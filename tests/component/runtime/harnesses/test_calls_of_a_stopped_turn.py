@@ -108,6 +108,54 @@ def test_a_call_that_waited_for_an_approval_was_not_run(agent, monkeypatch):
     assert (_state(result), result["result"]) == ({"state": "not_run"}, NOT_RUN_TEXT)
 
 
+@pytest.mark.parametrize("outcome,state,said", [
+    ("cancelled", {"state": "not_run"}, NOT_RUN_TEXT), ("deny", {"state": "not_run", "reason": "declined"}, "you declined it")])
+def test_a_call_of_openprograms_own_tool_that_got_no_yes_was_not_run(claude, monkeypatch, outcome, state, said):  # noqa: F811
+    from openprogram.runtime.harnesses import host_tools
+    from openprogram.runtime.permissions import tool_profiles
+    cancel, asked, arguments = threading.Event(), [], {"action": "start"}
+
+    def ask(_owner, **card):
+        asked.append(card["call"])
+        if outcome == "cancelled":
+            cancel.set()
+        return live.LiveDecision(outcome)
+
+    monkeypatch.setattr(live, "ask_live_approval", ask)
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    monkeypatch.setattr(host_tools, "_tool", lambda name: SimpleNamespace(name=name))
+    monkeypatch.setattr(tool_profiles, "named_call", lambda _n, _a: tool_profiles.NamedCall(
+        SimpleNamespace(name="bash"), {"command": "npm run dev"}, "run"))
+    steps = [
+        claude_code._assistant("u1", "m1", [{"type": "tool_use", "id": "t1", "name": f"mcp__{host_tools.SERVER}__project_preview",
+                                             "input": arguments}]),
+        {"ask": {"subtype": "mcp_message", "server_name": host_tools.SERVER, "message": {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "project_preview", "arguments": arguments}}}},
+        _claude_result(""), *([{"wait_interrupt": True}] if outcome == "cancelled" else [])]
+    with host_tools.turn(claude_code._request(mode="ask"), "claude-code", cancel_event=cancel, execution_context=None):
+        result = _ended(claude_code, claude, steps, cancel)
+    assert asked == [("m1_reply", "t1")] and _state(result) == state and said in result["result"]
+
+
+@pytest.mark.parametrize("settled,after", [("yes", "unknown"), ("no", "not_run")])
+def test_only_a_call_that_was_let_begin_may_have_run_when_the_worker_dies(monkeypatch, settled, after):
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.execution.turn_record import TurnRecord
+    from openprogram.state.store.session.reading.parts import call_states_of
+    from tests.support.turn_records import SESSION, TURN, conversation
+    sessions, reply = conversation(), TURN["assistant_message_id"]
+    monkeypatch.setattr(session_database, "default_db", lambda: sessions)
+    record = TurnRecord(SESSION, "e1", sessions=sessions)
+    record.record_snapshot({"contract": 1})
+    record.record_decision({"role": "assistant", "api": "f", "provider": "f", "model": "f", "timestamp": 1, "stop_reason": "toolUse",
+                            "content": [{"type": "toolCall", "id": "asks", "name": "bash", "arguments": {}}]}, action_id="p1", turn=TURN)
+    with live._call_waits(SimpleNamespace(session_id=SESSION), (reply, "asks"), "approval") as let_begin:
+        if settled == "yes":
+            let_begin()
+    sessions.update_node(SESSION, reply, metadata={"status": "interrupted"})
+    assert call_states_of(sessions.get_node(SESSION, reply)) == [{"state": after}]
+
+
 @pytest.mark.parametrize("agent", RUNNING.values(), ids=RUNNING, indirect=True)
 def test_a_call_that_ran_was_stopped_and_keeps_what_it_wrote(agent):
     module, harness, steps, said = agent
@@ -128,7 +176,7 @@ def test_what_is_known_of_a_call_decides_how_it_ends():
     turn.written["wrote before it was asked about"] = ["a.py"]
     for call, outcome in (("allowed", "allow"), ("unanswered", "cancelled"), ("wrote before it was asked about", "cancelled"),
                           ("ran all the same", "cancelled")):
-        turn._ask(lambda _owner, outcome=outcome, **_card: live.LiveDecision(outcome), None, call)
+        turn.ask(lambda _owner, outcome=outcome, **_card: live.LiveDecision(outcome), None, call)
     turn._end_card("ran all the same", "a.py", False, "completed")
     turn._close_cards()
     assert {event["tool_call_id"]: event["outcome"] for event in events if event["type"] == "tool_result"} == {

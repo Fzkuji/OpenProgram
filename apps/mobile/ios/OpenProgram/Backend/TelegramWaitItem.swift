@@ -306,38 +306,10 @@ final class TelegramWaitItem {
         guard let code else {
             return zh ? "“\(summary)”未得到电脑确认，请重试。" : "“\(summary)” was not confirmed by the computer. Try again."
         }
-        let reason: String
-        switch code {
-        case "wait_generation", "wait_expired", "wait_not_found", "stale_live_owner":
-            reason = zh ? "请求已关闭" : "the request is already closed"
-        case "not_found":
-            // Also the answer for a task that runs on another computer, whose
-            // request can still be open there.
-            reason = zh ? "这台电脑上没有该任务，或这台手机无权访问" : "this computer does not have the task, or this phone may not access it"
-        case "stale_version":
-            reason = zh ? "任务状态已变化" : "the task has changed since"
-        case "invalid_wait_answer":
-            reason = zh ? "电脑不接受这个答案" : "the computer does not take this answer"
-        case "secure_input_incomplete":
-            reason = zh ? "请填写每一项" : "every field needs a value"
-        case "secure_input_too_long":
-            reason = zh ? "有一项超过了允许的长度" : "one entry is longer than its field takes"
-        case "secure_input_not_text":
-            reason = zh ? "每一项只能是一行文字" : "an entry is one line of text"
-        case "secure_input_busy":
-            reason = zh ? "Agent 正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
-        case "secure_input_moved_on":
-            reason = zh ? "提问之后页面或命令已经变化，没有填入任何内容" : "the page or the command has changed since the question, so nothing was filled in"
-        case "secure_input_failed":
-            reason = zh ? "页面或命令没有接受输入" : "the page or the command did not take it"
-        case "secure_input_unavailable":
-            reason = zh ? "发出请求的运行已经结束" : "the run that asked has ended"
-        case "unauthorized", "forbidden":
-            reason = zh ? "这台手机没有权限" : "this phone is not authorized"
-        default:
-            reason = zh ? "电脑拒绝了该命令（\(code)）" : "the computer rejected the command (\(code))"
+        if let refusal = Wire.waitRefusals[code] {
+            return zh ? "“\(summary)”未被接受。\(refusal.messageZh)" : "“\(summary)” was not accepted. \(refusal.message)"
         }
-        return zh ? "“\(summary)”未被接受：\(reason)。" : "“\(summary)” was not accepted: \(reason)."
+        return zh ? "“\(summary)”未被接受：电脑拒绝了该命令（\(code)）。" : "“\(summary)” was not accepted: the computer rejected the command (\(code))."
     }
 
     /// Said when a button is pressed whose request or reply the phone does not hold any more.

@@ -59,6 +59,8 @@ NOT_DELIVERED: dict[str, tuple[str, str]] = {
     "delivery.not_started": ("its turn could not be started after several tries", "多次尝试后仍无法开始运行"),
     "delivery.inbox_full": ("the target's inbox is full, and it was the oldest one there",
                             "目标对话中等待的消息已达到上限，这是其中最早的一条"),
+    "delivery.stopped": ("the conversation it was sent to was stopped", "目标对话已被停止"),
+    "delivery.deleted": ("the conversation it was sent to was deleted", "目标对话已被删除"),
 }
 
 

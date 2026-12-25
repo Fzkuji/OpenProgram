@@ -1104,7 +1104,7 @@ class ClaudeTurn(HarnessTurn):
                 self.process.respond(request_id, {"behavior": "deny", "message": verdict.refusal.text})
                 return
             mode_allows = allowed_now(self.req, tool=shown_tool, arguments=arguments)
-        decision = self._ask(
+        decision = self.ask(
             ask_live_approval, owner, call_id, tool=shown_tool, arguments=shown_arguments, reason=reason,
             allowed_scopes=("once", "session") if suggestions else ("once",),
             judged=known_call(shown_tool, shown_arguments),
@@ -1168,7 +1168,7 @@ class ClaudeTurn(HarnessTurn):
                 "and say what you assumed.")})
             return
         asked = [q for q in arguments["questions"] if isinstance(q, dict) and q.get("question")]
-        reply = self._ask(ask_live_questions, owner, call_id, [_card_question(q) for q in asked],
+        reply = self.ask(ask_live_questions, owner, call_id, [_card_question(q) for q in asked],
                           ended=self._gone(request_id))
         if self._taken_back(request_id):
             self.refused.pop(call_id, None)

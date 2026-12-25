@@ -218,12 +218,6 @@ def _close_whole_session(session_row: dict, *, cur: str, stop_only: bool) -> str
         )
         return f"[close_agent] {title} ({target_sid}): {state}."
 
-    try:
-        from openprogram.runtime.conversation.peer_agents import inbox
-        inbox.clear(target_sid)
-    except Exception:
-        _log.debug("inbox clear skipped for closed session %s", target_sid, exc_info=True)
-
     from openprogram.runtime.context.session_database import default_db
     db = default_db()
     if session_row.get("archived"):

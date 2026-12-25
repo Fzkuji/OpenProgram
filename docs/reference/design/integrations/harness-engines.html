@@ -141,7 +141,7 @@
 <p>An approval card shows the agent's reason above what it asks. For a Codex patch it also names the folder that allowing it for the chat opens for writing. When the agent stops, or settles a request itself (an interrupt in the Codex app, a request Claude Code withdraws), the card is taken back.</p>
 <p>A request names its call: <code translate="no">itemId</code> of Codex, <code translate="no">toolCallId</code> over ACP, <code translate="no">tool_use_id</code> of Claude Code. The call then has the same <a href="../runtime/session/conversation-record.html">state</a> as one of OpenProgram's own:</p>
 <ul>
-<li><code translate="no">live.py</code> records that it waits before the card opens, and that it runs once the card is settled.</li>
+<li><code translate="no">live.py</code> records that it waits before the card opens, and that it runs once the answer lets it or the agent takes the request back. After a no, a timeout or a Stop it has not begun, so it reads <em>Not run</em> if the Worker ends before the agent reports the call.</li>
 <li>A refused call ends with the outcome <code translate="no">not_started</code> and the details of its <a href="../runtime/security/permission-decision.html#refusal-contract">refusal</a>, whatever word the agent has for it. The chat says <em>Declined</em> where the person refused it, and <em>Not allowed</em> where a mode, a rule or the agent itself did.</li>
 <li>Codex itself says whether a command ran. One that ends as anything but <code translate="no">declined</code> ran, and what the person refused was a part of it. One that ends as <code translate="no">declined</code> because the turn was stopped says <em>Not run</em>.</li>
 <li>When a turn is stopped, <code translate="no">turn.py</code> ends each open call as what is known of it, the same for every engine. The agent asked for an approval and got no yes: <code translate="no">not_started</code>, shown as <em>Not run</em>. It sent output of the call: <code translate="no">cancelled</code>, shown as stopped, with that output kept.</li>
@@ -302,6 +302,7 @@
 
 <h2 id="host-tools">OpenProgram's tools in a third-party agent</h2>
 <p>An agent uses its own tools for files, commands and the web. It gets <code translate="no">project_preview</code>, which acts on this conversation in the App, and <code translate="no">search_knowledge</code> when the conversation uses a <a href="../../../capabilities/knowledge.html">knowledge collection</a>, as the MCP server <code translate="no">openprogram_conversation</code> (<code translate="no">runtime/harnesses/host_tools.py</code>).</p>
+<p>The agent does not name its own call when it calls such a tool. <code translate="no">HarnessTurn.card_of</code> finds the open card with the same tool and arguments, so a refusal, a wait and a Stop end that card as they end any other.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Harness</th><th scope="col">How it gets the tools</th></tr></thead>
 <tbody>

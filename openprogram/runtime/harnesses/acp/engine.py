@@ -266,7 +266,7 @@ class AcpTurn(GeminiTurn):
         if owner is None or stepped_away(self.req.session_id):
             self.server.respond(message["id"], cancelled)
             return
-        reply = self._ask(
+        reply = self.ask(
             ask_live_questions, owner, call_id,
             [{"prompt": question, "question_title": question, "options": [str(o["name"]) for o in choices],
               "multi": False, "allow_custom": False}],

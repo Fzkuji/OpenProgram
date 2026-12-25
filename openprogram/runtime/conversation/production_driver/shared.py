@@ -61,7 +61,7 @@ from openprogram.runtime.execution.admission_input.agent_input_budget import (
 
 
 
-from openprogram.runtime.execution.attempts import AttemptConflict, BranchBusy
+from openprogram.runtime.execution.attempts import AttemptConflict, BranchBusy, Failure
 from openprogram.runtime.execution.driver import ActivationInput
 
 STOPPED_BEFORE_START = "Stopped before it started"
@@ -608,7 +608,8 @@ class CanonicalAgentEntry:
                     target=ExecutionStatus.FAILED,
                     outcome="failed",
                     reason_code="activation_failed",
-                    failure_text=f"The turn could not start: {type(cause).__name__}: {cause}",
+                    failure_text=(f"The turn could not start: {type(cause).__name__}: {cause}",
+                                  f"这一轮未能开始：{type(cause).__name__}: {cause}"),
                 )
                 return
             except Exception:
@@ -849,7 +850,7 @@ class CanonicalAgentAdapter:
         admission: CanonicalAgentAdmission,
         *,
         reason_code: str = "activation_failed",
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> bool:
         return bool(self.driver.fail_admission(
             admission, reason_code=reason_code, failure_text=failure_text,

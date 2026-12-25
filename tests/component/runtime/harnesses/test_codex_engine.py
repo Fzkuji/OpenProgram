@@ -574,7 +574,7 @@ def test_openprograms_tools_reach_codex_with_no_key_in_its_arguments(codex, monk
     monkeypatch.setattr(codex.pool, "acquire", lambda key, **launch: started.update(launch) or acquire(key, **launch))
     codex.script([[]])
     req = _request()
-    with host_tools.turn(req, "codex", on_event=None, cancel_event=None, execution_context=None) as access:
+    with host_tools.turn(req, "codex", cancel_event=None, execution_context=None) as access:
         _run(req)
     settings = tomllib.loads("\n".join(a for a in started["extra_args"] if a != "-c"))["mcp_servers"][host_tools.SERVER]
     assert settings["url"].startswith("http://127.0.0.1:1/gateway/mcp/openprogram/conversation")

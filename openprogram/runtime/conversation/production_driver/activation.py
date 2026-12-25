@@ -12,7 +12,7 @@ from openprogram.runtime.execution.driver import (
     RuntimeSnapshot,
     TerminationReceipt,
 )
-from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord, AttemptStatus
+from openprogram.runtime.execution.attempts import AttemptConflict, AttemptRecord, AttemptStatus, Failure
 from openprogram.runtime.execution.turn_record import AGENT_STATE_SCHEMA_VERSION, begin_branch
 from openprogram.runtime.execution.admission_input.runtime_contract import (
     RuntimeContractError,
@@ -483,7 +483,7 @@ class ActivationOperations:
 
     def fail_admission(
         self, admission: shared.CanonicalAgentAdmission, *, reason_code: str,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> bool:
         """Finish an admitted turn that could not create a live owner.
 

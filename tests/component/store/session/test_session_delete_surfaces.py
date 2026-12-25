@@ -99,7 +99,7 @@ def client(store, monkeypatch: pytest.MonkeyPatch, as_owner):
     from openprogram.interfaces.server.routes import chat as chat_routes
 
     monkeypatch.setattr(_s, "_sessions", {}, raising=False)
-    monkeypatch.setattr(_s, "_stop_session_work", lambda sid, *, reason: [])
+    monkeypatch.setattr(_s, "_stop_session_work", lambda sid: [])
 
     app = FastAPI()
     chat_routes.register(app)

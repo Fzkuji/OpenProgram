@@ -20,6 +20,7 @@ import { rowsOfTurns } from '../../../../web/lib/chat/transcript/model/turn-rows
 import type { Row, Since, TranscriptChange, TranscriptUpdate, Turn as WireTurn } from '../../../../web/lib/chat/transcript/model/wire-types.generated.ts';
 import type { TodoItem, ToolCall, Turn, TurnBlock } from '../../components/Turn.js';
 import type { TranscriptPage } from '../../ws/client.js';
+import { UNSAID_FAILURE } from '../../ws/wire.generated.js';
 import { toolKind } from '../../components/tools/toolView.js';
 import { editStartLine } from './wsHandlers/streamingHelpers.js';
 import { tr } from '../../i18n.js';
@@ -116,7 +117,7 @@ function footnoteOf(row: ChatMsg): string | undefined {
 function failureOf(row: ChatMsg): Turn['failure'] {
   if (row.status !== 'error' || row.rowKind !== 'assistant') return undefined;
   const said = row.errorHeadline ? tr(row.errorHeadline, row.errorHeadlineZh || row.errorHeadline)
-    : tr('This reply could not be completed.', '本次回复未能完成。');
+    : tr(UNSAID_FAILURE.message, UNSAID_FAILURE.message_zh);
   return { said, ...(row.errorDetail ? { detail: row.errorDetail } : {}) };
 }
 
