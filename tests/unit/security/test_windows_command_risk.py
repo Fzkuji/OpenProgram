@@ -226,6 +226,13 @@ def test_the_time_to_rate_a_command_grows_with_its_length(before, part):
     ("terraform destroy", ("destroys data outside the files",)), ("docker volume rm x", ("destroys data outside the files",)),
     ('psql -c "DROP DATABASE x"', ("destroys data outside the files",)), ("find . -delete", ("recursive remove",)),
     ("sudo rm -r x", ("privilege escalation (sudo)", "recursive remove")),
+    ("git stash clear", ("discards uncommitted work",)), ("git push --mirror", ("deletes remote branches",)),
+    ("git push origin --delete a", ("deletes remote branches",)), ("git push origin :a", ("deletes remote branches",)),
+    ("gh repo delete a/b", ("destroys data outside the files",)), ("gh api -X DELETE x", ("destroys data outside the files",)),
+    ("redis-cli FLUSHALL", ("destroys data outside the files",)), ("npm publish", ("publishes a package",)),
+    ("shutdown /s /t 0", ("shuts down or restarts the computer",)), ("Restart-Computer", ("shuts down or restarts the computer",)),
+    ("git stash", ()), ("git stash pop", ()), ("git push origin main:main", ()), ("gh repo view a/b", ()), ("gh api x", ()),
+    ("npm publish --dry-run", ()), ("shutdown /a", ()),
     ("git restore a.txt", ()), ("git restore --staged .", ()), ("git clean -nfd", ()), ("git checkout -b x", ()), ("rm a.txt", ()),
     ("echo sudo", ()), ("git commit -m 'remove sudo; rm -r x'", ()), ("grep -rn 'rm -rf /' docs", ()), ("curl x | python -m json.tool", ()),
 ])

@@ -22,7 +22,7 @@
 <tr><th scope="row">读到可疑网页或文件内容后的 Auto</th><td>使用模型审查时，抓取网页或只是抓取的命令会带着那段内容交给审查模型判断；按规则判定时抓取会问你。往外发送东西的命令（请求体、文件、远程 shell）和代你发出的消息会问你。</td></tr>
 <tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。把密钥发出去仍然会被拒绝。</td></tr>
 <tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>Auto：直接运行哪些、询问哪些，与 OpenProgram 自己的 agent 相同；agent 没有写明命令或文件时也会问你。绕过权限：只有你的规则会询问；有针对命令或文件的拒绝或询问规则，而 agent 没有写明命令或文件时，也会询问。agent 工作途中改的模式从它的下一次请求起生效，切到绕过权限会收回正在等待的卡片。</td></tr>
-<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、丢弃 Git 里全部未提交的改动、<code translate="no">terraform destroy</code> 或 <code translate="no">DROP DATABASE</code>、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项）、对工作目录外的文件或受保护文件（<code translate="no">.env</code>、<code translate="no">.git</code>、shell 启动文件）的改动、破坏性的外部服务工具、安装启用或卸载插件、丢弃工作树、<code translate="no">framework</code> 的删除操作会问你。补丁或文档翻译写入的每个文件、键入终端的命令都按此判断。</td></tr>
+<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、丢弃 Git 里全部未提交的改动、<code translate="no">terraform destroy</code> 或 <code translate="no">DROP DATABASE</code>、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项、删除远端分支或仓库、发布软件包、关机）、对工作目录外的文件或受保护文件（<code translate="no">.env</code>、<code translate="no">.git</code>、shell 启动文件）的改动、破坏性的外部服务工具、安装启用或卸载插件、丢弃工作树、<code translate="no">framework</code> 的删除操作会问你。补丁或文档翻译写入的每个文件、键入终端的命令都按此判断。</td></tr>
 <tr><th scope="row">带模型审查的 Auto</th><td>把 <code translate="no">tools.auto_mode_review</code> 设为 <code translate="no">model</code> 时，规则定不下来的调用交给模型审查，审查无法进行时拒绝该调用。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>

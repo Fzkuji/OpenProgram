@@ -183,13 +183,15 @@ _TREE = Act("high", "recursive remove", True)
 _ADMINISTRATOR = Act("high", "privilege escalation (run as administrator)")
 _WORK = Act("high", "discards uncommitted work")
 _DATA = Act("high", "destroys data outside the files", True)
+_PUBLISHES = Act("high", "publishes a package")
+_STOPS = Act("high", "shuts down or restarts the computer")
 _ONE_BY_ONE = Act("", "deletes files", True)
 _ALL_FILES = r"(?:\./?|:/|\*)(?: |$)"
 #: The programs, what their arguments begin with, and what they then do. The high tier holds
 #: what is lost as a whole; one file, a dry run and ``git restore --staged`` are not in it.
 _ACTS: dict[str, list[tuple[re.Pattern[str], Act]]] = {}
 for _names, _arguments, _act in (
-    ("format-volume clear-disk initialize-disk remove-partition diskpart mkfs", "", _DISK),
+    ("format-volume clear-disk initialize-disk remove-partition diskpart mkfs wipefs blkdiscard", "", _DISK),
     ("format", r"(?i)(?:.* )?[a-z]:[\\/]?(?://?[a-z]{1,2}(?::[\w-]*)?)*(?: |$)", _DISK),
     ("dd", r"(?:.* )?if=", _DISK),
     ("diskutil", r"(?i)erase", _DISK),
@@ -202,7 +204,9 @@ for _names, _arguments, _act in (
     ("[system.io.directory]::delete [io.directory]::delete", "", _TREE),
     ("find", r"(?:.* )?-delete\b", _TREE),
     ("git", r"push\b.* (?:--force(?:-with-lease)?(?=[ =]|$)|-\w*f|\+\S)", Act("high", "forced git push")),
+    ("git", r"push\b.* (?:--mirror|--prune|--delete|-d|:\S+)(?: |$)", Act("high", "deletes remote branches", True)),
     ("git", r"reset\b.* --hard\b", _WORK),
+    ("git", r"stash (?:clear|drop)\b", _WORK),
     ("git", rf"(?:checkout|switch)\b.* (?:-f|--force|--discard-changes)(?: |$)|checkout (?:.* )?{_ALL_FILES}", _WORK),
     ("git", rf"restore (?!(?:.* )?(?:--staged|-S)(?: |$))(?:.* )?{_ALL_FILES}", _WORK),
     ("git", r"clean\b(?!.* (?:-\w*n|--dry-run)).* (?:-\w*f|--force)", _WORK._replace(deletes=True)),
@@ -214,6 +218,14 @@ for _names, _arguments, _act in (
     ("rails rake", r"(?:.* )?db:(?:drop|reset)\b", _DATA),
     ("prisma", r"migrate reset\b", _DATA),
     ("vssadmin", r"(?i)delete\b", _DATA),
+    ("gh glab", r"(?:repo|release|issue|label|secret|variable|gist) delete\b|api\b.* (?:-X|--method)[ =]?(?i:delete)\b", _DATA),
+    ("dropdb", "", _DATA),
+    ("redis-cli", r"(?i)(?:.* )?flush(?:all|db)\b", _DATA),
+    ("npm pnpm yarn cargo", r"publish\b(?!.* --dry-run)", _PUBLISHES),
+    ("twine", r"upload\b", _PUBLISHES),
+    ("gem", r"push\b", _PUBLISHES),
+    ("shutdown", r"(?!(?:.* )?[-/][ac](?: |$))", _STOPS),
+    ("reboot poweroff halt stop-computer restart-computer", "", _STOPS),
     ("psql mysql mariadb sqlite3 sqlcmd", r"(?is).*\b(?:drop\s+(?:database|schema|table)|truncate\s+table)\b", _DATA),
 ):
     for _name in _names.split():
