@@ -65,6 +65,9 @@ def sandboxed(monkeypatch):
     monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: sandbox.SandboxPolicy())
     # The test's own end removes the labels; no thread of this process does.
     monkeypatch.setattr(limit, "keep_clear", lambda: None)
+    # The clock of the files runs some milliseconds ahead: a record written this moment counts as one of the future.
+    release = limit.release_idle
+    monkeypatch.setattr(limit, "release_idle", lambda **options: (time.sleep(0.05), release(**options))[1])
     yield
     limit.release_idle(now=True)
 
