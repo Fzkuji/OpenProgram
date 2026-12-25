@@ -37,8 +37,9 @@ HANDOFF_TURNS = ("handoff", HANDOFF_MESSAGE)
 FROM_AUTOMATIC_GOAL = "automatic_goal"
 # ``TurnRequest.automation`` of a scheduled task's run that an event started: new mail, a file, a changed page.
 FROM_EVENT = "event"
-# A guard against mistakes on the command text, not a security boundary.
-_DESTRUCTIVE_COMMAND = re.compile(
+# Deletes in the text of Python code; a command text is read for the commands it runs.
+# A guard against mistakes, not a security boundary.
+_DELETE_IN_CODE = re.compile(
     r"(?:^|[\s;&|(`/\\])(?:rm|rmdir|unlink|shred)(?:\.exe)?(?:\s|$)"
     r"|\bremove-item\b|\bfind\b[^;|&]*\s-delete\b"
     r"|\brobocopy(?:\.exe)?\s[^;|&]*\s//?(?:mir|purge|move)\b"
@@ -47,10 +48,6 @@ _DESTRUCTIVE_COMMAND = re.compile(
     r"|\bdrop\s+(?:database|schema|table)\b|\btruncate\s+table\b",
     re.IGNORECASE,
 )
-# The other delete commands of cmd.exe and PowerShell. They are ordinary words,
-# and names elsewhere (``ri`` reads Ruby's manual), so only a Windows command
-# that starts with one counts.
-_WINDOWS_DELETE_COMMAND = re.compile(r"(?:del|erase|rd|ri)(?=[\s/]|$)", re.IGNORECASE)
 READ_PATH_TOOLS = {"read", "grep", "glob", "list"}
 
 
@@ -150,16 +147,9 @@ def destructive_delete(name: str, args: dict | None) -> bool:
         return True
     if name not in RISKY_TOOLS:
         return False
-    if any(isinstance(args.get(key), str) and _DESTRUCTIVE_COMMAND.search(args[key])
-           for key in ("command", "cmd", "code", "chars")):
-        return True
-    if os.name != "nt":
-        return False
-    from openprogram.runtime.permissions.rule import nested_commands
-    # ``code`` is Python, where ``del`` unbinds a name.
-    return any(isinstance(args.get(key), str) and any(
-        _WINDOWS_DELETE_COMMAND.match(command) or _DESTRUCTIVE_COMMAND.search(command)
-        for command in nested_commands(args[key])) for key in ("command", "cmd", "chars"))
+    from openprogram.runtime.permissions import command_acts
+    return bool(_DELETE_IN_CODE.search(str(args.get("code") or ""))) or any(
+        isinstance(args.get(key), str) and command_acts.deletes(args[key]) for key in ("command", "cmd", "chars"))
 
 
 def page_script(name: str, args: dict | None) -> bool:

@@ -9,8 +9,8 @@ import pytest
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.runtime.harnesses import permissions as harness_permissions
 from openprogram.runtime.permissions import modes
+from openprogram.runtime.permissions import command_acts
 from openprogram.runtime.permissions.authority import local_owner_authority
-from openprogram.runtime.permissions.auto_mode import windows_commands
 from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 from openprogram.runtime.permissions.identity import destructive_delete
 from openprogram.runtime.permissions.modes import PermissionRules
@@ -205,19 +205,33 @@ def test_robocopy_deletes_with_three_switches(command, deletes):
     ("", "rm -r "), ("", "sudo format x "), ("", '"('), ("rd", "/a"), ("", '"a"'), ("", "C:\\'\\\"("),
     ("", '{"a":"b","c":[1,2]},'), ("cat > a.csv <<'EOF'\n", "alpha,42 beta,"), ("del ", "C:/s/s"), ("", "powershell -x "),
     ("rm -r ", "/*"), ("rm -r ", "/."), ("", "# <# don't\n"), ("", "@'\n"), ("", "<<a\n"), ("", "cat <<a\nit's\na\n"),
-    ("", "cmd /c 'x "), ("", "start cmd '/c x' "), ("rd ", "/a/b"),
+    ("", "cmd /c 'x "), ("", "start cmd '/c x' "), ("rd ", "/a/b"), ("", "sudo "), ("", "$("), ("", "x | "),
 ])
 def test_the_time_to_rate_a_command_grows_with_its_length(before, part):
     import time
 
     def seconds(count: int) -> float:
         started = time.thread_time()  # threads other tests left are not counted
-        windows_commands.rate(before + part * count + "x; del y")
+        command_acts.rate(before + part * count + "x; del y")
         return time.thread_time() - started
 
     # Four times the length takes about four times as long, not sixteen.
     short, long = (min(seconds(count) for _ in range(3)) for count in (1500, 6000))
     assert long < 9 * max(short, 0.05)
+
+
+@pytest.mark.parametrize("command,reasons", [
+    ("git clean -fdx", ("discards uncommitted work",)), ("git checkout -- .", ("discards uncommitted work",)),
+    ("git -C sub restore .", ("discards uncommitted work",)), ("git push origin +main", ("forced git push",)),
+    ("terraform destroy", ("destroys data outside the files",)), ("docker volume rm x", ("destroys data outside the files",)),
+    ('psql -c "DROP DATABASE x"', ("destroys data outside the files",)), ("find . -delete", ("recursive remove",)),
+    ("sudo rm -r x", ("privilege escalation (sudo)", "recursive remove")),
+    ("git restore a.txt", ()), ("git restore --staged .", ()), ("git clean -nfd", ()), ("git checkout -b x", ()), ("rm a.txt", ()),
+    ("echo sudo", ()), ("git commit -m 'remove sudo; rm -r x'", ()), ("grep -rn 'rm -rf /' docs", ()), ("curl x | python -m json.tool", ()),
+])
+def test_what_is_lost_as_a_whole_is_high_risk_and_a_word_in_a_text_is_not(command, reasons):
+    risk = assess_tool_risk("bash", {"command": command})
+    assert (risk.tier, risk.reasons) == (("high", reasons) if reasons else ("medium", ("standard shell command",)))
 
 
 async def _noop(*args, **kwargs):

@@ -32,9 +32,7 @@
 <p class="note">规则默认为空，合并全局、项目和执行所属分支（<code translate="no">permissions/rule.py</code>）；<code translate="no">deny</code> 优先于 <code translate="no">ask</code> 优先于 <code translate="no">allow</code>，来源顺序只影响同一行为内部。</p>
 <ul>
 <li><strong>命令与 allow 规则：</strong>见<a href="#commands">下文</a>。</li>
-<li><strong>Shell 与包装剥离：</strong>对 <code translate="no">deny</code> 和 <code translate="no">ask</code> 规则，复合终端命令会按分隔符、子 shell 和命令替换拆段，剥离透明包装（<code translate="no">env</code>、<code translate="no">command</code>、<code translate="no">exec</code>、<code translate="no">nohup</code>、<code translate="no">time</code>、<code translate="no">nice</code>、<code translate="no">timeout</code>、<code translate="no">sudo</code>、<code translate="no">xargs</code>）与可执行文件目录前缀。</li>
-<li><strong>Windows 程序：</strong><code translate="no">deny</code> 和 <code translate="no">ask</code> 规则还会去掉命令和规则里程序名的 <code translate="no">.exe</code>、<code translate="no">.cmd</code>、<code translate="no">.bat</code>、<code translate="no">.com</code> 或 <code translate="no">.ps1</code> 后缀，剥离 <code translate="no">start</code>（带或不带窗口标题）、<code translate="no">call</code> 和 <code translate="no">winpty</code>，并读取 <code translate="no">cmd /c</code> 与 <code translate="no">powershell -Command</code> 里的命令。标题后面的词也按命令读取，因为此时标明标题的引号已经去掉。<code translate="no">Start-Process</code> 不会剥离。</li>
-<li><strong>无法读取的 PowerShell：</strong>脚本无法读取、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的 <code translate="no">deny</code> 或 <code translate="no">ask</code> 规则会触发询问。</li>
+<li><strong>命令与 deny、ask 规则：</strong>见<a href="#may-run">下文</a>。</li>
 <li><strong>通配符与域名规则：</strong>工具名支持通配符（如 <code translate="no">mcp__server__*</code>），<code translate="no">web_fetch</code> 支持 <code translate="no">domain:&lt;host&gt;</code> 与 URL 模式。</li>
 <li><strong>网页工具的网站规则</strong>（<code translate="no">permissions/site_rules.py</code>）：profile 回答 <code translate="no">sites</code> 的工具给出一次调用打开、读取或操作的地址，它的 <code translate="no">domain:</code> 规则与这些地址匹配。<code translate="no">deny</code> 和 <code translate="no">ask</code> 只要有一个地址命中就成立，<code translate="no">allow</code> 要求全部命中；点击之后的页面、代码和上传算作未知地址。</li>
 <li><strong>对网站的回答：</strong>卡片列出需要询问的网站，回答只对它们有效：调用将要运行时，如果标签页已显示另一个需要询问的网站，调用会被拒绝，需要重新发起。</li>
@@ -59,6 +57,17 @@
 <li><strong>卡片</strong>写明这些规则，等待记录保存它们，最后写入的正是它们。</li>
 <li><strong>只能允许一次</strong>：评为 critical 的调用、替用户发送的消息，以及在 allow 规则之前就要求询问的调用（ask 规则、策略、防火墙），因为保存的规则回答不了它们。</li>
 <li><strong>命令读取的文件</strong>：<code translate="no">read</code> 的 <code translate="no">deny</code> 或 <code translate="no">ask</code> 规则写到了读取命令打开的文件时，以 <code translate="no">RULE_ASK</code> 询问。</li>
+</ul>
+<p id="may-run">判断 deny 和 ask 规则、危险评级和删除限制时，按同一段文本可能运行的内容读取。这种读取可以多找，不能漏掉：</p>
+<ul>
+<li><strong>读取器</strong>（<code translate="no">command_text.every_command</code>）：按每种 shell 自己的语法拆分命令。包装程序（<code translate="no">env</code>、<code translate="no">sudo</code>、<code translate="no">xargs</code>、<code translate="no">start</code>、<code translate="no">find -exec</code> 等）后面、嵌套 shell、命令替换、脚本块和 here-document 里的命令，以及通过管道交给 shell 的文本，都会找到。</li>
+<li><strong>按哪种 shell 读取</strong>：规则按命令可能运行的 shell 读取。外部 agent 的工具在 Windows 上没有写明 shell 时，三种都读。评级总是按三种 shell 读取，因为命令可能在另一台电脑上运行。</li>
+<li><strong>规则指的是什么</strong>（<code translate="no">rule.holds_for</code>）：整段文本，或其中任何一条命令：原文、去掉文件夹和后缀的程序名，以及在非 POSIX shell 里把删除、移动、复制写成 <code translate="no">rm</code>、<code translate="no">mv</code>、<code translate="no">cp</code> 的形式。不区分大小写。</li>
+<li><strong>精确规则</strong>：不带 <code translate="no">:*</code> 和通配符时，<code translate="no">bash(git stash)</code> 不影响 <code translate="no">git stash list</code>。</li>
+<li><strong>读不出的内容</strong>：PowerShell 或 <code translate="no">cmd</code> 里由变量指定的程序、运行时拼出的文本、无法解码的编码脚本、超过 40 层的嵌套。这时写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的规则会询问。</li>
+<li><strong>危险评级</strong>（<code translate="no">command_acts.py</code>）：危险程序都写在一张表里。critical 是整个磁盘或主目录、格式化、下载来的脚本。high 是整个文件夹、强制推送、提升权限、全部未提交的改动，以及文件之外的数据（<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>）。单个文件和试运行不在表里。</li>
+<li><strong>未知程序</strong>：表里没有描述的程序可能启动它的参数，所以参数里的危险程序名计入评级，但不计入规则。只携带文本的程序（<code translate="no">echo</code>、<code translate="no">git</code>、<code translate="no">grep</code>）的参数不算。</li>
+<li><strong>单独保留的</strong>：Python 代码里的删除由 <code translate="no">identity.py</code> 的模式识别。Live Control 用自己的列表，因为它的文本没有开头、没有结尾、也没有 shell，命中时直接拒绝。</li>
 </ul>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
 <p>对询问的回答就是持久等待的状态：resolved 是同意，declined 是拒绝。无论由哪个客户端提交，<code translate="no">execution/waits.py</code> 只接受明确的同意（<code translate="no">APPROVAL_ANSWERS</code>）和卡片提供的范围。等待的 <code translate="no">expires_at</code> 是唯一的截止时间，零表示没有。<code translate="no">approvals/escalation.py</code> 提醒还没有人回答的审批，不会结束它。</p>

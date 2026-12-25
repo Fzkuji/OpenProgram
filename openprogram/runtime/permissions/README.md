@@ -8,8 +8,8 @@ permission policy independently.
 | Module | Responsibility |
 | --- | --- |
 | `rule.py` | Rule strings: parsing, printing, command matching and merged global/project/session rule sets |
-| `command_text.py` | What a command text runs for certain, from a small strict grammar for each shell |
-| `command_acts.py` | What programs do: which only read, with which options, and which a yes is kept for by name |
+| `command_text.py` | What a command text runs for certain, from a small strict grammar for each shell, and every command it may run |
+| `command_acts.py` | What programs do: which only read, with which options, which a yes is kept for by name, and which delete or endanger |
 | `claude_rules.py` | Claude Code's permission rules as rules here, for the import of its settings and the `if` of a hook |
 | `state.py` | Persisted modes, authenticated owner validation and atomic version checks |
 | `policy.py` | Shared decisions, explicit rules, Plan restrictions and hard constraints |

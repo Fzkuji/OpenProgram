@@ -5,8 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from openprogram.runtime.permissions import command_acts
 from openprogram.runtime.security.taint import TaintSummary
-from openprogram.runtime.permissions.auto_mode import windows_commands
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
 RiskTier = Literal["low", "medium", "high", "critical"]
@@ -16,23 +16,8 @@ _SHELL_TOOLS = frozenset({"bash"})
 _MUTATING_TOOLS = frozenset({"bash", "write", "edit", "apply_patch"})
 _DELETE_WORDS = ("delete", "remove")
 
-_CRITICAL_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"""(?:^|[\s;|&"'])(?:/[^\s"']*/)?rm(?:\.exe)?\s+[^\n;|&]*-[^\s;|&]*[rf][^\s;|&]*\s+['"]?(?:/\*?|~/|~(?!\w)|\$HOME\b)['"]?(?:\s|$|[;|&"'])""", re.I),
-     "destructive root/home recursive delete"),
-    (re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|dd\s+if=)\b", re.I), "raw filesystem/block write"),
-    (re.compile(r":\(\)\s*\{\s*:\|\s*:&\s*\}\s*;:"), "fork bomb pattern"),
-    (re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:(?:ba|z|da|k)?sh|python[0-9.]*)\b", re.I), "remote script pipe to shell"),
-    (re.compile(r"\bchmod\s+-R\s+777\s+/"), "recursive world-writable root chmod"),
-)
-
-_HIGH_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bsudo\b", re.I), "privilege escalation (sudo)"),
-    (re.compile(r"\brm(?:\.exe)?\s+[^\n;|&]*-r", re.I), "recursive remove"),
-    (re.compile(r"\bgit(?:\.exe)?(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+push\b[^\n]*\s(?:--force(?:-with-lease)?|-f)\b", re.I), "forced git push"),
-    (re.compile(r"\bgit(?:\.exe)?(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+reset\b[^\n]*--hard", re.I), "hard git reset"),
-)
 # A plain curl or wget is an ordinary command: Sandbox decides whether it reaches
-# the network, as Codex's does. Piped into a shell it is critical (above), and
+# the network, as Codex's does. Piped into a shell it is critical (``command_acts``), and
 # after suspicious input an upload asks (``_UPLOAD_CMD_RE``).
 
 _EXFIL_CMD_RE = re.compile(
@@ -96,13 +81,11 @@ def assess_tool_risk(
 
     if name in _SHELL_TOOLS:
         cmd = str(args_dict.get("command") or "")
-        windows = windows_commands.rate(cmd)
-        critical = next((desc for pat, desc in _CRITICAL_CMD_RES if pat.search(cmd)), None) or (
-            windows[1] if windows and windows[0] == "critical" else None)
-        if critical:
+        danger, dangers = command_acts.rate(cmd) or ("", ())
+        if danger == "critical":
             return RiskAssessment(
                 tier="critical",
-                reasons=(critical,),
+                reasons=dangers,
                 tainted=suspicious_taint,
                 escalation="ask",
                 fast_allow=False,
@@ -128,11 +111,7 @@ def assess_tool_risk(
                 escalation="classify",
                 fast_allow=False,
             )
-        for pat, desc in _HIGH_CMD_RES:
-            if pat.search(cmd):
-                reasons.append(desc)
-        if windows and windows[1] not in reasons:
-            reasons.append(windows[1])
+        reasons += dangers
         if suspicious_taint:
             reasons.append("shell execution after suspicious untrusted input")
         if reasons:

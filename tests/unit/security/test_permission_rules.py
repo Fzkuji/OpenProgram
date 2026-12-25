@@ -5,7 +5,7 @@ Design: docs/reference/design/runtime/security/permission-decision.html.
 from __future__ import annotations
 
 from openprogram.runtime.permissions.rule import (
-    parse_rule, rule_to_string, parse_command, pattern_matches, PermissionRuleValue,
+    holds_for, parse_rule, rule_to_string, parse_command, pattern_matches, PermissionRuleValue,
 )
 from openprogram.runtime.permissions.policy import match_rule
 
@@ -53,20 +53,14 @@ def test_exact():
 
 # ── parse_command ──
 
-def test_parse_command_bash():
-    assert parse_command("bash", {"command": "git status"}) == "git status"
-
-
-def test_parse_command_normalizes_unicode_ansi_and_nul():
-    command = "\x1b[31mｅｎｖ\x1b[0m Ｘ=1 ｇｉｔ status\x00"
-    assert parse_command("bash", {"command": command}) == "env X=1 git status"
+def test_a_command_is_read_as_the_shell_gets_it():
+    # Full-width letters name another program; the text is not normalized.
+    assert holds_for("git:*", {"command": "ｇｉｔ status"}) is False
 
 
 def test_env_wrapper_matches_real_executable():
-    command = parse_command("bash", {"command": "env X=1 git status"})
-    assert command is not None
-    assert pattern_matches("git:*", command)
-    assert not pattern_matches("rm:*", command)
+    assert holds_for("git:*", {"command": "env X=1 git status"}) is True
+    assert holds_for("rm:*", {"command": "env X=1 git status"}) is False
 
 
 def test_env_wrapper_cannot_evade_deny_rule():

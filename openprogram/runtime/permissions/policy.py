@@ -139,26 +139,30 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     deny > ask > allow; within each, rules run in the order they were merged.
     A command text is allowed when each of its commands only reads or is covered
     by an allow rule (``rule.allowed_by``).
+    A deny or ask rule for a command holds when any command its text may run
+    is one the rule names (``rule.holds_for``).
     ``shell`` is ``"powershell"`` or ``"cmd"`` when an outside agent runs the
-    command there, whatever shell OpenProgram's own commands run in.
+    command there, whatever shell OpenProgram's own commands run in, and
+    ``"windows"`` when it may run in any shell of Windows.
     ``session_id`` is the conversation whose own allow rule for a website
     answers an ask rule for that site (``site_rules``).
     """
     if rules is None:
         return None, None
     from openprogram.runtime.permissions.rule import (
-        allowed_by, is_command, parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
+        allowed_by, holds_for, is_command, parse_command, parse_rule, pattern_matches, rule_aliases,
     )
-    cmd = None  # 惰性求值：只在遇到 per-pattern 规则时解析命令
+    command = isinstance(args, dict) and is_command(tool_name, args, shell)
+    value = None  # 惰性求值：只在遇到 per-pattern 规则时解析参数
     aliases: tuple[str, ...] = ()
     pages, sites = True, None  # The addresses a page tool's call touches; ``pages`` is False for any other tool.
-    # A deny or ask rule for rm, mv or cp meets a PowerShell command it cannot
-    # read but that may run one of them: asked about, not refused (as Codex does).
+    # A deny rule for rm, mv or cp meets a command whose text hides what runs
+    # and that may be one of them: asked about, not refused (as Codex does).
     unread = None
     for behavior, ruleset in (("deny", rules.deny), ("ask", rules.ask), ("allow", rules.allow)):
         if behavior == "ask" and unread is not None:
             return "ask", unread
-        if behavior == "allow" and isinstance(args, dict) and is_command(tool_name, args, shell):
+        if behavior == "allow" and command:
             mine = [raw for raw in ruleset if _tool_name_matches(parse_rule(raw).tool_name, tool_name)]
             covering = allowed_by(mine, args, shell)
             return ("allow", covering[0]) if covering else (None, None)
@@ -168,6 +172,12 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
                 continue
             if rv.pattern is None:
                 return behavior, raw
+            if command:
+                holds = holds_for(rv.pattern, args, shell)
+                if holds or (holds is None and behavior == "ask"):
+                    return behavior, raw
+                unread = raw if holds is None and unread is None else unread
+                continue
             if pages and site_rules.is_domain(rv.pattern):
                 sites = site_rules.sites_of(tool_name, args) if sites is None else sites
                 pages = sites is not None
@@ -176,20 +186,15 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
                     if site_rules.matches(rv.pattern, sites, every=behavior == "allow", except_for=answered):
                         return behavior, raw
                     continue
-            if cmd is None:
-                cmd = parse_command(tool_name, args, shell=shell)
-                aliases = rule_aliases(tool_name, args) if cmd is not None else ()
+            if value is None:
+                value = parse_command(tool_name, args)
+                aliases = rule_aliases(tool_name, args) if value is not None else ()
             if behavior != "allow" and any(pattern_matches(rv.pattern, alias) for alias in aliases):
                 return behavior, raw
-            if cmd is not None and pattern_matches(
-                rv.pattern, cmd, allow=(behavior == "allow"),
+            if value is not None and pattern_matches(
+                rv.pattern, value, allow=(behavior == "allow"),
             ):
                 return behavior, raw
-            if behavior != "allow" and unread is None and cmd is not None \
-                    and unread_powershell_targets(rv.pattern, cmd):
-                if behavior == "ask":
-                    return behavior, raw
-                unread = raw
     return None, None
 
 

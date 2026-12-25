@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.host._platform import command_shell
+from openprogram.host._platform.command_shell import ShellProfile
 from openprogram.interfaces.cli.commands.conversations import permissions as cli_permissions
 from openprogram.interfaces.cli.parser import build_parser
 from openprogram.interfaces.server.websocket_actions.session import permission_rules as ws_rules
@@ -29,6 +31,12 @@ from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.runtime.permissions.policy import match_rule, rules_for_tool
 from openprogram.runtime.permissions.presets import get_preset, list_presets, merge_preset_rules
 from openprogram.state.sandbox.settings import DEFAULT_DENY_READ
+
+
+@pytest.fixture(autouse=True)
+def bash(monkeypatch):
+    """The commands here are written for bash, whatever shell this computer has."""
+    monkeypatch.setattr(command_shell, "resolve_shell", lambda *a, **kw: ShellProfile("bash", "/bin/bash", "system"))
 
 
 def _verdict(rules, tool_name, args):
@@ -71,7 +79,7 @@ def test_wrapper_outer_rule_still_matches():
 
 @pytest.mark.parametrize("command", [
     "git status && rm -rf /",
-    "git status; echo done",
+    "git status; make x",
     "git status $(id)",
     "PATH=/evil git status",
     "/usr/bin/git status",

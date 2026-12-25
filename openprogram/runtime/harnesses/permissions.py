@@ -112,8 +112,8 @@ def command_shell_of(tool: str, kind: str = "") -> str | None:
 
     Its PowerShell or cmd tool does not run where OpenProgram's own commands
     do, which may be Git Bash. A tool that names no shell (``run_command``, a
-    call of ACP kind ``execute``) is read as PowerShell on Windows, the
-    stricter reading: Gemini CLI, for one, runs its commands there.
+    call of ACP kind ``execute``) is ``"windows"`` on Windows, where the
+    agent may use any: Gemini CLI, for one, runs its commands in PowerShell.
     """
     raw = str(tool or "").strip().lower()
     if raw in ("powershell", "pwsh"):
@@ -122,7 +122,7 @@ def command_shell_of(tool: str, kind: str = "") -> str | None:
         return "cmd"
     if os.name != "nt" or raw in ("bash", "sh", "zsh") or normalize_acp_tool_name(tool, kind) != "bash":
         return None
-    return "powershell"
+    return "windows"
 
 
 def is_read_only_acp_call(tool: str, kind: str = "") -> bool:
