@@ -388,7 +388,7 @@
 <tr><th scope="row"><code translate="no">/compact</code> as an operation</th><td><code translate="no">server_runtime/run_slots.py</code>, <code translate="no">websocket_actions/chat/commands.py</code>; terminal Ctrl-C in <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
 <tr><th scope="row">HEAD integrity</th><td><code translate="no">state/store/session/session_store/messages.py</code>; <code translate="no">interfaces/server/persistence.py</code> strips <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">Not built: cutting inside the current turn</th><td>Mid-turn and overflow compaction cover only the history before the turn's user message; a turn whose own steps outgrow the window still relies on the request checkpoint. Covering the turn's finished steps needs each step stored as it ends, and the transcript marker placed mid-turn</td></tr>
-<tr><th scope="row">Not built: the in-process terminal through the server</th><td>The older Python REPL's <code translate="no">/compact</code> runs in its own process, outside the branch's foreground slot</td></tr>
+<tr><th scope="row">Not built: the in-process terminal through the server</th><td>The older Python REPL's <code translate="no">/compact</code> runs in its own process, and takes no branch</td></tr>
 <tr><th scope="row">Not built: unread job results</th><td>The restored state lists running jobs; finished jobs whose results were never read are not tracked yet</td></tr>
 </tbody>
 </table>

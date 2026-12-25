@@ -115,13 +115,6 @@ def _normalize_peers(raw) -> list[dict]:
     return _normalize_peers_with_base(raw)[0]
 
 
-def _mirror_merge_head(_s, target_session_id: str, payload: dict) -> None:
-    """Move the in-memory head to the merge reply while its branch is selected."""
-    from openprogram.runtime.conversation.peer_agents.merge import still_selected
-    if still_selected(target_session_id, payload.get("branch_id")):
-        _s._set_active_head(target_session_id, payload["target_assistant_id"])
-
-
 async def handle_merge_branches(ws, cmd: dict) -> None:
     target_session_id = (cmd.get("session_id") or "").strip()
     peers, detected_base = _normalize_peers_with_base(cmd.get("peers"))
@@ -196,17 +189,6 @@ async def handle_merge_branches(ws, cmd: dict) -> None:
     }, default=str))
 
     if not payload.get("failed") and payload.get("target_assistant_id"):
-        # process_merge_turn advanced the store HEAD on the target
-        # session; mirror it into conv["head_id"] / conv["messages"]
-        # BEFORE clients reload, or the next _save_session flushes the
-        # stale pre-merge head back over it and orphans the merge reply.
-        # Only while the merge's branch is still selected.
-        try:
-            await asyncio.to_thread(_mirror_merge_head, _s, target_session_id, payload)
-        except Exception:
-            # The publisher notice below still runs; the next save may revert the merge head.
-            _log.warning(
-                "merge head not mirrored for session %s", target_session_id, exc_info=True)
         try:
             from openprogram.interfaces.server.transcript import publisher
             publisher.notice_merged(target_session_id)

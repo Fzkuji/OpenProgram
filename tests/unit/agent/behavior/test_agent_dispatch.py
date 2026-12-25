@@ -104,8 +104,8 @@ def parent_turn(tmp_path, monkeypatch, request):
 def test_send_runs_immediately_on_target_tip(parent_turn):
     out = send("summarize the log", to="p1:a0")
     assert out.startswith("[delivered]")
-    assert "execution_id=t_fake" in out
     kw = parent_turn.async_calls[-1]
+    assert f"execution_id={kw['job_id']} " in out
     assert kw["session_id"] == "p1"
     assert kw["branch_from"] == "a0"
     assert kw["context_mode"] == "inherit"
@@ -269,8 +269,8 @@ def test_hourly_send_limit(parent_turn, monkeypatch):
 
 def _dispatch_queued(parent_turn, monkeypatch, prompt="audit the config"):
     monkeypatch.setattr(
-        "openprogram.runtime.conversation.run_control.is_turn_running",
-        lambda sid: sid == "p2",
+        "openprogram.runtime.execution.branch_holder.taken",
+        lambda _store, sid, _branch=None: sid == "p2",
     )
     out = send(prompt, to="p2:a9")
     assert out.startswith("[queued]"), out
@@ -312,8 +312,8 @@ def test_busy_inbox_failure_cancels_canonical_admission(parent_turn, monkeypatch
 
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: _Runner())
     monkeypatch.setattr(
-        "openprogram.runtime.conversation.run_control.is_turn_running",
-        lambda sid: sid == "p2",
+        "openprogram.runtime.execution.branch_holder.taken",
+        lambda _store, sid, _branch=None: sid == "p2",
     )
 
     def fail_enqueue(*args, **kwargs):
@@ -342,8 +342,8 @@ def test_busy_duplicate_cancels_duplicate_admission(parent_turn, monkeypatch):
 
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: _Runner())
     monkeypatch.setattr(
-        "openprogram.runtime.conversation.run_control.is_turn_running",
-        lambda sid: sid == "p2",
+        "openprogram.runtime.execution.branch_holder.taken",
+        lambda _store, sid, _branch=None: sid == "p2",
     )
     monkeypatch.setattr("openprogram.runtime.conversation.peer_agents.inbox.enqueue", lambda *a, **k: "duplicate")
     out = send("audit", to="p2:a9")
@@ -360,7 +360,7 @@ def test_drain_delivers_queued_entry_on_its_job(parent_turn, monkeypatch):
     from openprogram.runtime.conversation.peer_agents import inbox
     tid, _ = _dispatch_queued(parent_turn, monkeypatch)
     monkeypatch.setattr(
-        "openprogram.runtime.conversation.run_control.is_turn_running", lambda sid: False)
+        "openprogram.runtime.execution.branch_holder.taken", lambda *_a: False)
     delivered = inbox.drain("p2")
     assert delivered == 1
     kw = parent_turn.async_calls[-1]
@@ -379,7 +379,7 @@ def test_drain_skips_withdrawn_entry(parent_turn, monkeypatch):
                   sender_msg_id="a1", sender_agent_id="main", agent_id="main",
                   chain_messages=0, target_head_id="a9", job_id=tid)
     monkeypatch.setattr(
-        "openprogram.runtime.conversation.run_control.is_turn_running", lambda sid: False)
+        "openprogram.runtime.execution.branch_holder.taken", lambda *_a: False)
     delivered = inbox.drain("p2")
     assert delivered == 0
     assert not parent_turn.async_calls

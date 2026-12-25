@@ -61,7 +61,7 @@ from openprogram.runtime.execution.admission_input.agent_input_budget import (
 
 
 
-from openprogram.runtime.execution.attempts import AttemptConflict
+from openprogram.runtime.execution.attempts import AttemptConflict, BranchBusy
 from openprogram.runtime.execution.driver import ActivationInput
 
 STOPPED_BEFORE_START = "Stopped before it started"
@@ -82,6 +82,11 @@ if TYPE_CHECKING:
 
 
 _log = logging.getLogger(__name__)
+
+# Seconds before each try to end a turn that did not start while its conversation stays locked.
+_HELD_LOCK_WAITS = (0.0, 2.0, 5.0, 15.0, 30.0)
+# How often a turn that waits for its branch looks for what other processes ended.
+_BRANCH_RESYNC_SECONDS = 2.0
 
 
 
@@ -452,7 +457,30 @@ class CanonicalAgentEntry:
         )
 
     async def activate(self, admission: CanonicalAgentAdmission) -> CanonicalAgentActivation | None:
-        """Start an admitted turn, or give way to a pause or stop that won.
+        """Start an admitted turn, give way to a pause or stop, or end it as failed.
+
+        While another turn holds the branch it writes on, it waits here.
+
+        The one place where a start fails: an exception raised here says that
+        the turn did not start, and its end is recorded, so no caller ends it.
+        ``None``: a pause or a stop won, see :meth:`_start`, or the Worker is
+        stopping and leaves a turn that waited to the next one.
+        """
+        owner_id = f"agent-entry-{uuid.uuid4().hex}"
+        try:
+            while True:
+                try:
+                    return await self._start(admission, owner_id)
+                except BranchBusy as busy:
+                    _log.info("%s; it waits", busy)
+                if not await self._branch_given_up(admission):
+                    return None
+        except Exception as exc:
+            await self._end_unstarted(admission, owner_id, exc)
+            raise
+
+    async def _start(self, admission: CanonicalAgentAdmission, owner_id: str) -> CanonicalAgentActivation | None:
+        """Lease the turn, activate its attempt and hand it to the driver.
 
         chat_ack precedes thread startup, so a pause or a stop can reach the
         execution before this starter does. Each of the starter's steps is a
@@ -470,7 +498,7 @@ class CanonicalAgentEntry:
                 self.control.attempts.lease,
                 admission.execution_id,
                 expected_version=admission.status_version,
-                owner_id=f"agent-entry-{uuid.uuid4().hex}",
+                owner_id=owner_id,
             )
         except AttemptConflict:
             if await asyncio.to_thread(self._yields_to_control_intent, admission.execution_id):
@@ -490,7 +518,7 @@ class CanonicalAgentEntry:
         started: list[Any] = []
         causes: list[Exception] = []
 
-        async def _start(attempt: Any, activation: Any) -> Any:
+        async def _hand_over(attempt: Any, activation: Any) -> Any:
             try:
                 binding = await self.driver.activate(attempt, activation)
             except Exception as exc:
@@ -501,16 +529,14 @@ class CanonicalAgentEntry:
             return binding
 
         delivered, issue = await self.control._activate(
-            active, None, (), activator=_start
+            active, None, (), activator=_hand_over
         )
         if not delivered:
             if await asyncio.to_thread(self._yields_to_control_intent, active.execution_id, active):
                 return None
-            cause = causes[0] if causes else None
-            await asyncio.to_thread(self._end_unstarted, active, cause)
-            raise AgentDriverError(
+            raise causes[0] if causes else AgentDriverError(
                 issue or "activation_failed", "canonical Agent activation failed"
-            ) from cause
+            )
         return CanonicalAgentActivation(
             admission=admission,
             attempt_id=active.attempt_id,
@@ -519,43 +545,91 @@ class CanonicalAgentEntry:
             handle=started[0] if started else None,
         )
 
-    def _end_unstarted(self, attempt: Any, cause: Exception | None) -> None:
-        """End the execution of a first attempt whose driver did not start.
+    async def _branch_given_up(self, admission: CanonicalAgentAdmission) -> bool:
+        """Wait until no other turn holds the branch of this one.
+
+        ``False``: the turn was stopped, paused or ended meanwhile, or the
+        Worker is stopping.
+        """
+        from openprogram.runtime.conversation.run_control import is_worker_stopping
+        from openprogram.runtime.conversation.run_control.idle import subscribe_idle
+        from openprogram.runtime.execution.branch_holder import in_the_way
+
+        wake = threading.Event()
+
+        def look() -> bool | None:
+            execution = self.store.get_execution(admission.execution_id)
+            if is_worker_stopping() or execution is None or execution.status_version != admission.status_version:
+                return False
+            return True if in_the_way(self.store, execution) is None else None
+
+        unsubscribe = subscribe_idle(wake.set)
+        try:
+            while (free := await asyncio.to_thread(look)) is None:
+                await asyncio.to_thread(wake.wait, _BRANCH_RESYNC_SECONDS)
+                wake.clear()
+            return free
+        finally:
+            unsubscribe()
+
+    async def _end_unstarted(self, admission: CanonicalAgentAdmission, owner_id: str, cause: Exception) -> None:
+        """End a turn that did not start, waiting out a held conversation lock.
+
+        The lock that stopped the start may still be held, and a turn left
+        queued has every later message of the conversation refused.
+        """
+        from openprogram.state.store.session.files.session_lock import SessionLockTimeout
+
+        for wait in _HELD_LOCK_WAITS:
+            await asyncio.sleep(wait)
+            try:
+                await asyncio.to_thread(self._record_unstarted, admission, owner_id, cause)
+                return
+            except SessionLockTimeout as held:
+                _log.info("failed start of execution %s not recorded yet: %s", admission.execution_id, held)
+            except Exception:
+                _log.warning("failed start not recorded for execution %s", admission.execution_id, exc_info=True)
+                return
+        _log.warning("failed start not recorded for execution %s: its conversation stayed locked",
+                     admission.execution_id)
+
+    def _record_unstarted(self, admission: CanonicalAgentAdmission, owner_id: str, cause: Exception) -> None:
+        """Record the end of a turn that the start of ``owner_id`` left open.
 
         The Worker goes on, so the turn ends as failed with its cause. Only
         a Worker that is stopping leaves it to the next one, as an owner
         loss. A failure that cannot be recorded is an owner loss too, one
-        that ends the turn.
+        that ends the turn. A turn another owner holds, stopped or ended is
+        left as it is.
         """
         from openprogram.runtime.conversation.run_control import is_worker_stopping
 
         stopping = is_worker_stopping()
+        execution = self.store.get_execution(admission.execution_id)
+        if execution is None:
+            return
+        if execution.current_attempt_id is None:
+            if stopping or execution.status_version != admission.status_version:
+                return
+            _attempt, execution = self.control.attempts.lease(
+                admission.execution_id, expected_version=admission.status_version, owner_id=owner_id, starts=False)
+        elif execution.owner_lease.get("owner_id") != owner_id:
+            return
+        owner = {"attempt_id": execution.current_attempt_id, "generation": execution.owner_lease["generation"]}
         if not stopping:
             try:
-                current = self.store.get_execution(attempt.execution_id)
                 self.control.finish_attempt(
-                    attempt_id=attempt.attempt_id,
-                    generation=attempt.generation,
-                    expected_execution_version=current.status_version,
+                    **owner,
+                    expected_execution_version=execution.status_version,
                     target=ExecutionStatus.FAILED,
                     outcome="failed",
                     reason_code="activation_failed",
-                    failure_text="The turn could not start"
-                                 + (f": {type(cause).__name__}: {cause}" if cause is not None else "."),
+                    failure_text=f"The turn could not start: {type(cause).__name__}: {cause}",
                 )
                 return
             except Exception:
-                _log.warning("failed start not recorded for execution %s", attempt.execution_id, exc_info=True)
-        try:
-            self.control.recover_owner_loss(
-                attempt.execution_id,
-                attempt_id=attempt.attempt_id,
-                generation=attempt.generation,
-                continuable=stopping,
-            )
-        except Exception:
-            # The caller raises the activation failure itself.
-            _log.warning("owner loss not recorded for execution %s", attempt.execution_id, exc_info=True)
+                _log.warning("failed start not recorded for execution %s", execution.execution_id, exc_info=True)
+        self.control.recover_owner_loss(execution.execution_id, **owner, continuable=stopping)
 
     async def _stopped_by_mark(self, execution_id: str) -> bool:
         """Apply the stop mark this execution's admission took, if any.
@@ -777,8 +851,12 @@ class CanonicalAgentAdapter:
         if active is None:
             return None
         if on_activated is not None:
-            # It tells the clients, which reads the conversation's record.
-            await asyncio.to_thread(on_activated, active)
+            try:
+                # It tells the clients, which reads the conversation's record.
+                await asyncio.to_thread(on_activated, active)
+            except Exception:
+                # The turn runs all the same, and its caller waits for its end.
+                _log.warning("start of execution %s not announced", admission.execution_id, exc_info=True)
         result = await active.handle.done
         return active, result
 
@@ -786,7 +864,7 @@ class CanonicalAgentAdapter:
         self,
         admission: CanonicalAgentAdmission,
         *,
-        reason_code: str,
+        reason_code: str = "activation_failed",
         target: ExecutionStatus = ExecutionStatus.FAILED,
         failure_text: str | None = None,
     ) -> bool:

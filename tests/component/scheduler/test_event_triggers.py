@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.claims import stand_in
 from tests.support.thread_scope import fake_threads_started_by
 from tests.support.waiting import wait_until
 
@@ -203,10 +204,9 @@ def test_an_event_turn_runs_in_its_conversations_mode(monkeypatch, mode):
     monkeypatch.setattr("openprogram.runtime.permissions.authority.local_owner_authority", lambda: {})
     monkeypatch.setattr(agent_turn_request, "TurnRequest", lambda **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(owner_turn, "__name__", owner_turn.__name__)
-    from openprogram.runtime.conversation.run_control import run_slot
-    monkeypatch.setattr(run_slot, "_port", None)
+    stand_in(monkeypatch)
     fake_threads_started_by(
-        monkeypatch, owner_turn, lambda **kw: SimpleNamespace(start=lambda: None),
+        monkeypatch, "openprogram.runtime.conversation.turn_admission.start_turn", lambda **kw: SimpleNamespace(start=lambda: None),
     )
     owner_turn.start_owner_turn("s1", "main", "hi")
     assert seen["mode"] == mode

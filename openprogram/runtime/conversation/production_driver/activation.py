@@ -474,17 +474,6 @@ class ActivationOperations:
                 "failed to terminate Agent subprocess for %s",
                 handle.execution_id,
             )
-        try:
-            from openprogram.runtime.conversation.run_control import kill_active_runtime
-
-            kill_active_runtime(
-                handle.session_id, execution_id=handle.execution_id,
-            )
-        except Exception:
-            shared._log.exception(
-                "failed to terminate Agent runtime for %s",
-                handle.execution_id,
-            )
         return TerminationReceipt(
             attempt_id=handle.attempt_id,
             terminated=killed or handle.done.done(),
@@ -513,6 +502,7 @@ class ActivationOperations:
                 admission.execution_id,
                 expected_version=admission.status_version,
                 owner_id=f"agent-failure-{shared.uuid.uuid4().hex}",
+                starts=False,
             )
             active, running = service.attempts.activate(
                 attempt.attempt_id,

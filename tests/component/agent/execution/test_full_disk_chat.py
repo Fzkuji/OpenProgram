@@ -91,7 +91,7 @@ def test_an_edit_on_a_full_disk_is_refused_with_its_reason(real_agent_chat, fram
     assert _send(h) == []
     before = [row["id"] for row in h.sessions.get_messages(h.session_id)]
     [question] = [row for row in h.sessions.get_branch(h.session_id) if row["role"] == "user"]
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     left(disk_space.NO_ROOM_BELOW - 1)
 
     for changed in ("another question", None):

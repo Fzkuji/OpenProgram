@@ -58,7 +58,7 @@ async def _reconcile_permission_waits(session_id: str, *, service: Any) -> None:
 
 
 class _LiveOwnerSignals:
-    """Stop and kill the process runner and exec runtime of one execution."""
+    """Stop and kill the process runner of one execution."""
 
     def request_graceful_stop(self, session_id: str, execution_id: str) -> None:
         from openprogram.runtime.conversation.process_runner import request_graceful_stop
@@ -66,26 +66,9 @@ class _LiveOwnerSignals:
         request_graceful_stop(session_id, execution_id=execution_id)
 
     def kill(self, session_id: str, execution_id: str) -> bool:
-        killed = False
-        try:
-            from openprogram.runtime.conversation.process_runner import kill_active_subprocess
+        from openprogram.runtime.conversation.process_runner import kill_active_subprocess
 
-            if kill_active_subprocess(session_id, execution_id=execution_id):
-                killed = True
-        except Exception:
-            # Stop path: still try the exec runtime below even if this kill failed.
-            _log.warning("kill of subprocess failed for session %s execution %s", session_id, execution_id, exc_info=True)
-        try:
-            from openprogram.runtime.conversation.run_control.active_runtimes import (
-                kill_active_runtime,
-            )
-
-            kill_active_runtime(session_id, execution_id=execution_id)
-            killed = True
-        except Exception:
-            # Stop path: report whatever the subprocess kill achieved.
-            _log.warning("kill of exec runtime failed for session %s execution %s", session_id, execution_id, exc_info=True)
-        return killed
+        return bool(kill_active_subprocess(session_id, execution_id=execution_id))
 
 
 def _settle_terminal(executions: Any, execution: Any) -> bool:

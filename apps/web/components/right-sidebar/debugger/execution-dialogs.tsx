@@ -92,6 +92,7 @@ export function ExecutionCommandNotice({ result }: { result: CommandResult | nul
     continuation_contract_mismatch: ["The saved runtime differs from the current tools or settings. Restore the matching runtime before resuming.", "保存时的运行环境与当前工具或设置不一致。恢复对应环境后才能继续。"],
     version_conflict: ["The task changed before this request arrived. Its status updates automatically; try again once it is available.", "提交请求前任务状态已改变。状态将自动更新，恢复后可重试。"],
     stale_version: ["The task changed before this request arrived. Its status updates automatically; try again once it is available.", "提交请求前任务状态已改变。状态将自动更新，恢复后可重试。"],
+    branch_busy: ["Another turn has this branch. Continue this one when that turn has ended.", "另一轮正在使用这个分支。等它结束后再继续这一轮。"],
     permission_denied: ["Your current permissions do not allow this action.", "当前权限不允许此操作。"],
     checkpoint_not_found: ["The saved point is unavailable. Wait for the task status to update before choosing another action.", "保存点不可用。请等待任务状态自动更新后选择其他操作。"],
   };

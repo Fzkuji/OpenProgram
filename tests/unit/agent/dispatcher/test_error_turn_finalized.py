@@ -31,7 +31,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionStore:
 
 
 def _persist_user(db: SessionStore, sid: str, uid: str, text: str) -> None:
-    """Mirror of webui server._append_msg's SessionDB writes."""
+    """Mirror of webui server.append_user_message's SessionDB writes."""
     from openprogram.state.store.session.nodes import Call, ROLE_USER
     from openprogram.state.store import SessionNodeWriter
 

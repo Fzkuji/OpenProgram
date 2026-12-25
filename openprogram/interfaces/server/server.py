@@ -27,9 +27,6 @@ from openprogram.runtime.agent.questions import set_ask_user  # noqa: F401 -- se
 from openprogram.runtime.conversation.run_control import (  # noqa: F401 -- server namespace, read as server.<name>
     is_cancelled as _is_cancelled,
     clear_cancel as _clear_cancel,
-    register_active_runtime as _register_active_runtime,
-    unregister_active_runtime as _unregister_active_runtime,
-    has_active_runtime as _has_active_runtime,
 )
 from openprogram.runtime.execution.run_control import (  # noqa: F401 -- server namespace, read as server.<name>
     set_current_session_id as _set_current_session_id,
@@ -197,6 +194,7 @@ from .server_runtime.session_persistence import (  # noqa: F401 -- server namesp
     _emit_running_task_event,
     _emit_branch_running_task_event,
     _save_session,
+    append_user_message,
     _default_agent_id,
 )
 from .server_runtime.broadcasts import (  # noqa: F401 -- server namespace, read as server.<name>
@@ -211,23 +209,14 @@ from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespac
     _remove_deleted_session_files,
     _stop_session_work,
     _get_or_create_session,
-    _canonical_foreground_task,
-    _reported_run_task,
     _is_run_active,
-    _is_selected_run_active,
-    _side_branch_tasks,
-    _any_branch_run_active,
-    _branch_run_active,
     _running_branches,
-    _try_reserve_branch_run,
-    _set_branch_run_execution,
-    _slot_location,
-    _slot_branch,
-    _emit_slot_state,
+    running_session_ids,
+    _tell_stopped,
     _selected_branch,
+    _selected_head,
     switch_branch,
     _run_identity,
-    _try_reserve_run,
     reserve_operation,
     repeated_request_refusal,
     reserve_branch_operation,
@@ -236,15 +225,8 @@ from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespac
     branches_through,
     running_branch_among,
     cancel_operation,
-    _try_reserve_run_locked,
-    _release_run_reservation,
-    _activate_run_reservation,
-    _finish_owned_run,
-    _take_owned_run,
-    _release_session_occupancy_for_execution,
 )
 from .server_runtime.context_stats import (  # noqa: F401 -- server namespace, read as server.<name>
-    _append_msg,
     _broadcast_context_stats,
     _resolve_context_window,
     _build_context_occupancy,
@@ -274,21 +256,6 @@ from .server_runtime.websocket_dispatch import (  # noqa: F401 -- server namespa
 _follow_up_queues: dict = {}
 _follow_up_lock = threading.Lock()
 _FOLLOW_UP_DISCONNECTED = object()
-
-# The run slots of every conversation branch, one table keyed by
-# (session_id, branch_key); each entry is the branch's foreground operation
-# (server_runtime/run_slots.py). ``_running_tasks`` is its view by session
-# (the selected branch) and ``_branch_running_tasks`` its view by
-# (session_id, branch_id) for the other branches; guarded by
-# ``_running_tasks_lock``.
-from .server_runtime.run_slots import BranchSlots as _BranchSlots  # noqa: E402
-from .server_runtime.run_slots import ClusterRunSlots as _ClusterRunSlots  # noqa: E402
-from .server_runtime.run_slots import SelectedSlots as _SelectedSlots  # noqa: E402
-
-_run_slots: dict = _ClusterRunSlots()
-_running_tasks = _SelectedSlots(_run_slots)  # session_id → {msg_id, op_kind, op_id, ...}
-_branch_running_tasks = _BranchSlots(_run_slots)
-_running_tasks_lock = threading.Lock()
 
 # Every frame that reports whether a session is running carries a
 # ``run_seq`` taken before it read that state. Frames reach a client out of
@@ -431,18 +398,6 @@ RUN_ACTIVE_ERROR = (
 )
 
 
-# DAG helpers live in openprogram.runtime.context.git. We keep ``advance_head``
-# as the in-memory mutation primitive but wrap it in ``_append_msg``
-# below so every webui write also flows into SessionDB. That makes the
-# dispatcher / channels worker / TUI see writes from the webui WS
-# handlers without waiting for the next ``_save_session``.
-from openprogram.runtime.context.git import (  # noqa: E402, F401 -- server namespace, read as server.<name>
-    advance_head as _raw_advance_head,
-    head_or_tip as _head_or_tip,
-    linear_history as _linear_history,
-)
-
-
 # Thinking-effort picker configs + runtime apply helpers live in
 # thinking_effort.py. Re-exported here for existing call sites.
 from openprogram.runtime.harnesses.thinking_effort import (  # noqa: E402, F401 -- server namespace, read as server.<name>
@@ -474,12 +429,6 @@ from openprogram.runtime import interface_link as _core_interface_link  # noqa: 
 from .server_runtime import interface_link as _interface_link  # noqa: E402
 
 _core_interface_link.register(_interface_link)
-
-# Turns the runtime starts on its own take the same run slot as chat.
-from openprogram.runtime.conversation.run_control import run_slot as _run_slot  # noqa: E402
-from .server_runtime.session_lifecycle import ServerRunSlot as _ServerRunSlot  # noqa: E402
-
-_run_slot.register_run_slot(_ServerRunSlot())
 
 # The chat channels and speech the Server serves register their core links
 # (``openprogram.runtime.channel_link`` / ``speech_link``) on import.
@@ -680,7 +629,6 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                 "default",
                 content,
                 name="mesh-remote-turn",
-                reason_code="mesh_turn_activation_failed",
                 on_done=_on_done,
                 on_event=_on_event if emit_cb is not None else None,
                 source="mesh",
@@ -1178,11 +1126,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
         """The Utility host indexes for the searches of this process, from the first one on."""
         from openprogram.operations.utility_host import index_refresh
 
-        def running() -> set[str]:
-            with _running_tasks_lock:
-                return set(_running_tasks) | {key[0] for key in _branch_running_tasks}
+        from openprogram.runtime.execution.branch_holder import claims
 
-        return index_refresh.install(running)
+        return index_refresh.install(lambda: {claim.session_id for claim in claims()})
 
     def _start_list_sender():
         from openprogram.interfaces.server.websocket_actions.session.listing import ListSender

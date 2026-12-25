@@ -5,120 +5,56 @@ import logging
 
 from openprogram.state.store.session.read_marks import unread_fields
 
-from ..model import ExecutionRecord, ExecutionStatus, TERMINAL_EXECUTION_STATUSES
 from ..admission_input.turn_effects import owns_conversation_effects
-
-# A turn paused at one of these waits is still the conversation's turn: the
-# user answers its question or approval and the same execution continues.
-# Any other pause (an explicit Pause) hands the conversation back.
-WAITING_PAUSE_REASONS = frozenset({"wait_open", "system_access_required"})
+from ..branch_holder import Holder, place_of, stored_request
+from ..model import ExecutionRecord, ExecutionStatus
 
 #: Sources that are chat channels.
 CHANNEL_SOURCES = frozenset({"telegram", "discord", "slack", "wechat"})
-# A chat app's turn is a foreground turn like a typed one. When it pauses at a
-# question or approval its receiving thread ends and frees the run slot, so
-# only this record keeps another turn from starting on top of it.
-FOREGROUND_SOURCES = frozenset({"web", "tui", "acp", "job_followup", "merge_turn"}) | CHANNEL_SOURCES
 
 _log = logging.getLogger(__name__)
 
 
-def _job_turn_request(store, execution_id: str) -> dict | None:
-    get_job_input = getattr(store, "get_job_agent_input", None)
-    if not callable(get_job_input):
-        return None
-    job_payload = get_job_input(execution_id)
-    if not isinstance(job_payload, dict):
-        return None
-    turn_req = job_payload.get("turn_request")
-    return turn_req if isinstance(turn_req, dict) else None
-
-
-def foreground_task_snapshot(store, execution: ExecutionRecord) -> dict | None:
-    """Return controls for an active interactive turn, never a background Job."""
-    if execution.status in TERMINAL_EXECUTION_STATUSES:
-        return None
-    if (execution.status is ExecutionStatus.PAUSED
-            and execution.reason_code not in WAITING_PAUSE_REASONS):
-        return None
-    if (execution.status is ExecutionStatus.RECONCILIATION_REQUIRED
-            and execution.current_attempt_id is None):
-        return None
-    payload = store.get_agent_turn_input(execution.execution_id)
-    if payload is not None:
-        request = payload.get("request", {}) if payload.get("kind") == "chat" else payload
-        if request.get("source") not in FOREGROUND_SOURCES:
-            return None
-        if request.get("interaction") not in {None, "interactive"}:
-            return None
-        func_name = "agent" if payload.get("kind") == "chat" else payload.get("tool_name", "function")
-    else:
-        # A cross-session send_message or agent(new_session=True) runs as a
-        # job_agent execution driving the target session's active main branch
-        # (advance_head=True). Deferred inbox jobs stay QUEUED until the
-        # session is free and must not claim foreground occupancy early.
-        if execution.status is ExecutionStatus.QUEUED:
-            return None
-        request = _job_turn_request(store, execution.execution_id)
-        if request is None or request.get("advance_head") is not True:
-            return None
-        func_name = "agent"
+def foreground_task(store, place: Holder) -> dict:
+    """What clients are told of who has a branch: the ids of the turn or the
+    operation, its state and what a Stop names."""
+    execution, claim = place.execution, place.claim
+    operation = {} if claim is None else {
+        "op_id": claim.op_id, "op_kind": claim.kind, "op_version": claim.version,
+        **({"worker_id": claim.worker_id} if claim.worker_id else {}),
+    }
+    if execution is None:
+        # Work that has no turn yet or no more, as only its claim knows it.
+        ended = store.get_execution(claim.execution_id) if claim.execution_id else None
+        return {
+            "session_id": claim.session_id, "msg_id": claim.owner, "execution_id": claim.execution_id,
+            "status_version": ended.status_version if ended is not None else None,
+            "func_name": claim.label, "started_at": claim.started_at, "branch_id": place.branch_id or None,
+            **operation,
+        }
+    request = stored_request(store, execution.execution_id)
     source = store.get_execution_input(execution.execution_id)
-    user_msg_id = (source.user_message_id if source is not None else None) or request.get("user_msg_id")
-    if not user_msg_id:
-        return None
     return {
         "session_id": execution.session_id,
-        "msg_id": user_msg_id,
+        "msg_id": (source.user_message_id if source is not None else None) or request.get("user_msg_id") or "",
         "execution_id": execution.execution_id,
         "status_version": execution.status_version,
         "status": execution.status.value,
         "reason_code": execution.reason_code,
-        "func_name": func_name,
+        "func_name": request.get("tool_name", "agent"),
         "started_at": execution.created_at,
-        "branch_id": request.get("branch_id"),
+        "branch_id": place.branch_id or None,
         # Frozen at admission: whether the turn carries the conversation's
-        # effects. Which branch it runs on is ``branch_id``; whether that
-        # branch is the selected one is decided by the reader, at read time.
+        # effects. A client that does not know the selected branch reads it.
         "side_branch": not owns_conversation_effects(request),
+        **operation,
     }
 
 
-def on_selected_branch(task: dict, selected_branch: str | None) -> bool:
-    """Whether a turn runs on the branch selected now.
-
-    A turn keeps the branch it was admitted on, so after the person
-    switches branches the selected branch's turn is the one whose
-    ``branch_id`` is the new selection. With no selection to compare (a
-    caller that does not know it) or a turn admitted without a branch, the
-    flag frozen at admission answers.
-    """
-    if selected_branch and task.get("branch_id"):
-        return task["branch_id"] == selected_branch
-    return not task["side_branch"]
-
-
-def active_foreground_task(store, session_id: str, *,
-                           selected_branch: str | None = None) -> dict | None:
-    """The selected branch's running turn: the newest admitted foreground
-    turn on ``selected_branch``. Without it, the newest one that carries the
-    conversation's effects (``owns_conversation_effects``), whatever its branch."""
-    for execution in reversed(store.list_nonterminal(session_id=session_id)):
-        task = foreground_task_snapshot(store, execution)
-        if task is not None and on_selected_branch(task, selected_branch):
-            return task
-    return None
-
-
-def side_branch_tasks(store, session_id: str, *,
-                      selected_branch: str | None = None) -> list[dict]:
-    """The running turns on branches that are not selected, one per branch."""
-    tasks: dict[str, dict] = {}
-    for execution in store.list_nonterminal(session_id=session_id):
-        task = foreground_task_snapshot(store, execution)
-        if task is not None and task.get("branch_id") and not on_selected_branch(task, selected_branch):
-            tasks[task["branch_id"]] = task
-    return list(tasks.values())
+def foreground_task_snapshot(store, execution: ExecutionRecord) -> dict | None:
+    """:func:`foreground_task` of an execution that has its branch, else ``None``."""
+    place = place_of(store, execution)
+    return foreground_task(store, place) if place is not None else None
 
 
 def open_root_turns(store, session_id: str) -> list[dict]:
@@ -130,12 +66,7 @@ def open_root_turns(store, session_id: str) -> list[dict]:
     for execution in store.list_nonterminal(session_id=session_id):
         if execution.parent_execution_id:
             continue
-        payload = store.get_agent_turn_input(execution.execution_id)
-        if payload is not None:
-            request = payload.get("request", {}) if payload.get("kind") == "chat" else payload
-        else:
-            request = _job_turn_request(store, execution.execution_id) or {}
-        request = request if isinstance(request, dict) else {}
+        request = stored_request(store, execution.execution_id)
         source = store.get_execution_input(execution.execution_id)
         turns.append({
             "session_id": execution.session_id,
@@ -184,20 +115,6 @@ def another_turn_runs(store, session_id: str, *, own_msg_id: str | None = None) 
         if own_msg_id and source is not None and source.user_message_id == own_msg_id:
             continue
         return True
-    return False
-
-
-def branch_has_open_execution(store, session_id: str, branch_id: str) -> bool:
-    """Whether any unfinished turn of this conversation runs on ``branch_id``,
-    a scheduled run, a Job or a paused turn included."""
-    for execution in store.list_nonterminal(session_id=session_id):
-        payload = store.get_agent_turn_input(execution.execution_id)
-        if payload is not None:
-            request = payload.get("request", {}) if payload.get("kind") == "chat" else payload
-        else:
-            request = _job_turn_request(store, execution.execution_id) or {}
-        if isinstance(request, dict) and request.get("branch_id") == branch_id:
-            return True
     return False
 
 

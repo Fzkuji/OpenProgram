@@ -260,26 +260,9 @@ def test_borrowed_child_system_exit_finalizes_and_cleans_child_ownership(
     from openprogram.runtime.jobs.types import JobStatus
     from openprogram.models.usage.ledger import UsageLedger
 
-    class FatalProcess:
-        terminated = False
-
-        def poll(self):
-            return None
-
-        def terminate(self):
-            self.terminated = True
-
-        def wait(self, timeout=None):
-            return 0
-
-    class FatalRuntime:
-        def __init__(self, process):
-            self._proc = process
-
     ledger = UsageLedger(tmp_path / "borrow-system-exit.db")
     runner = JobRunner(max_workers=1, governor=ResourceGovernor(ledger))
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)
-    process = FatalProcess()
     observed: dict = {}
 
     def fake_execute(*, request, **_kwargs):
@@ -319,17 +302,11 @@ def test_borrowed_child_system_exit_finalizes_and_cleans_child_ownership(
                     and thread.is_alive()
                     for thread in threading.enumerate()
                 )
-                run_control.kill_active_runtime(
-                    session_id, execution_id=child_id,
-                )
             return AgentTurnResult(
                 head_id="parent-head", final_text="parent recovered",
             )
         child_id = execution_run_control.get_current_execution_id()
         observed["child_id"] = child_id
-        run_control.register_active_runtime(
-            session_id, FatalRuntime(process), execution_id=child_id,
-        )
         raise SystemExit("child fatal")
 
     monkeypatch.setattr(
@@ -363,13 +340,9 @@ def test_borrowed_child_system_exit_finalizes_and_cleans_child_ownership(
         assert observed["child_in_jobs"] is False
         assert observed["child_in_done"] is False
         assert observed["lease_alive"] is False
-        assert process.terminated is False
     finally:
         child_id = observed.get("child_id")
         if child_id is not None:
-            run_control.unregister_active_runtime(
-                "p1", execution_id=child_id,
-            )
             token = execution_run_control.current_token("p1", execution_id=child_id)
             if token is not None:
                 run_control.unregister_cancel_event(

@@ -48,6 +48,7 @@ def _fork_harness(monkeypatch, store, sid, *, selected_running=False):
     import openprogram.runtime.conversation.production_driver as driver
     import openprogram.runtime.conversation.session_settings.session_config as config
     from openprogram.runtime.conversation.session_settings.session_config import SessionRunConfig
+    from openprogram.runtime.execution.branch_holder import Claim
 
     captured, appended = [], []
 
@@ -60,18 +61,18 @@ def _fork_harness(monkeypatch, store, sid, *, selected_running=False):
             write_message()
             return SimpleNamespace(execution_id="exec", status_version=0)
 
-    monkeypatch.setattr(server, "_sessions", {sid: {"id": sid, "messages": []}})
-    monkeypatch.setattr(server, "_is_selected_run_active", lambda _sid: selected_running)
+    monkeypatch.setattr(server, "_sessions", {sid: {"id": sid}})
     # Another branch's turn is running the whole time.
     monkeypatch.setattr(server, "_is_run_active", lambda _sid: True)
-    monkeypatch.setattr(server, "reserve_operation", lambda *a, **kw: None)
-    monkeypatch.setattr(server, "_activate_run_reservation", lambda *a: True)
+    monkeypatch.setattr(server, "reserve_operation", lambda *a, **kw: (
+        ({"code": "run_active", "kind": "reply", "error": server.RUN_ACTIVE_ERROR}, None) if selected_running
+        else (None, Claim(sid))))
     monkeypatch.setattr(server, "_emit_running_task_event", lambda *a, **kw: None)
     monkeypatch.setattr(server, "_save_session", lambda *a: None)
-    monkeypatch.setattr(server, "_append_msg", lambda _conv, message, **_kw: appended.append(message))
+    monkeypatch.setattr(server, "append_user_message", lambda _conv, message: appended.append(message))
     monkeypatch.setattr(driver, "CanonicalAgentAdapter", Adapter)
     monkeypatch.setattr(config, "load_session_run_config", lambda *_a, **_kw: SessionRunConfig())
-    monkeypatch.setattr(routes, "threading", SimpleNamespace(Thread=lambda **_kw: SimpleNamespace(start=lambda: None)))
+    monkeypatch.setattr("openprogram.runtime.conversation.turn_admission.start_turn.start_turn", lambda *a, **kw: None)
     return captured, appended
 
 
@@ -103,13 +104,13 @@ def test_a_retry_after_an_error_leaves_no_branch_for_the_failed_attempt(two_bran
     failed_branch = h.store.get_session(h.sid)["active_branch_id"]
     _captured, appended = _fork_harness(monkeypatch, h.store, h.sid)
 
-    def write(_conv, message, **_kw):
+    def write(_conv, message):
         appended.append(message)
         h.store.append_message(h.sid, dict(message))
         h.store.set_head(h.sid, message["id"])
 
     from openprogram.interfaces.server import server
-    monkeypatch.setattr(server, "_append_msg", write)
+    monkeypatch.setattr(server, "append_user_message", write)
     result = routes._fork_user_turn_and_run(h.sid, "r3", None)
 
     assert "__error__" not in result, result
@@ -212,5 +213,3 @@ def test_a_merge_writes_to_the_branch_it_was_started_on(two_branches, monkeypatc
     assert result.failed and captured[0].branch_id == h.a
     assert merge._target_branch(h.store.get_session(h.sid), h.a) == (h.a, "r1")
     assert merge._target_branch(h.store.get_session(h.sid), None) == (h.b, "r2")
-    assert merge.still_selected(h.sid, h.a) is False
-    assert merge.still_selected(h.sid, h.b) is True

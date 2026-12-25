@@ -6,8 +6,8 @@ up to ``copy_tip`` (HEAD, or the last finished turn while one runs).
 It differs from every other fork in the product:
 
   * Retry / Edit / DAG checkout fork INSIDE the same session (a sibling
-    turn under the same predecessor, HEAD moved onto it), so they share
-    the session's single run slot and are refused while a turn runs.
+    turn under the same predecessor, HEAD moved onto it), so they are
+    refused while a turn has that branch.
   * The ``agent`` tool's ``start_from`` and the ``/task`` inherit path
     open a spawn branch inside the same session too.
 

@@ -81,7 +81,10 @@ from openprogram.interfaces.acp.jsonrpc import (
     Connection,
     RPCError,
 )
+from openprogram.host.language import said
+from openprogram.runtime.execution.branch_holder import BranchTaken, Claim, take
 from openprogram.runtime.execution.control import ObservedCancelSubmission, submit_observed_cancel
+from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
 _log = logging.getLogger(__name__)
 
@@ -465,10 +468,26 @@ class ACPServer:
             sess.stop_error = None
             sess.cancel_event.clear()
         try:
+            claim = take(sess.id, owner=user_msg_id)
+        except (BranchTaken, SessionLockTimeout) as exc:
+            with sess.lock:
+                sess.prompt_pending = False
+            raise RPCError(INTERNAL_ERROR, said(exc), {"reason": "run_active"}) from exc
+        try:
+            return self._run_prompt(sess, adapter, request, claim)
+        finally:
+            claim.release()
+
+    def _run_prompt(self, sess: _Session, adapter: Any, request: Any, claim: Claim) -> dict:
+        """Admit the prompt on the branch ``claim`` has, run it and wait for its end."""
+        from openprogram.runtime.conversation.turn_admission.start_turn import run_turn
+        from openprogram.runtime.permissions.authority import local_owner_authority
+
+        try:
             admission = adapter.admit(
                 request,
                 trusted_actor=local_owner_authority(),
-                user_message_id=user_msg_id,
+                user_message_id=claim.owner,
                 config_snapshot_ref=f"acp:{sess.id}",
             )
         except Exception as exc:
@@ -490,7 +509,7 @@ class ACPServer:
                         sess.execution_status_version = None
                 return {"stopReason": "cancelled"}
         try:
-            activated = asyncio.run(adapter.activate(admission))
+            activated = run_turn(adapter, admission, claim)
             result = activated[1] if activated else None
             # An approval suspends the execution and ends this attempt; the
             # answer resumes it in a new one. The prompt lasts as long as

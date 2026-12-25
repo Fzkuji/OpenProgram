@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.filesystem import text_digest
-from openprogram.host.language import tr
+from openprogram.host.language import said, tr
 from openprogram.interfaces.cli.print_mode import print_stop
 
 _log = logging.getLogger(__name__)
@@ -316,10 +316,11 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     ``ended`` set; a failed turn is returned, not raised. Raises
     :class:`PrintTurnError` when the turn could not be admitted or started.
     """
-    import asyncio
-
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission.start_turn import run_turn
     from openprogram.runtime.conversation.turn_admission.turn_input import build_turn_request
+    from openprogram.runtime.execution.branch_holder import BranchTaken, take
+    from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
     run = run or PrintRun(session_id=session_id)
     run.model = model or run.model
@@ -370,6 +371,12 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
 
     adapter = CanonicalAgentAdapter(event_sink=_sink)
     try:
+        # Whoever has the branch is named at once; the command does not wait for it.
+        claim = take(session_id, getattr(target, "branch_id", None), owner=msg_id)
+    except (BranchTaken, SessionLockTimeout) as exc:
+        run.error_kind = "branch_busy" if isinstance(exc, BranchTaken) else None
+        raise PrintTurnError(said(exc)) from exc
+    try:
         admission = adapter.admit(
             request,
             trusted_actor=authority,
@@ -377,7 +384,10 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
             assistant_message_id=f"{msg_id}_reply",
             config_snapshot_ref=f"{SOURCE}:{session_id}",
         )
-    except Exception as exc:
+    except BaseException as exc:
+        claim.release()
+        if not isinstance(exc, Exception):
+            raise
         raise PrintTurnError(f"the run was not admitted: {exc}") from exc
     run.execution_id = admission.execution_id
     if on_admitted is not None:
@@ -387,6 +397,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         # the model, or cancel an execution that another owner took over.
         with print_stop.signals_noted():
             closed = _cancel_admission(adapter, admission)
+        claim.release()
         run.timed_out(
             f"Timed out before activating execution {run.execution_id}."
             + ("" if closed else " Check its status before sending again."),
@@ -408,10 +419,11 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
 
     def _activate() -> None:
         try:
-            outcome["value"] = asyncio.run(adapter.activate(admission))
+            outcome["value"] = run_turn(adapter, admission, claim)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread
             outcome["error"] = exc
         finally:
+            claim.release()
             finished.set()
 
     threading.Thread(target=_activate, daemon=True,
@@ -443,12 +455,6 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         raise
     if "error" in outcome:
         exc = outcome["error"]
-        # An activation that never began leaves its admission open; one
-        # that began is settled by the driver, and this is a no-op.
-        try:
-            adapter.fail_admission(admission, reason_code="cli_print_activation_failed")
-        except Exception:  # noqa: BLE001 - already settled by the driver
-            _log.debug("print admission already settled", exc_info=True)
         raise PrintTurnError(f"the run failed: {type(exc).__name__}: {exc}") from exc
     activated = outcome.get("value")
     if activated is None:

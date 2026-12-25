@@ -173,7 +173,7 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">GIT_OPTIONAL_LOCKS=0</code> 让状态读取不与用户的 git 争用。<code translate="no">GIT_TERMINAL_PROMPT=0</code> 让需要凭据的推送失败而不是挂起。</p>
-<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 forge 存储里的一条绑定，代表 <code translate="no">gh</code> 的登录而不是 GitHub App，尝试次数由拉取请求看护（watchdog）记录。</p>
+<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 forge 存储里的一条绑定，代表 <code translate="no">gh</code> 的登录而不是 GitHub App，尝试次数由拉取请求看护（watchdog）记录。它那一轮的提示由运行时写出（<code translate="no">display="runtime"</code>）：聊天只显示回复，记忆跳过它。</p>
 </details>
 
 <h2>实现状态</h2>

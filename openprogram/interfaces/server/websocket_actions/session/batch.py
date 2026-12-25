@@ -23,8 +23,7 @@ _BATCH_FLAG_KEYS = ("pinned", "archived", "unread", "group")
 def _running_session_ids() -> set[str]:
     from openprogram.interfaces.server import server as _s
 
-    with _s._running_tasks_lock:
-        return {sid for sid in _s._running_tasks if sid}
+    return _s.running_session_ids()
 
 
 def has_active_always_on_goal(session_id: str) -> bool:

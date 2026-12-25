@@ -1,9 +1,123 @@
 <title>轮次占用</title>
-<meta name="description" content="每个分支一个进行中的轮次：停止、队列和会话槽如何释放和排序。">
+<meta name="description" content="每个分支一个进行中的轮次：分支由谁占用，轮次在哪里开始，停止和队列怎样跟随它。">
 <h1>轮次占用</h1>
-<p>对话的一个分支只允许一个进行中的轮次。输入框占用的是当前选中分支的槽，所以运行时输入进入队列；另一个分支上的轮次占用那个分支自己的槽（<a href="../../runtime/execution/control.zh.html#branch-run-slots">两个分支同时运行</a>）。</p>
-<p>切换分支从不等待：之后输入框占用进入分支的槽，离开的那一轮在自己的槽里继续运行（<a href="../../runtime/execution/control.zh.html#branch-switch">切换分支</a>）。</p>
-<p>停止是打断：占用在取消意图发出时释放，不等旧轮次线程结束。</p>
+<p>一个轮次占用它写入的分支；在它释放之前，这条分支上不会开始别的工作。</p>
+<p>输入框显示选中分支的轮次，所以它运行时输入进入队列；另一个分支上的轮次占用那个分支（<a href="../../runtime/execution/control.zh.html#branch-run-slots">两个分支同时运行</a>）。切换分支从不等待：之后输入框显示进入的分支上在运行什么，离开的那一轮继续运行（<a href="../../runtime/execution/control.zh.html#branch-switch">切换分支</a>）。</p>
+<p>停止是打断：取消意图发出时输入框就可用。被停止的轮次完成最后工作后分支才空出，在此之前发出的消息等待它。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">事实</th><th scope="col">唯一决定它的地方</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="#who-has-a-branch">分支由谁占用</a></th><td><code translate="no">holder</code>，根据已存储的执行和占用对象判断（<code translate="no">runtime/execution/branch_holder.py</code>）</td></tr>
+<tr><th scope="row"><a href="#the-claim">已存储的执行里看不到的工作</a></th><td>占用对象 <code translate="no">Claim</code>，由 <code translate="no">take</code> 发放</td></tr>
+<tr><th scope="row"><a href="#no-start-on-a-held-branch">轮次能否开始</a></th><td>创建尝试的两个函数：<code translate="no">AttemptStore.lease</code> 和 <code translate="no">BranchesOperations._resume_transaction</code></td></tr>
+<tr><th scope="row"><a href="#turns-the-runtime-starts">已准入的轮次怎样启动、等待或失败</a></th><td><code translate="no">CanonicalAgentEntry.activate</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="who-has-a-branch">分支由谁占用</h2>
+<p>这一点从已存储的执行读出，对所有种类的轮次都一样。新的种类不需要登记到任何列表里。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">问题</th><th scope="col">回答</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪条分支（<code translate="no">branch_of</code>）</th><td>移动 head 的轮次、在未选中分支上的轮次、定时任务的运行、其他对话的 Agent 发来的消息：所存请求的 <code translate="no">branch_id</code>。函数运行在包含它那次调用的分支上。签到、同一对话的子代理、App 调用和工作流不占用分支</td></tr>
+<tr><th scope="row">占用（<code translate="no">holds</code>）</th><td>轮次有一次尝试、且其进程可能仍在运行，或者暂停着等待回答（<code translate="no">wait_open</code>、<code translate="no">system_access_required</code>）。用户暂停的轮次和被中断的轮次不占用</td></tr>
+<tr><th scope="row">排在下一个</th><td>进程仍在的排队轮次，以及已经交给调度器的 Job。分支不会再给别人，但正在运行的轮次继续运行。仍在收件箱里等待的 Job 还没有位置</td></tr>
+</tbody>
+</table>
+<p><code translate="no">holder(session, branch)</code> 是唯一的回答：没有占用者，或者占用它的执行或操作及其状态（<code translate="no">queued</code>、<code translate="no">running</code>、<code translate="no">waiting</code>、<code translate="no">ending</code>）。每个请求、每一帧和每次加载都查询它。</p>
+<p>没人输入的轮次（通知、子代理的结果、达到限额后的继续、拉取请求的修复、投递的消息）在重启尚未决定对话中的轮次是否继续时也要等待（<code translate="no">taken</code>）。</p>
+
+<h3 id="the-claim">占用对象</h3>
+<p>存储里看不到的是内存中的占用对象 <code translate="no">Claim</code>：正在准备的请求、压缩、回退、分支操作，以及已结束轮次的最后工作。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">时刻</th><th scope="col">发生什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">发放（<code translate="no">take</code>）</th><td>只有这个函数发放占用对象。它持有对话的锁查找占用者；分支已被占用时抛出 <code translate="no">BranchTaken</code>，写明占用者</td></tr>
+<tr><th scope="row">它的轮次被准入（<code translate="no">Claim.bind</code>）</th><td>占用对象移到这个轮次写入的分支，所以重试或编辑不再占用它离开的分支。从这时起，轮次是否在运行由已存储的执行说明</td></tr>
+<tr><th scope="row">它的轮次已结束</th><td>占用对象以 <code translate="no">ending</code> 状态继续占用分支，直到最后工作完成，最多 5 秒（<code translate="no">ENDING_SECONDS</code>）</td></tr>
+<tr><th scope="row">释放（<code translate="no">Claim.release</code>）</th><td>由它的持有者释放，也就是运行这个轮次或操作的线程。别处都不释放它。释放时发出清除帧，并唤醒等待者</td></tr>
+<tr><th scope="row">其他 Worker</th><td>服务端与它们共享占用对象，并在取得、绑定和释放时发送帧（<code translate="no">ClaimHost</code>）</td></tr>
+<tr><th scope="row">其他进程</th><td>操作还会记录在对话里；轮次则由它的执行看出</td></tr>
+</tbody>
+</table>
+
+<h2 id="no-start-on-a-held-branch">分支被占用时不创建尝试</h2>
+<p>一个轮次在它的尝试被创建时开始。创建尝试的函数有两个，各在一个事务里完成：</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">函数</th><th scope="col">为谁创建尝试</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">AttemptStore.lease</code></th><td>第一次启动的轮次或 Job</td></tr>
+<tr><th scope="row"><code translate="no">BranchesOperations._resume_transaction</code></th><td>继续、单步、得到回答的问题，以及重启后从检查点继续</td></tr>
+</tbody>
+</table>
+<p>两者都从 <code translate="no">AttemptStore._next_generation</code> 取得新尝试的编号。别的工作占用这条分支时（<code translate="no">branch_holder.in_the_way</code>），它在写入尝试之前抛出 <code translate="no">BranchBusy</code>（代码 <code translate="no">branch_busy</code>，写明占用者）。其他进程里运行的轮次同样算数。调用方没有自己的检查。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">被拒绝的是</th><th scope="col">之后</th></tr></thead>
+<tbody>
+<tr><th scope="row">已准入的轮次，不论由谁发起</th><td><code translate="no">CanonicalAgentEntry.activate</code> 等待：直到可能有轮次结束（<code translate="no">subscribe_idle</code>），对其他进程结束的轮次最多隔 2 秒查看一次。日志写明占用分支的执行。等待期间被停止、暂停或结束的轮次不运行；Worker 停止时把它留给下一个 Worker</td></tr>
+<tr><th scope="row">排队的 Job，以及对已暂停 Job 的继续</th><td>保留位置，不占工作线程；调度器领取下一个 Job（<code translate="no">claim_next</code>），所以正在运行的轮次的子代理可以开始</td></tr>
+<tr><th scope="row">对其他轮次的继续或单步</th><td>被拒绝；轮次保持暂停，命令不留下任何记录</td></tr>
+<tr><th scope="row">重启后的继续</th><td>保持未决，下一遍再试</td></tr>
+</tbody>
+</table>
+<p>三种启动不受此限：已经占用这条分支的轮次（问题得到回答后继续）；在占用它的轮次内部启动的轮次（<code translate="no">/merge</code> 等待它自己的合并轮次）；只用来记录启动失败的尝试（<code translate="no">starts=False</code>）。</p>
+
+<h2 id="turns-the-runtime-starts">轮次怎样取得分支</h2>
+<p>没人输入的轮次在运行期间和输入的轮次一样占用自己的分支：停止键指向它，它的分支上不会再起别的轮次。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">轮次</th><th scope="col">怎么取得分支</th></tr></thead>
+<tbody>
+<tr><th scope="row">输入的消息、重试、编辑、函数运行、对比模型</th><td>准入前先占用（<code translate="no">reserve_operation</code>）</td></tr>
+<tr><th scope="row">渠道消息、ACP、MCP、A2A、<code translate="no">--print</code></th><td>准入前先占用。渠道消息最多等 30 秒；其余的用占用者的名字回答，不启动轮次</td></tr>
+<tr><th scope="row">提醒唤醒、从 App 其他部分移交过来的任务</th><td>准入前先占用（<code translate="no">owner_turn.start_owner_turn</code>）；分支被占用就拒绝，或最多等 10 分钟（<code translate="no">start_owner_turn_when_free</code>）</td></tr>
+<tr><th scope="row">后台命令结束的通知、拉取请求的修复、达到限额后的继续</th><td>准入前先占用，不等待；对话忙就留到下一次扫描</td></tr>
+<tr><th scope="row">Goal 的下一轮、它的验证、重启后的新轮次</th><td>先准入，再在自己的线程上等这条分支空出。它排队的行就是它的位置，开始时才得到占用对象</td></tr>
+<tr><th scope="row">其他 Agent 发来的消息</th><td>是一个 Job。分支被占用时在<a href="../../runtime/collaboration/agent-collaboration.zh.html">收件箱</a>里等待；交给调度器之后排在下一个</td></tr>
+<tr><th scope="row">子代理的结果</th><td>分支被占用时留在通知列表里（<code translate="no">taken</code>），空出后才准入</td></tr>
+<tr><th scope="row">定时任务的运行</th><td>在自己的进程里运行。有操作占用它的分支时跳过这次；有轮次占用时等待</td></tr>
+<tr><th scope="row">签到、同一对话的子代理</th><td>没有需要等待的分支</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>启动</strong>：有占用对象的轮次由 <code translate="no">run_turn</code> 在调用方的线程上运行，或由 <code translate="no">start_turn</code> 在自己的线程上运行（<code translate="no">runtime/conversation/turn_admission/start_turn.py</code>）。<code translate="no">start_turn</code> 持有占用对象：激活轮次、完成最后工作、释放分支。</li>
+<li><strong>没有占用对象的轮次</strong>（Job、子代理的结果、合并、定时任务的运行、签到）自己调用 <code translate="no">activate</code>。它们是否占用分支只由已存储的执行说明，客户端跟随它们的 <code translate="no">execution.updated</code> 帧。</li>
+<li><strong>启动失败</strong>：所有种类的轮次都在 <code translate="no">activate</code> 里结束（<a href="../../runtime/execution/control.zh.html#attempt-leases">尝试</a>）。</li>
+<li><strong>为什么 Goal 的轮次先准入</strong>：上一轮准入下一轮时自己还占用着分支，而准入正是让续跑可恢复的那一步。先占用分支就会在负责释放它的线程上等待。</li>
+<li><strong>排队等待时被停止或被取代的轮次</strong>什么都不占，也不运行。</li>
+<li><strong>测试</strong>：<code translate="no">tests/component/execution/test_branch_holder.py</code>、<code translate="no">tests/component/execution/test_branch_starts.py</code>、<code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>、<code translate="no">tests/unit/processes/test_exit_notices.py</code>、<code translate="no">tests/unit/agent/workflows/test_chat_goal.py</code>。</li>
+</ul>
+
+<h3 id="what-a-following-turn-has">接着继续的轮次从前一轮继承什么</h3>
+<p>有四种轮次接着一个已存储的轮次继续，它们的请求都由 <code translate="no">following_request</code>（<code translate="no">runtime/agent/turns/request.py</code>）构造。<code translate="no">INHERITED_FIELDS</code> 列出继承的字段：对话和分支、Agent、设置和权限、发言者、这是谁的工作，以及回答发往哪里。</p>
+<p>其他字段只属于一个轮次，从默认值开始：文字、附件、附注和斜杠操作，以及 <code translate="no">starts_goal</code>、<code translate="no">compare</code>、<code translate="no">restart_resume</code>、<code translate="no">notice</code> 这类标记。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">轮次</th><th scope="col">接着哪一轮，自己写明什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">后台命令的通知、拉取请求的修复</th><td>对话的最后一个聊天轮次；只有没有别的轮次时才接着检查或定时任务的运行。写明自己的来源，<code translate="no">detached</code> 和 <code translate="no">automation</code> 由那一轮得出</td></tr>
+<tr><th scope="row">达到限额后的继续</th><td>失败的那一轮，带上此后选择的设置和它在计数中的位置。定时任务的运行按原样再执行一次</td></tr>
+<tr><th scope="row">重启后的继续</th><td>被中断的那一轮。它回答的是同一条消息，所以 Goal、模型对比和限额继续的计数都延续</td></tr>
+<tr><th scope="row">Goal 的下一轮</th><td>Goal 的上一轮，写明所绑定的 Goal；完成核实带有自己的文字和候选</td></tr>
+</tbody>
+</table>
+<p><code translate="no">TurnRequest</code> 的新字段要放进 <code translate="no">INHERITED_FIELDS</code>，或放进测试里“只属于一个轮次”的列表；在此之前 <code translate="no">tests/unit/agent/execution/test_following_request.py</code> 不通过。</p>
+
+<h2 id="finishing">轮次刚结束时发出的消息</h2>
+<p>一轮的终止帧（<code translate="no">result</code> 或 <code translate="no">error</code>）发出时，执行已经结束，但分支还没空出：这次运行还要应用执行的结束并写完上下文数字，大约十分之一秒后才发 <code translate="no">running_task_clear</code>。网页、终端客户端、<code translate="no">--print</code>、渠道和脚本都可能在这段间隙里发送，所以由 <code translate="no">branch_holder.take</code> 替它们等待。</p>
+<table class="stack">
+<caption>请求到达时分支由谁占用</caption>
+<thead><tr><th scope="col">占用者</th><th scope="col">请求</th></tr></thead>
+<tbody>
+<tr><th scope="row">正在结束的轮次：被停止，或已结束但还有最后工作</th><td>不持锁等待分支被释放，然后占用；最多 5 秒（<code translate="no">ENDING_SECONDS</code>），超过后仍在停止中的轮次回答 <code translate="no">run_active</code>，已结束的轮次不再占用分支</td></tr>
+<tr><th scope="row">在运行、在等待回答或排在下一个的轮次；其他操作</th><td>立即拒绝，<code translate="no">run_active</code>，除非调用方等得更久（渠道消息、唤醒）</td></tr>
+<tr><th scope="row">同一个请求（同一个键）</th><td>按重复请求处理（<a href="../../runtime/execution/control.zh.html#branch-operations">每个分支一个前台操作</a>）</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>占用分支的每个请求</strong>都经过 <code translate="no">take</code>，没有一个自带等待（<a href="#turns-the-runtime-starts">谁来占用</a>）。</li>
+<li><strong>等待时写日志</strong>，写明占用分支的执行或操作。</li>
+<li><strong>为什么不先释放分支</strong>：最后工作还要写这个分支的数字并应用执行的结束，这时准入的轮次会和它同时写。Codex 的做法与此相同：轮次结束到 <code translate="no">TurnComplete</code> 之间到达的输入等待（<code translate="no">codex-rs/core/src/tasks/mod.rs</code> 的 <code translate="no">on_task_finished</code>，<code translate="no">session/inject.rs</code>）。</li>
+<li><strong>测试</strong>：<code translate="no">tests/component/webui/chat/test_send_after_result.py</code> 在第一轮的 <code translate="no">result</code> 广播的那一刻以及停止之后立刻经真实的聊天处理器发送。</li>
+</ul>
 
 <h2 id="stop">停止</h2>
 <p>切换分支时，客户端等所选分支的状态加载完成后才允许停止。原分支的执行和<a href="send-queue-reliability.zh.html#branch-destination">排队草稿</a>保持独立。第一轮的执行标识可能先于首个分支的确认回执到达，此时已经可以按执行标识停止。</p>
@@ -14,9 +128,19 @@
 </ol>
 <p class="note">如果运行任务上留着 <code translate="no">cancelling: true</code> 或用 <code translate="no">drain: "never"</code>，输入框会锁到 <code translate="no">running_task_clear</code>。Claude Code：运行时回车排队，Esc 打断后发送队列。Vercel AI SDK：stop 立即中止。</p>
 
+<h2 id="occupancy-is-released-on-cancel-intent">在取消意图时释放</h2>
+<p><code translate="no">cancel_execution</code> 成功时：</p>
+<ol>
+<li>轮次的行变为 <code translate="no">cancelling</code>，占用者的状态是 <code translate="no">ending</code>。立即通知客户端（<code translate="no">_tell_stopped</code>）：状态为 <code translate="no">cancelling</code> 的 <code translate="no">running_task</code>。</li>
+<li>轮次自己的线程结束这一轮，完成最后工作并释放占用。别处都不释放它，所以停止对更新的轮次没有影响。</li>
+<li>释放时发出 <code translate="no">running_task_clear</code>，指明结束的轮次，不会为下一个占用者发 <code translate="no">running_task</code>。</li>
+</ol>
+<p class="note">停止之后立刻发出的消息等待这次释放（<a href="#finishing">见上文</a>）。只有与客户端显示的执行匹配的 clear 才生效；停止并发送后的无范围 clear 已过期。</p>
+
 <h2 id="send-receipts">发送回执</h2>
 <p>回执对应一个会话中的一个客户端请求。已经接收的重复请求只确认一次原始用户消息。当前执行以有序的运行状态为准。请求标识冲突时恢复草稿。其他请求的回执不能修改当前草稿、附件和停止记录。</p>
 <p>只有服务端明确告知请求仍在预留中，客户端才在同一连接上按指定延迟重发一次相同的报文。停止、断开连接或收到确认都会取消重发。等待确认有时限。用户重试未确认的文本或队列消息时沿用原编号，编辑后生成新请求。传输报文不写入持久化存储。</p>
+
 <h2 id="foreground-identity">前台回合标识</h2>
 <ul>
 <li>服务端用 <code translate="no">run_seq</code> 排序分支占用事件。单个执行的更新序号只在该执行内有意义。其他执行的更新不能覆盖当前正在运行的回合。</li>
@@ -28,66 +152,18 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
 <tbody>
-<tr><th scope="row">每侧一个占用来源</th><td>客户端：<code translate="no">runningTasks</code>，映射到输入框。服务端：<code translate="no">_running_tasks</code> 加规范驱动。行的 <code translate="no">status</code> 只渲染气泡，不控制输入框，反之亦然。行的状态只由服务端的 <code translate="no">transcript_update</code> 写；占用帧不写行</td></tr>
+<tr><th scope="row">每侧一个占用来源</th><td>客户端：<code translate="no">runningTasks</code>，映射到输入框。服务端：<code translate="no">branch_holder.holder</code>（<a href="#who-has-a-branch">分支由谁占用</a>）。行的 <code translate="no">status</code> 只渲染气泡，不控制输入框，反之亦然。行的状态只由服务端的 <code translate="no">transcript_update</code> 写；占用帧不写行</td></tr>
 <tr><th scope="row">终态不可逆</th><td>一旦 <code translate="no">cancelled</code>、<code translate="no">completed</code>、<code translate="no">failed</code>、<code translate="no">error</code>、<code translate="no">interrupted</code> 或 <code translate="no">done</code>，后续帧不能恢复运行样子。<code translate="no">cancelling</code> 是服务端内部状态，客户端当作已取消</td></tr>
-<tr><th scope="row">占位不覆盖身份</th><td>空的 <code translate="no">{ msg_id: "" }</code> 预留只能写入空槽；<code translate="no">msg_id</code> 和 <code translate="no">execution_id</code> 才让停止能取消</td></tr>
-<tr><th scope="row">只有本轮的终止帧释放占用</th><td>嵌套的 <code translate="no">display:"runtime"</code> 结果只结束它的卡片。已取消轮次的迟到 <code translate="no">running_task</code> 不能复活槽位</td></tr>
+<tr><th scope="row">占位不覆盖身份</th><td>空的 <code translate="no">{ msg_id: "" }</code> 预留只在没有显示轮次时写入；<code translate="no">msg_id</code> 和 <code translate="no">execution_id</code> 才让停止能取消</td></tr>
+<tr><th scope="row">只有本轮的终止帧释放占用</th><td>嵌套的 <code translate="no">display:"runtime"</code> 结果只结束它的卡片。已取消轮次的迟到 <code translate="no">running_task</code> 不能恢复运行任务</td></tr>
 <tr><th scope="row">停止不静默失败</th><td>解析不到执行时服务端发错误帧，相当于 HTTP 路由的 404</td></tr>
 </tbody>
 </table>
 <p class="note">与 Codex CLI（取消权在核心会话的运行轮次，UI 状态来自 <code translate="no">TurnStarted</code>、<code translate="no">TurnCompleted</code>、<code translate="no">TurnAborted</code>，协议没有 cancelling）和 Claude Code（<code translate="no">QueryGuard</code> 同帧转空闲，部分文字作为普通消息提交）一致。</p>
 
-<h2 id="occupancy-is-released-on-cancel-intent">在取消意图时释放</h2>
-<p>槽位是 <code translate="no">_running_tasks</code>；规范驱动持有当前尝试、协作取消事件和尝试代数。传输预留不占 <code translate="no">run_control</code> token，也不从 <code translate="no">{msg_id}_reply</code> 推导 id。<code translate="no">cancel_execution</code> 成功时：</p>
-<ol>
-<li>把已接纳的 <code translate="no">execution_id</code> 对应到 <code translate="no">session_id</code> 和 <code translate="no">msg_id</code>。</li>
-<li><code translate="no">_finish_owned_run(session_id, msg_id)</code> 移除传输槽。<code translate="no">msg_id</code> 不匹配时不做事，所以新预留安全，被取消轮次的 <code translate="no">finally</code> 也无害。</li>
-<li>广播槽位状态。执行还在收尾时，这一帧是状态为 <code translate="no">cancelling</code> 的 <code translate="no">running_task</code>；轮次结束时广播 <code translate="no">running_task_clear</code>，指明结束的轮次。槽位已被别的占用者拿走时，这一帧仍是这条清除，不会为新占用者发 <code translate="no">running_task</code>。</li>
-</ol>
-<p class="note">下一次 <code translate="no">_try_reserve_run</code> 不等旧驱动线程。只有与槽位执行匹配的 clear 才生效；停止并发送后的无范围 clear 已过期。</p>
-
-<h2 id="finishing">轮次刚结束时发出的消息</h2>
-<p>一轮的终止帧（<code translate="no">result</code> 或 <code translate="no">error</code>）发出时，执行已经结束，但槽位还没空：这次运行还要应用执行的结束并写完上下文数字，大约十分之一秒后才发 <code translate="no">running_task_clear</code>。</p>
-<p>看到“完成”就发出的消息，以前会在这段间隙被拒绝 <code translate="no">run_active</code>，而只有网页会重发被拒绝的消息。</p>
-<table class="stack">
-<caption>请求到达时占着该分支槽位的是什么</caption>
-<thead><tr><th scope="col">占用者</th><th scope="col">请求</th></tr></thead>
-<tbody>
-<tr><th scope="row">已发出终止帧的轮次</th><td>不持锁等待槽位交还，然后占用；最多 5 秒（<code translate="no">FINISHING_WAIT_SECONDS</code>），超过后照旧拒绝</td></tr>
-<tr><th scope="row">已没有占用者：它在请求被拒绝之后离开</th><td>再试一次</td></tr>
-<tr><th scope="row">仍在运行的轮次、其他操作</th><td>立即拒绝，<code translate="no">run_active</code></td></tr>
-<tr><th scope="row">同一个请求（同一个键）</th><td>按重复请求处理（<a href="../../runtime/execution/control.zh.html#branch-operations">每个分支一个前台操作</a>），从不等待</td></tr>
-</tbody>
-</table>
-<ul>
-<li><strong>标记</strong>：轮次运行时在发出这一帧之前调用 <code translate="no">run_slot.finishing</code>，所以没人能在槽位不知情时看到“完成”。标记的是这一轮的消息 id 占着的槽位，切换分支把它移到哪里就标哪里（<code translate="no">mark_run_finishing</code>）。</li>
-<li><strong>所有入口</strong>：发送、发往未选中分支的发送、<code translate="no">reserve_operation</code>（重试、编辑、函数运行）以及运行时自己发起的轮次（所有者轮次、渠道、经 Worker 的 <code translate="no">--print --resume</code>）都同样等待。</li>
-<li><strong>为什么不先释放槽位</strong>：收尾还要写这个分支的数字并应用执行的结束，这时准入的轮次会和它同时写。Codex 的做法与此相同：发 <code translate="no">TurnComplete</code> 之前把活动轮次标为 <code translate="no">finishing</code>，期间到达的输入等它结束（<code translate="no">codex-rs/core/src/tasks/mod.rs</code> 的 <code translate="no">on_task_finished</code>，<code translate="no">session/inject.rs</code>）。</li>
-<li><strong>为什么不放在客户端</strong>：终端客户端、<code translate="no">--print</code>、渠道和脚本都得各写一套重试。</li>
-<li><strong>测试</strong>：<code translate="no">tests/component/webui/chat/test_send_after_result.py</code> 在第一轮的 <code translate="no">result</code> 广播的那一刻经真实的聊天处理器发送。</li>
-</ul>
-
-<h2 id="turns-the-runtime-starts">运行时自己发起的轮次</h2>
-<p>没人输入的轮次在运行期间占着和输入的轮次一样的槽：客户端被告知它在跑（<code translate="no">running_task</code>，未选中分支上是 <code translate="no">branch_running_task</code>），停止键指向它，它的分支上不会再起别的轮次。</p>
-<table class="stack fixed">
-<thead><tr><th scope="col">轮次</th><th scope="col">怎么占槽</th></tr></thead>
-<tbody>
-<tr><th scope="row">提醒唤醒、移交过来的消息</th><td>准入前先占（<code translate="no">owner_turn.start_owner_turn</code>）；有轮次占着就拒绝</td></tr>
-<tr><th scope="row">后台命令结束的通知</th><td>准入前先占，不等待（<code translate="no">process_notices.deliver</code>）；对话忙就留到下一次扫描</td></tr>
-<tr><th scope="row">Goal 的下一轮、它的验证、从控件启动的 Goal</th><td>先准入（在上一轮内部），再在自己的线程上等这条分支的槽并占住（<code translate="no">run_slot.hold_admitted</code>、<code translate="no">ServerRunSlot.adopt</code>）</td></tr>
-</tbody>
-</table>
-<ul>
-<li><strong>为什么 Goal 的轮次先准入</strong>：上一轮准入下一轮时自己还占着槽，而准入正是让续跑可恢复的那一步。先占槽就会在负责释放槽的线程上等待。</li>
-<li><strong>占哪个槽</strong>：轮次自己的分支（<code translate="no">branch_id</code>）：选中分支的槽，选中的是别的分支时就是那条分支自己的槽。</li>
-<li><strong>为什么一定要占槽</strong>：不占槽的轮次不会通知任何客户端，加载对一个正在干活的对话回答 <code translate="no">run_active: false</code>；通知和 Goal 的下一轮还可能在同一条分支上同时跑。</li>
-<li><strong>排队等待时被停止或被取代的轮次</strong>什么都不占，也不运行。</li>
-<li><strong>测试</strong>：<code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>、<code translate="no">tests/unit/processes/test_exit_notices.py</code>、<code translate="no">tests/unit/agent/workflows/test_chat_goal.py</code>。</li>
-</ul>
-
 <h2 id="a-client-that-connects-mid-turn">中途连上的客户端</h2>
 <p>运行帧在轮次开始时才发，所以新连接问一次：<code translate="no">get_running_sessions</code> 的回答是 <code translate="no">running_sessions</code>，每个有轮次在跑（任何分支）的对话一条运行状态，形状和 <code translate="no">run_state</code> 相同（<code translate="no">run_active</code>、<code translate="no">run_task</code>、<code translate="no">running_branches</code>、<code translate="no">run_seq</code>）。客户端逐条应用（<code translate="no">applyRunState</code>）；它还显示为运行中、回答里却没有的对话，发 <code translate="no">get_run_state</code> 再问，由回答清掉。</p>
-<p class="note">一个可恢复的轮次是不是页面的当前轮次，只有一条规则：它的 <code translate="no">branch_id</code> 和此刻选中的分支比较，服务端（<code translate="no">on_selected_branch</code>）和页面（<code translate="no">onSelectedBranch</code>）一样；准入时冻结的 <code translate="no">side_branch</code> 只在两者之一未知时回答。</p>
+<p class="note">一个可恢复的轮次是不是页面的当前轮次，只有一条规则：<a href="#who-has-a-branch">它的分支</a>和此刻选中的分支比较，服务端（<code translate="no">holder</code>）和页面（<code translate="no">onSelectedBranch</code>）一样；准入时冻结的 <code translate="no">side_branch</code> 只在页面不知道两者之一时回答。</p>
 
 <h2 id="run-state-frames-are-ordered-by-run_seq">运行状态帧按 <code translate="no">run_seq</code> 排序</h2>
 <p><code translate="no">running_task</code>、<code translate="no">running_task_clear</code>、<code translate="no">run_state</code> 和 <code translate="no">session_loaded</code>（<code translate="no">run_active</code>、<code translate="no">run_task</code>）都带它：服务端递增数（<code translate="no">server._next_run_seq()</code>，微秒墙钟时间，跨 worker 重启仍递增，在 JSON 里精确），在读取该帧运行状态之前取得。</p>
@@ -95,7 +171,7 @@
 <thead class="sr"><tr><th scope="col">帧</th><th scope="col">客户端</th></tr></thead>
 <tbody>
 <tr><th scope="row">乱序</th><td>加载读到“运行中”，却在 clear 之后才发出，所以只应用比该会话上次更新的 <code translate="no">run_seq</code>（<code translate="no">lib/chat/decisions/run-seq.ts</code> 的 <code translate="no">acceptRunFrame</code>）</td></tr>
-<tr><th scope="row">过期的加载</th><td>仍确认恢复的 steer 回执，但不动槽位和队列</td></tr>
+<tr><th scope="row">过期的加载</th><td>仍确认恢复的 steer 回执，但不动运行任务和队列</td></tr>
 <tr><th scope="row">没有 <code translate="no">run_seq</code>（本地占位、聊天确认）</th><td>照旧应用，由 clear 的身份匹配把关</td></tr>
 </tbody>
 </table>

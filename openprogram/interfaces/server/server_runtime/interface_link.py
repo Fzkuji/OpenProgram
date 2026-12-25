@@ -6,7 +6,6 @@ link follows the live module (and tests that replace one of its helpers).
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
 
 import json
 
@@ -62,23 +61,6 @@ def live_session(session_id: str) -> dict | None:
     return conv if isinstance(conv, dict) else None
 
 
-def session_busy(session_id: str) -> bool:
-    """A WebSocket chat turn holds the session: the run registry or the in-memory status."""
-    server = _server()
-    lock = getattr(server, "_running_tasks_lock", None)
-    tasks = getattr(server, "_running_tasks", None)
-    if lock is not None and isinstance(tasks, Mapping):
-        with lock:
-            if session_id in tasks:
-                return True
-    sessions = getattr(server, "_sessions", None)
-    if isinstance(sessions, dict):
-        row = sessions.get(session_id) or {}
-        if row.get("status") in {"running", "busy", "executing"}:
-            return True
-    return False
-
-
 def session_on_screen(session_id: str) -> bool:
     """A connected client has the session open in a window that is not hidden.
 
@@ -94,10 +76,6 @@ def session_on_screen(session_id: str) -> bool:
         and not getattr(ws, "_window_hidden", False)
         for ws in connections
     )
-
-
-def set_active_head(session_id: str, head_id: str) -> bool:
-    return _server()._set_active_head(session_id, head_id)
 
 
 def document_file(page: str) -> str:

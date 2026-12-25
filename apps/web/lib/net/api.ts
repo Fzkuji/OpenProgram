@@ -195,9 +195,6 @@ export const api = {
     { signal },
   ),
 
-  listHistory: () =>
-    jsonFetch<{ id: string; title: string; created_at?: number }[]>("/api/history"),
-
   // Pin a (provider, model) for this conversation. ``session_id`` is
   // required — without it the backend only updates the global default
   // and the active conversation keeps using its old runtime (the bug

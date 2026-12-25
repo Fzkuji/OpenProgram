@@ -57,7 +57,6 @@ def _client(tmp_path, monkeypatch, *, running=False, initial_agent="main", runti
     monkeypatch.setattr(_s, "_sessions", live, raising=False)
     monkeypatch.setattr(_s, "_sessions_lock", threading.Lock(), raising=False)
     monkeypatch.setattr(_s, "_is_run_active", lambda sid: running, raising=False)
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda sid: running, raising=False)
     monkeypatch.setattr(
         _s,
         "reserve_branches_operation",
@@ -68,7 +67,7 @@ def _client(tmp_path, monkeypatch, *, running=False, initial_agent="main", runti
         ),
         raising=False,
     )
-    monkeypatch.setattr(_s, "release_branches_operation", lambda sid, owners: None, raising=False)
+    monkeypatch.setattr(_s, "release_branches_operation", lambda held: None, raising=False)
     monkeypatch.setattr(_s, "_broadcast", lambda msg: frames.append(msg), raising=False)
     monkeypatch.setattr(_s, "_get_provider_info", lambda sid: {}, raising=False)
     monkeypatch.setattr(session_agent, "emit_ws_frame", lambda frame: frames.append(frame))

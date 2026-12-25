@@ -224,8 +224,8 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">重置时间的来源</th><td>供应商的响应体或响应头，没有时用最近一次读到的额度。Claude Code：它的 <code translate="no">rate_limit_event</code>。Codex：最近一次 <code translate="no">rateLimits</code> 快照中用尽的窗口。其他 agent：它的报错文字（<code translate="no">failures/limit_reset.py</code>）</td></tr>
-<tr><th scope="row">记录</th><td>状态目录下的 <code translate="no">limit_continuations.json</code>，每条失败的回复一项，在这一轮结束时写入。状态：等待、已取消、已停止（连续三次）、过期（晚了一天以上）、失败、不继续（<code translate="no">why</code>：子 agent、定期检查或命令行的单次运行，由别的部分接着处理）</td></tr>
-<tr><th scope="row">继续的一轮</th><td>由失败那一轮自己的请求在同一分支上准入，占用该分支的运行槽。它的提示词是聊天不绘制的运行时行（<code translate="no">trigger: "limit_reset"</code>），失败回复的卡片变成一行说明</td></tr>
+<tr><th scope="row">记录</th><td>状态目录下的 <code translate="no">limit_continuations.json</code>，每条失败的回复一项，在这一轮结束时写入。状态：等待、已取消、已停止（连续三次）、过期（晚了一天以上）、失败、不继续（<code translate="no">why</code>：子 agent、定期检查或给程序的单次回答（命令行、API、MCP、A2A），由别的部分接着处理）</td></tr>
+<tr><th scope="row">继续的一轮</th><td>由失败那一轮自己的请求在同一分支上准入，准入前先占用该分支。它的提示词是聊天不绘制的运行时行（<code translate="no">trigger: "limit_reset"</code>），失败回复的卡片变成一行说明</td></tr>
 <tr><th scope="row">期间改动的设置</th><td>记录保存这一轮结束时分支的模型、思考强度、Fast、沙箱和权限模式（<code translate="no">branch_config.branch_choices</code>）。继续开始时有变化的项目取代请求里的值</td></tr>
 <tr><th scope="row">定时任务的运行</th><td>在任务的分支上整个重新准入，并附说明：上一次运行被中断。它的结束和其他运行一样记录。任务已再次运行、已关闭或已删除时放弃</td></tr>
 <tr><th scope="row">子 agent</th><td>它的结果块告诉启动它的 agent 限制何时重置</td></tr>

@@ -12,6 +12,7 @@ import pytest
 from openprogram.models.providers.types import Model
 from tests.component.agent.execution import test_agent_continuation_real as _real
 from tests.component.agent.execution.test_agent_continuation_real import _wait
+from tests.support.claims import owners
 
 # Shared pytest fixture, bound at module level so pytest collects it here.
 real_agent_chat = _real.real_agent_chat
@@ -74,7 +75,7 @@ def chat(real_agent_chat, monkeypatch):
     monkeypatch.setattr(h.server, "_broadcast", lambda text, **_kw: h.sent.append(text))
     yield h
     h.answers.release.set()
-    _wait(lambda: not h.server._branch_running_tasks)
+    _wait(lambda: not owners(h.session_id))
 
 
 def _ask(h, *models, text="which is larger?", **extra):

@@ -1,7 +1,7 @@
 """A turn announces its end only once the end is recorded.
 
 Every kind of ending goes through the same order: content stored, execution
-ended, slot finishing, one result or error frame, then the terminal
+ended, one result or error frame, then the terminal
 ``execution.updated``. The turns run through chat, the driver and the real
 stores with a scripted provider.
 See docs/reference/design/runtime/execution/dispatcher-split.html.
@@ -28,7 +28,7 @@ real_agent_chat = _real.real_agent_chat
 stub_routing = _channels.stub_routing
 
 _ENDED = {"completed", "failed", "cancelled", "interrupted", "reconciliation_required"}
-_IN_ORDER = ["ended", "finishing", "frame", "updated"]
+_IN_ORDER = ["ended", "frame", "updated"]
 
 
 class _Ending:
@@ -71,12 +71,11 @@ class _Ending:
 @pytest.fixture
 def ending(real_agent_chat, monkeypatch):
     """Records the ending's steps, with the event thread running as in a Worker."""
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.execution.attempts import AttemptStore
 
     h = real_agent_chat
     recorded = _Ending(h)
-    finish, finishing = AttemptStore.finish, run_slot.finishing
+    finish = AttemptStore.finish
 
     def record_finish(self, *args, **kwargs):
         done = finish(self, *args, **kwargs)
@@ -85,12 +84,7 @@ def ending(real_agent_chat, monkeypatch):
         recorded.step("ended")
         return done
 
-    def record_finishing(session_id, owner):
-        recorded.step("finishing")
-        return finishing(session_id, owner)
-
     monkeypatch.setattr(AttemptStore, "finish", record_finish)
-    monkeypatch.setattr(run_slot, "finishing", record_finishing)
     monkeypatch.setattr(h.server, "_broadcast", recorded.frame)
     monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", recorded.frame)
     # A continued turn reports its frames as in the product
@@ -275,7 +269,6 @@ def test_a_stop_hook_run_ends_after_its_last_turn(real_agent_chat, ending, stop_
     # The first reply is shown while the run goes on; only the last one is the end.
     assert ending.steps[:2] == ["frame", "ended"]
     assert ending.only("ended", "frame", "updated") == ["frame", "ended", "frame", "updated"]
-    assert ending.steps.index("finishing") > ending.steps.index("ended")
     assert _status(h) == "done"
 
 
@@ -315,7 +308,7 @@ def test_a_crashed_stop_hook_turn_leaves_the_conversation_done(real_agent_chat, 
     _wait(lambda: "updated" in ending.steps, detail=lambda: ending.steps)
 
     # Its one frame was sent before the hook went on; the rest waits for the end.
-    assert ending.steps == ["frame", "ended", "finishing", "updated"]
+    assert ending.steps == ["frame", "ended", "updated"]
     assert _status(h) == "done"
 
 
@@ -540,7 +533,7 @@ def test_a_send_on_every_result_is_accepted(real_agent_chat, ending):
 
 
 # What arrives between two steps of the ending. The step it arrives before:
-_BETWEEN = ["content", "ended", "finishing", "frame", "updated"]
+_BETWEEN = ["content", "ended", "frame", "updated"]
 
 
 @pytest.mark.parametrize("arrives", ["stop", "send"])
@@ -550,7 +543,6 @@ def test_a_stop_or_send_between_two_steps_leaves_one_ending(
 ):
     """The turn waits at the step while the request is made in another thread."""
     import openprogram.runtime.conversation.turn_runtime as turn_runtime
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.execution.control.service import RuntimeControlService
 
     h = real_agent_chat
@@ -587,8 +579,6 @@ def test_a_stop_or_send_between_two_steps_leaves_one_ending(
         before_call(turn_runtime, "persist_assistant_message")
     elif before == "ended":
         before_call(RuntimeControlService, "finish_attempt")
-    elif before == "finishing":
-        before_call(run_slot, "finishing")
     else:
         record = ending.frame
 
@@ -619,7 +609,7 @@ def test_a_stop_or_send_between_two_steps_leaves_one_ending(
         assert len(ending.frames) == 1
         assert len(_replies(h)) == 1
         if arrives == "send":
-            assert before in {"content", "ended", "finishing"}
+            assert before in {"content", "ended"}
     if arrives == "stop" and before in {"content", "ended"}:
         assert first.status is ExecutionStatus.CANCELLED
     else:
@@ -718,7 +708,7 @@ def test_a_worker_stopping_before_the_end_is_recorded_announces_nothing(
 def test_a_retry_right_after_a_failed_turn_is_accepted(real_agent_chat, ending, monkeypatch):
     h = real_agent_chat
     # The route looks the conversation up in the server's session cache.
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     monkeypatch.setattr(h.server, "_save_session", lambda *_a, **_k: None)
     h.provider.add_response(ScriptedText("an earlier answer"))
     h.provider.add_response(ScriptedError("provider said no", error_reason="invalid_request", retryable=False))

@@ -1,9 +1,123 @@
 <title>Turn occupancy</title>
-<meta name="description" content="One live turn per branch: how stop, the queue and the session slot release and order.">
+<meta name="description" content="One live turn per branch: who has a branch, where a turn starts, and how Stop and the queue follow it.">
 <h1>Turn occupancy</h1>
-<p>A conversation branch admits one live turn. The composer holds the selected branch's slot, so typing while it runs queues; a turn on another branch takes that branch's own slot (<a href="../../runtime/execution/control.html#branch-run-slots">two branches running at once</a>).</p>
-<p>Switching branches never waits: the composer then holds the entered branch's slot, and the turn left runs on in its own (<a href="../../runtime/execution/control.html#branch-switch">switching branches</a>).</p>
-<p>Stop is an interrupt: occupancy is released on cancel intent, not when the old turn's thread dies.</p>
+<p>A turn holds the branch it writes on, and nothing else starts there until it gives the branch up.</p>
+<p>The composer shows the turn of the selected branch, so typing while it runs queues; a turn on another branch has that branch (<a href="../../runtime/execution/control.html#branch-run-slots">two branches running at once</a>). Switching branches never waits: the composer then shows what runs on the entered branch, and the turn left runs on (<a href="../../runtime/execution/control.html#branch-switch">switching branches</a>).</p>
+<p>Stop is an interrupt: the composer is free on cancel intent. The branch is free once the stopped turn has done its last work, and a message sent before that waits for it.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Fact</th><th scope="col">The one place that decides it</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="#who-has-a-branch">Who has a branch</a></th><td><code translate="no">holder</code>, from the stored executions and the claims (<code translate="no">runtime/execution/branch_holder.py</code>)</td></tr>
+<tr><th scope="row"><a href="#the-claim">Work that no stored execution shows</a></th><td>A <code translate="no">Claim</code>, given out by <code translate="no">take</code></td></tr>
+<tr><th scope="row"><a href="#no-start-on-a-held-branch">Whether a turn may start</a></th><td>The two functions that create an attempt: <code translate="no">AttemptStore.lease</code> and <code translate="no">BranchesOperations._resume_transaction</code></td></tr>
+<tr><th scope="row"><a href="#turns-the-runtime-starts">How an admitted turn is started, waits or fails</a></th><td><code translate="no">CanonicalAgentEntry.activate</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="who-has-a-branch">Who has a branch</h2>
+<p>This is read from the stored execution, for every kind of turn. A new kind needs no entry in a list.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which branch (<code translate="no">branch_of</code>)</th><td>The <code translate="no">branch_id</code> of the stored request, for a turn that moves the head, a turn beside the selected branch, a scheduled run and a message from an agent of another conversation. A function run is on the branch that holds its call. A check-in, a helper of the same conversation, an App call and a workflow have none</td></tr>
+<tr><th scope="row">Holds it (<code translate="no">holds</code>)</th><td>While the turn has an attempt whose process may be alive, or is paused for an answer (<code translate="no">wait_open</code>, <code translate="no">system_access_required</code>). A turn the person paused, or one cut off, holds nothing</td></tr>
+<tr><th scope="row">Is next in line</th><td>A queued turn whose process is there, and a Job handed to the dispatcher. Nobody else is given the branch, but the turn that runs goes on. A Job that waits in an inbox has no place yet</td></tr>
+</tbody>
+</table>
+<p><code translate="no">holder(session, branch)</code> is the one answer: nobody, or the execution or operation with its state (<code translate="no">queued</code>, <code translate="no">running</code>, <code translate="no">waiting</code>, <code translate="no">ending</code>). Every request, frame and load asks it.</p>
+<p>Turns nobody typed (a notice, a sub-agent's result, a continuation after a limit, a pull request repair, a delivered message) also wait while a restart has still to decide whether a turn of the conversation goes on (<code translate="no">taken</code>).</p>
+
+<h3 id="the-claim">The claim</h3>
+<p>What the store does not show is a <code translate="no">Claim</code> in memory: a request being prepared, a compaction, a rewind, a branch operation, and the last work of a turn that has ended.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Moment</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Given out (<code translate="no">take</code>)</th><td>The only function that gives one out. It looks for a holder under the conversation's lock and raises <code translate="no">BranchTaken</code>, which names the holder, when somebody has the branch</td></tr>
+<tr><th scope="row">Its turn is admitted (<code translate="no">Claim.bind</code>)</th><td>The claim moves to the branch that turn writes on, so a retry or an edit no longer has the branch it left. From then on the stored execution says whether the turn runs</td></tr>
+<tr><th scope="row">Its turn has ended</th><td>The claim keeps the branch, as <code translate="no">ending</code>, until the last work is done, for at most 5 seconds (<code translate="no">ENDING_SECONDS</code>)</td></tr>
+<tr><th scope="row">Given back (<code translate="no">Claim.release</code>)</th><td>By its owner, the thread of the turn or the operation. Nobody else releases it. The release sends the clear and wakes who waits</td></tr>
+<tr><th scope="row">Other workers</th><td>The server shares its claims with them and sends the frames when one is taken, bound or released (<code translate="no">ClaimHost</code>)</td></tr>
+<tr><th scope="row">Other processes</th><td>An operation is also recorded in the conversation, and a turn is seen by its execution</td></tr>
+</tbody>
+</table>
+
+<h2 id="no-start-on-a-held-branch">No attempt starts on a held branch</h2>
+<p>A turn starts when its attempt is created. Two functions create one, each in a single transaction:</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Function</th><th scope="col">Creates the attempt of</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">AttemptStore.lease</code></th><td>A turn or a Job that starts for the first time</td></tr>
+<tr><th scope="row"><code translate="no">BranchesOperations._resume_transaction</code></th><td>Continue, Step, an answered question and the continuation of a checkpoint after a restart</td></tr>
+</tbody>
+</table>
+<p>Both take the number of the new attempt from <code translate="no">AttemptStore._next_generation</code>. It raises <code translate="no">BranchBusy</code> (code <code translate="no">branch_busy</code>, with the holder) while somebody else holds the branch (<code translate="no">branch_holder.in_the_way</code>), before the attempt is written. What another process runs counts too. No caller has a check of its own.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">What is refused</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">An admitted turn, whoever started it</th><td><code translate="no">CanonicalAgentEntry.activate</code> waits: until a turn may have ended (<code translate="no">subscribe_idle</code>), and at most 2 s for what other processes end. The log names the execution that holds the branch. A turn stopped, paused or ended while it waits does not run, and a Worker that stops leaves it to the next one</td></tr>
+<tr><th scope="row">A queued Job, and Continue of a paused Job</th><td>Keeps its place and takes no worker slot; the next Job is claimed (<code translate="no">claim_next</code>), so a helper of the turn that runs starts</td></tr>
+<tr><th scope="row">Continue or Step of any other turn</th><td>Refused; the turn stays paused, and nothing of the command is kept</td></tr>
+<tr><th scope="row">The continuation after a restart</th><td>Stays open and is tried again at the next pass</td></tr>
+</tbody>
+</table>
+<p>Three starts pass: a turn that has the branch already (an answered question goes on); one started inside the turn that has it (a <code translate="no">/merge</code> waits for its own merge turn); an attempt that only records a failed start (<code translate="no">starts=False</code>).</p>
+
+<h2 id="turns-the-runtime-starts">How a turn gets its branch</h2>
+<p>A turn nobody typed has its branch as a typed one does, for as long as it runs: Stop names it, and no other turn starts on its branch.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Turn</th><th scope="col">How it gets the branch</th></tr></thead>
+<tbody>
+<tr><th scope="row">Typed message, retry, edit, function run, compared models</th><td>Takes it before admission (<code translate="no">reserve_operation</code>)</td></tr>
+<tr><th scope="row">Channel message, ACP, MCP, A2A, <code translate="no">--print</code></th><td>Takes it before admission. A channel message waits up to 30 seconds; the others answer with the name of the holder instead of starting</td></tr>
+<tr><th scope="row">Reminder wake, task handed over from another part of the App</th><td>Takes it before admission (<code translate="no">owner_turn.start_owner_turn</code>); refused while somebody has it, or waits up to 10 minutes (<code translate="no">start_owner_turn_when_free</code>)</td></tr>
+<tr><th scope="row">Notice of a background command that ended, repair of a pull request, continuation after a usage limit</th><td>Takes it before admission without waiting; a busy conversation gets it at the next sweep</td></tr>
+<tr><th scope="row">A Goal's next turn, its verification, the new turn after a restart</th><td>Admitted first, then waits on its own thread until the branch is free. Its queued row is its place in line, and it gets a claim when it starts</td></tr>
+<tr><th scope="row">Message from another agent</th><td>Is a Job. It waits in the <a href="../../runtime/collaboration/agent-collaboration.html">inbox</a> while the branch is taken; once handed over it is next in line</td></tr>
+<tr><th scope="row">A sub-agent's result</th><td>Waits in the list of notices while the branch is taken (<code translate="no">taken</code>), then is admitted</td></tr>
+<tr><th scope="row">Scheduled run</th><td>Runs in a process of its own. It is skipped while an operation has its branch, and waits for a turn that has it</td></tr>
+<tr><th scope="row">Check-in, helper of the same conversation</th><td>Have no branch to wait for</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Launch</strong>: a turn with a claim runs through <code translate="no">run_turn</code> on the caller's thread, or <code translate="no">start_turn</code> on one of its own (<code translate="no">runtime/conversation/turn_admission/start_turn.py</code>). <code translate="no">start_turn</code> owns the claim: it activates the turn, does the last work and releases the branch.</li>
+<li><strong>Turns without a claim</strong> (a Job, a sub-agent's result, a merge, a scheduled run, a check-in) call <code translate="no">activate</code> themselves. Their stored execution alone says that they hold the branch, and clients follow their <code translate="no">execution.updated</code> frames.</li>
+<li><strong>A start that fails</strong> ends in <code translate="no">activate</code>, for every kind of turn (<a href="../../runtime/execution/control.html#attempt-leases">attempts</a>).</li>
+<li><strong>Why the Goal's turn is admitted first</strong>: the turn before it still has the branch when it admits the next one, and the admission is what makes the continuation durable. Taking the branch first would wait on the thread that has to release it.</li>
+<li><strong>A queued turn that is stopped or superseded while it waits</strong> takes nothing and does not run.</li>
+<li><strong>Tests</strong>: <code translate="no">tests/component/execution/test_branch_holder.py</code>, <code translate="no">tests/component/execution/test_branch_starts.py</code>, <code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>, <code translate="no">tests/unit/processes/test_exit_notices.py</code>, <code translate="no">tests/unit/agent/workflows/test_chat_goal.py</code>.</li>
+</ul>
+
+<h3 id="what-a-following-turn-has">What a turn that continues another has from it</h3>
+<p>Four turns continue a stored one, and <code translate="no">following_request</code> (<code translate="no">runtime/agent/turns/request.py</code>) builds the request of each. <code translate="no">INHERITED_FIELDS</code> names what goes on: the conversation and branch, the Agent, settings and permissions, who spoke, whose work it is and where the answer goes.</p>
+<p>Every other field belongs to one turn and starts at its default: its text, attachments, notes and slash action, and marks such as <code translate="no">starts_goal</code>, <code translate="no">compare</code>, <code translate="no">restart_resume</code> and <code translate="no">notice</code>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Turn</th><th scope="col">What it continues, and what it says itself</th></tr></thead>
+<tbody>
+<tr><th scope="row">Notice of a background command, repair of a pull request</th><td>The conversation's last chat turn; a check-in or a scheduled run only when there is no other. Its own source, and <code translate="no">detached</code> and <code translate="no">automation</code> worked out from that turn</td></tr>
+<tr><th scope="row">Continuation after a usage limit</th><td>The turn that failed, with settings chosen since and its place in the count. A scheduled task's run is asked the same again</td></tr>
+<tr><th scope="row">Continuation after a restart</th><td>The turn that was cut off. It answers the same message, so its Goal, its comparison and the count of limit continuations go on</td></tr>
+<tr><th scope="row">A Goal's next turn</th><td>The Goal's last turn, with the Goal it is bound to; a completion check brings its own text and candidate</td></tr>
+</tbody>
+</table>
+<p>A new field of <code translate="no">TurnRequest</code> is put in <code translate="no">INHERITED_FIELDS</code> or in the test's list of what belongs to one turn; <code translate="no">tests/unit/agent/execution/test_following_request.py</code> fails until then.</p>
+
+<h2 id="finishing">A message sent the moment a turn ends</h2>
+<p>A turn's terminal frame (<code translate="no">result</code>, or <code translate="no">error</code>) goes out after its execution has ended but before its branch is free: the run still settles its ending and context figures, then sends <code translate="no">running_task_clear</code>, about a tenth of a second later. The web page, the terminal client, <code translate="no">--print</code>, channels and scripts all may send in that gap, so <code translate="no">branch_holder.take</code> waits for them.</p>
+<table class="stack">
+<caption>Who has the branch, as a request for it arrives</caption>
+<thead><tr><th scope="col">Holder</th><th scope="col">The request</th></tr></thead>
+<tbody>
+<tr><th scope="row">A turn that is ending: stopped, or ended with its last work left</th><td>Waits, with no lock held, until the branch is released, then takes it; up to 5 seconds (<code translate="no">ENDING_SECONDS</code>), after which a turn still being stopped is answered <code translate="no">run_active</code>, and an ended one holds the branch no more</td></tr>
+<tr><th scope="row">A turn that runs, waits for an answer or is next in line; any other operation</th><td>Refused at once, <code translate="no">run_active</code>, unless the caller waits longer (a channel message, a wake)</td></tr>
+<tr><th scope="row">The same request (its key)</th><td>A repeat (<a href="../../runtime/execution/control.html#branch-operations">one foreground operation per branch</a>)</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Every request that takes a branch</strong> goes through <code translate="no">take</code>, so none has a wait of its own (<a href="#turns-the-runtime-starts">who takes it</a>).</li>
+<li><strong>A wait logs</strong> the execution or operation that has the branch.</li>
+<li><strong>Why not free the branch first</strong>: the last work still writes the branch's figures and settles the ending, so a turn admitted then could write beside it. Codex does the same: input that arrives between the end of a turn and <code translate="no">TurnComplete</code> waits (<code translate="no">codex-rs/core/src/tasks/mod.rs</code> <code translate="no">on_task_finished</code>, <code translate="no">session/inject.rs</code>).</li>
+<li><strong>Test</strong>: <code translate="no">tests/component/webui/chat/test_send_after_result.py</code> sends through the real chat handler the instant the first turn's <code translate="no">result</code> is broadcast, and right after a Stop.</li>
+</ul>
 
 <h2 id="stop">Stop</h2>
 <p>During checkout the client waits for the selected branch’s state before allowing Stop. It keeps the previous branch’s execution and <a href="send-queue-reliability.html#branch-destination">queued drafts</a> separate. On the first turn an execution ID can arrive before the first branch acknowledgement. Stop can already target that execution.</p>
@@ -14,9 +128,19 @@
 </ol>
 <p class="note"><code translate="no">cancelling: true</code> on the running task or <code translate="no">drain: "never"</code> would lock the composer until <code translate="no">running_task_clear</code>. Claude Code: Enter while running queues, Esc interrupts then sends the queue. Vercel AI SDK: stop aborts now.</p>
 
+<h2 id="occupancy-is-released-on-cancel-intent">Release on cancel intent</h2>
+<p>When <code translate="no">cancel_execution</code> succeeds:</p>
+<ol>
+<li>The turn's row is <code translate="no">cancelling</code>, so the holder's state is <code translate="no">ending</code>. Clients are told at once (<code translate="no">_tell_stopped</code>): <code translate="no">running_task</code> with status <code translate="no">cancelling</code>.</li>
+<li>The turn's own thread ends the turn, does its last work and releases the claim. Nobody else releases it, so a stop has no effect on a newer turn.</li>
+<li>The release sends <code translate="no">running_task_clear</code>, naming the finished turn, never a <code translate="no">running_task</code> for the next owner.</li>
+</ol>
+<p class="note">A message sent right after Stop waits for that release (<a href="#finishing">above</a>). A clear is honored only when it matches the execution the client shows; an unscoped clear after stop-and-send is stale.</p>
+
 <h2 id="send-receipts">Send receipts</h2>
 <p>A receipt answers one session and client request. An admitted duplicate confirms the original user message once. Only an ordered run state can say what still runs. A conflict returns the draft to the sender. A receipt for a different request cannot change the draft, attachments or Stop.</p>
 <p>Only a pending reservation authorizes one delayed repeat of the exact frame on the same socket. A Stop, disconnect or acknowledgement cancels that repeat. A missing answer has a deadline. The user can retry an unconfirmed text or queued send under the same ID. Editing starts a separate request. No transport frame is persisted.</p>
+
 <h2 id="foreground-identity">Foreground identity</h2>
 <ul>
 <li>The server orders branch occupancy with <code translate="no">run_seq</code>. An update for an individual execution has its own sequence. That sequence orders events for one execution only. A conflicting projection leaves the live owner intact.</li>
@@ -28,66 +152,18 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">One occupancy source per side</th><td>Client: <code translate="no">runningTasks</code>, mirrored to the composer. Server: <code translate="no">_running_tasks</code> plus the canonical driver. Row <code translate="no">status</code> renders bubbles and never gates the composer, and the reverse. The server's <code translate="no">transcript_update</code> is the only writer of a row's status; occupancy frames write no row</td></tr>
+<tr><th scope="row">One occupancy source per side</th><td>Client: <code translate="no">runningTasks</code>, mirrored to the composer. Server: <code translate="no">branch_holder.holder</code> (<a href="#who-has-a-branch">who has a branch</a>). Row <code translate="no">status</code> renders bubbles and never gates the composer, and the reverse. The server's <code translate="no">transcript_update</code> is the only writer of a row's status; occupancy frames write no row</td></tr>
 <tr><th scope="row">Terminal states are irreversible</th><td>Once <code translate="no">cancelled</code>, <code translate="no">completed</code>, <code translate="no">failed</code>, <code translate="no">error</code>, <code translate="no">interrupted</code> or <code translate="no">done</code>, no later frame restores a running look. <code translate="no">cancelling</code> is server-internal; the client treats it as cancelled</td></tr>
-<tr><th scope="row">Placeholders never overwrite identity</th><td>An empty <code translate="no">{ msg_id: "" }</code> reservation writes only into an empty slot; <code translate="no">msg_id</code> and <code translate="no">execution_id</code> are what lets stop cancel</td></tr>
-<tr><th scope="row">Only the turn's own terminal frame releases</th><td>A nested <code translate="no">display:"runtime"</code> result finalizes its card. Late <code translate="no">running_task</code> frames for a cancelled turn do not revive the slot</td></tr>
+<tr><th scope="row">Placeholders never overwrite identity</th><td>An empty <code translate="no">{ msg_id: "" }</code> reservation writes only where no turn is shown; <code translate="no">msg_id</code> and <code translate="no">execution_id</code> are what lets stop cancel</td></tr>
+<tr><th scope="row">Only the turn's own terminal frame releases</th><td>A nested <code translate="no">display:"runtime"</code> result finalizes its card. Late <code translate="no">running_task</code> frames for a cancelled turn do not bring it back</td></tr>
 <tr><th scope="row">Stop never fails silently</th><td>If no execution resolves, the server sends an error frame, the HTTP route's 404 equivalent</td></tr>
 </tbody>
 </table>
 <p class="note">Shared with Codex CLI (authority on the core session's running turn, UI state from <code translate="no">TurnStarted</code>, <code translate="no">TurnCompleted</code>, <code translate="no">TurnAborted</code>, no protocol-level cancelling) and Claude Code (<code translate="no">QueryGuard</code> flips idle in the same frame, partial text commits as a normal message).</p>
 
-<h2 id="occupancy-is-released-on-cancel-intent">Release on cancel intent</h2>
-<p>The slot is <code translate="no">_running_tasks</code>; the canonical driver owns the active attempt, its cooperative cancel event and attempt generation. Transport reservations claim no <code translate="no">run_control</code> token and derive no id from <code translate="no">{msg_id}_reply</code>. When <code translate="no">cancel_execution</code> succeeds:</p>
-<ol>
-<li>Match the admitted <code translate="no">execution_id</code> to <code translate="no">session_id</code> and <code translate="no">msg_id</code>.</li>
-<li><code translate="no">_finish_owned_run(session_id, msg_id)</code> removes the transport slot. It no-ops on a mismatched <code translate="no">msg_id</code>, so a newer reservation is safe and the cancelled turn's <code translate="no">finally</code> is harmless.</li>
-<li>Broadcast the slot's state. While the execution is still ending the frame is <code translate="no">running_task</code> with status <code translate="no">cancelling</code>; the turn's end broadcasts <code translate="no">running_task_clear</code>, naming the finished turn. If another owner already holds the slot, the frame is still that clear, never a <code translate="no">running_task</code> for the new owner.</li>
-</ol>
-<p class="note">The next <code translate="no">_try_reserve_run</code> does not wait for the old driver thread. A clear is honored only when it matches the slot's execution; an unscoped clear after stop-and-send is stale.</p>
-
-<h2 id="finishing">A message sent the moment a turn ends</h2>
-<p>A turn's terminal frame (<code translate="no">result</code>, or <code translate="no">error</code>) goes out after its execution has ended but before its slot is free: the run still settles its ending and context figures, then sends <code translate="no">running_task_clear</code>, about a tenth of a second later.</p>
-<p>A message sent on seeing "done" used to be refused <code translate="no">run_active</code> in that gap, and only the web page re-sends a refusal.</p>
-<table class="stack">
-<caption>Holder of the branch's slot, as a request for it arrives</caption>
-<thead><tr><th scope="col">Holder</th><th scope="col">The request</th></tr></thead>
-<tbody>
-<tr><th scope="row">A turn that has sent its terminal frame</th><td>Waits, with no lock held, until the slot is given back, then takes it; up to 5 seconds (<code translate="no">FINISHING_WAIT_SECONDS</code>), after which it is refused as before</td></tr>
-<tr><th scope="row">Nobody any more: it left after the request was refused</th><td>Tries once more</td></tr>
-<tr><th scope="row">A turn still running, any other operation</th><td>Refused at once, <code translate="no">run_active</code></td></tr>
-<tr><th scope="row">The same request (its key)</th><td>A repeat (<a href="../../runtime/execution/control.html#branch-operations">one foreground operation per branch</a>), never waited for</td></tr>
-</tbody>
-</table>
-<ul>
-<li><strong>The mark</strong>: the turn runtime calls <code translate="no">run_slot.finishing</code> just before it sends the frame, so no one sees "done" while the slot does not know it. The slot is the one the turn's message id holds, wherever a switch moved it (<code translate="no">mark_run_finishing</code>).</li>
-<li><strong>Every entry</strong>: a send, a side-branch send, <code translate="no">reserve_operation</code> (retry, edit, function run) and the runtime's own turns (owner turns, channels, <code translate="no">--print --resume</code> through the Worker) all wait the same way.</li>
-<li><strong>Why not free the slot first</strong>: the finish-up still writes the branch's figures and settles the ending, so a turn admitted then could write beside it. Codex does the same as here: the active turn is marked <code translate="no">finishing</code> before <code translate="no">TurnComplete</code>, and input that arrives meanwhile waits on it (<code translate="no">codex-rs/core/src/tasks/mod.rs</code> <code translate="no">on_task_finished</code>, <code translate="no">session/inject.rs</code>).</li>
-<li><strong>Why not in the client</strong>: the terminal client, <code translate="no">--print</code>, channels and scripts would each need their own retry.</li>
-<li><strong>Test</strong>: <code translate="no">tests/component/webui/chat/test_send_after_result.py</code> sends through the real chat handler the instant the first turn's <code translate="no">result</code> is broadcast.</li>
-</ul>
-
-<h2 id="turns-the-runtime-starts">Turns the runtime starts on its own</h2>
-<p>A turn nobody typed holds the same slot a typed one does, for as long as it runs: clients are told it runs (<code translate="no">running_task</code>, or <code translate="no">branch_running_task</code> on a branch that is not selected), Stop names it, and no other turn starts on its branch.</p>
-<table class="stack fixed">
-<thead><tr><th scope="col">Turn</th><th scope="col">How it takes the slot</th></tr></thead>
-<tbody>
-<tr><th scope="row">Reminder wake, handed-over message</th><td>Reserves before admission (<code translate="no">owner_turn.start_owner_turn</code>); refused while a turn holds it</td></tr>
-<tr><th scope="row">Notice of a background command that ended</th><td>Reserves before admission without waiting (<code translate="no">process_notices.deliver</code>); a busy conversation gets it at the next sweep</td></tr>
-<tr><th scope="row">A Goal's next turn, its verification, a Goal started from the controls</th><td>Admitted first, from inside the turn before it, then waits on its own thread for the branch's slot and takes it (<code translate="no">run_slot.hold_admitted</code>, <code translate="no">ServerRunSlot.adopt</code>)</td></tr>
-</tbody>
-</table>
-<ul>
-<li><strong>Why the Goal's turn is admitted first</strong>: the turn before it still holds the slot when it admits the next one, and the admission is what makes the continuation durable. Reserving first would wait on the thread that has to free the slot.</li>
-<li><strong>Which slot</strong>: the turn's own branch (<code translate="no">branch_id</code>): the selected branch's slot, or that branch's own when another one is selected.</li>
-<li><strong>Why a slot at all</strong>: a turn with no slot is announced to no client, and a load answers <code translate="no">run_active: false</code> for a conversation that is working; a notice and a Goal's next turn could also run on one branch at once.</li>
-<li><strong>A queued turn that is stopped or superseded while it waits</strong> takes nothing and does not run.</li>
-<li><strong>Tests</strong>: <code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>, <code translate="no">tests/unit/processes/test_exit_notices.py</code>, <code translate="no">tests/unit/agent/workflows/test_chat_goal.py</code>.</li>
-</ul>
-
 <h2 id="a-client-that-connects-mid-turn">A client that connects mid-turn</h2>
 <p>Run frames announce a turn as it starts, so a new connection asks once: <code translate="no">get_running_sessions</code> is answered <code translate="no">running_sessions</code>, one run state per conversation with a turn on any branch, each shaped like <code translate="no">run_state</code> (<code translate="no">run_active</code>, <code translate="no">run_task</code>, <code translate="no">running_branches</code>, <code translate="no">run_seq</code>). The client applies each (<code translate="no">applyRunState</code>) and sends <code translate="no">get_run_state</code> for a conversation it still shows running that the answer leaves out, which clears it.</p>
-<p class="note">One rule decides whether a durable turn is the page's running turn: its <code translate="no">branch_id</code> against the branch selected now, on the server (<code translate="no">on_selected_branch</code>) and on the page (<code translate="no">onSelectedBranch</code>); the <code translate="no">side_branch</code> flag frozen at admission answers only when one of the two is unknown.</p>
+<p class="note">One rule decides whether a durable turn is the page's running turn: <a href="#who-has-a-branch">its branch</a> against the branch selected now, on the server (<code translate="no">holder</code>) and on the page (<code translate="no">onSelectedBranch</code>); the <code translate="no">side_branch</code> flag frozen at admission answers on the page when one of the two is unknown.</p>
 
 <h2 id="run-state-frames-are-ordered-by-run_seq">Run-state frames are ordered by <code translate="no">run_seq</code></h2>
 <p><code translate="no">running_task</code>, <code translate="no">running_task_clear</code>, <code translate="no">run_state</code> and <code translate="no">session_loaded</code> (<code translate="no">run_active</code>, <code translate="no">run_task</code>) carry it: a server-wide increasing number (<code translate="no">server._next_run_seq()</code>, microsecond wall time, increasing across worker restarts and exact in JSON), taken before the frame's run state is read.</p>
@@ -95,7 +171,7 @@
 <thead class="sr"><tr><th scope="col">Frame</th><th scope="col">Client</th></tr></thead>
 <tbody>
 <tr><th scope="row">Out of order</th><td>A load reads "running" then is sent after the clear, so run state applies only if <code translate="no">run_seq</code> is newer than the last for that session (<code translate="no">lib/chat/decisions/run-seq.ts</code> <code translate="no">acceptRunFrame</code>)</td></tr>
-<tr><th scope="row">Stale load</th><td>Still confirms restored steer receipts, but leaves the slot and queue alone</td></tr>
+<tr><th scope="row">Stale load</th><td>Still confirms restored steer receipts, but leaves the running task and queue alone</td></tr>
 <tr><th scope="row">No <code translate="no">run_seq</code> (local placeholder, chat acknowledgement)</th><td>Applies as before, guarded by the clear's identity match</td></tr>
 </tbody>
 </table>
@@ -106,7 +182,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">running_task</code> for the cancelled <code translate="no">execution_id</code></th><td>Cannot revive the task: <code translate="no">run_seq</code> and the pending cancel guard it</td></tr>
 <tr><th scope="row">Text and row changes after Stop</th><td>Not sent. <code translate="no">_broadcast_chat_response</code> keeps post-stop silence for text frames, and the publisher drops non-terminal changes to rows of a cancelled execution. The terminal <code translate="no">row_upsert</code> still goes and ends the overlay</td></tr>
-<tr><th scope="row">A rejected cancel</th><td>When the rejection's <code translate="no">latest_snapshot</code> proves the run still goes, the overlay clears, the run slot comes back and later text appears</td></tr>
+<tr><th scope="row">A rejected cancel</th><td>When the rejection's <code translate="no">latest_snapshot</code> proves the run still goes, the overlay clears, the running task comes back and later text appears</td></tr>
 <tr><th scope="row"><code translate="no">running_task</code> after a finished turn's <code translate="no">result</code></th><td>Clears the composer's running task only. The reply row's status comes from the server's <code translate="no">transcript_update</code>, so the client writes no row here</td></tr>
 </tbody>
 </table>

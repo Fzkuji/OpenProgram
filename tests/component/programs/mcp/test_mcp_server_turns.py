@@ -297,7 +297,7 @@ def test_cancel_barrier_before_admission_never_activates_prompt(monkeypatch) -> 
         def fail_admission(self, admission, *, reason_code, target=None):
             failed.append((admission.execution_id, reason_code))
 
-        async def activate(self, _admission):
+        async def activate(self, _admission, *, on_activated=None):
             activated.set()
 
     monkeypatch.setattr(
@@ -350,7 +350,7 @@ def test_pre_admission_cancel_cleans_guard_before_next_prompt(monkeypatch) -> No
         def fail_admission(self, *_args, **_kwargs):
             return None
 
-        async def activate(self, admission):
+        async def activate(self, admission, *, on_activated=None):
             if admission.execution_id == "exec-second":
                 second_active.set()
                 await asyncio.to_thread(release_second.wait, 2)
@@ -952,7 +952,7 @@ def test_two_services_cannot_share_or_cross_cancel_one_process_session() -> None
             30,
         )
         assert result_b.is_error is True
-        assert _payload(result_b) == {"error": "prompt execution failed"}
+        assert record_a.execution_id in _payload(result_b)["error"], "it names who has the conversation"
         assert not entered["b"].is_set()
 
         assert _payload(await service_a.prompt_cancel(session_id))["cancelled"] is True

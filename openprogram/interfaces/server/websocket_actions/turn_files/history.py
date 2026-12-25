@@ -374,7 +374,7 @@ def _turn_branch_blocker(session_id: str, turn_id: str) -> dict | None:
 
 
 def _hold_turn_branches(session_id: str, turn_id: str, direction: str = "revert",
-                        idempotency_key: str | None = None) -> tuple[dict | None, list[str]]:
+                        idempotency_key: str | None = None) -> tuple[dict | None, list]:
     """Hold the branches whose line holds this turn while its files change.
 
     A repeat with the idempotency key of the revert or reapply holding them
@@ -419,7 +419,7 @@ async def handle_revert_turn(ws, cmd: dict) -> None:
     session_id = (cmd.get("session_id") or "").strip()
     msg_id = (cmd.get("msg_id") or "").strip()
     from openprogram.interfaces.server import server as server
-    refusal, owners = (await _run(lambda: _hold_turn_branches(
+    refusal, held = (await _run(lambda: _hold_turn_branches(
         session_id, msg_id, "revert", cmd.get("idempotency_key") or None))
                        if session_id else (None, []))
     if refusal is not None:
@@ -433,7 +433,7 @@ async def handle_revert_turn(ws, cmd: dict) -> None:
                 idempotency_key=(cmd.get("idempotency_key") or None),
             ))
         finally:
-            await _run(lambda: server.release_branches_operation(session_id, owners))
+            await _run(lambda: server.release_branches_operation(held))
             # A window whose answer is lost asks for the receipt when told.
             operation_receipts.changed(cmd.get("idempotency_key"))
     result = _stable_file_result(result)
@@ -461,7 +461,7 @@ async def handle_reapply_turn(ws, cmd: dict) -> None:
     session_id = (cmd.get("session_id") or "").strip()
     msg_id = (cmd.get("msg_id") or "").strip()
     from openprogram.interfaces.server import server as server
-    refusal, owners = (await _run(lambda: _hold_turn_branches(
+    refusal, held = (await _run(lambda: _hold_turn_branches(
         session_id, msg_id, "reapply", cmd.get("idempotency_key") or None))
                        if session_id else (None, []))
     if refusal is not None:
@@ -475,7 +475,7 @@ async def handle_reapply_turn(ws, cmd: dict) -> None:
                 idempotency_key=(cmd.get("idempotency_key") or None),
             ))
         finally:
-            await _run(lambda: server.release_branches_operation(session_id, owners))
+            await _run(lambda: server.release_branches_operation(held))
             # A window whose answer is lost asks for the receipt when told.
             operation_receipts.changed(cmd.get("idempotency_key"))
     result = _stable_file_result(result)

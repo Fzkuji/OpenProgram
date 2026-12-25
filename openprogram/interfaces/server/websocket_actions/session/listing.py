@@ -153,8 +153,7 @@ def _format_session_row(
 def _running_session_ids() -> set[str]:
     try:
         from openprogram.interfaces.server import server as _s
-        with _s._running_tasks_lock:
-            return set(_s._running_tasks.keys())
+        return _s.running_session_ids()
     except Exception:
         return set()
 

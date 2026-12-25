@@ -158,7 +158,7 @@
 <tr><th scope="row">Cursor 和 Hermes 是否在运行</th><td>最后一轮里没回结果的调用就是正在运行的工具，回复表示结束；常看的文件是它们库的预写日志。每个 App 的回合都在最后一次写入十分钟后不再算运行。</td></tr>
 <tr><th scope="row">不装 hook</th><td>hook（claude-code-ui、Ping Island、Orca 在用）能补上文件里唯一没有的信息：等用户批准权限。但它在每个会话的每个事件上都要跑命令，还要改用户自己的设置。magpie 不装，而且权限提示用户本来就在正在用的那个 App 里回答。</td></tr>
 <tr><th scope="row">这一轮写成运行中</th><td>回复写成 <code translate="no">running</code>，没有结果的调用也写成运行中，对话里就按这里自己回合的样子显示；App 那边这一轮结束后再写一次，改成完成。</td></tr>
-<tr><th scope="row">外部活动和这里的回合分开</th><td>用 <code translate="no">app_activity</code> 推送，会话列表每一行也带同样的字段，不占运行槽位：那一轮不归 OpenProgram 停止，运行槽位的准入和清理属于这里跑的回合。</td></tr>
+<tr><th scope="row">外部活动和这里的回合分开</th><td>用 <code translate="no">app_activity</code> 推送，会话列表每一行也带同样的字段，不占用分支：那一轮不归 OpenProgram 停止。</td></tr>
 <tr><th scope="row">这期间在这里发的消息会等</th><td>两个进程同时写一个 Claude Code 会话会把它分叉。在 Claude 引擎上从这里发的回合，在注册表显示 App 的进程还在这个会话里忙时先等，再留一点时间让同步把那一轮写进来，然后据此安排交接。</td></tr>
 <tr><th scope="row">文字一块一块到</th><td>Claude Code 在模型回复完整后才写下一条消息的各个块，所以文字按块到，读文件的方式都看不到逐字输出。接在<a href="../../integrations/model-gateway.zh.html">模型网关</a>上的 harness 由 Worker 自己转发流。</td></tr>
 </tbody>

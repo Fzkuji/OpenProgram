@@ -38,7 +38,7 @@
 <tr><th scope="row">取消</th><td>取消不能撤回已记录的消息；<code translate="no">MAX_PENDING</code> 收件箱淘汰会取消预接纳的 Job</td><td><code translate="no">execution.cancel</code> 带 <code translate="no">execution_id</code> 和 <code translate="no">expected_version</code>：排队的撤回，运行的进入取消</td></tr>
 <tr><th scope="row">级联</th><td colspan="2">遵循执行父子关系：停止任务会停止它派生的所有任务</td></tr>
 <tr><th scope="row">他人的任务</th><td><code translate="no">manage_session</code> 校验 <code translate="no">MODE_RANK</code>，非所有者不能放宽 <code translate="no">permission_mode</code></td><td><code translate="no">read_conversation</code> 和 <code translate="no">close_agent</code> 允许执行会话、调用方会话、祖先链或 <code translate="no">session-manager</code> / 所有者编排器（<code translate="no">_ownership.py</code>）。对侧分支传 <code translate="no">close_agent(..., stop_only=True)</code> 只停止该末端上未结束的 Job。</td></tr>
-<tr><th scope="row">并发</th><td><code translate="no">inbox.drain</code> 在激活栅栏保护下每轮最多派发一条 <code translate="no">scope="session"</code> 条目（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）；<code translate="no">steer=True</code> 绝不回退到无关分支</td><td>忙碌目标排队而不分叉多余兄弟分支；活动分支运行时暴露实时 <code translate="no">run_active</code> 占用与停止控制</td></tr>
+<tr><th scope="row">并发</th><td><code translate="no">inbox.drain</code> 在分支空闲时交出消息；同一分支的下一条接在它的回复之后（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）；<code translate="no">steer=True</code> 绝不回退到无关分支</td><td>忙碌目标排队而不分叉多余兄弟分支；活动分支运行时暴露实时 <code translate="no">run_active</code> 占用与停止控制</td></tr>
 </tbody>
 </table>
 
@@ -164,7 +164,7 @@ openprogram config set agent.max_spawn_fanout 8</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">已验证</th><td>O(1) 元数据寻址、单条目 FIFO <code translate="no">inbox.drain</code> 栅栏、严格 <code translate="no">steer=True</code>、无转交死锁内联消费、不污染外部 <code translate="no">mark_merged</code> 的跨会话 Job 镜像、统一 <code translate="no">openSessionAtBranch</code> 分屏导航、<code translate="no">asked_in_session</code> 批准持久化、实时 <code translate="no">run_active</code> 占用，以及无头 <code translate="no">openprogram sessions &lt;verb&gt;</code> CLI</td></tr>
+<tr><th scope="row">已验证</th><td>O(1) 元数据寻址、每个分支按 FIFO 顺序的 <code translate="no">inbox.drain</code>、严格 <code translate="no">steer=True</code>、无转交死锁内联消费、不污染外部 <code translate="no">mark_merged</code> 的跨会话 Job 镜像、统一 <code translate="no">openSessionAtBranch</code> 分屏导航、<code translate="no">asked_in_session</code> 批准持久化、实时 <code translate="no">run_active</code> 占用，以及无头 <code translate="no">openprogram sessions &lt;verb&gt;</code> CLI</td></tr>
 <tr><th scope="row">未解决</th><td><code translate="no">read_conversation</code> 读取本地会话存储时不按 Agent 检查所有者 ACL；按 provider 的并发上限和供程序使用的 <code translate="no">agent</code> <code translate="no">output_schema</code> 暂缓实现</td></tr>
 </tbody>
 </table>
@@ -173,7 +173,7 @@ openprogram config set agent.max_spawn_fanout 8</code></pre>
 <ul>
 <li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/agent/__init__.py">已注册模型工具</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/send_message/manage_session/manage_session.py">manage_session</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/cli/commands/conversations/sessions.py">无头 sessions CLI</a></li>
 <li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/conversation/peer_agents/sub_agent_run.py">Attach 节点</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/chat/messages/cards/attach-card.tsx">AttachCard</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/lib/runtime-bridge/session/conversations.ts">openSessionAtBranch</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/server/transcript/rows.py">行投影</a></li>
-<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/progress.py">Job 完成</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/notices.py">通知</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/dispatch.py">分派</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/execution/projections/foreground.py">前台占用</a></li>
+<li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/progress.py">Job 完成</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/notices.py">通知</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/jobs/runner/dispatch.py">分派</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/execution/branch_holder.py">前台占用</a></li>
 <li><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/agents/send_message/send_message/send_message.py">消息投递</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/conversation/peer_agents/inbox.py">FIFO 收件箱</a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/programs/tools/knowledge/read_conversation.py">历史读取</a></li>
 </ul>
 </details>

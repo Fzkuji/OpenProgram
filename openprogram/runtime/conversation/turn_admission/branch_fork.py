@@ -9,7 +9,7 @@ there is no branch to keep. A retry of a turn whose reply is only an error
 (the model was refused, the request timed out, nothing was written or run)
 takes that turn's place: the caller removes the failed turn once the new
 one is written, so trying again after an error does not leave a branch per
-attempt. The caller holds the branch's slot, admits the
+attempt. The caller has the branch, admits the
 turn and writes the message; this module only decides what to write.
 """
 from __future__ import annotations

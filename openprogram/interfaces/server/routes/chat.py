@@ -292,9 +292,9 @@ def register(app):
 
         New model: fork = move HEAD to the pivot in the same session.
         The next user turn from there writes a sibling, forking the
-        DAG naturally. No new session, no history copy. Same backend
-        op as ``/api/chat/checkout`` (the sibling navigator); kept as a
-        separate endpoint for back-compat with older clients.
+        DAG naturally. No new session, no history copy. The same as
+        ``/api/chat/checkout`` (the sibling navigator); the SDK's
+        ``fork_at`` calls this one.
         """
         from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.rbac import (
@@ -326,35 +326,10 @@ def register(app):
 
         from openprogram.state.store.session.conversation_work import run_for_conversation
 
-        def move_head() -> bool:
-            # Under the conversation's lock: runs in its lane, off the loop.
-            from openprogram.runtime.context.session_database import default_db
-            db = default_db()
-            if not db.message_exists(session_id, pivot_id):
-                return False
-            db.set_head(session_id, pivot_id)
-            with _s._sessions_lock:
-                conv = _s._sessions.get(session_id)
-                if conv is not None:
-                    conv["head_id"] = pivot_id
-                    try:
-                        conv["messages"] = db.get_branch(session_id) or []
-                    except Exception:
-                        # The head move already landed in the DB; a failed reload
-                        # leaves the cached transcript on the old branch until the
-                        # next load.
-                        _log.warning(
-                            "transcript not reloaded after checkout for session %s",
-                            session_id, exc_info=True)
-            _s._save_session(session_id)
-            return True
+        from .chat_branches import _checkout
 
-        if not await run_for_conversation(session_id, move_head):
-            return JSONResponse(content={"error": "unknown msg"}, status_code=404)
-        return JSONResponse(content={
-            "session_id": session_id,
-            "head_id": pivot_id,
-        })
+        # Under the conversation's lock: runs in its lane, off the loop.
+        return await run_for_conversation(session_id, _checkout, _s, session_id, pivot_id, body)
 
     async def _set_archived(body: dict | None, archived: bool):
         """Shared body of the archive / unarchive endpoints.
@@ -701,8 +676,8 @@ def register(app):
             from openprogram.state.store.session.conversation_work import run_for_conversation
 
             await run_for_conversation(session_id, _create_private, session_id, project_id or None)
-        # Session creation, the run slot and the call's records all take the
-        # conversation's lock (the slot waits up to the store's budget):
+        # Session creation, taking the branch and the call's records all need the
+        # conversation's lock (waited for up to the store's budget):
         # off the event loop, so a held conversation delays this call only.
         from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import run_one_attempt
         result = await run_one_attempt(
@@ -890,23 +865,22 @@ def run_agent_method_call(
             "status_code": 409,
         }
     msg_id = uuid.uuid4().hex
-    # Claim the same atomic session occupancy used by chat before mutating
-    # the DAG. The reservation covers parent-side node creation; activation
-    # below hands ownership to the direct function worker.
+    # Take the branch like a chat message does, before anything is written.
+    # The claim covers the node creation here; the run owns it from there on.
     from openprogram.runtime.conversation.run_control.priority import sending
 
     with sending(session_id):
-        refusal = _s.reserve_operation(
+        refusal, claim = _s.reserve_operation(
             session_id, "function", msg_id, on_repeat="refuse",
             key=f"send:{client_request_id}" if client_request_id else None,
-            fingerprint=fingerprint,
+            fingerprint=fingerprint, label=name,
         )
     if refusal is not None:
-        return _function_refusal(refusal, session_id)
+        return dict(_SESSION_DELETED) if _s._session_deleted(session_id) else _function_refusal(refusal, session_id)
     # Waiting for the previous turn can outlast the deletion's scan of
     # active executions. Do not start a Goal or write a call node afterward.
     if _s._session_deleted(session_id):
-        _s._release_run_reservation(session_id, msg_id)
+        claim.release()
         return dict(_SESSION_DELETED)
     if name == "goal":
         # A Goal starts with a chat turn, but its form submission shares the
@@ -917,36 +891,33 @@ def run_agent_method_call(
         try:
             goal = chat.create(session_id, kwargs["prompt"], **goal_options)
             if _s._session_deleted(session_id):
+                claim.release()
                 return dict(_SESSION_DELETED)
-            options = {
-                "msg_id": msg_id, "client_request_id": client_request_id,
-                "client_request_fingerprint": fingerprint,
-            } if client_request_id else {}
+            options = {"msg_id": msg_id}
+            if client_request_id:
+                options.update(client_request_id=client_request_id, client_request_fingerprint=fingerprint)
             if goal_actor is not None:
                 options["trusted_actor"] = goal_actor
-            return chat.start_from_controls(session_id, expected=chat.identity(goal), **options)
-        except ExecutionConflict as exc:
-            if exc.code != "request_admitted" or not client_request_id:
-                raise
-            repeat = repeated_send(session_id, client_request_id, fingerprint, True)
-            return _function_refusal(repeat, session_id)
-        except ValueError as exc:
-            return {"error": str(exc), "status_code": 409}
-        finally:
-            # The durable admission now protects this branch. Its Goal
-            # runner adopts the slot when this provisional holder lets go.
-            _s._release_run_reservation(session_id, msg_id)
+            return chat.start_from_controls(session_id, expected=chat.identity(goal), claim=claim, **options)
+        except BaseException as exc:
+            claim.release()
+            if isinstance(exc, ExecutionConflict) and exc.code == "request_admitted" and client_request_id:
+                repeat = repeated_send(session_id, client_request_id, fingerprint, True)
+                return _function_refusal(repeat, session_id)
+            if isinstance(exc, ValueError):
+                return {"error": str(exc), "status_code": 409}
+            raise
     try:
         provider, model = _s.runtime_management._resolve_session_provider_model(conv)
     except BaseException as exc:
-        _s._release_run_reservation(session_id, msg_id)
+        claim.release()
         return {
             "error": f"failed to resolve the session model: {type(exc).__name__}: {exc}",
             "code": "model_resolution_failed",
             "status_code": 500,
         }
     if not provider:
-        _s._release_run_reservation(session_id, msg_id)
+        claim.release()
         return {
             "error": (
                 "No model available for this session. Enable a model or "
@@ -985,7 +956,7 @@ def run_agent_method_call(
                 preferred_tab_id=preferred_tab_id,
             )
     except Exception as exc:
-        _s._release_run_reservation(session_id, msg_id)
+        claim.release()
         return {
             "error": f"failed to prepare function execution: {type(exc).__name__}: {exc}",
             "code": "function_setup_failed",
@@ -1112,7 +1083,7 @@ def run_agent_method_call(
         except BaseException as exc:
             _precreate_error = exc
     if _precreate_error is not None:
-        _s._release_run_reservation(session_id, msg_id)
+        claim.release()
         return {
             "error": "failed to persist the execution record",
             "code": "execution_record_failed",
@@ -1130,11 +1101,7 @@ def run_agent_method_call(
             if hasattr(response_format, "model_dump") else response_format
         )
         _adapter = CanonicalAgentAdapter(
-            event_sink=(
-                lambda env: _s._broadcast_envelope(env)
-                if hasattr(_s, "_broadcast_envelope")
-                else _s._broadcast(__import__("json").dumps(env, default=str))
-            ),
+            event_sink=lambda env: _s._broadcast(__import__("json").dumps(env, default=str)),
         )
         _admission = _adapter.admit_payload(
             session_id=session_id,
@@ -1162,7 +1129,7 @@ def run_agent_method_call(
             client_request_fingerprint=fingerprint,
         )
     except BaseException as exc:
-        _s._release_run_reservation(session_id, msg_id)
+        claim.release()
         from openprogram.runtime.execution.store import ExecutionConflict
 
         if client_request_id and isinstance(exc, ExecutionConflict) and exc.code == "request_admitted":
@@ -1179,7 +1146,7 @@ def run_agent_method_call(
         try:
             _adapter.fail_admission(_admission, reason_code="cancel.session")
         finally:
-            _s._release_run_reservation(session_id, msg_id)
+            claim.release()
         return dict(_SESSION_DELETED)
 
     def _terminalize_pending_node(reason: str, detail: str = "") -> None:
@@ -1206,21 +1173,12 @@ def run_agent_method_call(
         except BaseException as exc:
             _adapter.fail_admission(_admission, reason_code="execution_record_failed", failure_text=f"{type(exc).__name__}: {exc}")
             _terminalize_pending_node("execution_record_failed", str(exc))
-            _s._release_run_reservation(session_id, msg_id)
+            claim.release()
             return {
                 "error": f"failed to persist the execution record: {type(exc).__name__}: {exc}",
                 "code": "execution_record_failed",
                 "status_code": 500,
             }
-    with _s._running_tasks_lock:
-        _reserved_task = _s._running_tasks.get(session_id)
-        if _reserved_task and _reserved_task.get("msg_id") == msg_id:
-            _reserved_task.update({
-                "func_name": name,
-                "execution_id": execution_id,
-                "status_version": _admission.status_version,
-            })
-
     # Stage-1 title (immediate placeholder): the call signature, so
     # the sidebar row shows instantly and the session survives a
     # refresh — without an anchor user row there is no preview, and
@@ -1253,73 +1211,39 @@ def run_agent_method_call(
         # Title and sort stamp are cosmetic; the run starts without them.
         _log.warning("fn-form session %s title not stamped", session_id, exc_info=True)
 
-    def _run():
-        try:
-            try:
-                def _publish_activation(active):
-                    with _s._running_tasks_lock:
-                        task = _s._running_tasks.get(session_id)
-                        if task and task.get("execution_id") == active.admission.execution_id:
-                            task["status_version"] = active.status_version
-                    _s._emit_running_task_event(session_id)
+    succeeded: list[bool] = []
 
-                async def _activate():
-                    return await _adapter.activate(
-                        _admission, on_activated=_publish_activation,
-                    )
+    def _last_work(activated, error) -> None:
+        if error is not None:
+            _terminalize_pending_node("agent_runner_error", str(error))
+            _s._broadcast_chat_response(session_id, msg_id, {
+                "type": "error",
+                "content": f"function call failed: {type(error).__name__}: {error}",
+                "function": name,
+                "display": "runtime",
+            })
+            return
+        if activated is None:
+            # A stop reached the call before it ran; it ended
+            # cancelled, so only its code node is closed here.
+            from openprogram.runtime.conversation.production_driver import STOPPED_BEFORE_START
+            _terminalize_pending_node("stopped_before_start", STOPPED_BEFORE_START)
+            return
+        out = activated[1]
+        failure = out.get("error") if isinstance(out, dict) else getattr(out, "error", None)
+        if failure or getattr(out, "failed", False):
+            _terminalize_pending_node("agent_runner_error", str(failure or ""))
+        if isinstance(out, dict) and out.get("page_cleanup_result") and _pending_node_writer is not None:
+            # The call has ended; what it left open in the browser is what its card says.
+            _pending_node_writer.update(
+                _forced_node_id, output=out["page_cleanup_result"],
+                metadata={"last_update_at": time.time()},
+            )
+        if not isinstance(out, dict) or out.get("ok", not (out.get("error") or out.get("killed"))):
+            succeeded.append(True)
 
-                activated = asyncio.run(_activate())
-                if activated is None:
-                    # A stop reached the call before it ran; it ended
-                    # cancelled, so only its code node is closed here.
-                    from openprogram.runtime.conversation.production_driver import STOPPED_BEFORE_START
-                    _terminalize_pending_node("stopped_before_start", STOPPED_BEFORE_START)
-                    return
-                out = activated[1]
-                failure = out.get("error") if isinstance(out, dict) else getattr(out, "error", None)
-                if failure or getattr(out, "failed", False):
-                    _terminalize_pending_node("agent_runner_error", str(failure or ""))
-                if isinstance(out, dict) and out.get("page_cleanup_result") and _pending_node_writer is not None:
-                    # The call has ended; what it left open in the browser is what its card says.
-                    _pending_node_writer.update(
-                        _forced_node_id, output=out["page_cleanup_result"],
-                        metadata={"last_update_at": time.time()},
-                    )
-                if isinstance(out, dict):
-                    out = {"ok": not bool(out.get("error") or out.get("killed")), **out}
-                else:
-                    out = {"ok": True, "result": out}
-            except BaseException as e:  # noqa: BLE001
-                _adapter.fail_admission(_admission, reason_code="agent_runner_error", failure_text=f"{type(e).__name__}: {e}")
-                _terminalize_pending_node("agent_runner_error", str(e))
-                _s._broadcast_chat_response(session_id, msg_id, {
-                    "type": "error",
-                    "content": f"function call failed: {type(e).__name__}: {e}",
-                    "function": name,
-                    "display": "runtime",
-                })
-                return
-        finally:
-            # The function run is over (success / error / exception) —
-            # clear the running task so the sidebar's flowing animation
-            # stops and the composer's stop button reverts to send.
-            # Without this the session shows "running" forever (the
-            # chat path clears it when its run thread finishes; the
-            # fn-form path never did — only set it on start). Mirrors
-            # websocket_actions/chat/turn_launch.py (_canonical_runner).
-            try:
-                if _s._finish_owned_run(session_id, msg_id):
-                    _s._emit_running_task_event(
-                        session_id,
-                        cleared_msg_id=msg_id,
-                        cleared_execution_id=execution_id,
-                    )
-            except Exception:
-                # Worker exit path: an exception here would die unobserved.
-                _log.warning(
-                    "running task not cleared for session %s", session_id, exc_info=True)
-
-        if (out or {}).get("ok") and _fn_title:
+    def _name_conversation(_activated) -> None:
+        if succeeded and _fn_title:
             # Stage-2 of the doc's two-stage naming: the function has
             # produced a result, so let the LLM rename the session
             # over the call + output (race-guarded; never locks).
@@ -1328,56 +1252,11 @@ def run_agent_method_call(
             )
             fn_form_llm_title(_rc_db2(), session_id, _fn_title)
 
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     try:
-        worker = threading.Thread(target=_run, daemon=True)
+        start_turn(_adapter, _admission, claim, name="function-run", last_work=_last_work, on_done=_name_conversation)
     except BaseException as exc:
-        _adapter.fail_admission(
-            _admission, reason_code="agent_runner_error", failure_text=f"{type(exc).__name__}: {exc}",
-        )
         _terminalize_pending_node("agent_runner_error", str(exc))
-        _s._release_run_reservation(session_id, msg_id)
-        return {
-            "error": f"failed to create function execution: {type(exc).__name__}: {exc}",
-            "code": "function_start_failed",
-            "status_code": 500,
-        }
-
-    if not _s._activate_run_reservation(session_id, msg_id, worker):
-        _adapter.fail_admission(_admission, reason_code="agent_runner_error", failure_text="function reservation was lost")
-        _terminalize_pending_node("agent_runner_error", "function reservation was lost")
-        _s._release_run_reservation(session_id, msg_id)
-        return {
-            "error": "function execution reservation was lost before startup",
-            "code": "function_start_failed",
-            "status_code": 409,
-        }
-    try:
-        _s._emit_running_task_event(session_id)
-    except BaseException as exc:
-        _adapter.fail_admission(_admission, reason_code="function_handoff_failed", failure_text=f"{type(exc).__name__}: {exc}")
-        _terminalize_pending_node("function_handoff_failed", str(exc))
-        if _s._finish_owned_run(session_id, msg_id):
-            _s._emit_running_task_event(
-                session_id,
-                cleared_msg_id=msg_id,
-                cleared_execution_id=execution_id,
-            )
-        _s._release_run_reservation(session_id, msg_id)
-        raise
-
-    try:
-        worker.start()
-    except BaseException as exc:  # thread creation/start must roll back occupancy
-        _adapter.fail_admission(
-            _admission, reason_code="agent_runner_error", failure_text=f"{type(exc).__name__}: {exc}",
-        )
-        _terminalize_pending_node("agent_runner_error", str(exc))
-        if _s._finish_owned_run(session_id, msg_id):
-            _s._emit_running_task_event(
-                session_id,
-                cleared_msg_id=msg_id,
-                cleared_execution_id=execution_id,
-            )
         return {
             "error": f"failed to start function execution: {type(exc).__name__}: {exc}",
             "code": "function_start_failed",

@@ -258,44 +258,6 @@ def register(app):
             )
         return JSONResponse(content={"path": path, "unsupported": unsupported})
 
-    @app.get("/api/history")
-    def get_history():
-        from openprogram.interfaces.server import server as _s
-        with _s._sessions_lock:
-            # A live session record carries no creation time of its own; the
-            # one its first message carries stands in, newest first.
-            def created(c: dict) -> float:
-                stamp = c.get("created_at")
-                if stamp is None:
-                    for message in c.get("messages", []) or []:
-                        if not isinstance(message, dict):
-                            continue
-                        stamp = message.get("created_at", message.get("timestamp"))
-                        if stamp is not None:
-                            break
-                try:
-                    return float(stamp) if stamp is not None else 0.0
-                except (TypeError, ValueError):
-                    return 0.0
-
-            history = [
-                {"id": c["id"], "title": c.get("title"), "created_at": created(c),
-                 "messages": c.get("messages", []),
-                 "message_count": len(c.get("messages", []))}
-                for c in sorted(_s._sessions.values(), key=created, reverse=True)
-            ]
-        return JSONResponse(content=history)
-
-    @app.post("/api/history")
-    def save_history(body: dict = None):
-        from openprogram.interfaces.server import server as _s
-        if body and "session_id" in body:
-            session_id = body["session_id"]
-            with _s._sessions_lock:
-                if session_id in _s._sessions:
-                    return JSONResponse(content={"saved": True})
-        return JSONResponse(content={"saved": False})
-
     @app.get("/api/canvas")
     def get_canvas(path: str = None):
         """Return the current canvas.md content + path + mtime."""

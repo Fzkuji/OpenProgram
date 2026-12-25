@@ -93,57 +93,21 @@ def test_a_command_exit_notice_waits_for_a_turn_to_end(monkeypatch, tmp_path) ->
     assert asyncio.run(scenario())
 
 
-def test_an_admitted_turn_takes_its_slot_when_the_turn_before_it_ends(monkeypatch) -> None:
-    import threading
-
-    from openprogram.runtime.conversation.run_control import run_slot
-    from openprogram.runtime.execution.run_control.tokens import turn_ended
-
-    free = threading.Event()
-    asked: list[float] = []
-
-    class Port:
-        def adopt(self, *_a, **_k) -> bool:
-            asked.append(time.monotonic())
-            return free.is_set()
-
-    monkeypatch.setattr(run_slot, "_port", Port())
-
-    def end_the_turn_before() -> None:
-        time.sleep(0.3)
-        free.set()
-        turn_ended("goal-session")
-
-    threading.Thread(target=end_the_turn_before, daemon=True).start()
-    started = time.monotonic()
-    assert run_slot.hold_admitted(
-        "goal-session", "goal_user", execution_id="e", status_version=1, branch_id=None,
-        runner=threading.current_thread(), still_wanted=lambda: True, poll_s=60.0)
-    assert time.monotonic() - started < 5.0
-    # Asked once before the turn ended and once when it did; nothing in between.
-    assert len(asked) == 2
-
-
-def test_a_slot_given_back_says_so_even_when_the_next_turn_shows_as_running(monkeypatch) -> None:
-    """A Goal's next turn is admitted before the turn before it ends; once
-    that turn gives the slot back, the frame reports the waiting turn (its
-    queued record) as running, and the waiter still has to hear it."""
+def test_a_branch_given_back_says_so() -> None:
+    """Whoever waits for the branch hears of it at once, whatever is told
+    to the clients next."""
     from openprogram.host._platform import changes
-    from openprogram.interfaces.server import server as state
-    from openprogram.interfaces.server.server_runtime import session_lifecycle, session_persistence
+    from openprogram.runtime.execution.branch_holder import take
     from openprogram.runtime.execution.run_control.tokens import TURN_ENDED_TOPIC
 
-    frames = []
-    monkeypatch.setattr(state, "_broadcast", frames.append)
-    monkeypatch.setattr(session_lifecycle, "_reported_run_task",
-                        lambda _sid, _task: {"msg_id": "next_user", "execution_id": "next"})
+    claim = take("s1", owner="previous_user")
     listener = changes.listen(TURN_ENDED_TOPIC)
     try:
-        session_persistence._emit_running_task_event("s1", cleared_msg_id="previous_user",
-                                                     cleared_execution_id="previous")
-        assert '"running_task"' in frames[-1]
+        claim.tell()
+        assert not listener.wait(0)
+        claim.release()
         assert f"{TURN_ENDED_TOPIC}:s1" in listener.wait(0)
-        session_persistence._emit_running_task_event("s1")
+        claim.release()
         assert not listener.wait(0)
     finally:
         listener.close()

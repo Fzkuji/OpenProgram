@@ -83,7 +83,7 @@
 <ul>
 <li>A Job's <code translate="no">id</code> is its canonical <code translate="no">execution_id</code>; <code translate="no">read_conversation(execution_id)</code> and <code translate="no">close_agent</code> take that identity.</li>
 <li><code translate="no">send_message</code> creates no branch but a new execution: message and hop limits plus target-session admission.</li>
-<li><code translate="no">send_message</code> to an idle target creates a <code translate="no">creates_agent=false</code> Job through <code translate="no">run_agent_turn_async</code> and consumes target-session admission.</li>
+<li><code translate="no">send_message</code> creates a <code translate="no">creates_agent=false</code> Job, for an idle and for a busy target, and consumes target-session admission.</li>
 <li>The message limit binds new deliveries only. <code translate="no">read_conversation</code>, <code translate="no">list_agents</code> and <code translate="no">close_agent</code> on owned executions stay available.</li>
 <li>The model sees <code translate="no">agent</code>, <code translate="no">send_message</code>, <code translate="no">list_agents</code>, <code translate="no">read_conversation</code> and <code translate="no">close_agent</code>; <code translate="no">list_jobs</code> and <code translate="no">job_output</code> stay registered for programs but hidden. <code translate="no">close_agent</code> cancels through <code translate="no">JobRunner._cancel_cascade</code>; the UI and API go through execution control.</li>
 </ul>
@@ -126,12 +126,12 @@
 <li>A retry with the same <code translate="no">job_id</code> and fingerprint is an idempotent read and adds no count. Different content is <code translate="no">quota.admission_conflict</code>.</li>
 <li>Exhausted cumulative or parent budgets are not retryable until the owner raises limits or a new session starts.</li>
 </ul>
-<p class="note">An ordinary <code translate="no">send_message</code> to a busy target may persist a receipt first, under message authorization and inbox limits (50 pending). It is not a Job and claims no admission. If admission later fails, the receipt is marked failed and the sender gets the reason. It links to the admitted Job at delivery.</p>
+<p class="note">The Job of a <code translate="no">send_message</code> is admitted first and then waits in the target's inbox (50 pending) until its branch is free. When its inbox entry cannot be written, or the same message waits there already, the Job is cancelled and the sender gets the reason.</p>
 
 <h2 id="queue">Queue and live capacity</h2>
 <ul>
 <li>The dispatcher picks the lowest <code translate="no">admitted_seq</code> whose session has live capacity. An ineligible session is skipped, so its head cannot block others.</li>
-<li><code translate="no">queued</code> to <code translate="no">live</code> releases the queue slot and takes the live slot in one transaction.</li>
+<li><code translate="no">queued</code> to <code translate="no">live</code> releases the queue slot and takes the live slot in one transaction. A Job whose <a href="../../ui/turn-lifecycle/turn-occupancy.html#no-start-on-a-held-branch">branch is held</a> is passed over.</li>
 <li>Only the process holding the worker lock may claim. Run tables live in that process, and function subprocesses and scheduled runs forward <code translate="no">JobRunner</code> calls to it. Several execution workers would need a separate scheduling design.</li>
 </ul>
 

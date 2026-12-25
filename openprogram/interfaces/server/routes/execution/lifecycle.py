@@ -327,7 +327,7 @@ def register(app):
             emit_ws_frame(execution_update_frame(execution_data, cursor))
         from openprogram.interfaces.server import server as _s
         if has_public_snapshot and execution_data.get("status") in {"cancelling", "cancelled"}:
-            await run_for_conversation(execution_data.get("session_id"), _s._release_session_occupancy_for_execution, execution_data)
+            await run_for_conversation(execution_data.get("session_id"), _s._tell_stopped, execution_data)
         code = 200
         if command_data.get("status") == "rejected":
             code = 404 if command_data.get("rejection_code") == "not_found" else 409

@@ -188,8 +188,7 @@ def test_a_chat_a_default_peer_forwards_is_admitted_without_the_owners_authority
     from openprogram.runtime.conversation import surface_context
 
     monkeypatch.setattr(surface_context, "capture", lambda *args, **kwargs: None)
-    server = types.SimpleNamespace(_parse_chat_input=lambda text: {"text": text},
-                                   _release_run_reservation=lambda *args: None)
+    server = types.SimpleNamespace(_parse_chat_input=lambda text: {"text": text})
     request = types.SimpleNamespace(session_id="s-chat", text="hello", cmd={}, surface_ref=None)
 
     def admitted_as() -> dict:

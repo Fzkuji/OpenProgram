@@ -1730,7 +1730,6 @@ def register(app) -> None:
 
         from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.websocket_actions.merge import (
-            _mirror_merge_head,
             _normalize_peers,
             _run as _run_merge,
         )
@@ -1834,10 +1833,6 @@ def register(app) -> None:
         except Exception:  # noqa: BLE001
             _log.debug("merge_branches_result broadcast failed", exc_info=True)
         if not payload.get("failed") and payload.get("target_assistant_id"):
-            try:
-                await asyncio.to_thread(_mirror_merge_head, _s, target_session_id, payload)
-            except Exception:  # noqa: BLE001
-                _log.warning("merge head not mirrored for session %s", target_session_id, exc_info=True)
             try:
                 from openprogram.interfaces.server.transcript import publisher
 

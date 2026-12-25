@@ -369,13 +369,13 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
 
 def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent_id: str, text: str) -> str:
     """Start a turn of the board in a conversation; its execution id."""
-    from openprogram.runtime.conversation.run_control.run_slot import RunSlotBusy
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
+    from openprogram.runtime.execution.branch_holder import BranchTaken
 
     try:
         execution_id = start_owner_turn(session_id, agent_id, text, name="project-board",
-                                        reason_code="board_turn_failed", automation=AUTOMATION)
-    except RunSlotBusy as exc:
+                                        automation=AUTOMATION)
+    except BranchTaken as exc:
         raise BoardError("busy", "Its conversation is answering now; wait for the reply or stop it first.",
                          "它的会话正在回复。请等待回复结束，或先停止它。") from exc
     _watch_spending(project_id, board, execution_id)
@@ -820,7 +820,7 @@ def _tell_coordinator(project_id: str, board: ProjectWorkBoard) -> None:
                       "Look at the board and go on: start what is ready within the limits, or say in one short message "
                       "that everything is done or what you need from the person."])
     execution_id = start_owner_turn_when_free(session_id, _agent_of(session_id), text, wait_s=_NOTE_WAIT_S,
-                                              name="project-board", reason_code="board_turn_failed", automation=AUTOMATION)
+                                              name="project-board", automation=AUTOMATION)
     if execution_id is None:
         board.save_settings({"notes": [*notes, *(board.settings().get("notes") or [])][-50:]})
     else:

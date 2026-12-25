@@ -21,6 +21,7 @@ from tests.support.refusal_frames import CASES, REPEAT_CASES, frames_of
 from tests.component.cli.test_print_turn import MODEL, provider  # noqa: F401
 from tests.component.webui.chat.test_send_after_result import slots  # noqa: F401
 from tests.component.providers.scripted_provider import ScriptedText
+from tests.support.claims import give_back, have
 
 
 class Socket:
@@ -330,11 +331,11 @@ def test_print_reconciles_the_worker_receipt_across_real_handlers(
             # published a durable execution. The first connection's ACK
             # is not visible on this one.
             key = "send:" + command["client_request_id"]
-            assert harness.server._try_reserve_run(sid, "first", key=key)
+            assert have(sid, "first", key=key)
             try:
                 frames = dispatch(handle_chat, command)
             finally:
-                harness.server._release_run_reservation(sid, "first")
+                give_back(sid, "first")
             assert frames[-1]["data"]["code"] == "request_pending"
             ws.frames.extend(frames)
             original = dispatch(handle_chat, command)

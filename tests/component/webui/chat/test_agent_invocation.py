@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.support.thread_scope import fake_threads_started_by
+from tests.support.claims import give_back
 
 
 class Socket:
@@ -51,8 +52,6 @@ def invocation(tmp_path, monkeypatch):
     databases = [db]
     monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     monkeypatch.setattr(server, '_sessions', {})
-    monkeypatch.setattr(server, '_running_tasks', {})
-    monkeypatch.setattr('openprogram.runtime.conversation.run_control.active_runtimes._active_exec_runtimes', {})
     monkeypatch.setattr(server, '_user_pinned_provider', 'unrelated')
     monkeypatch.setattr(server, '_user_pinned_model', 'global-model')
     monkeypatch.setattr(server, '_emit_running_task_event', lambda *a, **k: None)
@@ -65,7 +64,7 @@ def invocation(tmp_path, monkeypatch):
             pass
         def is_alive(self):
             return True
-    fake_threads_started_by(monkeypatch, 'openprogram.interfaces.server.websocket_actions.chat.turn_launch', Thread)
+    fake_threads_started_by(monkeypatch, 'openprogram.runtime.conversation.turn_admission.start_turn', Thread)
     requests = []
     admissions = []
     original = CanonicalAgentAdapter.admit
@@ -83,8 +82,7 @@ def invocation(tmp_path, monkeypatch):
         for adapter, admission in admissions:
             adapter.fail_admission(admission, reason_code='test_no_activation')
         admissions.clear()
-        for sid, task in list(server._running_tasks.items()):
-            server._finish_owned_run(sid, task['msg_id'])
+        give_back()
         return ws
     def restart():
         nonlocal db
@@ -127,7 +125,6 @@ def test_trial_snapshot_survives_restart_and_cannot_rebind(invocation):
     assert first.memory_policy_override == {'mode': 'read_only'}
     snapshot = copy.deepcopy(first.profile_snapshot)
     draft['system_prompt'] = 'MUTATED'
-    h.server._running_tasks.clear()
     h.restart()
     h.manager.update('research', {'system_prompt': 'LATER_SAVED_PROMPT'})
     binding = load_agent_session_binding('local_test')
@@ -135,7 +132,6 @@ def test_trial_snapshot_survives_restart_and_cannot_rebind(invocation):
     h.send()
     assert h.requests[-1].profile_snapshot == snapshot
     assert h.requests[-1].memory_policy_override == {'mode': 'read_only'}
-    h.server._running_tasks.clear()
     denied = h.send(agent_id='main')
     assert denied.frames[0]['data']['code'] == 'agent_session_bound'
     assert h.db.get_session('local_test')['agent_id'] == 'research'

@@ -594,7 +594,7 @@ def test_unpublished_accepted_job_recovery_publishes_cross_session_spawn(
         recovered = runner.get_job(job.id)
         assert recovered is not None
         assert recovered.status == JobStatus.QUEUED
-        assert runner._governor.dispatch_published(job.id)
+        assert runner._execution_store.job_released(job.id)
         source_pair = cross_session_store._open("source")
         assert source_pair is not None
         pointer = source_pair[1].nodes_by_id[pointer_id]

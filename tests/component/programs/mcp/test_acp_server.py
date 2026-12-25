@@ -491,7 +491,7 @@ def test_cancel_during_admission_is_not_lost(tmp_db, client, tmp_path, monkeypat
         def fail_admission(self, admission, *, reason_code, target=None):
             failed.append((admission.execution_id, reason_code))
 
-        async def activate(self, _admission):
+        async def activate(self, _admission, *, on_activated=None):
             activated.set()
 
     monkeypatch.setattr(

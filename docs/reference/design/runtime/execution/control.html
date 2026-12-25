@@ -44,18 +44,18 @@
 
 <h2 id="branch-run-slots">Two branches running at once</h2>
 
-<p>Each branch of a conversation has its own run slot. The selected branch keeps the conversation's slot; a message that names another recorded branch (<code translate="no">branch_id</code>) takes that branch's slot, so it runs while the selected branch runs.</p>
+<p>Each branch of a conversation is held by one turn or operation at a time (<a href="../../ui/turn-lifecycle/turn-occupancy.html#who-has-a-branch">who has a branch</a>). A message takes the selected branch; one that names another recorded branch (<code translate="no">branch_id</code>) takes that one, so it runs while the selected branch runs.</p>
 
 <table class="stack">
 <thead><tr><th scope="col">Part</th><th scope="col">Turn on the selected branch</th><th scope="col">Turn on another branch</th></tr></thead>
 <tbody>
-<tr><th scope="row">Slot</th><td>The conversation's, keyed by session</td><td>Its branch's, keyed by session and branch; refused while that branch has any unfinished execution, a scheduled run included</td></tr>
+<tr><th scope="row">Branch taken</th><td>The one selected when the message arrives</td><td>The one the message names; refused while another turn has it, a scheduled run included</td></tr>
 <tr><th scope="row">Writes</th><td>Move the head and the selected branch</td><td>Go under the branch's tip and move only that branch's record; the head, selection and live mirror stay</td></tr>
 <tr><th scope="row">Model input</th><td>The selected branch</td><td>Its own branch's history and settings (Agent, model, permission)</td></tr>
 <tr><th scope="row">Conversation state</th><td>Status, unread dot, model, token count, title, channel reply</td><td>None of these; they stay the selected branch's</td></tr>
 <tr><th scope="row">Branch state</th><td colspan="2">Each turn compacts its own chain when over budget (the summary lands on that chain and the head stays) and records its last request's occupancy on its own branch record (<code translate="no">last_prompt_tokens</code>); the conversation's figure is the selected branch's. A background check-in does neither: it reads a bounded tail.</td></tr>
 <tr><th scope="row">Run state</th><td><code translate="no">running_task</code>, <code translate="no">run_active</code>, <code translate="no">run_task</code>: unchanged meaning</td><td><code translate="no">branch_running_task</code> and its clear, with <code translate="no">branch_id</code>; every frame of the turn names its branch</td></tr>
-<tr><th scope="row">Stop</th><td colspan="2">An exact command on one execution; it frees only that turn's slot</td></tr>
+<tr><th scope="row">Stop</th><td colspan="2">An exact command on one execution; it ends only that turn</td></tr>
 <tr><th scope="row">Rewind point</th><td colspan="2">One per prompt, on any branch. A file's state before a turn first edits it is recorded in that turn's own point, not in the newest one.</td></tr>
 </tbody>
 </table>
@@ -65,12 +65,12 @@
 
 <h3 id="branch-switch">Switching branches</h3>
 
-<p>Switching is a view change. It takes no slot and is never refused because a turn, a compaction or another operation runs on the branch left or the branch entered.</p>
+<p>Switching is a view change. It takes no branch and is never refused because a turn, a compaction or another operation runs on the branch left or the branch entered.</p>
 
 <table class="stack">
 <thead><tr><th scope="col">Part</th><th scope="col">What a switch does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Selection</th><td>Moves the head to the entered branch's tip (compare-and-set), then re-keys the slots: the operation of the branch left goes to that branch's own slot and is reported with <code translate="no">branch_running_task</code>; the entered branch's operation becomes the selected one and is reported with <code translate="no">running_task</code> (<code translate="no">switch_branch</code>)</td></tr>
+<tr><th scope="row">Selection</th><td>Moves the head to the entered branch's tip (compare-and-set), and tells every client (<code translate="no">switch_branch</code>): what runs on the branch left is reported with <code translate="no">branch_running_task</code>, what runs on the entered branch with <code translate="no">running_task</code>. Who has which branch does not change</td></tr>
 <tr><th scope="row">Running turn</th><td>Keeps its branch. Its user message, history and reply stay on that branch, and its end moves only that branch's record: the writes of the head and the selected branch's fields carry <code translate="no">expected_branch_id</code> and are skipped once another branch is selected</td></tr>
 <tr><th scope="row">Page and terminal UI</th><td>Draw and keep run state for the selected branch only. Every frame of a turn names its branch; a frame of another branch is not drawn. The checkout reply names the branch entered, and a load hands over that branch's running turn, so Stop reaches it after a reload</td></tr>
 <tr><th scope="row">Branch record</th><td>Switching back finds the branch's record by its tip, or, for a record whose tip fell behind its line, the nearest record on that line (<code translate="no">record_on_line</code>). Old data needs no migration</td></tr>
@@ -98,29 +98,30 @@
 
 <h3 id="branch-operations">One foreground operation per branch</h3>
 
-<p>A branch's run slot holds one foreground operation at a time. Every operation has an <code translate="no">op_id</code>, a kind and a version a Stop raises; a load, <code translate="no">running_task</code> and <code translate="no">branch_running_task</code> report the kind, so the run bar can say "Compacting context" with a Stop, also after a reload.</p>
+<p>One foreground operation has a branch at a time. While no execution shows it, a <a href="../../ui/turn-lifecycle/turn-occupancy.html#the-claim">claim</a> stands for it; <code translate="no">branch_holder.take</code> is the only function that gives one out.</p>
+<p>Every operation has an <code translate="no">op_id</code>, a kind and a version a Stop raises; a load, <code translate="no">running_task</code> and <code translate="no">branch_running_task</code> report the kind, so the run bar can say "Compacting context" with a Stop, also after a reload.</p>
 
 <table class="stack">
-<thead><tr><th scope="col">Kind</th><th scope="col">What holds the slot</th><th scope="col">Stop</th></tr></thead>
+<thead><tr><th scope="col">Kind</th><th scope="col">What holds the branch</th><th scope="col">Stop</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">reply</code>, <code translate="no">retry</code>, <code translate="no">edit</code>, <code translate="no">function</code></th><td>A turn, from reservation to its end; after its <code translate="no">result</code> a request <a href="../../ui/turn-lifecycle/turn-occupancy.html#finishing">waits for the slot</a></td><td>On its execution, exact by version</td></tr>
+<tr><th scope="row"><code translate="no">reply</code>, <code translate="no">retry</code>, <code translate="no">edit</code>, <code translate="no">function</code></th><td>A turn, from before its admission to its last work; after its <code translate="no">result</code> a request <a href="../../ui/turn-lifecycle/turn-occupancy.html#finishing">waits for the branch</a></td><td>On its execution, exact by version</td></tr>
 <tr><th scope="row"><code translate="no">compact</code></th><td><code translate="no">/compact</code>; the summary request ends at a Stop and nothing is written</td><td><code translate="no">operation.cancel</code> with its <code translate="no">op_id</code></td></tr>
 <tr><th scope="row"><code translate="no">rewind</code></th><td>A rewind, its undo and redo</td><td><code translate="no">operation.cancel</code></td></tr>
-<tr><th scope="row"><code translate="no">branch</code></th><td>A branch delete, for a moment; not shown while it runs. A switch takes no slot</td><td>None</td></tr>
+<tr><th scope="row"><code translate="no">branch</code></th><td>A branch delete, for a moment; not shown while it runs. A switch takes no branch</td><td>None</td></tr>
 </tbody>
 </table>
 
 <p>Branches never block each other: an operation needs only its own branch to be free, and a second one there is refused (<code translate="no">run_active</code>) with the kind of what runs, which the client may queue. A delete of a tail holding the tip of a branch whose turn runs is refused naming that branch.</p>
-<p>A request that finds its own key on the slot is a repeat, not a second operation:</p>
+<p>A request that finds its own key on the claim that has the branch is a repeat, not a second operation:</p>
 <table class="stack">
-<caption>A request repeated while the first holds the slot</caption>
+<caption>A request repeated while the first holds the branch</caption>
 <thead><tr><th scope="col">Request</th><th scope="col">Key</th><th scope="col">The repeat</th></tr></thead>
 <tbody>
-<tr><th scope="row">Rewind apply</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">Waits for the first to end (up to a minute, the store's lock budget), then takes the slot; the store returns the first's recorded outcome (<a href="../session/storage-consistency.html">storage consistency</a>), so files and head change once and both callers get one result, <code translate="no">head_changed</code> included</td></tr>
+<tr><th scope="row">Rewind apply</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">Waits for the first to end (up to a minute, the store's lock budget), then takes the branch; the store returns the first's recorded outcome (<a href="../session/storage-consistency.html">storage consistency</a>), so files and head change once and both callers get one result, <code translate="no">head_changed</code> included</td></tr>
 <tr><th scope="row">Revert, reapply</th><td><code translate="no">idempotency_key</code> with the turn</td></tr>
-<tr><th scope="row">Head after a rewind</th><td><code translate="no">idempotency_key</code></td><td>The request that applies the rewind mirrors the new head in the server and re-measures the context before it frees the slot. A repeat mirrors it again only while the stored head is still the one the rewind left, so a conversation that has moved on is never pulled back</td></tr>
+<tr><th scope="row">Head after a rewind</th><td><code translate="no">idempotency_key</code></td><td>The request that applies the rewind mirrors the new head in the server and re-measures the context before it frees the branch. A repeat mirrors it again only while the stored head is still the one the rewind left, so a conversation that has moved on is never pulled back</td></tr>
 <tr><th scope="row">Chat send, function run</th><td><code translate="no">client_request_id</code></td><td>A <a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">repeat</a> uses the same ID. The Worker reports a pending reservation, a matching receipt (including a finished execution), conflicting input or a message that was never saved. None of these replies contains <code translate="no">retry_query</code>.</td></tr>
-<tr><th scope="row">Another key, or none</th><td>Any</td><td>Refused, <code translate="no">run_active</code>. The slot is checked before the store, so it has to know a repeat too</td></tr>
+<tr><th scope="row">Another key, or none</th><td>Any</td><td>Refused, <code translate="no">run_active</code>. The branch is taken before the store is asked, so a repeat is known there too</td></tr>
 </tbody>
 </table>
 
@@ -134,9 +135,9 @@
 <tr><th scope="row">Command identity</th><td>After authorization, compare the submitted command with the original input before checking today’s tool and model availability. The project, target page, fork or retry source and normalized response schema are part of a function request. Local commands retain the original chat fingerprint when they invoke a function.</td></tr>
 <tr><th scope="row">Goal form</th><td>The function request reserves the branch before creating the Goal. Its first chat execution owns the form’s request ID and fingerprint. A Stop by that ID names only the first execution. Automatic continuations have separate admission keys.</td></tr>
 <tr><th scope="row">Conflicting content</th><td>If the same ID carries a different payload or the original cannot be verified, <code translate="no">request_conflict</code> identifies the first execution. No second turn starts. The original message is unchanged.</td></tr>
-<tr><th scope="row">Transport interrupted</th><td>Once the user message and execution are committed, the Worker owns startup. Losing the socket during <code translate="no">chat_ack</code> cannot leave the slot reserved. An explicit Stop still cancels the exact request or execution.</td></tr>
-<tr><th scope="row">Handoff</th><td>A finishing or cancelling execution can still write. Wait only for that owner within the finish deadline, then try the reservation again. A new owner keeps its own slot.</td></tr>
-<tr><th scope="row">Verification</th><td>Send the same ID from two clients, including after completion. Expect one execution and one user row. Interrupt acknowledgement and send again after the first turn ends. The second request must obtain its own slot.</td></tr>
+<tr><th scope="row">Transport interrupted</th><td>Once the user message and execution are committed, the Worker owns startup. Losing the socket during <code translate="no">chat_ack</code> cannot leave the branch held. An explicit Stop still cancels the exact request or execution.</td></tr>
+<tr><th scope="row">Handoff</th><td>A finishing or cancelling execution can still write. <code translate="no">branch_holder.take</code> waits for it, for up to 5 s, and then gives the branch out. A turn that has started since keeps the branch.</td></tr>
+<tr><th scope="row">Verification</th><td>Send the same ID from two clients, including after completion. Expect one execution and one user row. Interrupt acknowledgement and send again after the first turn ends. The second request must get the branch.</td></tr>
 </tbody>
 </table>
 
@@ -171,7 +172,7 @@
 <tbody>
 <tr><th scope="row">Deleting messages, turn-file history actions</th><td>Every branch whose line holds the node; a common ancestor touches every branch below it</td></tr>
 <tr><th scope="row">Agent switch</th><td>Its own branch</td></tr>
-<tr><th scope="row">Scheduled run</th><td>Reads its branch's durable record before it starts and skips the run while that branch is busy</td></tr>
+<tr><th scope="row">Scheduled run</th><td>Its own branch. The run is skipped while a recorded operation has that branch, and waits while another turn has it</td></tr>
 <tr><th scope="row">Commands, skills, Agent invocations</th><td>The branch the message names. Only <code translate="no">/clear</code>, <code translate="no">/rename</code> and starting a Goal change the whole conversation and stay with the selected branch</td></tr>
 </tbody>
 </table>
@@ -226,7 +227,7 @@
 <tr><th scope="row">Note on the next message</th><td>The stop writes <code translate="no">interruption</code> (reason, phase, whether a call was cut) on the reply. The next message's turn block gets one sentence saying why the previous reply stopped, plus "A tool call that was stopped may have partly run." when one was cut. It is written once on the message's node, so every later request sends the same bytes.</td><td>Codex's wording, Grok Build's placement</td></tr>
 <tr><th scope="row">Empty stopped reply</th><td>Nothing is written in the assistant's place. Anthropic and Gemini requests join two adjacent plain user messages into one.</td><td>Codex</td></tr>
 <tr><th scope="row">Stop key in the terminal UI</th><td>Ctrl-C or Esc stops on the first press while a turn streams or a send waits for its ack; otherwise it stops the branch's <code translate="no">/compact</code> by its <code translate="no">op_id</code>. Later presses resend the same stop with the same command id and add no line. Idle, a double Ctrl-C still exits.</td><td>Claude Code; Codex for one key per task</td></tr>
-<tr><th scope="row">Stop before the id</th><td>A chat, a function run and a retry carry <code translate="no">client_request_id</code>; a Stop before the ack names it. The page keeps <code translate="no">_optimisticStops</code> so the ack does not show the stopped turn running again.</td><td>Claude Code's <code translate="no">queryGuard</code>; Codex for returning the id</td></tr>
+<tr><th scope="row">Stop before the id</th><td>A chat, a function run and a retry carry <code translate="no">client_request_id</code>; a Stop before the ack names it. The page keeps <code translate="no">sendStops</code> so the ack does not show the stopped turn running again.</td><td>Claude Code's <code translate="no">queryGuard</code>; Codex for returning the id</td></tr>
 <tr><th scope="row">How the signal arrives</th><td>A stop sets the turn’s Event. The callbacks in <code translate="no">run_control/wakeups.py</code> cancel the provider read directly on the owning event loop. Other threads and loops schedule one thread-safe callback. The 0.5 s check catches callers that only set the Event. Repeated notifications cannot interrupt cleanup again. If the producer still runs after one second, its owner cancels it again. Execution commands stay deferred while their transaction completes. The function log carries stops between processes.</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
 <tr><th scope="row">Background agents</th><td>A Stop leaves them running. Stopping one from its own row queues "Background agent … was stopped by the user." for the conversation that started it.</td><td>Claude Code</td></tr>
 <tr><th scope="row">Queued messages</th><td>They are sent once the server has released the stopped turn.</td><td>Claude Code</td></tr>
@@ -414,13 +415,15 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Owner</th><td>An activated execution has one current attempt, owned by the process its lease names, by id and start time, with no heartbeat</td></tr>
+<tr><th scope="row">Owner</th><td>A started execution has one current attempt, owned by the process its lease names, by id and start time, with no heartbeat</td></tr>
+<tr><th scope="row">Where an attempt is created</th><td>In two functions: <code translate="no">AttemptStore.lease</code> for a first start, <code translate="no">BranchesOperations._resume_transaction</code> for a turn that goes on from a pause (Continue, Step, an answer, a restart). Each checks and writes in one transaction</td></tr>
 <tr><th scope="row">Lease of the Worker</th><td>Says that it is the Worker's. Whoever holds <code translate="no">worker.lock</code> next knows that the former Worker runs no turn, even while its process has not quite ended</td></tr>
 <tr><th scope="row">Process exits, lock released</th><td>A new Worker that takes the lock may close attempts the records show as open, unless the recorded process is still running; it then reads how that turn ended once the process exits</td></tr>
 <tr><th scope="row">Orderly stop, self-update checkpoint</th><td>Never touch a turn another process owns</td></tr>
+<tr><th scope="row">Another turn holds the branch</th><td>Neither function creates an attempt; both raise <code translate="no">BranchBusy</code>. The turn waits, a Job keeps its place in the queue, a Continue is refused <code translate="no">branch_busy</code> (<a href="../../ui/turn-lifecycle/turn-occupancy.html#no-start-on-a-held-branch">the rule</a>).</td></tr>
 <tr><th scope="row">A pause or a stop wins against the starter</th><td>Each step of starting a turn is a compare-and-swap (lease, activate) or a hand-off the driver may refuse. Whichever loses, one check reads the execution again and gives way to the control intent it finds. Anything else is the starter's failure.</td></tr>
 <tr><th scope="row">What the starter finds when it loses</th><td>Paused with no checkpoint and no attempt: nothing is written, a later Continue starts the turn. Cancelling or cancelled with no attempt: the stop ends the queued turn itself. Cancelling under the starter's own attempt, which no driver heard: that attempt reports its own loss, the execution ends cancelled and the cancel is applied, with the attempt ended <code translate="no">cancelled_during_activation</code>.</td></tr>
-<tr><th scope="row">The driver does not start</th><td>The turn ends failed (<code translate="no">activation_failed</code>) with the cause as its error text, and no restart picks it up. While the Worker is stopping it is an owner loss, left to the next Worker. A continued turn that fails to start stays paused at its checkpoint.</td></tr>
+<tr><th scope="row">A turn cannot start</th><td>At whichever step it fails, <code translate="no">CanonicalAgentEntry.activate</code> ends the turn failed (<code translate="no">activation_failed</code>) with the cause as its error text, and raises. No caller ends it, and no restart picks it up. While another writer holds the conversation's lock, it tries again for about a minute. While the Worker is stopping, the turn is left to the next Worker. A continued turn that fails to start stays paused at its checkpoint.</td></tr>
 <tr><th scope="row">An owner is reported lost</th><td>The caller states whether a restart may continue the turn (<code translate="no">continuable</code>): yes when the owner ended with its process, no when the Worker goes on, as for a cancelled turn or a scheduled run ended at its time limit. A turn that may not continue ends.</td></tr>
 <tr><th scope="row">Turn stopped before it started</th><td>Activation returns no result. Every caller reports the turn as stopped before it started: a sub-agent, a merge, a check-in, a channel reply, an MCP call and a function call.</td></tr>
 <tr><th scope="row">Its reply</th><td>A chat turn opens its reply when it starts, so the stop writes it: empty and stopped, after the message. Live and after a reload the page shows a stopped reply, as for a stop just after the start. A turn that writes its message only when it starts leaves nothing to close.</td></tr>
@@ -439,7 +442,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Part, in order</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Live close</th><td>A turn that ends in this process has stored its reply already; its <a href="dispatcher-split.html#completion">close</a> writes the status, marks the slot finishing and sends the last frame. The next two parts check what is there and do the rest, or all of it without a close or if it fails.</td></tr>
+<tr><th scope="row">Live close</th><td>A turn that ends in this process has stored its reply already; its <a href="dispatcher-split.html#completion">close</a> writes the status and sends the last frame. The next two parts check what is there and do the rest, or all of it without a close or if it fails.</td></tr>
 <tr><th scope="row">Reply row</th><td>The commit gave an open row the status of the execution; one it could not write gets it here: completed, <code translate="no">error</code>, cancelled or interrupted; <code translate="no">paused</code> when it needs reconciliation. A failed or cancelled chat turn whose message is stored and that has no reply gets one, with the attempt's error text. A completed or interrupted turn never gets one. The selected branch moves only from the message to its reply.</td></tr>
 <tr><th scope="row">Conversation status</th><td>Failed and unread, idle after a stop, otherwise done unless another turn runs. One error frame is sent, only by the call that wrote the failed row, and none after a live close or at startup.</td></tr>
 <tr><th scope="row">Engines</th><td>Goal accounting, and closing a scheduled run that no turn can report. A stopping Worker leaves the ending owed, so the next one decides whether the Goal continues. An interrupted turn that a restart may continue as a new turn waits for that decision: the Goal stays active and goes on with the new turn.</td></tr>
@@ -579,8 +582,8 @@
 <tr><th scope="row">Attention</th><td>Provider-only missing records are told apart from real waits and uncertain effects</td><td>A real approval stays visible; an ended model request alone asks nothing</td></tr>
 <tr><th scope="row">Execution controls</th><td>Shared commands, checkpoints and revisions; capabilities differ by execution</td><td>Test only advertised controls. Forced-tool, spawn and merge paths keep restrictions.</td></tr>
 <tr><th scope="row">Processes and recovery</th><td>Ownership, separate stop, output retention and refresh on the default macOS App</td><td>Windows and Linux are not established by these checks</td></tr>
-<tr><th scope="row">Branch run slots</th><td>Server side: admission per branch, branch-owned writes, per-branch run state and stop</td><td>Two branches finish concurrently with their own heads; stopping one leaves the other running; a switch while a turn runs goes ahead, the turn finishes on its own branch and the selection stays</td></tr>
-<tr><th scope="row">Foreground operations</th><td>One slot table keyed by conversation and branch (<code translate="no">server_runtime/run_slots.py</code>); <code translate="no">reserve_operation</code> for compact, rewind, retry, edit, branch and function; <code translate="no">operation.cancel</code>; durable records and the file-rewind hold</td><td>Operations on one branch run beside another branch's turn; a file rewind is refused naming the running branch; a hold in another process refuses operations here; a rewind or revert repeated with its key while the first runs gets the first's result, another key is still refused, and a repeated send gets the original request status (<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>)</td></tr>
+<tr><th scope="row">Turns on several branches</th><td>Server side: admission per branch, branch-owned writes, per-branch run state and stop</td><td>Two branches finish concurrently with their own heads; stopping one leaves the other running; a switch while a turn runs goes ahead, the turn finishes on its own branch and the selection stays</td></tr>
+<tr><th scope="row">Foreground operations</th><td>One claim of a branch for each operation (<code translate="no">branch_holder.take</code>), shared with other workers by <code translate="no">server_runtime/run_slots.py</code>; the server asks for it through <code translate="no">reserve_operation</code>; <code translate="no">operation.cancel</code>; durable records and the file-rewind hold</td><td>Operations on one branch run beside another branch's turn; a file rewind is refused naming the running branch; a hold in another process refuses operations here; a rewind or revert repeated with its key while the first runs gets the first's result, another key is still refused, and a repeated send gets the original request status (<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>)</td></tr>
 </tbody>
 </table>
 
@@ -591,8 +594,7 @@
 <tr><th scope="row">The web pane</th><td>Shows and sends to the selected branch only</td></tr>
 <tr><th scope="row">Steer and queued page messages</th><td>Reach the selected branch's turn</td></tr>
 <tr><th scope="row">Continue after a pause or a Worker restart</th><td>The resumed turn's context is not yet proven to read its own branch</td></tr>
-<tr><th scope="row">Edit and retry while the selected branch's own turn runs</th><td>They wait: the new branch would take the selected branch's slot</td></tr>
-<tr><th scope="row">Scheduled runs</th><td>Their process does not take the server's branch slot; a message is refused while a run is open on that branch, not the other way round</td></tr>
+<tr><th scope="row">Edit and retry while the selected branch's own turn runs</th><td>They wait: the edited turn is on the selected branch</td></tr>
 </tbody>
 </table>
 
@@ -600,11 +602,10 @@
 <caption>Not yet for branch settings and branch state</caption>
 <thead class="sr"><tr><th scope="col">Gap</th><th scope="col">State</th></tr></thead>
 <tbody>
-<tr><th scope="row">Merge</th><td>Holds the selected branch's slot, not its source and target</td></tr>
+<tr><th scope="row">Merge</th><td>Takes the selected branch, not its source and target</td></tr>
 <tr><th scope="row">The menus' first item "Agent default (current: …)", a badge beside the composer for runs on other branches</th><td>The data is sent (<code translate="no">inherited</code>, <code translate="no">wait_state</code>); the controls wait on an approved design</td></tr>
 <tr><th scope="row">An entry that names no branch (a channel)</th><td>Continues on the selected branch; the branch written last is recorded (<code translate="no">last_branch_id</code>) and not yet used</td></tr>
 <tr><th scope="row">Follow-the-Agent migration</th><td>Not yet run on real conversations</td></tr>
-<tr><th scope="row">Run state read only from the execution store</th><td>The slot table is still the live record of reservations and executionless operations; the execution store is consulted for paused and scheduled turns</td></tr>
 <tr><th scope="row">One branch record</th><td>Names, turn counts and archive state still live in <code translate="no">meta.branches</code>, keyed by tip, beside <code translate="no">branch_refs</code>. Moving them needs a record for every tip a client names by message id (spawned branches, tips recorded before branch records existed) and a migration of the readers that key by tip</td></tr>
 <tr><th scope="row">Stopping a rewind from the terminal UI</th><td>Its stop key reaches turns and <code translate="no">/compact</code></td></tr>
 </tbody>

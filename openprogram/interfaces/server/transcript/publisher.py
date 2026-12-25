@@ -594,7 +594,7 @@ class TranscriptPublisher:
     def _current_view(self, db: Any, session_id: str, view_key: str, view: TranscriptView) -> TranscriptView:
         """The index brought up to the store, the number kept: this step tells holders what changed."""
         if view.tip_from is None:
-            rebuilt = get_view(db, session_id, view.head_id)
+            rebuilt = get_view(db, session_id)
         else:
             agent_key = view_key.split(SUB_AGENT_KEY, 1)[1]
             rebuilt = get_sub_agent_view(db, session_id, agent_key, view.tip_from)

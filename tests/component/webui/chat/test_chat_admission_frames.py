@@ -2,8 +2,8 @@
 
 Turn-ending errors name the session and carry a message id so the client
 can resolve the sent bubble; a ``/skill`` refusal is a local reply, never a
-model turn; a committed message reaches the other tabs; ``/compact`` holds
-the run slot without holding up the requesting socket.
+model turn; a committed message reaches the other tabs; ``/compact`` has
+the branch without holding up the requesting socket.
 """
 from __future__ import annotations
 
@@ -13,6 +13,14 @@ import json
 import types
 
 import pytest
+
+from openprogram.runtime.execution.branch_holder import take
+from openprogram.runtime.execution.model import ExecutionStatus
+from tests.component.execution import test_branch_holder as _holder
+from tests.component.execution.test_branch_holder import _admit, _run
+from tests.support.claims import give_back, have, owners
+
+chat = _holder.chat
 
 
 class _FakeWS:
@@ -24,9 +32,7 @@ class _FakeWS:
 
 
 def _clear_slot(session_id: str) -> None:
-    from openprogram.interfaces.server import server as _s
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
+    give_back(session_id)
 
 
 def test_an_ack_to_a_socket_already_holding_the_chat_adds_nothing():
@@ -74,7 +80,7 @@ def chat_env(monkeypatch):
     appended: list[dict] = []
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: {"id": sid})
     monkeypatch.setattr(
-        _s, "_append_msg", lambda conv, msg, **kw: appended.append(msg),
+        _s, "append_user_message", lambda conv, msg: appended.append(msg),
     )
     return appended
 
@@ -86,7 +92,6 @@ def chat_env(monkeypatch):
 def test_unusable_skill_is_a_local_reply_not_a_model_turn(
     monkeypatch, chat_env, found, code,
 ):
-    from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.extensions.skills.loader as loader
 
@@ -107,8 +112,7 @@ def test_unusable_skill_is_a_local_reply_not_a_model_turn(
     reply = ws.sent[0]["data"]
     assert reply["code"] == code
     assert reply["session_id"] == session_id
-    with _s._running_tasks_lock:
-        assert session_id not in _s._running_tasks
+    assert not owners(session_id)
 
 
 def test_skill_body_reaches_the_model_only():
@@ -157,104 +161,41 @@ def test_committed_message_is_broadcast_to_other_tabs_only(monkeypatch):
     }}
 
 
-def test_a_stopped_turn_ends_with_a_clear_that_names_it(monkeypatch):
-    """A stop frees the slot while the execution is still ending, so the
-    frame it sends still shows the turn; the turn's end sends the clear."""
+def test_a_stopped_turn_ends_with_a_clear_that_names_it(chat, monkeypatch):
+    """A stop leaves the branch with the turn while it ends, so the frame it
+    sends still shows the turn; the turn's end sends the clear, which never
+    announces the next owner: a compaction announces and clears itself."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import (
-        _AdmittedTurn, _canonical_runner,
-    )
 
-    session_id = "stopped-turn-clear"
     sent: list[dict] = []
-    monkeypatch.setattr(
-        _s, "_broadcast", lambda text, **_kw: sent.append(json.loads(text)))
-    ending = {"task": {
-        "msg_id": "m1", "execution_id": "exec-1", "func_name": "agent",
-        "status": "cancelling", "reason_code": "cancel.user", "status_version": 4,
-    }}
-    monkeypatch.setattr(_s, "_canonical_foreground_task", lambda _sid: ending["task"])
-
-    class _Adapter:
-        async def activate(self, _admission, on_activated):
-            _s._release_session_occupancy_for_execution(
-                {"session_id": session_id, "execution_id": "exec-1"})
-            ending["task"] = None
-            return None
-
-    with _s._running_tasks_lock:
-        _s._running_tasks[session_id] = {
-            "msg_id": "m1", "execution_id": "exec-1", "func_name": "_chat",
-            "started_at": 0,
-        }
-    turn = _AdmittedTurn(
-        session_id=session_id, msg_id="m1", conv={}, adapter=_Adapter(),
-        admission=object(), surface_context=None,
-        release_surface_bindings=lambda _context: None,
-        response_format=None, execution_id="exec-1",
-    )
-    try:
-        _canonical_runner(_s, turn)()
-    finally:
-        _clear_slot(session_id)
+    monkeypatch.setattr(_s, "_broadcast", lambda text, **_kw: sent.append(json.loads(text)))
+    claim = take(chat.sid, owner="m1")
+    execution = _admit(chat, user_msg_id="m1")
+    claim.bind(execution.execution_id)
+    execution = _run(chat, execution)
+    with chat.store._transaction() as tables:
+        execution = chat.store._transition_execution(
+            tables, execution.execution_id, expected_version=execution.status_version,
+            target=ExecutionStatus.CANCELLING, reason_code="cancel.user")
+    _s._tell_stopped({"session_id": chat.sid, "execution_id": execution.execution_id})
+    with chat.store._transaction() as tables:
+        chat.store._transition_execution(
+            tables, execution.execution_id, expected_version=execution.status_version,
+            target=ExecutionStatus.CANCELLED, reason_code="cancel.user", clear_owner=True)
+    claim.release()
 
     assert [frame["type"] for frame in sent] == ["running_task", "running_task_clear"]
     assert sent[0]["data"]["status"] == "cancelling"
     clear = sent[1]["data"]
     assert (clear["session_id"], clear["msg_id"], clear["execution_id"]) == (
-        session_id, "m1", "exec-1")
+        chat.sid, "m1", execution.execution_id)
 
-
-def test_a_stopped_turns_end_does_not_announce_the_slots_next_owner(monkeypatch):
-    """/compact reserves the slot between the stop and the end of the stopped
-    turn's thread. That end clears the stopped turn by name and never
-    announces the next owner; the compaction announces itself and its
-    release clears it by its own name."""
-    from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import (
-        _AdmittedTurn, _canonical_runner,
-    )
-
-    session_id = "stopped-turn-then-reserved"
-    sent: list[dict] = []
-    monkeypatch.setattr(
-        _s, "_broadcast", lambda text, **_kw: sent.append(json.loads(text)))
-    monkeypatch.setattr(_s, "_canonical_foreground_task", lambda _sid: None)
-
-    class _Adapter:
-        async def activate(self, _admission, on_activated):
-            _s._release_session_occupancy_for_execution(
-                {"session_id": session_id, "execution_id": "exec-1"})
-            assert _s.reserve_operation(session_id, "compact", "compact-1") is None
-            return None
-
-    with _s._running_tasks_lock:
-        _s._running_tasks[session_id] = {
-            "msg_id": "m1", "execution_id": "exec-1", "func_name": "_chat",
-            "started_at": 0,
-        }
-    turn = _AdmittedTurn(
-        session_id=session_id, msg_id="m1", conv={}, adapter=_Adapter(),
-        admission=object(), surface_context=None,
-        release_surface_bindings=lambda _context: None,
-        response_format=None, execution_id="exec-1",
-    )
-    try:
-        _canonical_runner(_s, turn)()
-        with _s._running_tasks_lock:
-            assert _s._running_tasks[session_id]["msg_id"] == "compact-1"
-        _s._release_run_reservation(session_id, "compact-1")
-    finally:
-        _clear_slot(session_id)
-
-    turn_frames = [frame for frame in sent if frame["data"].get("msg_id") != "compact-1"]
-    assert [frame["type"] for frame in turn_frames] == ["running_task_clear", "running_task_clear"]
-    assert all(
-        (frame["data"]["msg_id"], frame["data"]["execution_id"]) == ("m1", "exec-1")
-        for frame in turn_frames)
-    own = [(frame["type"], frame["data"].get("op_kind")) for frame in sent
-           if frame["data"].get("msg_id") == "compact-1"]
-    assert own == [("running_task", "compact"), ("running_task_clear", None)]
+    sent.clear()
+    assert _s.reserve_operation(chat.sid, "compact", "compact-1")[0] is None
+    claim.release()  # a second release says nothing
+    give_back(chat.sid, "compact-1")
+    assert [(frame["type"], frame["data"]["msg_id"], frame["data"].get("op_kind")) for frame in sent] == [
+        ("running_task", "compact-1", "compact"), ("running_task_clear", "compact-1", None)]
 
 
 @pytest.fixture
@@ -279,17 +220,16 @@ def compact_env(monkeypatch):
 
 
 def test_compact_is_refused_while_a_turn_runs(compact_env):
-    from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.chat.commands import handle_compact
 
     session_id = "compact-busy"
     _clear_slot(session_id)
-    assert _s._try_reserve_run(session_id, "turn")
+    assert have(session_id, "turn")
     try:
         ws = _FakeWS()
         asyncio.run(handle_compact(ws, {"session_id": session_id}))
     finally:
-        _s._release_run_reservation(session_id, "turn")
+        give_back(session_id, "turn")
 
     assert compact_env == []
     data = ws.sent[0]["data"]
@@ -320,8 +260,7 @@ def test_compact_holds_the_slot_and_runs_in_the_background(compact_env):
     assert observed["active"] is True
     assert observed["sent"] == []
     assert compact_env == [session_id]
-    with _s._running_tasks_lock:
-        assert session_id not in _s._running_tasks
+    assert not owners(session_id)
 
 
 def test_compaction_ends_on_the_wire_only_after_its_slot_is_free(compact_env, monkeypatch):
@@ -369,16 +308,15 @@ def test_a_compaction_is_the_branchs_operation_on_every_surface(monkeypatch):
     _clear_slot(session_id)
     sent: list[dict] = []
     monkeypatch.setattr(_s, "_broadcast", lambda text, **_kw: sent.append(json.loads(text)))
-    monkeypatch.setattr(_s, "_canonical_foreground_task", lambda _sid: None)
 
-    assert _s.reserve_operation(session_id, "compact", "compact_1") is None
+    assert _s.reserve_operation(session_id, "compact", "compact_1")[0] is None
     ws = _FakeWS()
     try:
         run_task = _s._run_identity(session_id)
         asyncio.run(_send_running_task_state(ws, _s, session_id, run_task))
         # A second operation on the same branch is refused and named.
-        refusal = _s.reserve_operation(session_id, "rewind", "rewind_1")
-        _s._release_run_reservation(session_id, "compact_1")
+        refusal, _ = _s.reserve_operation(session_id, "rewind", "rewind_1")
+        give_back(session_id, "compact_1")
     finally:
         _clear_slot(session_id)
 
@@ -403,13 +341,12 @@ def test_a_compaction_a_run_state_probe_showed_ends_with_a_clear(monkeypatch):
     _clear_slot(session_id)
     sent: list[dict] = []
     monkeypatch.setattr(_s, "_broadcast", lambda text, **_kw: sent.append(json.loads(text)))
-    monkeypatch.setattr(_s, "_canonical_foreground_task", lambda _sid: None)
 
-    assert _s.reserve_operation(session_id, "compact", "compact_1") is None
+    assert _s.reserve_operation(session_id, "compact", "compact_1")[0] is None
     ws = _FakeWS()
     try:
         asyncio.run(handle_get_run_state(ws, {"session_id": session_id}))
-        _s._release_run_reservation(session_id, "compact_1")
+        give_back(session_id, "compact_1")
     finally:
         _clear_slot(session_id)
 
@@ -464,11 +401,11 @@ def test_stop_by_op_id_ends_a_compaction(compact_env, monkeypatch):
 
 
 def test_pre_ack_error_echoes_the_client_request_id(monkeypatch, chat_env):
-    from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import _client_request_id
 
-    monkeypatch.setattr(_s, "_try_reserve_run", lambda sid, mid, **_k: False)
+    _clear_slot("s-echo")
+    assert have("s-echo", "typed")
     ws = _FakeWS()
     asyncio.run(handle_chat(ws, {
         "text": "hi", "session_id": "s-echo", "client_request_id": "req-7",
@@ -481,12 +418,12 @@ def test_pre_ack_error_echoes_the_client_request_id(monkeypatch, chat_env):
     ws = _FakeWS()
     asyncio.run(handle_chat(ws, {"text": "hi", "session_id": "s-echo"}))
     assert "client_request_id" not in ws.sent[0]["data"]
+    _clear_slot("s-echo")
 
 
 def test_a_refused_admission_ends_the_turn_with_its_reason(monkeypatch, chat_env):
     """A refusal at admission (too large, a bad image) reaches the sender as
     the turn's error with its code, not as a bare ``handler_error``."""
-    from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn
     from openprogram.runtime.conversation.production_driver import AgentDriverError
 
@@ -519,7 +456,6 @@ def test_a_refused_admission_ends_the_turn_with_its_reason(monkeypatch, chat_env
 ])
 def test_a_file_or_recording_that_cannot_be_used_refuses_the_send(monkeypatch, chat_env, extra, code):
     """A ``handler_error`` told the sender that the turn may be running."""
-    from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn
 
     monkeypatch.setattr(turn, "_save_run_config", lambda *_a, **_k: (types.SimpleNamespace(), "ask"))
@@ -532,7 +468,7 @@ def test_a_file_or_recording_that_cannot_be_used_refuses_the_send(monkeypatch, c
     data = frame["data"]
     assert (data["type"], data["code"], data["session_id"], data["client_request_id"]) == (
         "error", code, session_id, "req-9")
-    assert _s._try_reserve_run(session_id, "next"), "the refused send still holds the run slot"
+    assert have(session_id, "next"), "the refused send still has the branch"
     _clear_slot(session_id)
 
 
@@ -718,13 +654,12 @@ def test_goal_operator_similarly_named_ordinary_text_is_unchanged(monkeypatch):
     ("/goal resume", "No resumable Goal."),
 ])
 def test_goal_operator_replies_before_turn_reservation(monkeypatch, chat_env, text, answer):
-    """Run the real registry while the existing execution owns the slot."""
-    from openprogram.interfaces.server import server as _s
+    """Run the real registry while another turn has the branch."""
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.programs.tools.planning.goal as goals
 
-    busy = {"msg_id": "prior"}
-    monkeypatch.setitem(_s._running_tasks, "s-control", busy)
+    _clear_slot("s-control")
+    assert have("s-control", "prior")
     monkeypatch.setattr(goals, "load_goal", lambda sid: None)
     ws = _FakeWS()
     asyncio.run(handle_chat(ws, {"action": "chat", "text": text, "session_id": "s-control",
@@ -734,5 +669,6 @@ def test_goal_operator_replies_before_turn_reservation(monkeypatch, chat_env, te
     assert (ws.sent[0]["type"], data["type"], data["command"], data["session_id"], data["client_request_id"]) == (
         "chat_response", "local_command", "goal", "s-control", "control-check")
     assert answer in data["content"]
-    assert _s._running_tasks["s-control"] is busy
+    assert owners("s-control") == ["prior"]
+    _clear_slot("s-control")
     assert not chat_env

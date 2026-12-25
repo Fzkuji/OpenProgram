@@ -227,6 +227,7 @@ def _session_send(
         external_harness_header,
         target_uses_harness,
     )
+    from openprogram.runtime.conversation.peer_agents.dispatch import hand_over
     from openprogram.runtime.jobs import agent_result, get_runner
     from openprogram.runtime.jobs.types import Job, JobStatus, is_terminal, mint_job_id
     from openprogram.runtime.permissions.authority import local_owner_authority
@@ -261,75 +262,38 @@ def _session_send(
                 )
                 if command_id is not None:
                     return f"[steering] execution_id={exec_id} session={sid}\nInjected into running turn."
-        job_id = mint_job_id()
-        intent = {
-            "message": text,
-            "sender_session_id": f"mcp:{sender_label}",
-            "sender_msg_id": "",
-            "sender_agent_id": sender_label,
-            "agent_id": agent_id,
-            "chain_messages": 0,
-            "chain_generations": 0,
-            "target_head_id": tip or "",
-            "job_id": job_id,
-            "tracked_job": False,
-            "authority": authority,
-            "scope": "session",
-            "sender_name": sender_label,
-            "label": row.get("title") or sid,
-            "advance_head": True,
-            "source": "mcp_bridge",
-        }
-        job = Job(
-            id=job_id,
-            parent_session_id=sid,
-            prompt=prompt,
-            agent_id=agent_id,
-            subject=text[:60],
-            description=prompt,
-            context_mode="inherit" if tip else "clean",
-            parent_msg_id=tip,
-            label=str(row.get("title") or "") or None,
-            wait=bool(wait),
-            source="mcp_bridge",
-            creates_agent=False,
-            advance_head=True,
-            relation="linked",
-            message_origin="agent_delivery",
-            deferred_inbox=intent,
-            status=JobStatus.PENDING,
-            **normalize_authority(authority),
-        )
-        runner.admit_job_entity(job, creates_agent=False, dispatch_ready=False)
-        try:
-            queued = inbox.enqueue(sid, **intent)
-        except Exception:
-            runner.cancel_execution(job.id, reason="mcp enqueue failed")
-            raise
-        if queued == "duplicate":
-            runner.cancel_execution(job.id, reason="duplicate mcp message")
-            return f"[queued] duplicate message already pending for session={sid}."
-        inbox.drain(sid)
-    else:
-        job_id = runner.spawn_job(
-            session_id=sid,
-            prompt=prompt,
-            agent_id=agent_id,
-            subject=text[:60],
-            description=prompt,
-            context_mode="inherit" if tip else "clean",
-            parent_msg_id=tip,
-            label=str(row.get("title") or "") or None,
-            wait=bool(wait),
-            creates_agent=False,
-            advance_head=True,
-            source="mcp_bridge",
-            message_origin="agent_delivery",
-            authority=authority,
-        )
+    job = Job(
+        id=mint_job_id(),
+        parent_session_id=sid,
+        prompt=prompt,
+        agent_id=agent_id,
+        subject=text[:60],
+        description=prompt,
+        context_mode="inherit" if tip else "clean",
+        parent_msg_id=tip,
+        label=str(row.get("title") or "") or None,
+        wait=bool(wait),
+        source="mcp_bridge",
+        creates_agent=False,
+        advance_head=True,
+        relation="linked",
+        message_origin="agent_delivery",
+        status=JobStatus.PENDING,
+        **normalize_authority(authority),
+    )
+    kind = hand_over(
+        job, message=text, sender_session_id=f"mcp:{sender_label}", sender_msg_id="external",
+        sender_agent_id=sender_label, agent_id=agent_id, chain_messages=0, chain_generations=0,
+        target_head_id=tip or "", authority=authority, scope="session", sender_name=sender_label,
+        label=str(row.get("title") or sid), advance_head=True,
+    )
+    job_id = job.id
+    if kind == "duplicate":
+        return f"[queued] duplicate message already pending for session={sid}."
 
     if not wait:
-        return f"[delivered] execution_id={job_id} session={sid}\nTurn started in background."
+        note = "Turn started in background." if kind == "delivered" else "It runs when the current turn ends."
+        return f"[{kind}] execution_id={job_id} session={sid}\n{note}"
     timeout = max(5.0, min(float(timeout_seconds or 300), 1800.0))
     finished = runner.await_job(job_id, timeout=timeout)
     if finished is None or not is_terminal(finished.status):

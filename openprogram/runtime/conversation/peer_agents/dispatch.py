@@ -8,16 +8,21 @@ as a notice turn, which has no timeout, so a reply is never dropped while
 the sender is busy: it waits in the sender's ``notices.json`` until the
 sender is free (OpenCode pushes a child's result the same way).
 
-A busy target never gets interrupted: the Job is admitted first, its inbox
-entry travels on the Job (``Job.deferred_inbox``), and the target runs it
-when its current turn ends.
+A busy target never gets interrupted. Every message takes one way
+(:func:`hand_over`): the Job is admitted first, its inbox entry travels on the
+Job (``Job.deferred_inbox``), and the target runs it as soon as its branch is
+free, which for an idle target is at once.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 import logging
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from openprogram.runtime.jobs.types import Job
 
 _log = logging.getLogger(__name__)
 
@@ -132,6 +137,41 @@ class DeliveryAdmission:
     command_id: str | None = None
 
 
+def hand_over(job: Job, **message: Any) -> Literal["delivered", "queued", "duplicate"]:
+    """Admit the Job of a message and put ``message``, its inbox entry, in line
+    at the target. ``delivered``: its branch is free and it runs next;
+    ``queued``: it waits for that; ``duplicate``: the same message waits there
+    already and this Job is withdrawn."""
+    from openprogram.runtime.conversation.peer_agents import inbox
+    from openprogram.runtime.execution.run_control import child_execution_admission
+    from openprogram.runtime.jobs import get_runner
+
+    session_id = job.parent_session_id
+    # The entry travels on the Job from admission on, so a Worker that dies
+    # before (or after) queuing it recreates it exactly once.
+    job.deferred_inbox = {**message, "job_id": job.id, "tracked_job": False}
+    runner = get_runner()
+    # A sender that is being stopped sends nothing more.
+    with child_execution_admission(session_id, job.parent_job_id) if job.parent_job_id else nullcontext():
+        runner.admit_job_entity(job, creates_agent=False, caller_turn_id=job.caller_msg_id, dispatch_ready=False)
+    try:
+        queued = inbox.enqueue(session_id, **job.deferred_inbox)
+    except Exception as e:
+        # Admitted canonically before the inbox write: cancel that exact
+        # execution so every record converges on one outcome.
+        runner.cancel_execution(job.id, reason=f"inbox enqueue failed: {e}")
+        raise
+    if queued == "duplicate":
+        runner.cancel_execution(job.id, reason="duplicate message")
+        return "duplicate"
+    hold_for_relay(job)
+    try:
+        inbox.drain(session_id)
+    except Exception:
+        _log.debug("inbox drain failed for session %s", session_id, exc_info=True)
+    return "queued" if inbox.waits(session_id, job.id) else "delivered"
+
+
 def deliver(
     *,
     message: str,
@@ -144,17 +184,14 @@ def deliver(
     caller_authority: dict,
     messages: int,
     generations: int,
-    subject: str = "",
-    job_id: str | None = None,
     ancestors: list[str] | None = None,
     steer: bool = False,
     on_admitted: Callable[[DeliveryAdmission], None] | None = None,
 ) -> str:
-    """Admit the delivery Job and start or queue it; the tool's result text.
+    """Send the message as a Job on the target branch; the tool's result text.
 
-    ``job_id``: a fixed id, so delivering the same thing twice (a migrated
-    hand-off after a crash) admits one Job. ``ancestors``: who waits above
-    this message (send_message's cycle check), carried by the Job.
+    ``ancestors``: who waits above this message (send_message's cycle check),
+    carried by the Job.
     ``steer``: when True and the target session is busy on a steerable engine,
     inject into its live turn instead of waiting in the inbox."""
     from openprogram.runtime.conversation.peer_agents import inbox
@@ -192,8 +229,7 @@ def deliver(
     ancestors = list(ancestors or []) or None
 
     # An empty tip is a conversation with no turn yet: the message starts it.
-    busy = inbox.target_busy(run_session, tip, sid)
-    if busy:
+    if inbox.target_busy(run_session, tip, sid):
         steered = _steer_own_helper(
             admitted=admitted,
             message=message, delivery_message=delivery_message, sid=sid, aid=aid,
@@ -226,137 +262,63 @@ def deliver(
             )
             if steered is not None:
                 return steered
-    if busy:
-        from openprogram.runtime.jobs import get_runner
-        from openprogram.runtime.jobs.runner import _current_job_id
-        from openprogram.runtime.jobs.types import Job, JobStatus, mint_job_id
-        job_id = job_id or mint_job_id()
-        # The inbox entry travels on the Job from admission on, so a Worker
-        # that dies before (or after) queuing it recreates it exactly once.
-        intent = {
-            "message": message,
-            "sender_session_id": sid,
-            "sender_msg_id": aid,
-            "sender_agent_id": parent_agent,
-            "agent_id": chosen_agent,
-            "chain_messages": messages,
-            "chain_generations": generations,
-            "target_head_id": tip,
-            "job_id": job_id,
-            "tracked_job": False,
-            "authority": caller_authority,
-            "scope": "session" if run_session != sid else "branch",
-            "sender_name": from_name,
-            "label": label,
-            "chain_ancestors": ancestors,
-            "advance_head": advance_head,
+    from openprogram.runtime.jobs.runner import _current_job_id
+    from openprogram.runtime.jobs.types import Job, JobStatus, mint_job_id
+    job = Job(
+        id=mint_job_id(),
+        parent_session_id=run_session,
+        prompt=delivery_message,
+        agent_id=chosen_agent,
+        subject=message[:60],
+        description=delivery_message,
+        context_mode="inherit" if tip else "clean",
+        parent_msg_id=tip,
+        parent_job_id=_current_job_id.get(),
+        label=label or None,
+        wait=False,
+        caller_msg_id=aid,
+        caller_session_id=sid,
+        creates_agent=False,
+        advance_head=advance_head,
+        model_override=target_model,
+        relation="linked",
+        origin_turn_id=aid,
+        message_origin="agent_delivery",
+        chain_messages=messages + 1,
+        # No agent is created, so the target and the reply turn both
+        # run at the generation count this send was made at.
+        chain_generations=generations,
+        caller_chain_generations=generations,
+        chain_ancestors=ancestors,
+        status=JobStatus.PENDING,
+        **normalize_authority(caller_authority),
+    )
+    try:
+        kind = hand_over(
+            job, message=message, sender_session_id=sid, sender_msg_id=aid, sender_agent_id=parent_agent,
+            agent_id=chosen_agent, chain_messages=messages, chain_generations=generations,
+            target_head_id=target_tip, authority=caller_authority,
+            scope="session" if run_session != sid else "branch", sender_name=from_name, label=label,
+            chain_ancestors=ancestors, advance_head=advance_head,
             **({"model_override": target_model} if target_model else {}),
-        }
-        job = Job(
-            id=job_id,
-            parent_session_id=run_session,
-            prompt=delivery_message,
-            agent_id=chosen_agent,
-            subject=subject or message[:60],
-            description=delivery_message,
-            context_mode="inherit" if tip else "clean",
-            parent_msg_id=tip,
-            parent_job_id=_current_job_id.get(),
-            label=label or None,
-            wait=False,
-            caller_msg_id=aid,
-            caller_session_id=sid,
-            creates_agent=False,
-            advance_head=advance_head,
-            model_override=target_model,
-            relation="linked",
-            origin_turn_id=aid,
-            message_origin="agent_delivery",
-            chain_messages=messages + 1,
-            chain_generations=generations,
-            caller_chain_generations=generations,
-            deferred_inbox=intent,
-            chain_ancestors=ancestors,
-            status=JobStatus.PENDING,
-            **normalize_authority(caller_authority),
         )
-        runner = get_runner()
-        try:
-            runner.admit_job_entity(
-                job, creates_agent=False, caller_turn_id=aid, dispatch_ready=False,
-            )
-        except Exception as e:  # noqa: BLE001
-            return f"[send_message error] {type(e).__name__}: {e}"
-        try:
-            queued = inbox.enqueue(run_session, **intent)
-        except Exception as e:  # noqa: BLE001
-            try:
-                # Admitted canonically before the inbox write: cancel that
-                # exact execution so every record converges on one outcome.
-                runner.cancel_execution(job.id, reason=f"inbox enqueue failed: {e}")
-            except Exception as cancel_error:  # noqa: BLE001
-                return (f"[send_message error] {type(e).__name__}: {e}; cleanup failed: "
-                        f"{type(cancel_error).__name__}: {cancel_error}")
-            return f"[send_message error] {type(e).__name__}: {e}"
-        if queued == "duplicate":
-            try:
-                runner.cancel_execution(job.id, reason="duplicate message")
-            except Exception as cancel_error:  # noqa: BLE001
-                return ("[send_message error] duplicate message cleanup failed: "
-                        f"{type(cancel_error).__name__}: {cancel_error}")
-            return ("[send_message] duplicate message ignored — an identical message "
-                    "from you is already queued for this target (sent within the last 60s).")
-        admitted("queued", job.id)
-        hold_for_relay(job)
-        # Race window: the target may have finished between the busy check
-        # and the enqueue; drain runs only what is ready.
-        try:
-            inbox.drain(run_session)
-        except Exception:
-            _log.debug("inbox drain failed for session %s", run_session, exc_info=True)
+    except Exception as e:  # noqa: BLE001
+        return f"[send_message error] {type(e).__name__}: {e}"
+    if kind == "duplicate":
+        return ("[send_message] duplicate message ignored — an identical message "
+                "from you is already queued for this target (sent within the last 60s).")
+    admitted(kind, job.id)
+    if kind == "queued":
         return (
             f"[queued] execution_id={job.id} target={target_addr}\n"
             "The target is busy; your message runs when its current turn ends. "
             "Its reply comes back to you automatically. You are not blocked — continue."
         )
-
     from openprogram.runtime.events import emit_safe
     emit_safe("branch.message_sent", "agent",
               {"from": f"{sid}:{aid}", "to": target_addr})
-    try:
-        from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn_async
-        job_id = run_agent_turn_async(
-            session_id=run_session,
-            prompt=delivery_message,
-            agent_id=chosen_agent,
-            branch_from=tip,
-            context_mode="inherit" if tip else "clean",
-            label=label or None,
-            subject=subject or message[:60],
-            description=delivery_message,
-            caller_msg_id=aid,
-            caller_session_id=sid,
-            chain_messages=messages + 1,
-            # No agent is created, so the target and the reply turn both
-            # run at the generation count this send was made at.
-            chain_generations=generations,
-            caller_chain_generations=generations,
-            authority=caller_authority,
-            creates_agent=False,
-            advance_head=advance_head,
-            model_override=target_model,
-            message_origin="agent_delivery",
-            job_id=job_id,
-            chain_ancestors=ancestors,
-        )
-    except Exception as e:  # noqa: BLE001
-        return f"[send_message error] {type(e).__name__}: {e}"
-    admitted("delivered", job_id)
-    if run_session != sid:
-        inbox.note_session_delivery(run_session, job_id)
-    hold_for_relay(job_id)
     return (
-        f"[delivered] execution_id={job_id} target={target_addr}\n"
+        f"[delivered] execution_id={job.id} target={target_addr}\n"
         "The target is running your message as its next turn; its reply comes "
         "back to you automatically when it finishes. You are not blocked — "
         "continue, or end your turn to wait."

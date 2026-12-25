@@ -306,14 +306,12 @@ def test_session_load_sends_no_row_for_a_call_with_nothing_under_it(
 
 
 @pytest.mark.parametrize("failing", ["transcript_shape", "get_branch_ids"])
-def test_a_failed_read_is_a_retryable_error_and_never_the_server_mirror(
+def test_a_failed_read_is_a_retryable_error(
     session_with_tool_outputs, monkeypatch, failing,
 ):
-    from openprogram.interfaces.server import server
     from openprogram.interfaces.server.ws_errors import OperationError
 
     store, _ = session_with_tool_outputs
-    server._sessions["session-1"]["messages"] = [{"id": "stale", "role": "user", "content": "stale"}]
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("disk went away")
@@ -521,7 +519,6 @@ def test_paged_load_preserves_all_rows_and_does_not_move_head_or_focus(
     ids = [row["id"] for row in first_rows]
     cursor = first["window"]["before"]
     ws._focused_session_id = "another-session"
-    server._sessions["session-1"]["head_id"] = "new-live-head"
     while cursor:
         ws.frames.clear()
         rows = _turn_rows(ws, {"history_before": cursor, "request_id": "request"})
@@ -536,7 +533,7 @@ def test_paged_load_preserves_all_rows_and_does_not_move_head_or_focus(
     assert all(f"history-{i}" in ids for i in range(65))
     assert "assistant-1" in ids and "user-1" in ids
     assert ws._focused_session_id == "another-session"
-    assert server._sessions["session-1"]["head_id"] == "new-live-head"
+    assert server._selected_head("session-1") == "history-64"
 
 
 def test_deleted_session_history_request_does_not_rehydrate_empty_session(
@@ -589,7 +586,7 @@ def test_ten_thousand_node_session_loads_recent_page_without_recursion(
     store.set_head(sid, str(count - 1))
     from openprogram.interfaces.server import server
 
-    server._sessions[sid] = {"id": sid, "messages": [], "head_id": str(count - 1)}
+    server._sessions[sid] = {"id": sid}
     ws = WebWS()
     try:
         asyncio.run(ws_session.handle_load_session(ws, {"session_id": sid}))

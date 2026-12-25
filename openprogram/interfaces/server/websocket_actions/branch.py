@@ -301,7 +301,7 @@ async def handle_delete_branch(ws, cmd: dict):
         # writes INTO the tail about to be deleted: the selected branch's,
         # or one on another branch whose tip lies in the removed subtree.
         # A turn elsewhere keeps running.
-        refusal = await run_for_conversation(session_id, 
+        refusal, claim = await run_for_conversation(session_id,
             _s.reserve_branch_operation, session_id, owner,
             target_head=tail["start"], subtree=True,
         )
@@ -309,7 +309,7 @@ async def handle_delete_branch(ws, cmd: dict):
             err = refusal["error"]
     if err is None:
         ok, err, deleted, new_head = await run_for_conversation(session_id, 
-            _delete_held_branch, _s, session_id, head_msg_id, owner)
+            _delete_held_branch, _s, session_id, head_msg_id, claim)
     await ws.send_text(json.dumps({
         "type": "branch_deleted",
         "data": {**request_reference(cmd, "delete_branch"), "session_id": session_id, "head_msg_id": head_msg_id,
@@ -320,8 +320,8 @@ async def handle_delete_branch(ws, cmd: dict):
     }, default=str))
 
 
-def _delete_held_branch(_s, session_id: str, head_msg_id: str, owner: str):
-    """Delete the branch ``owner`` holds and give the hold back:
+def _delete_held_branch(_s, session_id: str, head_msg_id: str, claim):
+    """Delete the branch ``claim`` holds and give it back:
     ``(ok, error, deleted, new_head)``. Runs off the event loop: every
     step takes the conversation's lock."""
     ok, err, deleted, new_head = False, None, 0, None
@@ -346,7 +346,7 @@ def _delete_held_branch(_s, session_id: str, head_msg_id: str, owner: str):
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
     finally:
-        _s._release_run_reservation(session_id, owner)
+        claim.release()
     return ok, err, deleted, new_head
 
 
@@ -481,7 +481,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
         }
         # Write the pointer onto the ANCHOR session (where the card is
         # supposed to appear), not necessarily the source session.
-        head_before = anchor_sess.get("head_id")
         db.append_message(anchor_session_id, attach_msg, advance_head=False)
         # Manual attach consumes the source branch — its content is
         # now embedded into the anchor lane, so the sub-branch should
@@ -495,13 +494,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
                 # The attach landed; the source branch just stays listed.
                 _log.warning(
                     "attached branch not marked merged in session %s", session_id, exc_info=True)
-        # The attach row landed in the anchor session's DAG, so
-        # conv["messages"] is now missing it. Re-pin the pre-attach head
-        # through _set_active_head to re-read the branch into the mirror:
-        # without this, _save_session later writes the pre-attach message
-        # list back and the card vanishes until a refresh.
-        if head_before:
-            _s._set_active_head(anchor_session_id, head_before)
         ok = True
     except Exception as e:  # noqa: BLE001
         error = f"{type(e).__name__}: {e}"

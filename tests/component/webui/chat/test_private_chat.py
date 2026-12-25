@@ -118,13 +118,13 @@ def test_a_continuation_that_waits_for_a_limit_goes_with_it(store):
 
 def test_no_turn_of_the_runtimes_own_starts_while_it_is_deleted(store):
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot
+    from tests.support.claims import have
 
     store.create_session("local_p", "main", **private_chats.session_fields(True))
     with _s._deleting_sessions("local_p"):
-        assert ServerRunSlot().reserve("local_p", "notice", lock_wait=0) is False
+        assert not have("local_p", "notice")
         store.delete_session("local_p")
-    assert ServerRunSlot().reserve("local_p", "notice", lock_wait=0) is False
+    assert not have("local_p", "notice")
 
 
 def test_a_chat_that_another_window_shows_is_not_ended_by_closing_one_tab(store):

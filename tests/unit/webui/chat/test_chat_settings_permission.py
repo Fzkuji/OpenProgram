@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from tests.support.owner_client import owner_client
 from tests.unit.dag.test_rewind_modes import Session, store  # noqa: F401
 from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
+from tests.support.claims import give_back
 
 SID = "settings-chat"
 
@@ -77,13 +78,11 @@ def chat(store, monkeypatch):  # noqa: F811
             raise AgentDriverError("stub", "stopped before the turn")
 
         monkeypatch.setattr(turn, "_admit_and_commit", capture)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(SID, None)
+        give_back(SID)
         ws = _WS(authority)
         asyncio.run(websocket_dispatch._run_command(
             ws, {"action": "chat", "text": "hi", "session_id": SID, **frame}))
-        with server._running_tasks_lock:
-            server._running_tasks.pop(SID, None)
+        give_back(SID)
         return SimpleNamespace(admitted=admitted, sent=ws.sent)
 
     return send

@@ -91,6 +91,7 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 <tr><th scope="row"><a href="../capabilities/reminders.zh.html">定时任务</a>遇到限制</th><td>重置后重新运行这一次，除非任务的下一次触发先到，或任务已关闭。任务的运行记录里写明时间</td></tr>
 <tr><th scope="row">子 agent 或定期检查遇到限制</th><td>不自动继续。启动子 agent 的 agent 会收到重置时间；下一次检查会接着处理</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --print</code> 遇到限制</th><td>命令结束，并说明对话是否会在 OpenProgram 里自动继续，否则给出重置时间和接着进行的命令</td></tr>
+<tr><th scope="row">程序通过 API、MCP 或 A2A 发来的请求</th><td>不会自动继续：该程序已收到回答。在对话中发送消息即可继续</td></tr>
 <tr><th scope="row">没有给出重置时间，或重置在八天以后</th><td>不会自动继续。余额用完也不会</td></tr>
 </tbody>
 </table>
