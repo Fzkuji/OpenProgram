@@ -17,11 +17,11 @@ USER_TURN_GRACE_S = 15.0
 _lock = threading.Lock()
 _waiting: dict[str, float | None] = {}
 _sending: Counter[str] = Counter()
-_wakes: dict[str, dict[str, tuple[threading.Event, Callable[[], bool]]]] = {}
+_wakes: dict[str, dict[str, threading.Event]] = {}
 
 
 def _interrupt_locked(session_id: str) -> None:
-    for interrupted, _ in _wakes.get(session_id, {}).values():
+    for interrupted in _wakes.get(session_id, {}).values():
         interrupted.set()
 
 
@@ -69,7 +69,7 @@ def defer_for_user(session_id: str, grace_s: float) -> bool:
 
 @contextmanager
 def sending(session_id: str) -> Iterator[None]:
-    """Cover the gap between receiving a send and reserving its slot."""
+    """Cover the gap between receiving a send and taking its branch."""
     with _lock:
         _sending[session_id] += 1
         _interrupt_locked(session_id)
@@ -84,7 +84,7 @@ def sending(session_id: str) -> Iterator[None]:
 
 @contextmanager
 def pending_wake(session_id: str, owner: str, allowed: Callable[[], bool]) -> Iterator[Callable[[], bool]]:
-    """Register one wake, with the same cancellation check before and after waiting for a slot."""
+    """Register one wake; what it yields says whether to give up waiting for the branch."""
     interrupted = threading.Event()
 
     def give_up() -> bool:
@@ -96,7 +96,7 @@ def pending_wake(session_id: str, owner: str, allowed: Callable[[], bool]) -> It
     with _lock:
         if _defer_locked(session_id, USER_TURN_GRACE_S):
             interrupted.set()
-        _wakes.setdefault(session_id, {})[owner] = (interrupted, give_up)
+        _wakes.setdefault(session_id, {})[owner] = interrupted
     try:
         yield give_up
     finally:
@@ -104,10 +104,3 @@ def pending_wake(session_id: str, owner: str, allowed: Callable[[], bool]) -> It
             del _wakes[session_id][owner]
             if not _wakes[session_id]:
                 del _wakes[session_id]
-
-
-def wake_interrupted(session_id: str, owner: str) -> bool:
-    """A host can block while reserving. Check again before admission."""
-    with _lock:
-        wake = _wakes.get(session_id, {}).get(owner)
-    return wake is not None and wake[1]()

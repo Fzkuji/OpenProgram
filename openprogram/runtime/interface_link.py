@@ -42,9 +42,6 @@ class InterfaceLink(Protocol):
     def live_session(self, session_id: str) -> dict | None:
         """The interface's in-memory state of an open session, if any."""
 
-    def session_busy(self, session_id: str) -> bool:
-        """Whether the interface is running a turn of the session right now."""
-
     def set_active_head(self, session_id: str, head_id: str) -> bool:
         """Move the session HEAD and the interface's in-memory copy together."""
 
@@ -105,11 +102,6 @@ def branches_changed(session_id: str) -> None:
 
 def live_session(session_id: str) -> dict | None:
     return _link.live_session(session_id) if _link is not None else None
-
-
-def session_busy(session_id: str) -> bool:
-    """Whether an interface is running a turn of the session (not in the store yet)."""
-    return bool(_link.session_busy(session_id)) if _link is not None else False
 
 
 def session_on_screen(session_id: str) -> bool:

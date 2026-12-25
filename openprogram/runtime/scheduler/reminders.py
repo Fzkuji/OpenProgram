@@ -30,7 +30,6 @@ _log = logging.getLogger(__name__)
 EVENT = "reminder.fired"
 # A waking reminder waits this long for a running turn in its conversation.
 WAKE_WAIT_S = 600.0
-_POLL_S = 2.0
 # How long a desktop App has to answer that it showed the reminder.
 SHOWN_WAIT_S = 6.0
 
@@ -288,8 +287,8 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
         # A channel conversation hears the agent's answer, not only the reminder.
         _send_to_channel(session, str(getattr(result, "final_text", "") or ""))
 
-    # The wake waits for the conversation's current turn and then takes the
-    # run slot itself; it never runs beside another turn. When the slot
+    # The wake waits for the turn that has the branch and then takes the
+    # branch itself; it never runs beside another turn. When the branch
     # stays taken past the wait, the reminder is delivered without a turn.
     from openprogram.runtime.conversation.run_control.priority import pending_wake
 
@@ -312,7 +311,7 @@ def _wake(payload: dict[str, Any], session: dict[str, Any]) -> None:
     with pending_wake(session_id, owner, allowed) as give_up:
         started = start_owner_turn_when_free(
             session_id, str(session.get("agent_id") or payload["agent_id"]), wake_text(payload),
-            wait_s=WAKE_WAIT_S, poll_s=_POLL_S, name=f"reminder-{payload['task_id']}",
+            wait_s=WAKE_WAIT_S, name=f"reminder-{payload['task_id']}",
             on_done=done, automation=automation,
             msg_id=owner, give_up_when=give_up)
     if started is None:

@@ -15,6 +15,7 @@ from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 from openprogram.models.providers.streams import event_stream, stream_idle
 from tests.component.agent.execution import test_agent_continuation_real as chat
 from tests.component.providers.scripted_provider import ScriptedProvider, ScriptedText
+from tests.support.claims import give_back, have
 
 real_agent_chat = chat.real_agent_chat
 _ENDPOINT = {"url": "https://worker.invalid", "token": "test", "start": False}
@@ -242,16 +243,16 @@ def test_pending_reservation_retries_once_and_enters_the_worker_once(real_agent_
 
     async def scenario():
         peers = _connect(monkeypatch, h)
-        assert h.server._try_reserve_run(h.session_id, "pending-send", key="send:pending")
+        assert have(h.session_id, "pending-send", key="send:pending")
         try:
             async with AsyncOpenProgram(**_ENDPOINT) as api:
                 turn = await api.session(h.session_id).send("once", client_request_id="pending")
                 assert peers[0].frames[-1]["data"]["code"] == "request_pending"
-                h.server._release_run_reservation(h.session_id, "pending-send")
+                give_back(h.session_id, "pending-send")
                 assert (await turn.result()).text == "after reservation"
                 assert [frame["type"] for frame in peers[0].frames] == ["chat_response", "chat_ack"]
                 assert h.provider.call_count == 1
         finally:
-            h.server._release_run_reservation(h.session_id, "pending-send")
+            give_back(h.session_id, "pending-send")
 
     asyncio.run(asyncio.wait_for(scenario(), 15))

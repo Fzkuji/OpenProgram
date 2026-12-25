@@ -317,13 +317,13 @@ async def _persist_attachments_async(session_id: str, incoming: list,
     except asyncio.CancelledError:
         # The worker may already have created the session copy.  Wait for the
         # bounded operation before propagating cancellation so callers can
-        # safely release the turn reservation and retry the draft.
+        # safely give the branch back and retry the draft.
         while not task.done():
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 # A second cancellation must not release the caller's
-                # reservation while the worker still owns filesystem IO.
+                # claim while the worker still owns filesystem IO.
                 continue
         # Observe the worker result (and any worker exception) before the
         # original cancellation is propagated to the caller.

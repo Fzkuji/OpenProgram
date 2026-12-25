@@ -469,14 +469,14 @@ def test_page_inventory_cannot_recreate_binding_after_disconnect(monkeypatch):
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_chat_run_thread_always_releases_captured_surface_bindings(fails):
+def test_chat_run_thread_always_releases_captured_surface_bindings(fails, monkeypatch):
     from types import SimpleNamespace
 
     from openprogram.interfaces.server.websocket_actions import webtab
-    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import (
-        _AdmittedTurn, _canonical_runner,
-    )
+    from openprogram.interfaces.server.websocket_actions.chat.turn_launch import _AdmittedTurn, _launch
     from openprogram.runtime.conversation import surface_context
+    from tests.support.claims import stand_in
+    from tests.support.waiting import wait_until
 
     owner = _WS()
     binding = webtab.register_binding(owner, "window-1", "tab-1", "target-1")
@@ -484,27 +484,28 @@ def test_chat_run_thread_always_releases_captured_surface_bindings(fails):
     events = []
 
     class Adapter:
-        async def activate(self, admission, on_activated):
+        async def activate(self, admission, *, on_activated=None):
             events.append(("activate", binding in webtab._bindings))
             if fails:
                 raise RuntimeError("activation failed")
 
-    def take_owned_run(session_id, msg_id):
-        events.append(("release_slot", session_id, msg_id, binding in webtab._bindings))
+    claims = stand_in(monkeypatch)
+    from openprogram.runtime.execution import branch_holder
 
-    server = SimpleNamespace(
-        _take_owned_run=take_owned_run,
-        _emit_running_task_event=lambda *a, **kw: None,
-    )
+    claim = branch_holder.take("session", owner="message")
+    release = claim.release
+    monkeypatch.setattr(claim, "release", lambda: (events.append(("released", binding in webtab._bindings)), release()))
     turn = _AdmittedTurn(
-        session_id="session", msg_id="message", conv={}, adapter=Adapter(), admission=object(),
+        session_id="session", msg_id="message", conv={}, adapter=Adapter(),
+        admission=SimpleNamespace(session_id="session", execution_id="execution"),
         surface_context={"surfaces": [{"binding_id": binding}]},
         release_surface_bindings=surface_context.release_bindings,
-        response_format=None, execution_id="execution",
+        execution_id="execution", claim=claim, side_branch_id="side",
     )
     try:
-        _canonical_runner(server, turn)()
-        assert events == [("activate", True), ("release_slot", "session", "message", False)]
+        _launch(SimpleNamespace(), turn)
+        wait_until(lambda: claims[-1] == ("release", "message", "execution"))
+        assert events == [("activate", True), ("released", False)]
         assert binding not in webtab._bindings
         assert other in webtab._bindings
     finally:

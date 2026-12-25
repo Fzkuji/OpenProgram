@@ -4,6 +4,7 @@ import asyncio
 import json
 
 from fastapi import FastAPI
+from tests.support.claims import give_back
 from tests.support.owner_client import owner_client
 
 from openprogram.interfaces.server.websocket_actions.chat import handle_chat
@@ -55,29 +56,23 @@ def test_web_chat_threads_normalized_response_format_to_existing_dispatch(
     monkeypatch,
     tmp_path,
 ):
-    from openprogram.runtime.conversation import run_control
-    from openprogram.interfaces.server import server as web_server
+    from openprogram.runtime.execution import default_store
 
     ws = FakeWebSocket()
     captured = {}
 
     class Thread:
-        def __init__(self, *, target, args, kwargs, daemon):
-            captured.update(target=target, args=args, kwargs=kwargs, daemon=daemon)
+        def __init__(self, *, target, name, daemon):
+            captured.update(target=target, daemon=daemon)
 
         def start(self):
             return None
 
-    # The fake thread never consumes its reservation; keep it local to this test.
-    monkeypatch.setattr("openprogram.interfaces.server.server._running_tasks", {})
-    fake_threads_started_by(monkeypatch, 'openprogram.interfaces.server.websocket_actions.chat.turn_launch', Thread)
-    # The inert thread never runs dispatch cleanup; isolate its real registration.
-    monkeypatch.setattr(run_control.active_runtimes, "_active_exec_runtimes", {})
-    monkeypatch.setattr(web_server, "_running_tasks", {})
-    monkeypatch.setattr("openprogram.interfaces.server.server._is_run_active", lambda _sid: False)
+    give_back("s1")
+    fake_threads_started_by(monkeypatch, 'openprogram.runtime.conversation.turn_admission.start_turn', Thread)
     monkeypatch.setattr("openprogram.interfaces.server.server._append_msg", lambda *args, **kwargs: None)
     monkeypatch.setattr(
-        "openprogram.interfaces.server.server._emit_running_task_event", lambda *args: None
+        "openprogram.interfaces.server.server._emit_running_task_event", lambda *args, **ids: None
     )
     monkeypatch.setattr(
         "openprogram.interfaces.server.server._get_or_create_session",
@@ -127,8 +122,10 @@ def test_web_chat_threads_normalized_response_format_to_existing_dispatch(
         )
     )
 
-    assert captured["kwargs"]["response_format"].schema == SCHEMA
-    assert ws.frames[-1]["type"] == "chat_ack"
+    give_back("s1")
+    assert ws.frames[-1]["type"] == "chat_ack" and captured["daemon"]
+    admitted = default_store().get_agent_turn_input(ws.frames[-1]["data"]["execution_id"])
+    assert admitted["request"]["response_format"]["schema"] == SCHEMA
 
 
 def test_function_http_preflights_schema_and_keeps_async_ack(monkeypatch):

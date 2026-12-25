@@ -967,7 +967,6 @@ def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
     monkeypatch.setattr(surface_context, "capture", lambda ref, ws, session_id=None: None)
     server = types.SimpleNamespace(
         _parse_chat_input=lambda text: {"action": "chat", "raw": text},
-        _release_run_reservation=lambda session_id, msg_id: None,
     )
     cmd = {"action": "chat", "text": "go", "session_id": SESSION}
     if interaction is not None:

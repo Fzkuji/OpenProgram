@@ -929,8 +929,7 @@ async def handle_project_operation(ws, cmd: dict):
                     r for r in await asyncio.to_thread(db.list_sessions, limit=100_000, include_archived=False)
                     if r.get("id") in scope
                 ]
-                with server._running_tasks_lock:
-                    running_ids = {sid for sid in server._running_tasks if sid}
+                running_ids = await asyncio.to_thread(server.running_session_ids)
                 session_ids, _ = select_stale_candidates(
                     scoped_rows,
                     cutoff_ts=cutoff_ts,

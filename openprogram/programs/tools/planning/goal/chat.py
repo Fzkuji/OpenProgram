@@ -1012,7 +1012,8 @@ def admit(entry, **kwargs):
         # The Goal's own branch: a turn running on another branch of the
         # conversation neither holds the Goal's turn back nor is held by it.
         # A continuation is admitted all the same and starts when its turn comes.
-        if continuation_id is None and holder(entry.store, sid, goal.get("branch_id")) is not None:
+        if continuation_id is None and holder(entry.store, sid, goal.get("branch_id"),
+                                              besides=kwargs.get("user_message_id")) is not None:
             raise goals.GoalConflictError("Conversation already has an active execution")
         request = dict(request, goal_context=identity(goal))
         kwargs["turn_payload"] = dict(payload, request=request)
@@ -1717,36 +1718,11 @@ def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id
     return True
 
 
-def _hold_run_slot(session_id: str, owner: str, admission, branch_id: str | None, queued) -> bool:
-    """Take the run slot of the Goal's branch for an admitted Goal turn,
-    waiting for the turn before it (or a background-command notice) to give
-    it back. While it holds the slot every client shows the conversation as
-    running and its Stop names this turn, and no other turn starts on the
-    branch. ``False`` when the turn is no longer queued or the Worker is
-    stopping: it must not run, and holds nothing. ``owner`` is the turn's
-    user message id, which its terminal frame marks the slot by
-    (``run_slot.finishing``)."""
-    from openprogram.runtime.conversation.run_control import is_worker_stopping, run_slot
-
-    return run_slot.hold_admitted(
-        session_id, owner, execution_id=admission.execution_id,
-        status_version=getattr(admission, "status_version", 0), branch_id=branch_id,
-        runner=threading.current_thread(),
-        still_wanted=lambda: not is_worker_stopping() and queued())
-
-
-def _free_run_slot(session_id: str, owner: str, admission) -> None:
-    from openprogram.runtime.conversation.run_control import run_slot
-
-    run_slot.finish(session_id, owner, execution_id=admission.execution_id)
-
-
 def start_next(store, previous_execution_id: str, *, expected: dict, changed: dict | None = None):
     """Use the original trusted chat envelope; never elevate its authority.
     ``changed`` holds settings the person chose for the branch since."""
-    import asyncio
-    import threading
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
     source = store.get_execution_input(previous_execution_id)
     payload = store.get_agent_turn_input(previous_execution_id)
@@ -1809,40 +1785,23 @@ def start_next(store, previous_execution_id: str, *, expected: dict, changed: di
         if isinstance(exc, ContinuationSuperseded):
             return
         raise
-    def activate():
-        from openprogram.runtime.execution.model import ExecutionStatus
-
-        def queued() -> bool:
-            current = store.get_execution(admission.execution_id)
-            return (current is not None and current.status is ExecutionStatus.QUEUED
-                    and not current.current_attempt_id)
-
-        if not _hold_run_slot(sid, request["user_msg_id"], admission, request.get("branch_id"), queued):
-            return
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:
-            logging.getLogger(__name__).warning("Goal turn of %s ended with an error", sid, exc_info=True)
-        finally:
-            _free_run_slot(sid, request["user_msg_id"], admission)
-    try:
-        threading.Thread(target=activate, daemon=True, name="goal-chat").start()
-    except Exception:
-        adapter.fail_admission(admission)
-        raise
+    # Admitted from inside the turn before it: it waits for that one, or for
+    # a background-command notice, to give the branch back.
+    start_turn(adapter, admission, name="goal-chat")
 
 
 def start_from_controls(session_id: str, *, source: str = "web", msg_id: str | None = None,
                         client_request_id: str | None = None,
                         client_request_fingerprint: str | None = None,
-                        trusted_actor: dict | None = None, expected: dict | None = None) -> dict:
-    """Start an ordinary chat as the verified caller with current session settings."""
-    import asyncio
-    import threading
+                        trusted_actor: dict | None = None, expected: dict | None = None,
+                        claim=None) -> dict:
+    """Start an ordinary chat as the verified caller with current session settings.
+    ``claim`` is the branch taken for the request, which is the turn's when it was admitted."""
     from openprogram.runtime.permissions.authority import local_owner_authority, restricted_mesh_peer_authority
     from openprogram.state.authority import normalize_authority
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.conversation.session_settings.session_config import conversation_permission, load_session_run_config, tools_override_from_config
     from openprogram.runtime.events import emit_ws_frame
     if trusted_actor is None:
@@ -1902,26 +1861,5 @@ def start_from_controls(session_id: str, *, source: str = "web", msg_id: str | N
         assistant_message_id=f"{msg_id}_reply", config_snapshot_ref=f"session:{session_id}",
         client_request_id=client_request_id, client_request_fingerprint=client_request_fingerprint,
     )
-    def activate():
-        from openprogram.runtime.execution import default_store
-        from openprogram.runtime.execution.model import ExecutionStatus
-
-        def queued() -> bool:
-            current = default_store().get_execution(admission.execution_id)
-            return (current is None or (current.status is ExecutionStatus.QUEUED
-                                        and not current.current_attempt_id))
-
-        if not _hold_run_slot(session_id, msg_id, admission, branch_id, queued):
-            return
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:
-            logging.getLogger(__name__).warning("Goal turn of %s ended with an error", session_id, exc_info=True)
-        finally:
-            _free_run_slot(session_id, msg_id, admission)
-    try:
-        threading.Thread(target=activate, name="goal-chat", daemon=True).start()
-    except Exception:
-        adapter.fail_admission(admission)
-        raise
+    start_turn(adapter, admission, claim, name="goal-chat")
     return {"session_id": session_id, "msg_id": msg_id, "execution_id": admission.execution_id}

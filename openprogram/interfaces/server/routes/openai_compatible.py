@@ -18,7 +18,7 @@ last user message is sent; every answer names its conversation in the same
 field and in the ``X-OpenProgram-Conversation-Id`` header.
 
 The turn is the conversation's normal turn (``owner_turn.start_owner_turn``):
-it takes the conversation's run slot, runs the Agent's own model, tools and
+it takes the conversation's branch, runs the Agent's own model, tools and
 permission mode, is stored in the conversation and shows in the App while it
 runs. No one is behind the request to answer an approval or a question, so it
 is admitted non-interactive, as ``openprogram --print`` is: an operation that
@@ -958,7 +958,7 @@ def _start(
 ) -> str:
     from contextlib import nullcontext
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
-    from openprogram.runtime.conversation.run_control.run_slot import RunSlotBusy
+    from openprogram.runtime.execution.branch_holder import BranchTaken
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
     try:
@@ -990,7 +990,7 @@ def _start(
                 notify_on_pause=True,
                 **extra_kwargs,
             )
-    except RunSlotBusy as exc:
+    except BranchTaken as exc:
         raise OpenAIError(409, f"conversation {run.session_id!r} is already running a turn",
                           param=CONVERSATION_FIELD, code="conversation_busy") from exc
     except SessionLockTimeout as exc:

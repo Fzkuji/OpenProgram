@@ -16,7 +16,7 @@
 <p class="note">The <a href="activity-view.html">state buttons</a> over the list show the conversations of one state: running, needs you (waiting or failed), or unread.</p>
 
 <h2 id="what-counts-as-running">What counts as running</h2>
-<p>A row is running while any turn of its conversation holds a run slot, on whichever branch: the selected branch's turn (<code translate="no">runningTasks</code>) or a turn on another branch (<code translate="no">sessionsWithBranchRun</code> over <code translate="no">lib/chat/run/other-branch-runs.ts</code>). The composer's Stop stays the selected branch's alone (<a href="../turn-lifecycle/turn-occupancy.html">turn occupancy</a>).</p>
+<p>A row is running while any turn of its conversation has a branch, whichever one: the selected branch's turn (<code translate="no">runningTasks</code>) or a turn on another branch (<code translate="no">sessionsWithBranchRun</code> over <code translate="no">lib/chat/run/other-branch-runs.ts</code>). The composer's Stop stays the selected branch's alone (<a href="../turn-lifecycle/turn-occupancy.html">turn occupancy</a>).</p>
 <table class="stack">
 <thead><tr><th scope="col">Turn</th><th scope="col">Row</th></tr></thead>
 <tbody>

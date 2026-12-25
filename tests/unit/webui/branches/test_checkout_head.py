@@ -23,6 +23,7 @@ from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.runtime.context.git import sibling_navigation_index
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.state.store import SessionStore
+from tests.support.claims import give_back, have
 
 SID = "s-branch"
 
@@ -43,13 +44,12 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SessionStore
 def server(monkeypatch: pytest.MonkeyPatch):
     from openprogram.interfaces.server import server as srv
 
-    state = {"running": False}
     monkeypatch.setattr(srv, "_sessions", {SID: {"id": SID, "messages": []}})
     monkeypatch.setattr(srv, "_sessions_lock", threading.Lock())
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: state["running"])
     monkeypatch.setattr(srv, "_save_session", lambda sid: None)
     monkeypatch.setattr(srv, "refresh_context_stats", lambda sid: None)
-    return state
+    yield srv
+    give_back(SID)
 
 
 def _persist_user(db: SessionStore, uid: str, text: str) -> None:
@@ -138,7 +138,7 @@ def test_back_restores_the_previous_leaf_and_leaves_nothing(db, server):
 
 def test_switching_goes_ahead_while_a_turn_runs(db, server):
     _two_turns(db)
-    server["running"] = True
+    assert have(SID, "typed")
     status, body = _checkout("u1_reply")
     assert status == 200 and body["head_id"] == "u1_reply"
     assert (db.get_session(SID) or {}).get("head_id") == "u1_reply"

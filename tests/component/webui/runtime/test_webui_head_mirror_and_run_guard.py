@@ -25,9 +25,10 @@ import types
 import pytest
 
 from tests.support.thread_scope import fake_threads_started_by
+from tests.support.claims import give_back, have, owners
 
 # The module whose run thread these tests replace.
-TURN_LAUNCH_MODULE = "openprogram.interfaces.server.websocket_actions.chat.turn_launch"
+TURN_LAUNCH_MODULE = "openprogram.runtime.conversation.turn_admission.start_turn"
 
 
 class _FakeWS:
@@ -224,14 +225,15 @@ def test_handle_chat_rejects_while_run_active(monkeypatch, server_events):
 
     monkeypatch.setattr(_s, "_get_or_create_session",
                         lambda sid, **kw: {"id": sid})
-    monkeypatch.setattr(_s, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda sid: True)
+    give_back("s1")
+    assert have("s1", "typed")
     appended: list = []
     monkeypatch.setattr(_s, "_append_msg",
                         lambda conv, msg, **_kw: appended.append(msg))
 
     ws = _FakeWS()
     asyncio.run(handle_chat(ws, {"text": "hi", "session_id": "s1"}))
+    give_back("s1")
 
     assert appended == [], "racing turn wrote into the DAG despite the guard"
     assert len(ws.sent) == 1
@@ -243,71 +245,25 @@ def test_handle_chat_rejects_while_run_active(monkeypatch, server_events):
     assert not any(f.get("type") == "chat_ack" for f in ws.sent)
 
 
-def test_try_reserve_run_allows_only_one_concurrent_winner(monkeypatch):
+def test_a_branch_is_given_to_only_one_of_many():
     from openprogram.interfaces.server import server as _s
 
     session_id = "reserve-race"
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
+    give_back(session_id)
 
     try:
         with ThreadPoolExecutor(max_workers=16) as pool:
             won = list(pool.map(
-                lambda i: _s._try_reserve_run(session_id, f"m{i}"),
+                lambda i: have(session_id, f"m{i}", at_once=False),
                 range(32),
             ))
 
         assert won.count(True) == 1
         assert won.count(False) == 31
         assert _s._is_run_active(session_id), \
-            "an acquired reservation must block the next chat before runtime startup"
+            "the claim must block the next chat before the turn starts"
     finally:
-        with _s._running_tasks_lock:
-            _s._running_tasks.pop(session_id, None)
-
-
-def test_activate_run_reservation_keeps_session_busy_during_handoff(monkeypatch):
-    from openprogram.interfaces.server import server as _s
-
-    session_id = "reservation-handoff"
-    runtime = object()
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
-    _s._unregister_active_runtime(session_id)
-    try:
-        assert _s._try_reserve_run(session_id, "m1")
-        observed: list[bool] = []
-        real_register = _s._register_active_runtime
-
-        def register_while_observing(sid, rt):
-            observed.append(bool(
-                _s._running_tasks.get(sid, {}).get("_reserved")))
-            real_register(sid, rt)
-
-        monkeypatch.setattr(_s, "_register_active_runtime", register_while_observing)
-        assert _s._activate_run_reservation(session_id, "m1", runtime)
-        assert observed == [True], "the reservation must remain until registration"
-        with _s._running_tasks_lock:
-            assert not _s._running_tasks[session_id].get("_reserved")
-        assert _s._is_run_active(session_id)
-    finally:
-        _s._unregister_active_runtime(session_id)
-        with _s._running_tasks_lock:
-            _s._running_tasks.pop(session_id, None)
-
-
-def test_registered_runtime_blocks_when_task_entry_is_temporarily_absent():
-    from openprogram.interfaces.server import server as _s
-
-    session_id = "runtime-only-handoff"
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
-    _s._register_active_runtime(session_id, object())
-    try:
-        assert _s._is_run_active(session_id)
-        assert not _s._try_reserve_run(session_id, "m2")
-    finally:
-        _s._unregister_active_runtime(session_id)
+        give_back(session_id)
 
 
 def test_get_run_state_does_not_change_socket_focus(monkeypatch):
@@ -316,8 +272,8 @@ def test_get_run_state_does_not_change_socket_focus(monkeypatch):
 
     ws = _FakeWS()
     ws._focused_session_id = "visible"
-    monkeypatch.setattr(_s, "_is_run_active", lambda sid: sid == "background")
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda sid: sid == "background")
+    running = {"msg_id": "m", "execution_id": "e", "op_kind": "reply"}
+    monkeypatch.setattr(_s, "_run_identity", lambda sid: running if sid == "background" else None)
     monkeypatch.setattr(_s, "_running_branches", lambda sid: [])
 
     asyncio.run(handle_get_run_state(
@@ -328,7 +284,7 @@ def test_get_run_state_does_not_change_socket_focus(monkeypatch):
     assert isinstance(ws.sent[0]["data"].pop("run_seq"), int)
     assert ws.sent == [{
         "type": "run_state",
-        "data": {"session_id": "background", "run_active": True, "run_task": None,
+        "data": {"session_id": "background", "run_active": True, "run_task": running,
                  "running_branches": []},
     }]
 
@@ -337,12 +293,12 @@ def test_a_client_that_connects_mid_turn_is_told_which_conversations_run(monkeyp
     """One answer lists every conversation with a turn running, on the
     selected branch or another one, and leaves out the idle ones."""
     from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.websocket_actions.session import ACTIONS, run_state
+    from openprogram.interfaces.server.websocket_actions.session import ACTIONS
 
     ws = _FakeWS()
-    monkeypatch.setattr(run_state, "running_session_ids", lambda _server: ["ended", "goal", "typed"])
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda sid: sid == "typed")
-    monkeypatch.setattr(_s, "_run_identity", lambda sid: {"msg_id": "m", "execution_id": "e", "op_kind": "reply"})
+    monkeypatch.setattr(_s, "running_session_ids", lambda: {"ended", "goal", "typed"})
+    monkeypatch.setattr(_s, "_run_identity", lambda sid: (
+        {"msg_id": "m", "execution_id": "e", "op_kind": "reply"} if sid == "typed" else None))
     monkeypatch.setattr(_s, "_running_branches", lambda sid: (
         [{"branch_id": "branch_goal", "execution_id": "e-goal", "selected": False}] if sid == "goal" else []))
 
@@ -364,37 +320,13 @@ def test_a_client_that_connects_mid_turn_is_told_which_conversations_run(monkeyp
     assert [state["session_id"] for state in guest.sent[0]["data"]["sessions"]] == ["typed"]
 
 
-def test_handle_chat_rejects_when_atomic_reservation_is_lost(
-    monkeypatch, server_events,
-):
-    from openprogram.interfaces.server import server as _s
-    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
-
-    monkeypatch.setattr(_s, "_get_or_create_session",
-                        lambda sid, **kw: {"id": sid})
-    monkeypatch.setattr(_s, "_is_run_active", lambda sid: False)
-    monkeypatch.setattr(_s, "_try_reserve_run", lambda sid, mid: False)
-    appended: list = []
-    monkeypatch.setattr(_s, "_append_msg",
-                        lambda conv, msg, **_kw: appended.append(msg))
-
-    ws = _FakeWS()
-    asyncio.run(handle_chat(ws, {"text": "hi", "session_id": "s1"}))
-
-    assert appended == []
-    assert len(ws.sent) == 1
-    assert ws.sent[0]["data"]["code"] == "run_active"
-    assert not any(f.get("type") == "chat_ack" for f in ws.sent)
-
-
 def test_handle_chat_releases_reservation_when_setup_fails(monkeypatch):
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     import openprogram.runtime.conversation.session_settings.session_config as session_config
 
     session_id = "setup-fails"
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
+    give_back(session_id)
     monkeypatch.setattr(_s, "_get_or_create_session",
                         lambda sid, **kw: {"id": sid})
     monkeypatch.setattr(
@@ -408,8 +340,7 @@ def test_handle_chat_releases_reservation_when_setup_fails(monkeypatch):
             _FakeWS(), {"text": "hi", "session_id": session_id},
         ))
 
-    with _s._running_tasks_lock:
-        assert session_id not in _s._running_tasks
+    assert not owners(session_id)
 
 
 @pytest.mark.parametrize("failure_phase", ["construct", "start"])
@@ -456,7 +387,7 @@ def test_chat_startup_failure_fails_exact_admission_and_clears_task(
             assert request.permission_rules is not None
             return _Admission()
 
-        def fail_admission(self, admission, *, reason_code, failure_text=None):
+        def fail_admission(self, admission, *, reason_code="activation_failed", failure_text=None):
             failures.append((admission.execution_id, reason_code))
 
     class _StartFailureThread:
@@ -495,11 +426,10 @@ def test_chat_startup_failure_fails_exact_admission_and_clears_task(
             _FakeWS(), {"text": "hi", "session_id": session_id},
         ))
 
-    assert failures == [("exec_startup_failure", "agent_runner_error")]
+    assert failures == [("exec_startup_failure", "activation_failed")]
     assert released == [{"window_id": "w1"}]
     assert events and events[-1]["cleared_execution_id"] == "exec_startup_failure"
-    with _s._running_tasks_lock:
-        assert session_id not in _s._running_tasks
+    assert not owners(session_id)
 
 
 def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
@@ -513,13 +443,12 @@ def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
 
     session_id = "ack-disconnected"
     conv = {"id": session_id, "messages": []}
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
+    give_back(session_id)
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: conv)
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda sid: "main")
     monkeypatch.setattr(_s, "_append_msg",
                         lambda target, msg, **_kw: target["messages"].append(msg))
-    monkeypatch.setattr(_s, "_emit_running_task_event", lambda sid: None)
+    monkeypatch.setattr(_s, "_emit_running_task_event", lambda sid, **_ids: None)
     monkeypatch.setattr(session_actions, "broadcast_sessions_list", lambda: None)
     monkeypatch.setattr(
         session_config,
@@ -547,8 +476,8 @@ def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
     started: list[tuple] = []
 
     class _Thread:
-        def __init__(self, *, target, args, kwargs, daemon):
-            self.payload = (target, args, kwargs, daemon)
+        def __init__(self, *, target, name, daemon):
+            self.payload = (target, name, daemon)
 
         def start(self):
             started.append(self.payload)
@@ -573,8 +502,7 @@ def test_handle_chat_starts_turn_when_ack_socket_is_gone(monkeypatch, tmp_path):
     ))
     assert competing_ws.sent[0]["data"]["code"] == "run_active"
     assert [m["content"] for m in conv["messages"]] == ["hi"]
-    with _s._running_tasks_lock:
-        _s._running_tasks.pop(session_id, None)
+    give_back(session_id)
 
 
 def test_chat_ack_exposes_only_a_durable_cancellable_execution(
@@ -602,8 +530,7 @@ def test_chat_ack_exposes_only_a_durable_cancellable_execution(
     running_frames: list[dict] = []
 
     def _emit_running_task_event(sid, **_kwargs):
-        with _s._running_tasks_lock:
-            task = dict(_s._running_tasks.get(sid) or {})
+        task = _s._run_identity(sid)
         if task:
             running_frames.append({"type": "running_task", "data": {
                 "session_id": sid,
@@ -650,8 +577,7 @@ def test_chat_ack_exposes_only_a_durable_cancellable_execution(
             _WS(), {"text": "hi", "session_id": session_id},
         ))
     finally:
-        with _s._running_tasks_lock:
-            _s._running_tasks.pop(session_id, None)
+        give_back(session_id)
 
     assert observed["execution_id"]
     assert observed["record_exists"] is True
@@ -704,7 +630,7 @@ def test_chat_ack_echoes_the_default_when_missing_or_invalid(
     monkeypatch.setattr(store_module.shared, "_default_store", store)
     monkeypatch.setattr(_s, "_get_or_create_session", lambda sid, **kw: conv)
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda sid: "main")
-    monkeypatch.setattr(_s, "_emit_running_task_event", lambda sid: None)
+    monkeypatch.setattr(_s, "_emit_running_task_event", lambda sid, **_ids: None)
     monkeypatch.setattr(session_actions, "broadcast_sessions_list", lambda: None)
     fake_threads_started_by(
         monkeypatch, TURN_LAUNCH_MODULE, lambda **kwargs: types.SimpleNamespace(start=lambda: None),
@@ -722,9 +648,7 @@ def test_chat_ack_echoes_the_default_when_missing_or_invalid(
         try:
             asyncio.run(handle_chat(_WS(), cmd))
         finally:
-            with _s._running_tasks_lock:
-                _s._running_tasks.pop(session_id, None)
-            _s._unregister_active_runtime(session_id)
+            give_back(session_id)
             # The fake thread never executes: finish its durable admission
             # before testing another independent mode in this same session.
             from openprogram.runtime.execution import default_store, ExecutionStatus

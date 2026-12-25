@@ -30,6 +30,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
     real_agent_chat,
 )
 from tests.component.providers.scripted_provider import ScriptedText
+from tests.support.claims import give_back, owners
 
 
 async def _handle(h, text: str, client_request_id: str | None, **fields) -> dict:
@@ -231,7 +232,7 @@ def test_a_repeat_whose_first_attempt_is_refused_is_the_send_that_counts(real_ag
     def refused_once(*args):
         calls.append(None)
         if len(calls) == 1:
-            h.server._release_run_reservation(h.session_id, args[3])
+            give_back(h.session_id, args[3])
             raise AgentDriverError("input_too_large", "refused")
         return original(*args)
 
@@ -531,7 +532,7 @@ def _refused_as_deleted(h, frame: dict) -> None:
     assert "retry_query" not in frame["data"]
     assert h.provider.call_count == 0
     assert h.store.list_nonterminal(session_id=h.session_id) == []
-    assert h.session_id not in h.server._running_tasks
+    assert not owners(h.session_id)
 
 
 def test_deletion_wins_over_an_existing_receipt(real_agent_chat):  # noqa: F811
@@ -577,9 +578,11 @@ def test_a_deletion_during_a_function_reservation_starts_no_work(real_agent_chat
 
     with contextlib.ExitStack() as deleting:
         def claim(*args, **kwargs):
-            assert reserve(*args, **kwargs) is None
+            answer = reserve(*args, **kwargs)
+            assert answer[0] is None
             if phase == "reserved":
                 deleting.enter_context(h.server._deleting_sessions(h.session_id))
+            return answer
 
         def create(*args, **kwargs):
             assert phase == "created"
@@ -591,7 +594,7 @@ def test_a_deletion_during_a_function_reservation_starts_no_work(real_agent_chat
         monkeypatch.setattr(goals, "start_from_controls", lambda *a, **kw: pytest.fail("started a deleted goal"))
         result = run_agent_method_call(name, {"prompt": "test"}, h.session_id, client_request_id="req-1")
         assert result["status_code"] == 410 and result["code"] == "session_deleted"
-        assert h.session_id not in h.server._running_tasks
+        assert not owners(h.session_id)
         assert not h.store.execution_for_request(h.session_id, "req-1") and not h.provider.call_count
 
 

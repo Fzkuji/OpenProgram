@@ -18,6 +18,7 @@ import traceback
 import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.claims import give_back, have
 
 
 ROUNDS = 25
@@ -71,7 +72,6 @@ def _stacks(threads) -> str:
 
 
 def test_concurrent_branch_actions_finish(store, srv):
-    from openprogram.interfaces.server.server_runtime import session_lifecycle
     from openprogram.interfaces.server.websocket_actions.session import load
     from openprogram.runtime.conversation.rewinds.rewind import plan_rewind
 
@@ -115,9 +115,8 @@ def test_concurrent_branch_actions_finish(store, srv):
 
     def admission():
         msg = f"m{next(counter)}"
-        if session_lifecycle._try_reserve_run(sid, msg):
-            session_lifecycle.state._release_run_slot(sid, msg) \
-                if hasattr(session_lifecycle.state, "_release_run_slot") else None
+        if have(sid, msg, at_once=False):
+            give_back(sid, msg)
 
     def rewind_plan():
         plan_rewind(sid, "u0")

@@ -17,7 +17,6 @@ from openprogram.interfaces.acp.jsonrpc import Connection as ACPConnection
 from openprogram.interfaces.acp.server import ACPServer, _Session as ACPSession
 from openprogram.interfaces.channels.base import Channel
 from openprogram.interfaces.channels.inbound._message import ChannelMessage
-from openprogram.interfaces.channels.inbound import _conversation as ch_conv
 
 
 def test_mcp_log_history_thread_safety():
@@ -249,32 +248,6 @@ def test_channel_bounded_executor_and_condition_slot_wakeup(monkeypatch):
         assert sorted(dispatched) == ["hello-0", "hello-1", "hello-2", "hello-3"]
     finally:
         adapter.shutdown_executor(wait=True)
-
-    # Run-slot wakeup wakes waiting caller immediately when Condition is notified.
-    state = {"calls": 0}
-    from openprogram.runtime.conversation.run_control import run_slot as real_run_slot
-
-    def _fake_reserve(_key: str, _owner: str, *, lock_wait: float = 0.0) -> bool:
-        state["calls"] += 1
-        if state["calls"] == 1:
-            # Schedule notification on adapter's pool (production internals) to wake immediately.
-            notifier = _TestChannel("notify")
-            try:
-                notifier._get_dispatch_executor().submit(
-                    lambda: (threading.Event().wait(0.01), ch_conv.notify_run_slot_released("s1"))
-                )
-            finally:
-                notifier.shutdown_executor(wait=False)
-            return False
-        return True
-
-    monkeypatch.setattr(real_run_slot, "reserve", _fake_reserve)
-
-    started = time.monotonic()
-    assert ch_conv._reserve_run_slot("s1", "owner-1", wait_seconds=2.0) is True
-    elapsed = time.monotonic() - started
-    assert state["calls"] == 2
-    assert elapsed < 0.3
 
 
 def test_restart_starts_a_configured_server_that_is_not_loaded(monkeypatch):

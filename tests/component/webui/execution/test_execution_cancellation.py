@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 
 import pytest
 
@@ -15,7 +14,9 @@ from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import CapabilitySet, ExecutionStatus
 from openprogram.state.store import SessionNodeWriter
 from openprogram.state.store.session.session_store import SessionStore
+from openprogram.runtime.execution.branch_holder import take
 from tests.support.needs import node
+from tests.support.claims import give_back, have
 
 
 class FakeWS:
@@ -108,7 +109,7 @@ def test_ws_execution_cancel_returns_canonical_status_and_releases_occupancy(
     broadcasts: list[dict] = []
     monkeypatch.setattr(
         server,
-        "_release_session_occupancy_for_execution",
+        "_tell_stopped",
         lambda execution: released.append(execution["execution_id"]),
     )
     monkeypatch.setattr(
@@ -236,7 +237,7 @@ def test_http_execution_cancel_returns_canonical_status_and_body(
     monkeypatch.setattr(lifecycle, "emit_ws_frame", emitted.append)
     monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", emitted.append)
     monkeypatch.setattr(
-        "openprogram.interfaces.server.server._release_session_occupancy_for_execution",
+        "openprogram.interfaces.server.server._tell_stopped",
         lambda execution: released.append(execution["execution_id"]),
     )
     app = FastAPI()
@@ -309,50 +310,32 @@ def test_http_execution_cancel_returns_canonical_status_and_body(
 
 
 @pytest.mark.parametrize("quiet_seconds", [0, 600])
-def test_reload_checks_foreground_thread_liveness_and_preserves_cancel_identity(
-    tmp_path,
-    monkeypatch,
-    quiet_seconds,
-):
-    import time
+def test_reload_keeps_the_cancel_identity_of_a_quiet_turn(tmp_path, monkeypatch, quiet_seconds):
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.websocket_actions.session import handle_load_session
-    from openprogram.runtime.conversation.run_control import (
-        register_active_runtime,
-        unregister_active_runtime,
-    )
 
     sessions = SessionStore(tmp_path / "reload-sessions")
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", sessions
     )
-    execution_store = ExecutionStore(tmp_path / "reload-executions.sqlite3")
+    execution_store, record = _canonical_execution(tmp_path, execution_id="execution-quiet")
     monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: execution_store)
     monkeypatch.setattr(server, "_get_provider_info", lambda sid=None: {})
     monkeypatch.setattr(server, "refresh_context_stats", lambda sid: None)
     monkeypatch.setattr(server, "_broadcast", lambda payload: None)
-    sid = "reload-thread-liveness"
+    sid = record.session_id
     sessions.create_session(sid, "main")
     with server._sessions_lock:
         server._sessions[sid] = {"id": sid}
-    release = threading.Event()
-    worker = threading.Thread(target=release.wait)
-    register_active_runtime(sid, worker)
     try:
-        # Registration precedes start: this handoff must still block admission.
+        claim = take(sid, owner="user-canonical")
+        # The turn is not admitted yet: the claim alone keeps others out.
         assert server._is_run_active(sid)
-        assert not server._try_reserve_run(sid, "other-user")
-        worker.start()
-        with server._running_tasks_lock:
-            server._running_tasks[sid] = {
-                "msg_id": "user-1",
-                "func_name": "agent",
-                "execution_id": "execution-quiet",
-                "status_version": 7,
-                "started_at": time.time() - quiet_seconds,
-                "last_event_at": time.time() - quiet_seconds,
-            }
+        assert not have(sid, "other-user")
+        claim.bind(record.execution_id)
+        record = _reach(execution_store, record, ExecutionStatus.RUNNING)
+        claim.started_at -= quiet_seconds
         ws = FakeWS()
         asyncio.run(handle_load_session(ws, {"session_id": sid}))
         loaded = next(f["data"] for f in ws.frames if f["type"] == "session_loaded")
@@ -365,100 +348,13 @@ def test_reload_checks_foreground_thread_liveness_and_preserves_cancel_identity(
         )
         assert (replay["execution_id"], replay["status_version"]) == (
             "execution-quiet",
-            7,
+            record.status_version,
         )
         assert server._is_run_active(sid)
     finally:
-        release.set()
-        if worker.ident is not None:
-            worker.join(timeout=5)
-        unregister_active_runtime(sid)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
+        give_back(sid)
         with server._sessions_lock:
             server._sessions.pop(sid, None)
-
-
-def test_reload_prunes_completed_orphan_foreground_thread(tmp_path, monkeypatch):
-    from openprogram.interfaces.server import server
-    from openprogram.interfaces.server.websocket_actions.session import handle_load_session
-    from openprogram.runtime.conversation.run_control import (
-        register_active_runtime,
-        unregister_active_runtime,
-    )
-
-    sessions = SessionStore(tmp_path / "orphan-sessions")
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
-    monkeypatch.setattr(
-        "openprogram.state.store.session.session_store.shared._default_store", sessions
-    )
-    execution_store = ExecutionStore(tmp_path / "orphan-executions.sqlite3")
-    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: execution_store)
-    monkeypatch.setattr(server, "_get_provider_info", lambda sid=None: {})
-    monkeypatch.setattr(server, "refresh_context_stats", lambda sid: None)
-    monkeypatch.setattr(server, "_broadcast", lambda payload: None)
-    sid = "reload-completed-orphan"
-    sessions.create_session(sid, "main")
-    with server._sessions_lock:
-        server._sessions[sid] = {"id": sid}
-    worker = threading.Thread(target=lambda: None)
-    worker.start()
-    worker.join(timeout=30)
-    assert not worker.is_alive()
-    register_active_runtime(sid, worker)
-    try:
-        for _ in range(2):
-            ws = FakeWS()
-            asyncio.run(handle_load_session(ws, {"session_id": sid}))
-            loaded = next(f["data"] for f in ws.frames if f["type"] == "session_loaded")
-            assert loaded["run_active"] is False
-            assert not any(f["type"] == "running_task" for f in ws.frames)
-        assert server._try_reserve_run(sid, "new-user"), (
-            "orphan cleanup permits a new turn"
-        )
-    finally:
-        unregister_active_runtime(sid)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
-        with server._sessions_lock:
-            server._sessions.pop(sid, None)
-
-
-def test_orphan_cleanup_preserves_new_reservation(monkeypatch):
-    from openprogram.interfaces.server import server as s
-    from openprogram.runtime.conversation.run_control import (
-        register_active_runtime,
-        unregister_active_runtime,
-    )
-
-    sid = "orphan-cleanup-replacement"
-    old = threading.Thread(target=lambda: None)
-    old.start()
-    old.join(timeout=30)
-    assert not old.is_alive()
-    register_active_runtime(sid, old)
-    s._running_tasks[sid] = {"msg_id": "old", "func_name": "agent"}
-    original = s._has_active_runtime
-    injected = False
-
-    def check(session):
-        nonlocal injected
-        result = original(session)
-        if not result and not injected:
-            injected = True
-            # Another observer runs after the first liveness result, before
-            # its caller acquires the running-task lock for stale cleanup.
-            assert s._try_reserve_run(sid, "new")
-        return result
-
-    monkeypatch.setattr(s, "_has_active_runtime", check)
-    monkeypatch.setattr(s, "_emit_running_task_event", lambda *a, **kw: None)
-    try:
-        assert s._is_run_active(sid)
-        assert s._running_tasks.get(sid, {}).get("msg_id") == "new"
-    finally:
-        s._running_tasks.pop(sid, None)
-        unregister_active_runtime(sid)
 
 
 @pytest.mark.parametrize(
@@ -531,7 +427,7 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
             if active:
                 assert replay["execution_id"] == record.execution_id
                 assert replay["status_version"] == record.status_version
-                assert not server._try_reserve_run(sid, "another-turn")
+                assert not have(sid, "another-turn")
                 server._emit_running_task_event(
                     sid, cleared_execution_id=record.execution_id
                 )
@@ -566,12 +462,11 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
                 assert recovered == projected, (
                     "cursor recovery carries the same foreground controls as live projection"
                 )
-        assert server._try_reserve_run(sid, "after-cancel")
+        assert have(sid, "after-cancel")
     finally:
         with server._sessions_lock:
             server._sessions.pop(sid, None)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
+        give_back(sid)
 
 
 def test_session_reload_replays_system_access_with_native_wait_frame(
@@ -711,7 +606,7 @@ def test_real_web_stop_envelope_is_applied_by_runtime_handler(tmp_path, monkeypa
     _patch_canonical_store(monkeypatch, executions)
     monkeypatch.setattr(server, "_broadcast", lambda payload: None)
     monkeypatch.setattr(
-        server, "_release_session_occupancy_for_execution", lambda execution: None
+        server, "_tell_stopped", lambda execution: None
     )
     root = Path(__file__).resolve().parents[4]
     output = tmp_path / "frontend-command.json"

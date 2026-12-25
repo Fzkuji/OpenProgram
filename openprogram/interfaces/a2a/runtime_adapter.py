@@ -628,8 +628,9 @@ def build_runtime_a2a_handler() -> A2ATaskHandler:
             from openprogram.runtime.agent.turns.request import TurnRequest
             from openprogram.runtime.context.session_database import default_db
             from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-            from openprogram.runtime.conversation.run_control import run_slot
+            from openprogram.runtime.conversation.turn_admission.start_turn import run_turn
             from openprogram.runtime.conversation.turn_runtime import process_user_turn
+            from openprogram.runtime.execution.branch_holder import take
             from openprogram.runtime.permissions.rule import load_merged_rules
 
             db = default_db()
@@ -649,8 +650,7 @@ def build_runtime_a2a_handler() -> A2ATaskHandler:
                 if isinstance(existing, dict) and existing.get("agent_id")
                 else "main"
             )
-            if not run_slot.reserve(session_id, user_msg_id):
-                raise RuntimeError(f"A2A context session {session_id} is busy")
+            claim = take(session_id, owner=user_msg_id)
             try:
                 req = TurnRequest(
                     session_id=session_id,
@@ -684,10 +684,10 @@ def build_runtime_a2a_handler() -> A2ATaskHandler:
                     user_message_id=user_msg_id,
                     config_snapshot_ref=f"a2a:{rec.task_id}",
                 )
-                activated = asyncio.run(adapter.activate(admission))
+                activated = run_turn(adapter, admission, claim)
                 return activated[1] if activated is not None else None
             finally:
-                run_slot.release(session_id, user_msg_id)
+                claim.release()
 
         turn_future = asyncio.wrap_future(loop.run_in_executor(None, _run_sync_turn), loop=loop)
         return await _await_or_pause(turn_future, wait_signal_ref, cancel_ev, active_cancel_ref, streamed_chunks)

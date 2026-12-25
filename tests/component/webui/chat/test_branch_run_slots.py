@@ -21,6 +21,7 @@ import pytest
 from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeControlService
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import ExecutionStatus
+from tests.support.claims import give_back, owners
 
 
 class _WebSocket:
@@ -179,10 +180,7 @@ def two_branches(tmp_path, monkeypatch):
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline and server._is_run_active(session_id):
             time.sleep(0.01)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(session_id, None)
-            for key in [key for key in server._branch_running_tasks if key[0] == session_id]:
-                server._branch_running_tasks.pop(key, None)
+        give_back(session_id)
         if previous_provider is None:
             api_registry._registry.pop(api_name, None)
             api_registry._original_registry.pop(api_name, None)
@@ -219,6 +217,10 @@ def _cancel(execution) -> None:
     }))
 
 
+def _runs(harness, branch_id: str) -> bool:
+    return branch_id in {branch["branch_id"] for branch in harness.server._running_branches(harness.session_id)}
+
+
 def _status(harness, execution_id: str) -> ExecutionStatus:
     return harness.store.get_execution(execution_id).status
 
@@ -244,7 +246,7 @@ def test_two_branches_run_at_once_and_keep_their_own_heads(two_branches):
     assert _error_code(_send(h, "on B again", branch_id=h.branch_b)) == "run_active"
 
     # run_active keeps meaning the selected branch's turn; every turn is listed with its branch.
-    assert server._is_selected_run_active(sid)
+    assert server._run_identity(sid)
     assert server._run_identity(sid)["execution_id"] == ack_a["execution_id"]
     running = {item["branch_id"]: item for item in server._running_branches(sid)}
     assert running[h.branch_a]["execution_id"] == ack_a["execution_id"] and running[h.branch_a]["selected"]
@@ -254,9 +256,9 @@ def test_two_branches_run_at_once_and_keep_their_own_heads(two_branches):
     _cancel(h.store.get_execution(ack_b["execution_id"]))
     h.provider.gate("on B").set()
     _wait(lambda: _status(h, ack_b["execution_id"]) is ExecutionStatus.CANCELLED)
-    _wait(lambda: not server._branch_run_active(sid, h.branch_b))
+    _wait(lambda: not _runs(h, h.branch_b))
     assert _status(h, ack_a["execution_id"]) is ExecutionStatus.RUNNING
-    assert server._is_selected_run_active(sid)
+    assert server._run_identity(sid)
     assert [item["branch_id"] for item in server._running_branches(sid)] == [h.branch_a]
     assert h.sessions.get_session(sid)["status"] == "running"
 
@@ -299,9 +301,7 @@ def test_a_message_to_the_selected_branch_by_name_runs_as_before(two_branches):
     ack = _ack(_send(h, "on A", branch_id=h.branch_a))
     assert "branch_id" not in ack
     _wait(lambda: h.provider.gate("on A") and h.provider.entered["on A"].is_set())
-    with h.server._running_tasks_lock:
-        assert h.server._running_tasks[h.session_id]["msg_id"] == ack["msg_id"]
-        assert not h.server._branch_running_tasks
+    assert owners(h.session_id) == [ack["msg_id"]]
     h.provider.gate("on A").set()
     _wait(lambda: _status(h, ack["execution_id"]) is ExecutionStatus.COMPLETED)
     _wait(lambda: not h.server._is_run_active(h.session_id))
@@ -329,19 +329,19 @@ def test_operations_on_one_branch_run_beside_another_branchs_turn(two_branches):
     ran: list[str] = []
     assert _with_reserved_run(sid, lambda: ran.append("rewind") or {"ok": True}) == {"ok": True}
     assert ran == ["rewind"]
-    assert server.reserve_operation(sid, "compact", "compact_x") is None
+    assert server.reserve_operation(sid, "compact", "compact_x")[0] is None
     try:
         assert server._running_branches(sid)[0]["op_kind"] == "compact"
-        refusal = server.reserve_operation(sid, "retry", "retry_x")
+        refusal, _ = server.reserve_operation(sid, "retry", "retry_x")
         assert (refusal["code"], refusal["kind"]) == ("run_active", "compact")
         # A message to the selected branch waits; B keeps running.
         assert _error_code(_send(h, "on A now")) == "run_active"
         assert _status(h, ack_b["execution_id"]) is ExecutionStatus.RUNNING
     finally:
-        server._release_run_reservation(sid, "compact_x")
+        give_back(sid, "compact_x")
 
     # An operation on B's own slot is refused while B's turn runs.
-    refusal = server.reserve_operation(sid, "compact", "compact_b", branch_id=h.branch_b)
+    refusal, _ = server.reserve_operation(sid, "compact", "compact_b", branch_id=h.branch_b)
     assert (refusal["code"], refusal["kind"], refusal["branch_id"]) == ("run_active", "reply", h.branch_b)
 
     h.provider.gate("on B").set()
@@ -400,9 +400,9 @@ def test_deleting_a_branch_waits_only_for_the_branch_it_holds(two_branches):
     ack_b = _ack(_send(h, "on B", branch_id=h.branch_b))
     _wait(lambda: h.provider.gate("on B") and h.provider.entered["on B"].is_set())
 
-    assert server.reserve_branch_operation(sid, "delete_a", target_head="r1") is None
-    server._release_run_reservation(sid, "delete_a")
-    assert not server._is_selected_run_active(sid)
+    assert server.reserve_branch_operation(sid, "delete_a", target_head="r1")[0] is None
+    give_back(sid, "delete_a")
+    assert server._run_identity(sid) is None
 
     ws = _WebSocket()
     asyncio.run(branch_actions.handle_delete_branch(ws, {"session_id": sid, "head_msg_id": "u2"}))
@@ -580,7 +580,7 @@ def test_switching_away_from_a_running_turn_then_sending_on_the_other_branch(two
     switched = _switch(h, "r2")
     assert switched["ok"] and switched["active_branch_id"] == h.branch_b
     # A's turn now runs beside the selection, on A's own slot.
-    assert not server._is_selected_run_active(sid)
+    assert server._run_identity(sid) is None
     running = {item["branch_id"]: item for item in server._running_branches(sid)}
     assert running[h.branch_a]["execution_id"] == ack_a["execution_id"]
     assert not running[h.branch_a]["selected"]
@@ -593,7 +593,7 @@ def test_switching_away_from_a_running_turn_then_sending_on_the_other_branch(two
     # A finishes after the switch: the selection stays on B.
     h.provider.gate("on A").set()
     _wait(lambda: _status(h, ack_a["execution_id"]) is ExecutionStatus.COMPLETED)
-    _wait(lambda: not server._branch_run_active(sid, h.branch_a))
+    _wait(lambda: not _runs(h, h.branch_a))
     reply_a, reply_b = f"{ack_a['msg_id']}_reply", f"{ack_b['msg_id']}_reply"
     row = h.sessions.get_session(sid)
     assert row["active_branch_id"] == h.branch_b
@@ -629,7 +629,7 @@ def test_switching_onto_a_running_branch_shows_it_and_switching_back_reuses_the_
     seen = len(h.frames)
     switched = _switch(h, b_tip)
     assert switched["ok"] and switched["active_branch_id"] == h.branch_b
-    assert server._is_selected_run_active(sid)
+    assert server._run_identity(sid)
     assert server._run_identity(sid)["execution_id"] == ack_b["execution_id"]
     shown = [frame["data"] for frame in h.frames[seen:] if frame.get("type") == "running_task"]
     assert any(item.get("execution_id") == ack_b["execution_id"] for item in shown)
@@ -642,8 +642,8 @@ def test_switching_onto_a_running_branch_shows_it_and_switching_back_reuses_the_
     # Switching back to A reuses A's record.
     back = _switch(h, "r1")
     assert back["ok"] and back["active_branch_id"] == h.branch_a
-    assert not server._is_selected_run_active(sid)
-    assert server._branch_run_active(sid, h.branch_b)
+    assert server._run_identity(sid) is None
+    assert _runs(h, h.branch_b)
 
     h.provider.gate("on B").set()
     _wait(lambda: _status(h, ack_b["execution_id"]) is ExecutionStatus.COMPLETED)

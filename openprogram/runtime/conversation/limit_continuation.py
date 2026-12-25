@@ -406,12 +406,13 @@ def superseded(store: Any, record: dict, reply_id: str) -> bool:
 def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
     """Admit the continuation and run it on a thread; False while the conversation is busy.
 
-    The turn takes its branch's run slot before it is admitted and holds it
-    until it ends, like a message the person types."""
+    The turn takes its branch before it is admitted and has it until it
+    ends, like a message the person types."""
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.conversation.session_settings.branch_config import with_choices
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
+    from openprogram.runtime.execution.branch_holder import BranchTaken, take
     from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
@@ -444,9 +445,8 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
     if branch_id:
         request["branch_id"] = branch_id
     try:
-        if not run_slot.reserve(session_id, message_id, lock_wait=0, branch_id=branch_id):
-            return False
-    except SessionLockTimeout:
+        claim = take(session_id, branch_id, owner=message_id, at_once=True)
+    except (BranchTaken, SessionLockTimeout):
         return False
     adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
     try:
@@ -456,24 +456,9 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
             config_snapshot_ref=source.config_snapshot_ref, admission_key=key,
         )
     except BaseException:
-        run_slot.release(session_id, message_id)
+        claim.release()
         raise
-
-    def activate() -> None:
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:  # noqa: BLE001 - the turn's own failure is on its reply
-            _log.warning("continued turn of session %s ended with an error", session_id, exc_info=True)
-        finally:
-            run_slot.finish(session_id, message_id, execution_id=admission.execution_id)
-
-    thread = threading.Thread(target=activate, daemon=True, name="limit-continuation")
-    if not run_slot.activate(session_id, message_id, execution_id=admission.execution_id,
-                             status_version=getattr(admission, "status_version", 0), runner=thread):
-        adapter.fail_admission(admission)
-        run_slot.release(session_id, message_id)
-        return True
-    thread.start()
+    start_turn(adapter, admission, claim, name="limit-continuation")
     return True
 
 

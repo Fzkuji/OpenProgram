@@ -13,6 +13,7 @@ import openprogram.runtime.execution as execution_pkg
 import openprogram.runtime.execution.waits as waits_module
 import openprogram.runtime.execution.run_control.cancellation as cancellation
 import openprogram.runtime.conversation.peer_agents.inbox as inbox
+from tests.support.claims import placed
 
 
 class _FakeWS:
@@ -27,14 +28,13 @@ def _execution(execution_id, parent=None):
     return types.SimpleNamespace(execution_id=execution_id, parent_execution_id=parent)
 
 
-def test_stop_session_work_cancels_roots_waits_slot_and_inbox(monkeypatch):
+def test_stop_session_work_cancels_roots_waits_operations_and_inbox(monkeypatch):
     from openprogram.interfaces.server import server as _s
 
     session_id = "deleted-running"
     cancelled: list[tuple[str, str]] = []
     waits_cancelled: list[str] = []
     cleared: list[tuple[str, str]] = []
-    events: list[dict] = []
 
     store = types.SimpleNamespace(
         list_nonterminal=lambda session_id: [
@@ -52,6 +52,7 @@ def test_stop_session_work_cancels_roots_waits_slot_and_inbox(monkeypatch):
         def cancel_execution(self, execution_id):
             waits_cancelled.append(execution_id)
 
+    compact = placed(session_id, "compact_1", kind="compact")
     monkeypatch.setattr(execution_pkg, "default_store", lambda: store)
     monkeypatch.setattr(waits_module, "DurableWaitStore", _Waits)
     monkeypatch.setattr(
@@ -63,11 +64,6 @@ def test_stop_session_work_cancels_roots_waits_slot_and_inbox(monkeypatch):
         inbox, "clear",
         lambda sid, *, reason: cleared.append((sid, reason)) or 0,
     )
-    monkeypatch.setattr(
-        _s, "_emit_running_task_event", lambda sid, **kw: events.append(kw),
-    )
-    with _s._running_tasks_lock:
-        _s._running_tasks[session_id] = {"msg_id": "m1", "execution_id": "other"}
 
     result = _s._stop_session_work(session_id, reason="deleted")
 
@@ -75,10 +71,10 @@ def test_stop_session_work_cancels_roots_waits_slot_and_inbox(monkeypatch):
     assert cancelled == [("root", "cancel.session")]
     assert waits_cancelled == ["orphan-wait"]
     assert cleared == [(session_id, "deleted")]
-    with _s._running_tasks_lock:
-        assert session_id not in _s._running_tasks
-    assert not _s._has_active_runtime(session_id)
-    assert events[-1] == {"cleared_msg_id": "m1", "cleared_execution_id": "other"}
+    # What runs without an execution sees its stop; its owner gives the branch back.
+    assert compact.stop.is_set() and compact.given
+    monkeypatch.undo()
+    compact.release()
 
 
 def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):

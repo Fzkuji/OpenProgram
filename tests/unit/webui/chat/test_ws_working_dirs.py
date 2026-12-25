@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 import uuid
 from pathlib import Path
 
@@ -20,6 +19,7 @@ import pytest
 
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.interfaces.server.websocket_actions import session as ws_session
+from tests.support.claims import give_back, placed
 
 
 class FakeWS:
@@ -213,18 +213,8 @@ def test_session_loaded_replays_running_execution_id(env, monkeypatch):
     execution_id = "exec-hidden-direct"
     with _s._sessions_lock:
         _s._sessions[sid] = {"id": sid}
-    with _s._running_tasks_lock:
-        _s._running_tasks[sid] = {
-            "msg_id": "m1",
-            "func_name": "hidden_probe",
-            "execution_id": execution_id,
-            "started_at": time.time(),
-            "last_event_at": time.time(),
-            "stream_events": [],
-        }
+    placed(sid, "m1", execution_id, kind="function", label="hidden_probe")
     monkeypatch.setattr(_s, "_get_provider_info", lambda sid=None: {})
-    monkeypatch.setattr(_s, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda sid: True)
 
     ws = FakeWS()
     try:
@@ -232,8 +222,7 @@ def test_session_loaded_replays_running_execution_id(env, monkeypatch):
     finally:
         with _s._sessions_lock:
             _s._sessions.pop(sid, None)
-        with _s._running_tasks_lock:
-            _s._running_tasks.pop(sid, None)
+        give_back(sid)
 
     replay = next(frame for frame in ws.sent if frame["type"] == "running_task")
     assert replay["data"]["execution_id"] == execution_id

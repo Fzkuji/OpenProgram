@@ -705,7 +705,7 @@ def _run_turn(session_id: str, agent_id: str, text: str, tools: list[str], model
               recall: str | None = None) -> tuple[str, Any]:
     """One background turn on a side branch from the conversation's head.
 
-    It sees the conversation but never moves its head, holds no run slot
+    It sees the conversation but never moves its head, holds no branch
     (the owner can type meanwhile), sends no live frames, leaves the
     conversation's status and unread dot alone, and cannot wait for an
     approval: it runs non-interactively under the conversation's

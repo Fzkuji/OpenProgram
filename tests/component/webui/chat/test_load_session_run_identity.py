@@ -4,6 +4,12 @@ import json
 
 from openprogram.state.store import SessionStore
 from openprogram.interfaces.server.websocket_actions import session as ws_session
+from openprogram.runtime.execution.branch_holder import take
+from tests.component.execution import test_branch_holder as _holder
+from tests.component.execution.test_branch_holder import _admit, _run
+from tests.support.claims import give_back, placed
+
+chat = _holder.chat
 
 
 def test_turn_ending_during_load_is_cleared_by_name(tmp_path, monkeypatch):
@@ -15,10 +21,6 @@ def test_turn_ending_during_load_is_cleared_by_name(tmp_path, monkeypatch):
     store.update_session(sid, head_id='m1')
     monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     monkeypatch.setattr(server, '_get_provider_info', lambda _sid=None: {})
-    monkeypatch.setattr(server, '_is_run_active', lambda _sid: True)
-    monkeypatch.setattr(server, '_is_selected_run_active', lambda _sid: True)
-    monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: None)
-
     monkeypatch.setattr(server, 'refresh_context_stats', lambda _sid: None)
 
     class WS:
@@ -29,31 +31,28 @@ def test_turn_ending_during_load_is_cleared_by_name(tmp_path, monkeypatch):
             self.frames.append(json.loads(text))
             if self.frames[-1]['type'] == 'session_loaded':
                 # The turn finishes while the load is still in flight.
-                with server._running_tasks_lock:
-                    server._running_tasks.pop(sid, None)
+                give_back(sid)
 
     ws = WS()
     with server._sessions_lock:
         server._sessions[sid] = {'id': sid}
-    with server._running_tasks_lock:
-        server._running_tasks[sid] = {'msg_id': 'm1', 'execution_id': 'exec-1',
-                                      'func_name': '_chat', 'started_at': 0}
+    op_id = placed(sid, 'm1', 'exec-1').op_id
     try:
         asyncio.run(ws_session.handle_load_session(ws, {'session_id': sid}))
         loaded = next(f['data'] for f in ws.frames if f['type'] == 'session_loaded')
         assert loaded['run_active'] is True
-        assert loaded['run_task'] == {'msg_id': 'm1', 'execution_id': 'exec-1', 'op_kind': 'reply'}
+        assert loaded['run_task'] == {
+            'msg_id': 'm1', 'execution_id': 'exec-1', 'op_kind': 'reply', 'op_id': op_id}
         clears = [f['data'] for f in ws.frames if f['type'] == 'running_task_clear']
         # The clear read the run state after the load did, so its run_seq
         # orders it after the load's "running" on the client.
         assert [c.pop('run_seq') > loaded['run_seq'] for c in clears] == [True]
-        assert clears == [{'session_id': sid, 'msg_id': 'm1', 'execution_id': 'exec-1'}]
+        assert clears == [{'session_id': sid, 'msg_id': 'm1', 'execution_id': 'exec-1', 'op_id': op_id}]
         assert not any(f['type'] == 'running_task' for f in ws.frames)
     finally:
         with server._sessions_lock:
             server._sessions.pop(sid, None)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
+        give_back(sid)
 
 
 def test_running_task_frames_carry_increasing_run_seq(monkeypatch):
@@ -61,64 +60,34 @@ def test_running_task_frames_carry_increasing_run_seq(monkeypatch):
     sid = 'run-seq-chat'
     sent = []
     monkeypatch.setattr(server, '_broadcast', lambda text: sent.append(json.loads(text)))
-    monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: None)
-    with server._running_tasks_lock:
-        server._running_tasks[sid] = {'msg_id': 'm1', 'execution_id': 'exec-1',
-                                      'func_name': '_chat', 'started_at': 0}
     try:
-        server._emit_running_task_event(sid)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
-        server._emit_running_task_event(sid, cleared_msg_id='m1', cleared_execution_id='exec-1')
+        placed(sid, 'm1', 'exec-1').tell()
     finally:
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
+        give_back(sid)
     assert [f['type'] for f in sent] == ['running_task', 'running_task_clear']
     assert sent[0]['data']['run_seq'] < sent[1]['data']['run_seq'] < 2 ** 53
 
 
-def test_run_identity_carries_the_turn_version_for_an_exact_stop(monkeypatch):
-    """A client that reconnects mid-turn learns the version a cancel needs."""
+def test_run_identity_carries_the_turn_version_and_its_operation(chat):
+    """A client that reconnects mid-turn learns the version a cancel needs,
+    and that the turn is a retry with the id of its claim."""
     from openprogram.interfaces.server import server
-    sid = 'run-identity-version'
-    monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: None)
-    with server._running_tasks_lock:
-        server._running_tasks[sid] = {'msg_id': 'm1', 'execution_id': 'exec-1',
-                                      'status_version': 3, 'func_name': '_chat', 'started_at': 0}
-    try:
-        assert server._run_identity(sid) == {'msg_id': 'm1', 'execution_id': 'exec-1', 'status_version': 3,
-                                            'op_kind': 'reply'}
-        with server._running_tasks_lock:
-            server._running_tasks[sid] = {'msg_id': 'm1', 'func_name': '_chat', 'started_at': 0}
-        # A reservation without an execution yet names only the message.
-        assert server._run_identity(sid) == {'msg_id': 'm1', 'execution_id': '', 'op_kind': 'reply'}
-    finally:
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
-    monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: {
-        'session_id': sid, 'msg_id': 'm2', 'execution_id': 'exec-2', 'status_version': 11,
-        'status': 'running', 'func_name': 'agent', 'started_at': 0})
-    assert server._run_identity(sid) == {'msg_id': 'm2', 'execution_id': 'exec-2', 'status_version': 11,
-                                        'op_kind': 'reply'}
 
-
-def test_a_retry_turn_keeps_its_operation_kind_and_id(monkeypatch):
-    """The durable turn a retry admitted is the slot's operation: a load names
-    it as a retry with the slot's op_id."""
-    from openprogram.interfaces.server import server
-    sid = 'run-identity-retry'
-    monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: {
-        'session_id': sid, 'msg_id': 'm3', 'execution_id': 'exec-3', 'status_version': 2,
-        'status': 'running', 'func_name': 'agent', 'started_at': 0})
-    with server._running_tasks_lock:
-        server._running_tasks[sid] = {'msg_id': 'm3', 'execution_id': 'exec-3', 'func_name': '_chat',
-                                      'started_at': 0, 'op_id': 'op_x', 'op_kind': 'retry', 'op_version': 1}
-    try:
-        assert server._run_identity(sid) == {'msg_id': 'm3', 'execution_id': 'exec-3', 'status_version': 2,
-                                            'op_kind': 'retry', 'op_id': 'op_x'}
-    finally:
-        with server._running_tasks_lock:
-            server._running_tasks.pop(sid, None)
+    claim = take(chat.sid, owner='m1', kind='retry')
+    # Work without an execution yet names only the message and itself.
+    assert server._run_identity(chat.sid) == {
+        'msg_id': 'm1', 'execution_id': '', 'op_kind': 'retry', 'op_id': claim.op_id, 'status_version': 1}
+    execution = _admit(chat, user_msg_id='m1')
+    claim.bind(execution.execution_id)
+    execution = _run(chat, execution)
+    assert server._run_identity(chat.sid) == {
+        'msg_id': 'm1', 'execution_id': execution.execution_id, 'op_kind': 'retry', 'op_id': claim.op_id,
+        'status_version': execution.status_version}
+    claim.release()
+    # The turn's own row says it without the claim, as after a reload of the Worker.
+    assert server._run_identity(chat.sid) == {
+        'msg_id': 'm1', 'execution_id': execution.execution_id, 'op_kind': 'reply',
+        'status_version': execution.status_version}
 
 
 def test_the_running_turn_and_open_questions_are_sent_before_context_is_counted(monkeypatch):

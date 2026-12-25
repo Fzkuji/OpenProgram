@@ -82,13 +82,14 @@ class AttemptConflict(RuntimeError):
 
 
 class BranchBusy(AttemptConflict):
-    """Another turn holds the branch this one writes on. Nothing was written: it can start later."""
+    """Somebody else (a ``branch_holder.Holder``) holds the branch this turn writes on.
+    Nothing was written: it can start later."""
 
-    def __init__(self, execution: ExecutionRecord, holder: ExecutionRecord):
+    def __init__(self, execution: ExecutionRecord, holder: Any):
         self.holder = holder
         super().__init__(
             "branch_busy", f"execution {execution.execution_id} cannot start: "
-            f"execution {holder.execution_id} holds its branch in session {execution.session_id}")
+            f"{holder} holds its branch in session {execution.session_id}")
 
 
 class AttemptStore:
@@ -464,7 +465,7 @@ class AttemptStore:
             raise AttemptConflict("stale_owner", "attempt no longer owns execution")
 
     def _next_generation(self, connection: TableHandle, execution: ExecutionRecord, *, starts: bool = True) -> int:
-        """The number of a new attempt. No attempt starts on a branch that another turn holds."""
+        """The number of a new attempt. No attempt starts on a branch that somebody else holds."""
         from .branch_holder import in_the_way
 
         if starts and (other := in_the_way(self.executions, execution)) is not None:

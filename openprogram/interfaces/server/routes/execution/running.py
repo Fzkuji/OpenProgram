@@ -3,7 +3,7 @@
 Aggregates the in-flight populations the worker already tracks:
 
   run      — active chat turns / background executions per session
-             (server._running_tasks; execution_id distinguishes branches)
+             (branch_holder.claims; execution_id distinguishes branches)
   tool     — tool calls executing right now (bash, execute_code, …)
   job      — background jobs across ALL sessions (JobRunner.list_jobs)
   process  — background shells started by the `process` tool
@@ -91,64 +91,29 @@ def _collect() -> list[dict]:
     try:
         # 进行中的 chat 轮次（含每个会话分支的后台 execution）。这是
         # "正在运行的程序" 的顶层视角；tool/process 是它的细粒度补充。
-        from openprogram.interfaces.server import server as _srv
-        with _srv._running_tasks_lock:
-            tasks = [(sid, None, dict(t)) for sid, t in _srv._running_tasks.items()]
-            # A turn on a branch that is not selected holds its own slot.
-            tasks += [(sid, branch_id, dict(t))
-                      for (sid, branch_id), t in _srv._branch_running_tasks.items()]
-        for sid, branch_id, task in tasks:
-            execution_id = task.get("execution_id")
-            if execution_id and any(i.get("execution_id") == execution_id for i in items):
+        from openprogram.interfaces.server.server_runtime.session_lifecycle import _selected_branch
+        from openprogram.runtime.execution.branch_holder import claims
+
+        # What this Worker runs, and with several of them the others.
+        for claim in claims():
+            if claim.execution_id and any(i.get("execution_id") == claim.execution_id for i in items):
                 continue
+            beside = claim.branch_id and claim.branch_id != _selected_branch(claim.session_id)
             items.append({
                 "kind": "run",
-                "id": task.get("execution_id") or "",
-                "session_id": sid,
-                "execution_id": task.get("execution_id"),
-                "label": task.get("func_name") or "chat",
+                "id": claim.execution_id or (claim.op_id if claim.worker_id else ""),
+                "session_id": claim.session_id,
+                "execution_id": claim.execution_id,
+                "label": claim.label,
                 "status": "running",
-                "started_at": task.get("started_at"),
-                **({"branch_id": branch_id} if branch_id else {}),
+                "started_at": claim.started_at,
+                **({"worker_id": claim.worker_id} if claim.worker_id else {}),
+                **({"branch_id": claim.branch_id} if beside else {}),
             })
     except Exception:
         # Each source of running items is listed independently; one failing
         # must not empty the list.
         _log.debug("running chat turns not listed", exc_info=True)
-
-    try:
-        # Merge remote-worker active run slots when distributed coordination / multi-worker is active.
-        from openprogram.interfaces.server.owner_auth import multi_worker_enabled
-        from openprogram.interfaces.server.server_runtime.run_slots import list_cluster_run_slots
-        from openprogram.state.backend_adapter import distributed_coordination_enabled
-
-        if distributed_coordination_enabled() or multi_worker_enabled():
-            for rec in list_cluster_run_slots(include_local=False):
-                ex_id = rec.get("execution_id")
-                sid = rec.get("session_id")
-                branch_id = rec.get("branch_id")
-                if ex_id and any(i.get("execution_id") == ex_id for i in items):
-                    continue
-                if any(
-                    i.get("kind") == "run"
-                    and i.get("session_id") == sid
-                    and i.get("branch_id") == branch_id
-                    for i in items
-                ):
-                    continue
-                items.append({
-                    "kind": "run",
-                    "id": ex_id or rec.get("op_id") or "",
-                    "session_id": sid,
-                    "execution_id": ex_id,
-                    "label": rec.get("func_name") or "chat",
-                    "status": "running",
-                    "started_at": rec.get("started_at"),
-                    "worker_id": rec.get("worker_id"),
-                    **({"branch_id": branch_id} if branch_id else {}),
-                })
-    except Exception:
-        _log.debug("cluster running chat turns not listed", exc_info=True)
 
     try:
         from openprogram.runtime.tool_calls import running as running_tool_calls

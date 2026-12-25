@@ -369,13 +369,13 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
 
 def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent_id: str, text: str) -> str:
     """Start a turn of the board in a conversation; its execution id."""
-    from openprogram.runtime.conversation.run_control.run_slot import RunSlotBusy
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
+    from openprogram.runtime.execution.branch_holder import BranchTaken
 
     try:
         execution_id = start_owner_turn(session_id, agent_id, text, name="project-board",
                                         automation=AUTOMATION)
-    except RunSlotBusy as exc:
+    except BranchTaken as exc:
         raise BoardError("busy", "Its conversation is answering now; wait for the reply or stop it first.",
                          "它的会话正在回复。请等待回复结束，或先停止它。") from exc
     _watch_spending(project_id, board, execution_id)

@@ -100,7 +100,7 @@ def goal_control_state(goal: dict, session_id: str, observed: dict | None = None
         elif not (observed["status"] == "untracked" or observed.get("finished") or observed.get("can_start_new_turn")):
             execution_reason = observed.get("recovery_reason") or "execution_not_finished"
         owner = holder(store, session_id, goal.get("branch_id"))
-        if owner is not None and owner.execution.execution_id != goal.get("execution_id"):
+        if owner is not None and owner.execution_id != goal.get("execution_id"):
             execution_reason = "active_owner"
         effects, waits = EffectStore(store), DurableWaitStore(store)
         for member in conversation_executions(store, session_id):

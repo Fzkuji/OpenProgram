@@ -685,7 +685,7 @@ def _conversation_archived(session_id: str) -> bool:
 def _branch_held(session_id: str, task: dict[str, Any]) -> dict[str, Any] | None:
     """The server operation holding the task's branch, read from the durable
     record every process shares (a scheduled run is admitted outside the
-    server, so the server's in-memory slots are not visible here). A task
+    server, so the server's claims are not visible here). A task
     with no branch yet holds nothing anyone could be compacting."""
     try:
         from openprogram.runtime.context.session_database import default_db

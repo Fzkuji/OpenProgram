@@ -819,7 +819,7 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
             clock.now = 1
             return SimpleNamespace(execution_id=RUN)
 
-        async def activate(self, admission):
+        async def activate(self, admission, *, on_activated=None):
             activated.append(admission.execution_id)
             return None, SimpleNamespace(stopped=stopped.wait(2), final_text="late", structured_output=None)
 

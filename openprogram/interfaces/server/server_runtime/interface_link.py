@@ -6,7 +6,6 @@ link follows the live module (and tests that replace one of its helpers).
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
 
 import json
 
@@ -60,23 +59,6 @@ def branches_changed(session_id: str) -> None:
 def live_session(session_id: str) -> dict | None:
     conv = getattr(_server(), "_sessions", {}).get(session_id)
     return conv if isinstance(conv, dict) else None
-
-
-def session_busy(session_id: str) -> bool:
-    """A WebSocket chat turn holds the session: the run registry or the in-memory status."""
-    server = _server()
-    lock = getattr(server, "_running_tasks_lock", None)
-    tasks = getattr(server, "_running_tasks", None)
-    if lock is not None and isinstance(tasks, Mapping):
-        with lock:
-            if session_id in tasks:
-                return True
-    sessions = getattr(server, "_sessions", None)
-    if isinstance(sessions, dict):
-        row = sessions.get(session_id) or {}
-        if row.get("status") in {"running", "busy", "executing"}:
-            return True
-    return False
 
 
 def session_on_screen(session_id: str) -> bool:

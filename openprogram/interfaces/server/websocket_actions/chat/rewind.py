@@ -53,7 +53,7 @@ async def handle_rewind(ws, cmd: dict):
     phase = (cmd.get("phase") or "plan").strip().lower()
     reservation = f"rewind_{uuid.uuid4().hex}"
     if phase == "apply":
-        refusal = await asyncio.to_thread(
+        refusal, claim = await asyncio.to_thread(
             lambda: _s.reserve_operation(
                 session_id, "rewind", reservation,
                 scope=rewind_scope((cmd.get("mode") or "code_and_conversation").strip()),
@@ -141,14 +141,14 @@ async def handle_rewind(ws, cmd: dict):
         }))
     finally:
         if phase == "apply":
-            await asyncio.to_thread(_s._release_run_reservation, session_id, reservation)
+            await asyncio.to_thread(claim.release)
 
 
 def mirror_rewound_head(_s, session_id: str, result: dict) -> None:
     """Mirror a committed rewind's head and re-measure its context; this
     takes the conversation's lock, so callers run it off the event loop.
 
-    The request that applied the rewind does it before it frees the slot a
+    The request that applied the rewind does it before it frees the branch a
     repeat waits on. A repeat (``replayed``) reports the same outcome and
     mirrors only while the stored head is still the one the rewind left: a
     conversation that has moved on since is never pulled back.
@@ -165,8 +165,8 @@ def mirror_rewound_head(_s, session_id: str, result: dict) -> None:
 
 
 def rewind_slot_key(idempotency_key) -> str | None:
-    """The slot key of a rewind apply: a repeat with the same idempotency
-    key joins the rewind holding the slot and returns its outcome."""
+    """The claim key of a rewind apply: a repeat with the same idempotency
+    key joins the rewind that has the branch and returns its outcome."""
     key = (idempotency_key or "").strip() if isinstance(idempotency_key, str) else ""
     return f"rewind:{key}" if key else None
 

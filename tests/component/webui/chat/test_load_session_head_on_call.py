@@ -20,8 +20,6 @@ def test_head_on_a_call_row_loads_the_turn_it_belongs_to(tmp_path, monkeypatch):
     store.update_session(sid, head_id='a1_t_call_1')
     monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: store)
     monkeypatch.setattr(server, '_get_provider_info', lambda _sid=None: {})
-    monkeypatch.setattr(server, '_is_run_active', lambda _sid: False)
-    monkeypatch.setattr(server, '_canonical_foreground_task', lambda _sid: None)
 
     class WS:
         def __init__(self):

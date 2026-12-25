@@ -1,14 +1,12 @@
-"""The ``chat`` action's last phases: publish the running task, start the turn.
+"""The ``chat`` action's last phase: hand the admitted turn to its run.
 
-Every failure here unwinds what the earlier phases took in the same order
-they always have: the surface bindings, the admission and the run
-reservation (plus the running-task entry once it is published).
+A failure here ends the turn and gives back what the earlier phases took: the
+surface bindings and the branch.
 """
 from __future__ import annotations
 
 import logging
 import asyncio
-import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -30,10 +28,10 @@ class _AdmittedTurn:
     admission: Any
     surface_context: Any
     release_surface_bindings: Callable[[Any], None]
-    response_format: Any
     execution_id: Any
-    # A turn on a recorded branch that is not selected: it holds that
-    # branch's slot and reports its state with ``branch_running_task``.
+    # The branch the turn has, taken before it was admitted.
+    claim: Any
+    # A turn on a recorded branch that is not selected.
     side_branch_id: Any = None
     branch_from: Any = None
     # The branch the turn was admitted on, selected then or not. It runs and
@@ -43,34 +41,6 @@ class _AdmittedTurn:
     authority: Any = None
 
 
-def _emit_turn_state(_s, turn: "_AdmittedTurn", *, cleared: bool = False,
-                     where: Any = None) -> None:
-    """Broadcast this turn's run state on the slot it holds now: the
-    selected branch's (``running_task``) or its branch's
-    (``branch_running_task``), wherever a switch has moved it.
-
-    Its end goes on the slot it was released from (``where``, as
-    ``_take_owned_run`` returns it): a switch while it ran already cleared
-    it from the place it left. With no slot to go by (released earlier, by
-    a stop or a failed start), it is sent as the selected run, and also as
-    its branch's run unless that branch is the one selected now, each
-    naming the turn, so a client clears it whichever branch it shows."""
-    if not cleared:
-        _s._emit_slot_state(turn.session_id, turn.msg_id)
-        return
-    from openprogram.interfaces.server.server_runtime.run_slots import SELECTED
-    ids = {"cleared_msg_id": turn.msg_id, "cleared_execution_id": turn.execution_id}
-    if where is None:
-        branch = turn.side_branch_id or turn.branch_id
-        _s._emit_running_task_event(turn.session_id, **ids)
-        if branch and _s._selected_branch(turn.session_id) != branch:
-            _s._emit_branch_running_task_event(turn.session_id, branch, **ids)
-    elif where == SELECTED:
-        _s._emit_running_task_event(turn.session_id, **ids)
-    else:
-        _s._emit_branch_running_task_event(turn.session_id, where, **ids)
-
-
 def _auto_unarchive_on_turn(_s, session_id: str) -> None:
     """Restore an archived session to the active list when a new turn launches."""
     from openprogram.interfaces.server.websocket_actions.session.batch import auto_unarchive_session
@@ -78,30 +48,8 @@ def _auto_unarchive_on_turn(_s, session_id: str) -> None:
     auto_unarchive_session(session_id)
 
 
-def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
-    # Mark the session running right now, before the exec thread starts — so
-    # every connected tab shows the conversation's row already flowing
-    # (convRunningFlow) the instant the turn is dispatched, not a round-trip
-    # later when the exec thread's own running_task broadcast lands. setdefault so the thread's later
-    # _running_tasks[...] = {...} overwrite stays the single source of
-    # the task entry (no double running_task with a different started_at).
-    session_id, msg_id = turn.session_id, turn.msg_id
-    execution_id = turn.execution_id
-    _admission = turn.admission
-    try:
-        # The reservation is created before the admission has an execution
-        # id. Fill that exact id into the slot this message owns, the
-        # selected one or, after a switch, its branch's.
-        _s._set_branch_run_execution(session_id, msg_id, execution_id=execution_id,
-                                     status_version=_admission.status_version)
-        _emit_turn_state(_s, turn)
-    except BaseException as exc:
-        _fail_handoff(_s, turn, "chat_handoff_failed", exc)
-        raise
-    if turn.side_branch_id:
-        return
-
-    def _unarchive() -> None:
+def _unarchive(_s, session_id: str) -> None:
+    def unarchive() -> None:
         try:
             _auto_unarchive_on_turn(_s, session_id)
         except Exception:
@@ -109,9 +57,9 @@ def _publish_running_task(_s, turn: _AdmittedTurn) -> None:
             _log.warning("session %s was not unarchived", session_id, exc_info=True)
 
     try:
-        asyncio.get_running_loop().run_in_executor(None, _unarchive)
+        asyncio.get_running_loop().run_in_executor(None, unarchive)
     except RuntimeError:
-        _unarchive()
+        unarchive()
 
 
 def _release_surface(turn: _AdmittedTurn) -> None:
@@ -121,81 +69,29 @@ def _release_surface(turn: _AdmittedTurn) -> None:
         _log.warning("could not release chat surface for %s", turn.session_id, exc_info=True)
 
 
-def _fail_handoff(_s, turn: _AdmittedTurn, reason: str, error: BaseException) -> None:
-    """Settle this admission and give back only its own slot, even after activation."""
-    try:
-        turn.adapter.fail_admission(
-            turn.admission, reason_code=reason, failure_text=f"{type(error).__name__}: {error}",
-        )
-    finally:
-        _release_surface(turn)
-        where = _s._take_owned_run(turn.session_id, turn.msg_id)
-        _emit_turn_state(_s, turn, cleared=True, where=where)
+def _launch(_s, turn: _AdmittedTurn) -> None:
+    """Tell every client that the turn runs, then start it."""
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
 
-
-def _canonical_runner(_s, turn: _AdmittedTurn):
-    """The run thread's target: activate the admission and finish the run."""
-    session_id, msg_id = turn.session_id, turn.msg_id
-    _adapter, _admission = turn.adapter, turn.admission
-
-    def _run_canonical(**_thread_options):
-        def _publish_activation(active):
-            _s._set_branch_run_execution(session_id, msg_id,
-                                         status_version=active.status_version)
-            _emit_turn_state(_s, turn)
-
-        async def _activate():
-            return await _adapter.activate(_admission, on_activated=_publish_activation)
-
-        try:
-            activated = asyncio.run(_activate())
-            from openprogram.interfaces.server.server_runtime.run_slots import SELECTED
-            if (activated is not None and not turn.side_branch_id
-                    and _s._slot_location(session_id, msg_id) == SELECTED):
-                # Context stats are the selected branch's, shown on its mirror.
-                _active, turn_result = activated
-                # Stats are a derived projection; a transient failure here
-                # must not change the already-committed turn's outcome.
-                try:
-                    _record_canonical_context_stats(
-                        session_id, msg_id, turn.conv, turn_result,
-                    )
-                except Exception:
-                    logging.getLogger(_TURN_LOGGER).exception(
-                        "failed to record context stats for %s", session_id,
-                    )
-        except Exception:
-            # The turn ended as failed where it could not start (``CanonicalAgentEntry.activate``).
-            _log.warning("chat turn of session %s ended with an error", session_id, exc_info=True)
-        finally:
-            _release_surface(turn)
+    def last_work(activated: Any, _error: Exception | None) -> None:
+        # Context stats are the selected branch's, shown on its mirror. They are
+        # a derived projection; a failure here does not change the turn's outcome.
+        if activated is not None and _on_selected_branch(_s, turn):
             try:
-                # A stop frees the slot while the execution is still ending, and
-                # the frame sent then still names it as the running turn. The
-                # turn's end is sent again now that it is over, so a stopped
-                # turn ends with a clear like any other; a slot another owner
-                # has taken since is not announced here.
-                where = _s._take_owned_run(session_id, msg_id)
-                _emit_turn_state(_s, turn, cleared=True, where=where)
+                _record_canonical_context_stats(turn.session_id, turn.msg_id, turn.conv, activated[1])
             except Exception:
-                # Worker exit path: an exception here would die unobserved.
-                _log.warning(
-                    "running task not cleared for session %s", session_id, exc_info=True)
+                logging.getLogger(_TURN_LOGGER).exception(
+                    "failed to record context stats for %s", turn.session_id)
+        _release_surface(turn)
 
-    return _run_canonical
-
-
-def _start_run_thread(_s, turn: _AdmittedTurn) -> None:
     try:
-        run_thread = threading.Thread(
-            target=_canonical_runner(_s, turn),
-            args=(),
-            kwargs={"response_format": turn.response_format},
-            daemon=True,
-        )
-        if not _s._activate_run_reservation(turn.session_id, turn.msg_id, run_thread):
-            raise RuntimeError("chat execution reservation was lost before startup")
-        run_thread.start()
-    except BaseException as exc:
-        _fail_handoff(_s, turn, "agent_runner_error", exc)
+        start_turn(turn.adapter, turn.admission, turn.claim, name="chat turn", last_work=last_work)
+    except BaseException:
+        _release_surface(turn)
         raise
+    if not turn.side_branch_id:
+        _unarchive(_s, turn.session_id)
+
+
+def _on_selected_branch(_s, turn: _AdmittedTurn) -> bool:
+    return not turn.side_branch_id and _s._selected_branch(turn.session_id) in (None, turn.claim.branch_id)

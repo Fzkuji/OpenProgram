@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import uuid
 import json
 
@@ -87,7 +86,7 @@ def is_checkout_target(node) -> bool:
 
 
 def _refused(refusal: dict) -> dict:
-    """A refusal of the run slot or of a repeated request, as a fork result."""
+    """A refusal of the branch or of a repeated request, as a fork result."""
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_receipt_fields
 
     return {"__error__": (refusal["error"], 409),
@@ -152,26 +151,37 @@ def _fork_user_turn_and_run(
     if repeated:
         return _refused(repeated)
 
-    # Reject while the selected branch runs. The UI also greys the
-    # buttons, but defense in depth: forking mid-run would orphan the
-    # in-flight assistant reply against a HEAD that's about to move. A
-    # turn on another branch keeps running beside the retry.
-    # A turn that has already sent its terminal frame is only finishing up:
-    # an edit or retry fired on seeing that frame waits for the slot to be
-    # given back, as a send does.
-    from openprogram.interfaces.server.server_runtime.session_lifecycle import (
-        selected_run_blocks,
-    )
-    if selected_run_blocks(session_id):
-        return {"__error__": (
-            "a run is currently active — wait for it to finish or stop it first",
-            409,
-        )}
-
     with _srv._sessions_lock:
         conv = _srv._sessions.get(session_id)
-        if conv is None:
-            return {"__error__": ("unknown conv", 404)}
+    if conv is None:
+        return {"__error__": ("unknown conv", 404)}
+    # Take the selected branch before anything of it is read or written:
+    # forking mid-run would orphan the in-flight reply against a HEAD that is
+    # about to move. A turn on another branch keeps running beside the retry.
+    refusal, claim = _srv.reserve_operation(
+        session_id, "edit" if new_content is not None else "retry", f"fork_{uuid.uuid4().hex}",
+        key=f"send:{client_request_id}" if client_request_id else None, on_repeat="refuse",
+        fingerprint=fingerprint,
+    )
+    if refusal is not None:
+        return _deleted_fork(session_id) if _srv._session_deleted(session_id) else _refused(refusal)
+    try:
+        started = _fork_on(claim, conv, session_id, pivot_id, new_content, attachments, client_request_id, fingerprint)
+    except BaseException:
+        claim.release()
+        raise
+    if "__error__" in started:
+        claim.release()
+    return started
+
+
+def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str | None,
+             attachments: list[dict] | None, client_request_id: str | None, fingerprint: str | None) -> dict:
+    """Fork the turn and start it with ``claim``, the branch it leaves; an ``__error__`` result starts nothing."""
+    from openprogram.interfaces.server import server as _srv
+    from openprogram.interfaces.server.websocket_actions.chat.turn_repeat import repeated_send
+
+    with _srv._sessions_lock:
         # conv["messages"] only holds the current head's linear chain.
         # Retry/edit commonly target a sibling that is by definition
         # off-chain, so look up against the whole conversation.
@@ -192,20 +202,7 @@ def _fork_user_turn_and_run(
         src_user, new_user, new_msg_id = plan.source, plan.message, plan.msg_id
         has_assistant_child = plan.new_branch and new_content is None
 
-    # Reserve the selected branch before any DAG/HEAD mutation. Admission
-    # and persistence both remain inside this ownership window.
-    refusal = _srv.reserve_operation(
-        session_id, "edit" if new_content is not None else "retry", new_msg_id,
-        key=f"send:{client_request_id}" if client_request_id else None, on_repeat="refuse",
-        fingerprint=fingerprint,
-    )
-    if refusal is not None:
-        return _refused(refusal)
-    if _srv._session_deleted(session_id):
-        # Deleted after its messages were read: nothing is forked in it.
-        _srv._release_run_reservation(session_id, new_msg_id)
-        return _deleted_fork(session_id)
-
+    claim.owner = new_msg_id
     # Retry/edit uses the same durable Agent admission as WS chat. The
     # forked message id is transport/DAG provenance only; execution_id is
     # minted by the canonical store and returned after admission.
@@ -283,7 +280,6 @@ def _fork_user_turn_and_run(
             write_message=write_message,
         )
     except Exception as exc:
-        _srv._release_run_reservation(session_id, new_msg_id)
         if getattr(exc, "code", None) == "request_admitted":
             # The first attempt was admitted after the look above.
             return _refused(repeated_send(session_id, client_request_id, fingerprint, True))
@@ -298,17 +294,13 @@ def _fork_user_turn_and_run(
 
     if _srv._session_deleted(session_id):
         # The deletion listed the work to stop before this was admitted.
-        try:
-            adapter.fail_admission(admission, reason_code="cancel.session")
-        finally:
-            _srv._release_run_reservation(session_id, new_msg_id)
+        adapter.fail_admission(admission, reason_code="cancel.session")
         return _deleted_fork(session_id)
 
     try:
         _srv._save_session(session_id)
     except BaseException as exc:
         adapter.fail_admission(admission, reason_code="user_persist_failed", failure_text=f"{type(exc).__name__}: {exc}")
-        _srv._release_run_reservation(session_id, new_msg_id)
         return {"__error__": (f"retry persistence failed: {type(exc).__name__}: {exc}", 500)}
 
     if plan.replaces:
@@ -321,81 +313,11 @@ def _fork_user_turn_and_run(
             _log.warning("could not remove the failed turn %s a retry replaced",
                          src_user.get("id"), exc_info=True)
 
-    with _srv._running_tasks_lock:
-        task = _srv._running_tasks.get(session_id)
-        if task and task.get("msg_id") == new_msg_id:
-            task["execution_id"] = admission.execution_id
-            task["status_version"] = admission.status_version
-
-    def _run_canonical():
-        def _publish_activation(active):
-            with _srv._running_tasks_lock:
-                task = _srv._running_tasks.get(session_id)
-                if task and task.get("execution_id") == active.admission.execution_id:
-                    task["status_version"] = active.status_version
-            _srv._emit_running_task_event(session_id)
-
-        async def _activate():
-            activated = await adapter.activate(
-                admission, on_activated=_publish_activation,
-            )
-            # ``None``: a stop reached the retry before it ran; no result.
-            return activated[1] if activated is not None else None
-
-        import asyncio
-        try:
-            asyncio.run(_activate())
-        except Exception:
-            # The turn ended as failed where it could not start (``CanonicalAgentEntry.activate``).
-            _log.warning("retried turn of session %s ended with an error", session_id, exc_info=True)
-        finally:
-            if _srv._finish_owned_run(session_id, new_msg_id):
-                _srv._emit_running_task_event(
-                    session_id,
-                    cleared_msg_id=new_msg_id,
-                    cleared_execution_id=admission.execution_id,
-                )
-
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     try:
-        worker = threading.Thread(target=_run_canonical, args=(), kwargs={}, daemon=True)
-    except BaseException as exc:
-        adapter.fail_admission(admission, reason_code="agent_runner_error", failure_text=f"{type(exc).__name__}: {exc}")
-        _srv._release_run_reservation(session_id, new_msg_id)
-        _srv._emit_running_task_event(
-            session_id,
-            cleared_msg_id=new_msg_id,
-            cleared_execution_id=admission.execution_id,
-        )
-        return {"__error__": (f"retry activation failed: {type(exc).__name__}: {exc}", 500)}
-    with _srv._running_tasks_lock:
-        task = _srv._running_tasks.get(session_id)
-        if task and task.get("msg_id") == new_msg_id:
-            task["execution_id"] = admission.execution_id
-            task["status_version"] = admission.status_version
-    if not _srv._activate_run_reservation(session_id, new_msg_id, worker):
-        adapter.fail_admission(
-            admission, reason_code="agent_runner_error",
-            failure_text="retry execution reservation was lost before startup",
-        )
-        _srv._release_run_reservation(session_id, new_msg_id)
-        _srv._emit_running_task_event(
-            session_id,
-            cleared_msg_id=new_msg_id,
-            cleared_execution_id=admission.execution_id,
-        )
-        return {"__error__": ("retry execution reservation was lost before startup", 500)}
-    _srv._emit_running_task_event(session_id)
-    try:
-        worker.start()
-    except BaseException as exc:
-        adapter.fail_admission(admission, reason_code="agent_runner_error", failure_text=f"{type(exc).__name__}: {exc}")
-        if _srv._finish_owned_run(session_id, new_msg_id):
-            _srv._emit_running_task_event(
-                session_id,
-                cleared_msg_id=new_msg_id,
-                cleared_execution_id=admission.execution_id,
-            )
-        _srv._release_run_reservation(session_id, new_msg_id)
+        # The claim moves to the branch the new turn writes on: the one it left is free.
+        start_turn(adapter, admission, claim, name="retried turn")
+    except Exception as exc:
         return {"__error__": (f"retry activation failed: {type(exc).__name__}: {exc}", 500)}
 
     return {
@@ -482,19 +404,18 @@ def _with_reserved_run(session_id: str, action, *, scope: str = "branch",
     ``scope="conversation"`` for a rewind that restores files: refused while
     another branch runs or waits on an approval, with ``blocking`` naming
     that branch and the ids a Stop of it needs. A repeat carrying the
-    ``key`` of the rewind that holds the slot waits for it and then returns
+    ``key`` of the rewind that has the branch waits for it and then returns
     its outcome (``reserve_operation``)."""
     from openprogram.interfaces.server import server as _srv
 
-    reservation = f"rewind_{uuid.uuid4().hex}"
-    refusal = _srv.reserve_operation(session_id, "rewind", reservation, scope=scope, key=key)
+    refusal, claim = _srv.reserve_operation(session_id, "rewind", f"rewind_{uuid.uuid4().hex}", scope=scope, key=key)
     if refusal is not None:
         return {"__error__": (refusal["error"], 409),
                 **{key: refusal[key] for key in ("code", "kind", "blocking") if key in refusal}}
     try:
         return action()
     finally:
-        _srv._release_run_reservation(session_id, reservation)
+        claim.release()
 
 
 def _apply_rewind(
@@ -736,7 +657,7 @@ async def post_chat_edit(request: Request = None, body: dict = None):
     if not isinstance(new_content, str) or (not new_content.strip() and not attachments):
         return JSONResponse(content={"error": "Message content or attachments required"}, status_code=400)
     # File persistence and admission perform blocking disk IO. Keep the event
-    # loop available for other sessions while the reservation owns this edit.
+    # loop available for other sessions while this edit has its branch.
     return await _fork_once(body, session_id, pivot_id,
                             new_content=new_content, attachments=attachments)
 

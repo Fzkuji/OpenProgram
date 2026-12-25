@@ -9,6 +9,7 @@ import pytest
 
 from openprogram.runtime.conversation import limit_continuation as limits
 from openprogram.runtime.execution.model import ExecutionStatus
+from tests.support.claims import stand_in
 
 SID = "conversation"
 
@@ -65,7 +66,6 @@ def world(tmp_path, monkeypatch):
     import openprogram.runtime.conversation.production_driver as driver
     import openprogram.runtime.conversation.run_control as run_control
     import openprogram.runtime.execution as execution
-    from openprogram.runtime.conversation.run_control import run_slot
 
     db, store, admitted = _Db(), _Store(), []
 
@@ -77,7 +77,7 @@ def world(tmp_path, monkeypatch):
             admitted.append(kwargs)
             return SimpleNamespace(execution_id="new", status_version=0)
 
-        async def activate(self, _admission):
+        async def activate(self, _admission, *, on_activated=None):
             return None
 
     state = SimpleNamespace(db=db, store=store, admitted=admitted, enabled=True, goal=None, tasks=[])
@@ -94,7 +94,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: store.busy)
     monkeypatch.setattr(run_control, "is_worker_stopping", lambda: False)
     monkeypatch.setattr(execution, "default_store", lambda: store)
-    monkeypatch.setattr(run_slot, "_port", None)
+    stand_in(monkeypatch)
     return state
 
 

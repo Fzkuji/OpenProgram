@@ -163,7 +163,6 @@ def handle_turn_error(
         from openprogram.runtime.conversation import turn_runtime as runtime
 
         writer.mark_failed()
-        runtime._run_slot.finishing(req.session_id, user_msg_id)
         on_event({"type": "chat_response",
                   "data": {"type": "error", "session_id": req.session_id,
                            "msg_id": user_msg_id,

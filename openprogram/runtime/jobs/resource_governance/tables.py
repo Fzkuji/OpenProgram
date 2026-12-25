@@ -140,7 +140,7 @@ class TablesAccess:
         return self._tables().handle
 
     def _branch_held(self, tables: TableHandle, job_id: str) -> bool:
-        """Whether another turn holds the branch a Job writes on, so that it cannot start yet."""
+        """Whether somebody else holds the branch a Job writes on, so that it cannot start yet."""
         from openprogram.runtime.execution.branch_holder import in_the_way
         from openprogram.runtime.execution.store import ExecutionStore
 

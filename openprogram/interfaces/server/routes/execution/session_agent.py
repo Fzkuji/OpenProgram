@@ -70,7 +70,7 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
 
     # Only this branch is held: a turn on another branch keeps running.
     target = named or session.get("active_branch_id")
-    refusal, owners = _s.reserve_branches_operation(
+    refusal, held = _s.reserve_branches_operation(
         session_id, [target] if target else [], "branch", f"agent-{uuid.uuid4().hex}")
     if refusal is not None:
         return 409, {"error": refusal.get("error") or "A turn is running on this branch.",
@@ -83,7 +83,7 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
     except BranchConfigConflict as exc:
         return 409, {"error": "branch_config_conflict", "code": exc.code, "message": str(exc)}
     finally:
-        _s.release_branches_operation(session_id, owners)
+        _s.release_branches_operation(held)
     if selected:
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)

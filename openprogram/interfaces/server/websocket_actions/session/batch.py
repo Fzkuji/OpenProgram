@@ -23,8 +23,7 @@ _BATCH_FLAG_KEYS = ("pinned", "archived", "unread", "group")
 def _running_session_ids() -> set[str]:
     from openprogram.interfaces.server import server as _s
 
-    with _s._running_tasks_lock:
-        return {sid for sid in _s._running_tasks if sid}
+    return _s.running_session_ids()
 
 
 def has_active_always_on_goal(session_id: str) -> bool:
@@ -266,8 +265,6 @@ async def delete_sessions_batch(session_ids: Sequence[str]) -> list[str]:
                         _log.debug("closing runtime of session %s failed", sid, exc_info=True)
                 _s._cleanup_session_resources(sid, conv)
             _s._follow_up_queues.pop(sid, None)
-            with _s._running_tasks_lock:
-                _s._running_tasks.pop(sid, None)
             try:
                 await run_for_conversation(sid, db.delete_session, sid)
             except Exception as exc:

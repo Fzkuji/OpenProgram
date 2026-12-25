@@ -120,24 +120,23 @@ def test_an_operation_holds_only_its_branches_in_order_and_gives_back_on_refusal
 
     def reserve(_sid, _kind, owner, *, branch_id=None, key=None):
         if (branch_id or "m") in busy:
-            return {"ok": False, "code": "busy"}
+            return {"ok": False, "code": "busy"}, None
         taken.append((owner, branch_id))
-        return None
+        return None, SimpleNamespace(owner=owner, release=lambda: released.append(owner))
 
     monkeypatch.setattr(lifecycle, "_selected_branch", lambda _sid: "m")
     monkeypatch.setattr(lifecycle, "reserve_operation", reserve)
-    monkeypatch.setattr(lifecycle, "_release_run_reservation", lambda _sid, owner: released.append(owner))
     monkeypatch.setattr(lifecycle, "running_branch_among",
                         lambda _sid, ids: {"branch_id": ids[0], "branch_name": "Night", "op_kind": "reply"})
-    refusal, owners = lifecycle.reserve_branches_operation("s", ["t", "m"], "delete", "op1")
-    assert owners == [] and refusal["blocking"]["branch_id"] == "t"
+    refusal, held = lifecycle.reserve_branches_operation("s", ["t", "m"], "delete", "op1")
+    assert held == [] and refusal["blocking"]["branch_id"] == "t"
     assert "Night" in refusal["error"]
     # "m" sorts first and was held, so it is given back.
     assert taken == [("op1@m", None)] and released == ["op1@m"]
     busy.clear()
     taken.clear()
-    refusal, owners = lifecycle.reserve_branches_operation("s", ["t", "m"], "delete", "op2")
-    assert refusal is None and owners == ["op2@m", "op2@t"]
+    refusal, held = lifecycle.reserve_branches_operation("s", ["t", "m"], "delete", "op2")
+    assert refusal is None and [claim.owner for claim in held] == ["op2@m", "op2@t"]
     assert taken == [("op2@m", None), ("op2@t", "t")]
 
 

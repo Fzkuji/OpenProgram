@@ -300,7 +300,8 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.always_on import store
-    from openprogram.runtime.conversation.run_control import is_turn_running, run_slot
+    from openprogram.runtime.conversation.run_control import is_turn_running
+    from tests.support.claims import give_back, have
     from tests.component.providers.scripted_provider import ScriptedProvider, ScriptedText
 
     gate = threading.Event()
@@ -324,10 +325,10 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
         assert always_on.wake(sid, reason="manual")["outcome"] == "check_in"
         wait_until(lambda: is_turn_running(sid), timeout=20)
         assert store.load_state(sid)["check_in"]
-        # The check-in holds no run slot: a typed message would be admitted.
+        # The check-in holds no branch: a typed message would be admitted.
         assert not _s._is_run_active(sid)
-        assert run_slot.reserve(sid, "probe")
-        run_slot.release(sid, "probe")
+        assert have(sid, "probe")
+        give_back(sid, "probe")
         assert always_on.status(sid)["running"] is True
         # A scheduled wake meanwhile finds it busy.
         assert always_on.wake(sid, reason="schedule")["outcome"] == "busy"

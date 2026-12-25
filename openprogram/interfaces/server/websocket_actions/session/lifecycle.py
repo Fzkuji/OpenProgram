@@ -604,8 +604,6 @@ async def handle_clear_sessions(ws, cmd: dict):
 
         for cid in ids:
             _s._follow_up_queues.pop(cid, None)
-            with _s._running_tasks_lock:
-                _s._running_tasks.pop(cid, None)
             try:
                 # Deleted under the conversation's lock: in its lane.
                 await run_for_conversation(cid, db.delete_session, cid)

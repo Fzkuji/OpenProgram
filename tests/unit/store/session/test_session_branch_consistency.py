@@ -25,6 +25,7 @@ import time
 import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.claims import give_back
 
 
 class FakeWS:
@@ -64,19 +65,14 @@ def srv(monkeypatch):
     """The real server module with its global state isolated per test."""
     from openprogram.interfaces.server import server as _s
     monkeypatch.setattr(_s, "_sessions", {})
-    from openprogram.interfaces.server.server_runtime.run_slots import BranchSlots, SelectedSlots
-    table: dict = {}
-    monkeypatch.setattr(_s, "_run_slots", table)
-    monkeypatch.setattr(_s, "_running_tasks", SelectedSlots(table))
-    monkeypatch.setattr(_s, "_branch_running_tasks", BranchSlots(table))
     monkeypatch.setattr(_s, "refresh_context_stats", lambda *a, **k: None)
     monkeypatch.setattr(_s, "_broadcast", lambda *a, **k: None)
     # _is_run_active also reads the runtime state module and the process-wide
     # execution store, which other tests on this worker share; a test that
     # needs an active run says so.
     monkeypatch.setattr(_s, "_is_run_active", lambda _sid: False)
-    monkeypatch.setattr(_s, "_is_selected_run_active", lambda _sid: False)
-    return _s
+    yield _s
+    give_back()
 
 
 def _two_turns(store: SessionStore, sid: str = "s1") -> list[str]:
@@ -352,7 +348,6 @@ def test_branch_actions_refuse_while_run_active(
     _two_turns(store)
     _edit_second_question(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: True)
     ws = FakeWS()
     _run(branch_actions.ACTIONS[action](ws, {"session_id": "s1", **cmd}))
     data = ws.of_type(frame)[0]
@@ -395,7 +390,6 @@ def test_checkout_goes_ahead_while_a_run_is_active(store, srv, monkeypatch):
 
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: True)
     ws = FakeWS()
     _run(branch_actions.handle_checkout_branch(ws, {"session_id": "s1", "head_msg_id": ids[1]}))
     data = ws.of_type("branch_checked_out")[0]
@@ -409,8 +403,8 @@ def test_rewind_refuses_while_run_active(store, srv, monkeypatch):
     ids = _two_turns(store)
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
     ws = FakeWS()
-    monkeypatch.setattr(srv, "reserve_operation", lambda *args, **kwargs: {
-        "code": "run_active", "kind": "reply", "error": srv.RUN_ACTIVE_ERROR})
+    monkeypatch.setattr(srv, "reserve_operation", lambda *args, **kwargs: ({
+        "code": "run_active", "kind": "reply", "error": srv.RUN_ACTIVE_ERROR}, None))
     _run(chat_actions.handle_rewind(
         ws, {"session_id": "s1", "target_msg_id": ids[2], "phase": "apply"}))
     data = ws.of_type("rewind_result")[0]
@@ -446,8 +440,7 @@ def test_chat_event_chain_forwards_every_envelope(monkeypatch, evt_type):
     from openprogram.interfaces.server.websocket_actions.chat.turn import _agent_event_sink
 
     forwarded: list[dict] = []
-    server = types.SimpleNamespace(_broadcast_envelope=forwarded.append,
-                                   _slot_location=lambda *_args: None)
+    server = types.SimpleNamespace(_broadcast_envelope=forwarded.append)
     sink = _agent_event_sink(server, "s1", "m1", {})
     envelope = {"type": "chat_response", "data": {"type": evt_type}}
     sink(envelope)
@@ -665,7 +658,6 @@ def test_delete_nodes_refuses_while_run_active(store, srv, monkeypatch):
     # The delete touches the selected branch, where a turn runs: only the
     # branches it touches are held, and the refusal names the busy one.
     monkeypatch.setattr(srv, "_is_run_active", lambda sid: True)
-    monkeypatch.setattr(srv, "_is_selected_run_active", lambda sid: True)
     ws = FakeWS()
     _run(dag_nodes.handle_delete_nodes(ws, {"session_id": "s1", "node_ids": [ids[1]]}))
     data = ws.of_type("nodes_deleted")[0]

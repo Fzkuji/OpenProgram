@@ -989,7 +989,7 @@ async def run_job_notices(stop: asyncio.Event) -> None:
 
     It wakes when a notice or a message is queued (``NOTICES_TOPIC``) and,
     while one waits for a busy conversation, when a conversation may have
-    gone quiet (``run_control/idle.py``: a turn ended, a run slot was given
+    gone quiet (``run_control/idle.py``: a turn ended, a branch was given
     back, an execution or a Job changed). Otherwise it looks on its own only
     every ``RESYNC_SECONDS``."""
     from openprogram.host._platform import changes

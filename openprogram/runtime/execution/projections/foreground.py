@@ -16,9 +16,22 @@ _log = logging.getLogger(__name__)
 
 
 def foreground_task(store, place: Holder) -> dict:
-    """What clients are told of a turn that has its branch: its ids, its state
-    and what a Stop names."""
-    execution = place.execution
+    """What clients are told of who has a branch: the ids of the turn or the
+    operation, its state and what a Stop names."""
+    execution, claim = place.execution, place.claim
+    operation = {} if claim is None else {
+        "op_id": claim.op_id, "op_kind": claim.kind, "op_version": claim.version,
+        **({"worker_id": claim.worker_id} if claim.worker_id else {}),
+    }
+    if execution is None:
+        # Work that has no turn yet or no more, as only its claim knows it.
+        ended = store.get_execution(claim.execution_id) if claim.execution_id else None
+        return {
+            "session_id": claim.session_id, "msg_id": claim.owner, "execution_id": claim.execution_id,
+            "status_version": ended.status_version if ended is not None else None,
+            "func_name": claim.label, "started_at": claim.started_at, "branch_id": place.branch_id or None,
+            **operation,
+        }
     request = stored_request(store, execution.execution_id)
     source = store.get_execution_input(execution.execution_id)
     return {
@@ -30,10 +43,11 @@ def foreground_task(store, place: Holder) -> dict:
         "reason_code": execution.reason_code,
         "func_name": request.get("tool_name", "agent"),
         "started_at": execution.created_at,
-        "branch_id": request.get("branch_id"),
+        "branch_id": place.branch_id or None,
         # Frozen at admission: whether the turn carries the conversation's
         # effects. A client that does not know the selected branch reads it.
         "side_branch": not owns_conversation_effects(request),
+        **operation,
     }
 
 

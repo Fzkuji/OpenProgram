@@ -19,6 +19,7 @@ from websockets.exceptions import ConnectionClosedError
 
 from tests.component.providers.scripted_provider import ScriptedText, ScriptedToolCall
 from tests.support.transcript.live_server import RecordingSocket, live_chat, wait_until
+from tests.support.claims import give_back, have
 
 
 def _request(handler, command, *, history=0):
@@ -51,11 +52,11 @@ def _record(chat, name, text, answer, *, stop=None):
                "permission_mode": "bypass", "client_request_id": request_id}
     record = {"text": text, "id": request_id, "answer": answer}
     if name == "normal":
-        assert chat.server._try_reserve_run(sid, "other-socket", key="send:" + request_id)
+        assert have(sid, "other-socket", key="send:" + request_id)
         try:
             record["pending"] = _request(handle_chat, command)[-1]
         finally:
-            chat.server._release_run_reservation(sid, "other-socket")
+            give_back(sid, "other-socket")
         assert record["pending"]["data"]["code"] == "request_pending"
 
     start = len(chat.timeline)

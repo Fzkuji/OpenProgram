@@ -6,6 +6,7 @@ the plan the user confirmed. Edit never touches files.
 """
 import asyncio
 import json
+from types import SimpleNamespace
 
 from openprogram.interfaces.server.routes import chat_branches as routes
 
@@ -55,11 +56,12 @@ def _reserve(monkeypatch, order, allowed=True, scopes=None):
         order.append("reserve")
         if scopes is not None:
             scopes.append((kind, scope))
-        return None if allowed else {"code": "run_active", "kind": "reply",
-                                     "error": "A reply is being written on this branch; try again after it ends."}
+        if allowed:
+            return None, SimpleNamespace(release=lambda: order.append("release"))
+        return {"code": "run_active", "kind": "reply",
+                "error": "A reply is being written on this branch; try again after it ends."}, None
 
     monkeypatch.setattr(server, "reserve_operation", reserve)
-    monkeypatch.setattr(server, "_release_run_reservation", lambda sid, r: order.append("release"))
 
 
 def test_rewind_applies_the_confirmed_plan_and_moves_head(monkeypatch):
@@ -179,10 +181,10 @@ def test_a_refused_file_rewind_names_the_branch_to_stop(monkeypatch):
     from openprogram.interfaces.server import server
     blocking = {"branch_id": "branch_b", "execution_id": "exec-b", "status_version": 4,
                 "op_kind": "reply", "branch_name": "nightly"}
-    monkeypatch.setattr(server, "reserve_operation", lambda *a, **kw: {
+    monkeypatch.setattr(server, "reserve_operation", lambda *a, **kw: ({
         "code": "branch_running", "kind": "reply", "blocking": blocking,
         "error": "Branch “nightly” is running. Rewinding files now could undo its work; stop it, then rewind.",
-    })
+    }, None))
     response = asyncio.run(routes.post_chat_rewind({
         "session_id": "s", "msg_id": "u", "plan_hash": "p", "idempotency_key": "k",
     }))

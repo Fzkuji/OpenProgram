@@ -6,8 +6,6 @@ import queue
 from contextlib import contextmanager
 from typing import Any
 
-from openprogram.runtime.execution.run_control.tokens import turn_ended
-
 from .. import server as state
 
 _log = logging.getLogger(__name__)
@@ -120,25 +118,19 @@ def _emit_running_task_event(
 
     Emits a ``running_task`` envelope if a task is active, or a
     ``running_task_clear`` envelope otherwise. A clear names the
-    finished turn so a newer reservation (or a just-sent placeholder)
-    is not idled by a late frame. When the slot already belongs to
+    finished turn so a newer one (or a just-sent placeholder)
+    is not idled by a late frame. When the branch was already given to
     another owner, the frame is still that clear: the end of one turn
-    never announces the next owner, whose own admission does. Callers
-    should invoke this immediately after mutating ``_running_tasks``
-    (still under the lock is fine — the actual socket send is queued).
+    never announces the next owner, whose own admission does.
     """
     try:
+        from .session_lifecycle import _task_on, operation_identity
+
         run_seq = state._next_run_seq()
-        with state._running_tasks_lock:
-            task = state._running_tasks.get(session_id)
-            task = dict(task) if task else None
-        if cleared_msg_id and task and task.get("msg_id") != cleared_msg_id:
+        task = _task_on(session_id)
+        if cleared_msg_id and task and task.get("op_id") and task.get("msg_id") != cleared_msg_id:
             task = None
-        else:
-            from .session_lifecycle import _reported_run_task
-            task = _reported_run_task(session_id, task)
         if task:
-            from .session_lifecycle import operation_identity
             identity = operation_identity(task)
             payload = {
                 "type": "running_task",
@@ -173,12 +165,6 @@ def _emit_running_task_event(
                 "data": data,
             }
         state._broadcast(state.json.dumps(payload, default=str))
-        if payload["type"] == "running_task_clear" or cleared_msg_id or cleared_execution_id:
-            # The slot was given back: a notice held for this conversation
-            # goes now, and an admitted turn waiting for the slot takes it
-            # (runtime/conversation/run_control/idle.py). That turn's own
-            # queued record can make the frame above say "running".
-            turn_ended(session_id)
     except Exception:
         # Broadcast is best-effort; never let it kill the turn.
         _log.warning(
@@ -234,10 +220,10 @@ def _emit_branch_running_task_event(
     """
     try:
         run_seq = state._next_run_seq()
-        task = next((item for item in state._side_branch_tasks(session_id)
-                     if item.get("branch_id") == branch_id), None)
+        from .session_lifecycle import _selected_branch, _task_on, operation_identity
+
+        task = _task_on(session_id, branch_id) if branch_id != _selected_branch(session_id) else None
         if task is not None:
-            from .session_lifecycle import operation_identity
             identity = operation_identity(task)
             data = {
                 "session_id": session_id,
@@ -270,8 +256,6 @@ def _emit_branch_running_task_event(
                 data["msg_id"] = cleared_msg_id
             payload = {"type": "branch_running_task_clear", "data": data}
         state._broadcast(state.json.dumps(payload, default=str))
-        if payload["type"] == "branch_running_task_clear" or cleared_msg_id or cleared_execution_id:
-            turn_ended(session_id)
     except Exception:
         _log.warning("branch run state not broadcast for session %s", session_id, exc_info=True)
 

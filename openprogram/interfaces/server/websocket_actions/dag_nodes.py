@@ -62,13 +62,13 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
 
     session_id = cmd.get("session_id")
     data = {"session_id": session_id, "ok": False, "error": None}
-    owners: list[str] = []
+    held: list = []
     refusal = None
     # Every step below takes the conversation's lock: each runs in the
     # conversation's lane, off the event loop.
     if session_id and node_ids is not None:
         touched = await run_for_conversation(session_id, _s.branches_through, session_id, node_ids)
-        refusal, owners = await run_for_conversation(
+        refusal, held = await run_for_conversation(
             session_id, _s.reserve_branches_operation, session_id, touched, "branch",
             f"delete-{uuid.uuid4().hex}")
     if not session_id:
@@ -88,8 +88,8 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
             data["error"] = str(e)
         except Exception as e:  # noqa: BLE001
             data["error"] = f"{type(e).__name__}: {e}"
-    if owners:
-        await run_for_conversation(session_id, _s.release_branches_operation, session_id, owners)
+    if held:
+        await run_for_conversation(session_id, _s.release_branches_operation, held)
     await ws.send_text(json.dumps({"type": reply_type, "data": data}, default=str))
 
 

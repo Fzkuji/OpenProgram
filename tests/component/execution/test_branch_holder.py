@@ -15,16 +15,15 @@ from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeC
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.permissions.authority import local_owner_authority
+from tests.support.claims import give_back, have
 
 
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
     """A conversation with two branches: ``r2`` is selected, ``r1`` is not."""
-    from openprogram.interfaces.server import server  # noqa: F401 - loads session_lifecycle
-    from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot
+    from openprogram.interfaces.server import server  # noqa: F401 - its claims are told to the clients
     from openprogram.runtime import execution
     from openprogram.runtime.context import session_database
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.state import store as state_store
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session import session_store
@@ -38,7 +37,6 @@ def chat(tmp_path, monkeypatch):
     monkeypatch.setattr(session_database, "default_db", lambda: sessions)
     monkeypatch.setattr(execution, "default_store", lambda: store)
     monkeypatch.setattr(execution, "default_control_service", lambda: control)
-    monkeypatch.setattr(run_slot, "_port", ServerRunSlot())
     sid = "s-" + uuid.uuid4().hex[:8]
     sessions.create_session(sid, "main", title="x")
     for node, role, under in (("u1", ROLE_USER, "ROOT"), ("r1", ROLE_LLM, "u1"),
@@ -102,7 +100,6 @@ def _pause(chat, execution, reason):
 
 def _answers(chat, branch_id) -> dict[str, bool]:
     """What each caller says of the branch."""
-    from openprogram.interfaces.server.server_runtime import session_lifecycle
     from openprogram.interfaces.server.websocket_actions.session import run_state
     from openprogram.interfaces.server import server
     from openprogram.programs.tools.knowledge.research import control as research
@@ -114,6 +111,11 @@ def _answers(chat, branch_id) -> dict[str, bool]:
     selected = branch_id == chat.selected
     tip = "r2" if selected else "r1"
 
+    def not_taken() -> bool:
+        given = have(chat.sid, "typed", branch_id)
+        give_back(chat.sid, "typed")
+        return not given
+
     def begins_nothing() -> bool:
         try:
             research.check_free(chat.sid, branch_id)
@@ -123,11 +125,10 @@ def _answers(chat, branch_id) -> dict[str, bool]:
 
     shown = run_state.run_state_data(server, chat.sid)
     return {
-        "a typed message": (session_lifecycle._is_selected_run_active(chat.sid) if selected
-                            else session_lifecycle._branch_run_active(chat.sid, branch_id)),
+        "a typed message": not_taken(),
         "the run state": shown["run_active"] if selected else branch_id in {
             branch["branch_id"] for branch in shown["running_branches"]},
-        "the running conversations": chat.sid in run_state.running_session_ids(server),
+        "the running conversations": chat.sid in server.running_session_ids(),
         "exit notices, limits, pull requests": branch_holder.taken(chat.store, chat.sid, branch_id),
         "a sub-agent's result": notices._busy(chat.sid, [Job(
             id="done", parent_session_id=chat.sid, prompt="", agent_id="main", caller_msg_id=tip)]),

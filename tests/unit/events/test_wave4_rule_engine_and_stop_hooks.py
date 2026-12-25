@@ -217,7 +217,6 @@ def test_canonical_turn_stop_parity(monkeypatch):
     unsub = bus.subscribe_gate("turn.stop", _stop_once_gate, name="canon-verify")
     try:
         events = []
-        monkeypatch.setattr(turn_runtime._run_slot, "finishing", lambda sid, owner: events.append(owner))
 
         def deferred(*args, **kwargs):
             result = _fake_once(*args, **kwargs)
@@ -228,7 +227,7 @@ def test_canonical_turn_stop_parity(monkeypatch):
 
         monkeypatch.setattr(turn_runtime, "_process_turn_once", deferred)
         res_gated = turn_runtime.execute_turn(_Req(), execution_context={"canonical_execution": True})
-        assert events == ["continue", "u1", "result"]
+        assert events == ["continue", "result"]
         assert len(calls) == 2
         assert "[hook] run verification tests" in calls[1]
         assert res_gated.final_text == "done:2"

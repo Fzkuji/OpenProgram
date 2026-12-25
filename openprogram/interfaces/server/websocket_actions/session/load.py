@@ -410,8 +410,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _undecided = restart_undecided_field(session_id)
     # ``run_active`` / ``run_task`` keep meaning the selected branch's turn;
     # ``running_branches`` names every running turn with its branch.
-    _run_active = _s._is_selected_run_active(conv["id"])
-    _run_task = _s._run_identity(conv["id"]) if _run_active else None
+    _run_task = _s._run_identity(conv["id"])
     _running_branches = _s._running_branches(conv["id"])
     _stats, refresh_context_after_load = (
         _context_stats_for_load(conv, _db_sess.get("head_id")) if reads("context_stats") else (None, False))
@@ -496,7 +495,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
             # branch has when it sets nothing (the menus' "Agent default").
             "resolved": _resolved_settings(session_id, _db_sess.get("active_branch_id")),
         },
-        "run_active": _run_active,
+        "run_active": _run_task is not None,
         "run_task": _run_task,
         "running_branches": _running_branches,
         "run_seq": _run_seq,
@@ -509,26 +508,18 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
 
 
 def _running_task_snapshot(_s, session_id):
-    """``(run_seq, slot, task)``: the selected branch's slot and its running
-    task, the durable record first (it reads the conversation's lock)."""
-    _followup_seq = _s._next_run_seq()
-    with _s._running_tasks_lock:
-        task = _s._running_tasks.get(session_id)
-        # A reservation's release always sends the clear that names it, so
-        # this client can hold it as its running task.
-        slot_info = dict(task) if task else None
-    return _followup_seq, slot_info, _s._reported_run_task(session_id, slot_info)
+    """``(run_seq, task)``: what runs on the selected branch (it reads the
+    conversation's lock). The release of a claim always sends the clear that
+    names it, so this client can hold it as its running task."""
+    from openprogram.interfaces.server.server_runtime.session_lifecycle import _task_on
+
+    return _s._next_run_seq(), _task_on(session_id)
 
 
 async def _send_running_task_state(ws, _s, session_id, _run_task) -> None:
     """Follow up with the live running task, or clear the slot of a turn that ended during the load."""
-    # The run guard owns stale runtime and reservation cleanup. A quiet
-    # live task must retain its execution identity for reconnect controls.
-    _followup_seq, slot_info, task_info = await _session_io(_running_task_snapshot, _s, session_id)
-    if slot_info and task_info is not slot_info and slot_info.get("msg_id") == task_info.get("msg_id"):
-        # The turn of a retry, an edit or a function run keeps its operation's kind and id.
-        task_info = {**task_info, **{key: slot_info[key] for key in ("op_id", "op_kind", "op_version")
-                                     if key in slot_info}}
+    # A quiet live task must retain its execution identity for reconnect controls.
+    _followup_seq, task_info = await _session_io(_running_task_snapshot, _s, session_id)
     if _run_task and not task_info:
         # The turn this load reported ended while the load was in
         # flight; its broadcast clear may have reached the client before
@@ -563,7 +554,7 @@ async def _send_running_task_state(ws, _s, session_id, _run_task) -> None:
                 "started_at": task_info["started_at"],
                 "display_params": task_info.get("display_params", ""),
                 "partial_tree": None,
-                "stream_events": task_info.get("stream_events", []),
+                "stream_events": [],
                 "status": task_info.get("status"),
                 "reason_code": task_info.get("reason_code"),
                 "run_seq": _followup_seq,

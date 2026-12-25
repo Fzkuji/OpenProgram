@@ -416,12 +416,6 @@ class ExecutionOperations:
                 _current_token.reset(token_token)
             reset_current_execution_id(execution_token)
             reset_current_session_id(session_token)
-            from openprogram.runtime.conversation.run_control import unregister_active_runtime
-
-            unregister_active_runtime(
-                request.session_id,
-                execution_id=attempt.execution_id,
-            )
             unregister_cancel_event(
                 request.session_id,
                 cancel_event,

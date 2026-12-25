@@ -18,6 +18,7 @@ from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeC
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import CommandStatus, ExecutionStatus
 from tests.support.conversations import put_in_project
+from tests.support.claims import give_back
 
 
 class _WebSocket:
@@ -382,13 +383,7 @@ def real_agent_chat(tmp_path, monkeypatch):
         while not (harness.cut_off or run_control.is_worker_stopping()) and server._is_run_active(session_id):
             assert time.monotonic() < deadline, "a turn of this test never ended"
             threading.Event().wait(0.01)
-        with server._running_tasks_lock:
-            running = server._running_tasks.get(session_id)
-            thread = running.get("thread") if isinstance(running, dict) else None
-        if thread is not None:
-            thread.join(timeout=30.0)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(session_id, None)
+        give_back(session_id)
         if previous_provider is None:
             api_registry._registry.pop(api_name, None)
             api_registry._original_registry.pop(api_name, None)

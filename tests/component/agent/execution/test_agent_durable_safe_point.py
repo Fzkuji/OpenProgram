@@ -21,12 +21,13 @@ from tests.component.agent.test_production_driver._support import _conversation_
 from tests.support.thread_scope import fake_threads_started_by
 
 # The module whose run thread these tests replace.
-TURN_LAUNCH_MODULE = "openprogram.interfaces.server.websocket_actions.chat.turn_launch"
+TURN_LAUNCH_MODULE = "openprogram.runtime.conversation.turn_admission.start_turn"
 
 from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeControlService
 from openprogram.runtime.execution.driver import DriverAck, DriverBinding, DriverRegistry
 from openprogram.runtime.execution.model import CapabilitySet, CommandKind, CommandStatus, ExecutionStatus
 from openprogram.runtime.execution.recovery.effects import EffectStatus
+from tests.support.claims import give_back
 
 
 class FakeWS:
@@ -140,8 +141,6 @@ def public_chat(tmp_path, monkeypatch):
     # worker handoff is intentionally inert here so the command tests can
     # own the exact activation/recovery boundary without leaking a process-
     # global runtime registration between component tests.
-    monkeypatch.setattr(server, "_try_reserve_run", lambda *_a, **_k: True)
-    monkeypatch.setattr(server, "_activate_run_reservation", lambda *_a, **_k: True)
     monkeypatch.setattr(
         server,
         "_broadcast_envelope",
@@ -183,8 +182,7 @@ def public_chat(tmp_path, monkeypatch):
     try:
         yield session_id, execution_store, control, conversation
     finally:
-        with server._running_tasks_lock:
-            server._running_tasks.pop(session_id, None)
+        give_back(session_id)
 
 
 def _chat_ack(public_chat, *, text: str = "inspect this turn"):

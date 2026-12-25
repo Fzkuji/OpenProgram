@@ -15,7 +15,7 @@
 <p class="note">列表上方的<a href="activity-view.zh.html">状态按钮</a>只显示一种状态的对话：运行中、需要处理（等待或失败）、未读。</p>
 
 <h2 id="what-counts-as-running">什么算运行中</h2>
-<p>对话里只要有一轮占着运行槽，这一行就是运行中，不管在哪条分支：选中分支的轮次（<code translate="no">runningTasks</code>），或别的分支上的轮次（<code translate="no">sessionsWithBranchRun</code>，数据在 <code translate="no">lib/chat/run/other-branch-runs.ts</code>）。输入框的停止键仍只管选中分支（<a href="../turn-lifecycle/turn-occupancy.zh.html">轮次占用</a>）。</p>
+<p>对话里只要有一轮占用着分支，这一行就是运行中，不管在哪条分支：选中分支的轮次（<code translate="no">runningTasks</code>），或别的分支上的轮次（<code translate="no">sessionsWithBranchRun</code>，数据在 <code translate="no">lib/chat/run/other-branch-runs.ts</code>）。输入框的停止键仍只管选中分支（<a href="../turn-lifecycle/turn-occupancy.zh.html">轮次占用</a>）。</p>
 <table class="stack">
 <thead><tr><th scope="col">轮次</th><th scope="col">这一行</th></tr></thead>
 <tbody>

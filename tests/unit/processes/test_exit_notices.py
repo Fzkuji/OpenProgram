@@ -7,6 +7,8 @@ import pytest
 
 from openprogram.runtime.conversation import process_notices as notices
 from openprogram.host.processes.store import ProcessStore
+from tests.support.claims import stand_in
+from tests.support.waiting import wait_until
 
 
 @pytest.fixture
@@ -56,7 +58,7 @@ def runtime(monkeypatch):
             admitted.append(kwargs)
             return SimpleNamespace(execution_id="new")
 
-        async def activate(self, admission):
+        async def activate(self, admission, *, on_activated=None):
             return None
 
     state = SimpleNamespace(executions=_Executions(), taken=False, admitted=admitted)
@@ -64,9 +66,8 @@ def runtime(monkeypatch):
     monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: state.taken)
     monkeypatch.setattr(run_control, "is_worker_stopping", lambda: False)
     monkeypatch.setattr(execution, "default_store", lambda: state.executions)
-    # No hosting server: the slot answers from the turn registry alone.
-    from openprogram.runtime.conversation.run_control import run_slot
-    monkeypatch.setattr(run_slot, "_port", None)
+    monkeypatch.setattr("openprogram.runtime.execution.recovery.restart.conversation_settling", lambda *_a: False)
+    state.claims = stand_in(monkeypatch, lambda _sid: not state.taken)
     return state
 
 
@@ -128,47 +129,22 @@ def test_a_conversation_without_a_chat_is_not_notified(store, runtime):
     assert store.get(record["id"])["reported"] is True
 
 
-def test_the_notice_turn_holds_the_run_slot_while_it_runs(store, runtime, monkeypatch):
-    """The notice takes the conversation's run slot before it is admitted
+def test_the_notice_turn_has_the_branch_while_it_runs(store, runtime, monkeypatch):
+    """The notice takes the conversation's branch before it is admitted
     (never waiting for it) and gives it back when its turn ends, so the
     conversation shows as running and no other turn starts beside it."""
-    import threading
-    from openprogram.runtime.conversation.run_control import run_slot
-
-    calls = []
-    ended = threading.Event()
-
-    class Port:
-        free = False
-
-        def reserve(self, session_id, owner, *, lock_wait=None, branch_id=None):
-            calls.append(("reserve", session_id, lock_wait))
-            return self.free
-
-        def activate(self, session_id, owner, *, execution_id, status_version, runner):
-            calls.append(("activate", owner, execution_id))
-            return True
-
-        def finish(self, session_id, owner, *, execution_id):
-            calls.append(("finish", owner, execution_id))
-            ended.set()
-
-        def release(self, session_id, owner):
-            calls.append(("release", owner))
-
-    port = Port()
-    monkeypatch.setattr(run_slot, "_port", port)
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: False)
+    runtime.taken = True
     record = _exited(store)
-
     notices.sweep(store)
     assert runtime.admitted == [] and store.get(record["id"])["reported"] is False
 
-    port.free = True
+    runtime.taken = False
     notices.sweep(store)
-    assert ended.wait(5)
+    wait_until(lambda: len(runtime.claims) == 4)
     owner = runtime.admitted[0]["user_message_id"]
-    assert calls == [("reserve", "conversation", 0), ("reserve", "conversation", 0),
-                     ("activate", owner, "new"), ("finish", owner, "new")]
+    assert runtime.claims == [("take", "conversation", True), ("take", "conversation", True),
+                              ("bind", owner, "new"), ("release", owner, "new")]
 
 
 @pytest.mark.parametrize("status_kind", ["str", "enum"])
@@ -213,28 +189,20 @@ def test_claim_for_turn_skips_and_marks_reported_exits_from_cancelled_executions
     assert store.get(completed["id"])["reported"] is True
 
 
-def test_deliver_drops_notice_and_releases_slot_if_cancelled_before_reserve(store, runtime, monkeypatch):
-    from openprogram.runtime.conversation.run_control import run_slot
-
-    calls = []
+def test_deliver_drops_notice_and_releases_the_branch_if_cancelled_meanwhile(store, runtime, monkeypatch):
     latest = SimpleNamespace(execution_id="latest", status="completed")
     runtime.executions.list_for_session = lambda _sid: [latest]
 
-    class Port:
-        def reserve(self, session_id, owner, *, lock_wait=None, branch_id=None):
-            calls.append(("reserve", session_id))
-            latest.status = "cancelled"
-            return True
+    def free(_session_id):
+        latest.status = "cancelled"
+        return True
 
-        def release(self, session_id, owner):
-            calls.append(("release", session_id))
-
-    monkeypatch.setattr(run_slot, "_port", Port())
+    claims = stand_in(monkeypatch, free)
     record = _exited(store)
     notices.sweep(store)
     assert runtime.admitted == []
     assert store.get(record["id"])["reported"] is True
-    assert calls == [("reserve", "conversation"), ("release", "conversation")]
+    assert [call[0] for call in claims] == ["take", "release"]
 
 
 def test_a_background_tool_call_hands_over_its_result(store, runtime):

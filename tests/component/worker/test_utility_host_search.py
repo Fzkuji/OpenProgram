@@ -24,6 +24,7 @@ from openprogram.state.store.catalog.search import Search
 from openprogram.state.store.record.database import Busy
 from openprogram.state.store.session.reading import index_refresh as reading
 from openprogram.state.store.session.session_store import SessionStore, facts, shared
+from tests.support.claims import give_back, placed
 from tests.support.rewinds import note_rewind
 
 
@@ -367,13 +368,13 @@ def test_a_turn_on_a_branch_that_is_not_selected_is_a_running_one():
     from openprogram.interfaces.server import server
 
     with TestClient(server.create_app(), base_url="http://127.0.0.1:18100"):
-        server._running_tasks["here"] = {}
-        server._branch_running_tasks[("there", "branch_b")] = {}
+        placed("here", "typed")
+        placed("there", "typed", None, "branch_b")
         try:
             assert index_refresh._installed._running() == {"here", "there"}
         finally:
-            server._running_tasks.pop("here")
-            server._branch_running_tasks.pop(("there", "branch_b"))
+            give_back("here")
+            give_back("there")
     assert index_refresh._installed is None and reading._refresher is None and facts._refresher is None
 
 

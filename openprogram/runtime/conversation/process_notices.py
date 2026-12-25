@@ -3,8 +3,8 @@
 As in Claude Code, a background command that exits on its own starts a turn
 in its conversation saying so, unless a ``bash`` or ``write_stdin`` reply has
 already shown the agent that exit. A conversation that is mid-turn gets the
-notice once that turn ends, and the notice turn holds the conversation's run
-slot while it runs. The notice turn reuses the conversation's last
+notice once that turn ends, and the notice turn has the conversation's
+branch while it runs. The notice turn reuses the conversation's last
 chat request, so it has exactly the permissions the user last gave it.
 A running Goal has no gap between its turns, so its next turn carries the
 notices instead (:func:`claim_for_turn`).
@@ -129,8 +129,8 @@ def _execution_store():
 def claim_for_turn(session_id: str, processes: ProcessStore | None = None) -> tuple[list[str], str]:
     """Take the conversation's undelivered exit notices into a turn about to start.
 
-    A running Goal registers its next turn before the previous one lets go
-    of the run slot, so the conversation never has the idle gap
+    A running Goal registers its next turn before the previous one gives
+    the branch up, so the conversation never has the idle gap
     :func:`deliver` waits for; the Goal's next turn carries the notices in
     its own message instead (Claude Code puts a finished background task's
     notification into the next turn the same way). Returns the claimed ids,
@@ -228,19 +228,20 @@ def admit_notice(
     its last chat request; False while the conversation cannot take one.
 
     ``target`` answers as :func:`_delivery_target` and is asked again once the
-    slot is taken. ``admitted`` records that the notice is told; when it raises,
+    branch is taken. ``admitted`` records that the notice is told; when it raises,
     the turn does not run. ``key`` admits a notice once.
 
-    The turn waits while another one has its branch (``branch_holder.taken``).
-    It takes the branch's run slot before it is admitted and holds it
-    until it ends, like a message the owner types: clients show the
-    conversation running, a Stop names the turn, and a Goal's next turn
-    waits for it instead of running beside it.
+    The turn takes its branch before it is admitted and has it until it
+    ends, like a message the owner types: clients show the conversation
+    running, a Stop names the turn, and a Goal's next turn waits for it
+    instead of running beside it.
     """
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import is_worker_stopping, run_slot
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution import branch_holder
+    from openprogram.runtime.execution.recovery.restart import conversation_settling
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
     if is_worker_stopping():
@@ -267,18 +268,19 @@ def admit_notice(
         request["branch_id"] = branch_id
     try:
         # Never waits: a busy or locked conversation gets the notice at the next sweep.
-        if not run_slot.reserve(session_id, message_id, lock_wait=0, branch_id=branch_id):
-            return False
+        claim = branch_holder.take(session_id, branch_id, owner=message_id, at_once=True)
+    except branch_holder.BranchTaken:
+        return False
     except SessionLockTimeout:
         # Its files are being written: nothing announces the lock's release,
         # so the loop looks again shortly (``RETRY_SECONDS``).
         _retry.set()
         return False
     try:
-        # A turn may have started or been cancelled before reserve() took the slot.
+        # A turn may have started or been cancelled before the branch was taken.
         gone = target() is None
-        if gone or branch_holder.taken(store, session_id, branch_id):
-            run_slot.release(session_id, message_id)
+        if gone or conversation_settling(store, session_id):
+            claim.release()
             return gone
         adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
         admission = adapter.admit_payload(
@@ -288,32 +290,17 @@ def admit_notice(
             config_snapshot_ref=source.config_snapshot_ref, admission_key=key,
         )
     except BaseException:
-        run_slot.release(session_id, message_id)
+        claim.release()
         raise
     try:
         admitted()
     except BaseException:
         # The notice counts as not told: this admission must not run as
-        # well, nor keep the slot it reserved.
+        # well, nor keep the branch it took.
         adapter.fail_admission(admission)
-        run_slot.release(session_id, message_id)
+        claim.release()
         raise
-
-    def activate():
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:
-            _log.warning("%s turn of session %s ended with an error", source_name, session_id, exc_info=True)
-        finally:
-            run_slot.finish(session_id, message_id, execution_id=admission.execution_id)
-
-    thread = threading.Thread(target=activate, daemon=True, name=f"{source_name.replace('_', '-')}-notice")
-    if not run_slot.activate(session_id, message_id, execution_id=admission.execution_id,
-                             status_version=getattr(admission, "status_version", 0), runner=thread):
-        adapter.fail_admission(admission)
-        run_slot.release(session_id, message_id)
-        return True
-    thread.start()
+    start_turn(adapter, admission, claim, name=f"{source_name.replace('_', '-')}-notice")
     return True
 
 
