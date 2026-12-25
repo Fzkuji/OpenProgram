@@ -9,7 +9,7 @@ moves up.
 
 The nodes stay in the record, marked as deleted: no reader sees them and what
 followed them follows the node before. The operation (space ``op``, one key for
-each) names them with every edge, HEAD and branch name that changed, so
+each) names them with every edge, HEAD, branch name and branch record that changed, so
 ``restore_deleted_nodes`` puts the graph back exactly for ``UNDO_FOR``. After
 that the bulk process purges them, and the operation says ``purged``.
 """
@@ -154,9 +154,25 @@ class NodeDeletionOperations:
                 to = None
             branch_moves.append({"from": nid, "to": to, "entry": entry})
 
+        # The record with a branch's settings follows too, or the next message would go on another branch's.
+        refs = dict(meta.get("branch_refs") or {})
+        ends = {ref.get("head_id") for ref in refs.values()} | {row["new"] for row in reparented}
+        ref_moves = []
+        for branch_id, ref in refs.items():
+            old = ref.get("head_id")
+            if old not in doomed:
+                continue
+            to = survivor_above(old)
+            if branch_id != meta.get("active_branch_id") and (
+                    to is None or to in ends or any(kid not in doomed for kid in idx.children_by_predecessor.get(to, []))):
+                continue        # nothing of this branch is left
+            refs[branch_id] = {**ref, "head_id": to}
+            ref_moves.append({"branch": branch_id, "from": old, "to": to})
+
         with session_log.writing() as w:
             session_log.delete_nodes(list(doomed))
             meta["branches"] = branches
+            meta["branch_refs"] = refs
             meta["head_id"] = new_head
             self._store_meta(session_log, idx, meta)
             if new_head is None and old_head in doomed:
@@ -167,7 +183,7 @@ class NodeDeletionOperations:
                     self._store_meta(session_log, idx, meta)
             return {"session_id": session_id, **note_deletion(
                 w, doomed, op_id, targets=targets, reparented=reparented, head={"old": old_head, "new": new_head},
-                branch_moves=branch_moves)}
+                branch_moves=branch_moves, ref_moves=ref_moves)}
 
     def restore_deleted_nodes(self, session_id: str, op_id: str) -> dict:
         """Undo the deletion ``op_id``; returns what it had changed.
@@ -203,6 +219,11 @@ class NodeDeletionOperations:
                     branches.pop(to)
                 branches.setdefault(move["from"], move.get("entry"))
             meta["branches"] = branches
+            refs = dict(meta.get("branch_refs") or {})
+            for move in journal.get("ref_moves") or []:
+                if (ref := refs.get(move["branch"])) and ref.get("head_id") == move["to"]:
+                    refs[move["branch"]] = {**ref, "head_id": move["from"]}
+            meta["branch_refs"] = refs
             with session_log.writing() as w:
                 self._store_meta(session_log, idx, meta)
                 w.put("op", deletion_key(op_id), {**held, "state": "undone", "facts": {}})

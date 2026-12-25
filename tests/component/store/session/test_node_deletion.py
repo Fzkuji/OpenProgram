@@ -271,3 +271,22 @@ def test_other_conversations_that_hold_a_deleted_message_are_named(db):
     assert db.delete_nodes("s1", ["u1", "a2", "u3"])["copies"] == {copy: ["u1", "a2", "c2"], of_copy: ["u1"]}
     first = db.get_branch(of_copy)[0]["id"]
     assert db.delete_nodes(of_copy, [first])["copies"] == {copy: [first], "s1": [first]}     # there it is not purged yet
+
+
+def test_the_branch_whose_last_message_is_deleted_keeps_its_settings(db):
+    """The next message went on another branch's record, with that branch's model."""
+    for user, reply, model in (("u1", "a1", "one"), ("u2", "a2", "two")):
+        _msg(db, user, parent="ROOT")
+        _msg(db, reply, "assistant", user)
+        db.set_head("s1", reply)
+        db.update_session("s1", provider_override="p", model_override=model)
+    before = db.get_session("s1")
+    journal = db.delete_nodes("s1", ["a2"])
+    db.restore_deleted_nodes("s1", journal["op_id"])
+    assert db.get_session("s1")["branch_refs"] == before["branch_refs"]
+    db.delete_nodes("s1", ["a2"])
+    _msg(db, "u3", parent="u2")
+    db.set_head("s1", "u3")
+    after = db.get_session("s1")
+    assert (after["model_override"], after["active_branch_id"]) == ("two", before["active_branch_id"])
+    assert sorted(ref["head_id"] for ref in after["branch_refs"].values()) == ["a1", "u3"]
