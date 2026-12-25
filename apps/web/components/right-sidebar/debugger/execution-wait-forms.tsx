@@ -70,7 +70,7 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
     <div className={`${styles.cardHeader} flex flex-wrap items-baseline justify-between gap-[8px] mb-[8px]`}><h4>{text("Question and approval waits", "待答复与待授权")}</h4><span>{text(`${waits.length} open`, `${waits.length} 项待处理`)}</span></div>
     {waits.map((wait) => (
       <div className={styles.waitRow} key={wait.wait_id}>
-        <div><strong>{wait.kind === "approval" ? text("Approval needed", "需要授权") : text("Answer needed", "需要回答")}</strong><p>{wait.request?.prompt || text("This execution is waiting for your response.", "此执行正在等待你的回复。")}</p></div>
+        <div><strong>{wait.kind === "approval" ? text("Approval needed", "需要授权") : text("Answer needed", "需要回答")}</strong><p>{wait.request?.prompt ? text(wait.request.prompt, wait.request.prompt_zh || wait.request.prompt) : text("This execution is waiting for your response.", "此执行正在等待你的回复。")}</p></div>
         <div className={styles.waitControls}>
           {wait.kind === "secure_input" ? (
             <p>{text("Fill in the protected form in the conversation.", "请在对话中填写受保护的表单。")}</p>

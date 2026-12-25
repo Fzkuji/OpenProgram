@@ -57,7 +57,7 @@ def _voice_model_setting() -> str:
     try:
         from openprogram.state import settings as state_settings
 
-        raw = state_settings.get_setting("live_control.voice_model")
+        raw = state_settings.setting_value("live_control.voice_model")
     except Exception:
         raw = None
     val = str(raw or "auto").strip()

@@ -956,11 +956,13 @@ class CodexTurn:
                 arguments["path"] = paths[0]
             tool = "apply_patch"
         from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
-        verdict = live_verdict(self.req, tool=tool, arguments=arguments).outcome
-        if verdict != "ask":
+        verdict = live_verdict(self.req, tool=tool, arguments=arguments)
+        if verdict.outcome != "ask":
             # Codex asks when its own reviewer did not take the call, or the mode
             # was changed mid-turn: the mode chosen here answers, not the person.
-            self.server.respond(message["id"], {"decision": "accept" if verdict == "allow" else "decline"})
+            if verdict.refusal is not None:
+                self.refused[item_id] = verdict.refusal
+            self.server.respond(message["id"], {"decision": "accept" if verdict.outcome == "allow" else "decline"})
             return
         decision = ask_live_approval(
             owner, tool=tool, arguments=arguments,
