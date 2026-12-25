@@ -227,6 +227,54 @@ def test_a_job_whose_branch_is_held_keeps_its_place_and_others_start(tmp_path, s
         runner.shutdown()
 
 
+def test_two_messages_to_an_idle_conversation_run_one_after_the_other(store_fixture, fake_worker, monkeypatch):
+    """Sent at the same moment, the second goes on after the reply to the first."""
+    from openprogram.runtime.conversation.peer_agents import dispatch, inbox
+    from openprogram.runtime.conversation.production_driver import AgentProductionDriver
+    from openprogram.runtime.jobs import get_runner, notices
+
+    turns, receipts, first_may_end = [], [], threading.Event()
+
+    def model_turn(*, request, **_kwargs):
+        number = len(turns)
+        for message in ({"id": f"q{number}", "role": "user", "predecessor": request.branch_from},
+                        {"id": f"r{number}", "role": "assistant", "predecessor": f"q{number}"}):
+            store_fixture.append_message("p1", {**message, "content": "x", "timestamp": time.time()})
+        turns.append(request.branch_from)
+        assert first_may_end.wait(30)
+        return SimpleNamespace(failed=False, stopped=False, final_text="ok", head_id=f"r{number}",
+                               assistant_msg_id=f"r{number}", error=None)
+
+    monkeypatch.setattr(AgentProductionDriver, "_default_turn_runner", staticmethod(model_turn))
+    monkeypatch.setattr(notices, "sweep", lambda: None)  # the replies to the sender are not looked at here
+    store_fixture.create_session("elsewhere", "main", title="elsewhere")
+    get_runner()
+
+    def send(text: str) -> None:
+        receipts.append(dispatch.deliver(
+            message=text, sid="elsewhere", aid="ROOT", parent_agent="main", chosen_agent="main", run_session="p1",
+            target_tip="a1", caller_authority=local_owner_authority(), messages=0, generations=0))
+
+    async def worker_loop() -> None:
+        stop = asyncio.Event()
+        sweeps = asyncio.create_task(notices.run_job_notices(stop))
+        for text in ("one", "two"):
+            threading.Thread(target=send, args=(text,), daemon=True).start()
+        try:
+            await asyncio.to_thread(_wait, lambda: len(receipts) == 2 and turns)
+            assert sorted(receipt.split("]")[0] for receipt in receipts) == ["[delivered", "[queued"], receipts
+            assert turns == ["a1"] and inbox.pending_count("p1") == 1
+            first_may_end.set()
+            await asyncio.to_thread(_wait, lambda: len(turns) == 2)
+        finally:
+            first_may_end.set()
+            stop.set()
+            await sweeps
+
+    asyncio.run(worker_loop())
+    assert turns == ["a1", "r0"]
+
+
 _OTHER_PROCESS = """
 import sys
 from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService

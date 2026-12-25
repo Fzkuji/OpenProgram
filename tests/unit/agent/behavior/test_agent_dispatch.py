@@ -104,8 +104,8 @@ def parent_turn(tmp_path, monkeypatch, request):
 def test_send_runs_immediately_on_target_tip(parent_turn):
     out = send("summarize the log", to="p1:a0")
     assert out.startswith("[delivered]")
-    assert "execution_id=t_fake" in out
     kw = parent_turn.async_calls[-1]
+    assert f"execution_id={kw['job_id']} " in out
     assert kw["session_id"] == "p1"
     assert kw["branch_from"] == "a0"
     assert kw["context_mode"] == "inherit"

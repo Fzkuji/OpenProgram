@@ -88,12 +88,10 @@ _memory_jobs = SessionJobs()
 
 
 def _drain_send_message_inbox(session_id: str) -> None:
-    """Deliver messages other branches queued for this session while it
-    was busy (send_message busy-queueing, agent-collaboration §5.4).
-    Runs at turn end — the one point where the session is known to be
-    free again. Each queued message becomes one async turn through the
-    normal delivery path (run_agent_turn_async → auto-followup back to
-    the sender). Best-effort."""
+    """Look at turn end for messages queued for this session
+    (send_message, agent-collaboration §5.4), also those another process
+    put there. One whose branch is still held by this turn's last work goes
+    out in the Worker's sweep, which the end of that work wakes. Best-effort."""
     try:
         from openprogram.runtime.conversation.peer_agents.inbox import drain
         drain(session_id)

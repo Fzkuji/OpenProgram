@@ -237,6 +237,13 @@ def test_sweep_delivers_once_the_target_goes_quiet(two_sessions, busy_target, mo
     assert len(calls) == 1 and inbox.pending_count("t1") == 0
 
 
+def test_a_message_another_process_queued_is_looked_for_after_the_turn(two_sessions, busy_target, monkeypatch):
+    _capture_async(monkeypatch)
+    _send_message_impl("hello t1", to="t1:b1")
+    monkeypatch.setattr(inbox, "_due", set())  # this process has not heard of it
+    assert inbox.drain("t1") == 0 and inbox.has_due()
+
+
 def test_same_session_send_waits_for_a_busy_branch(two_sessions, monkeypatch):
     """Inside the sender's own session only the addressed branch counts:
     a sub-agent still extending it holds the message; once it ends the
@@ -406,7 +413,7 @@ def test_a_message_to_ones_running_helper_steers_it(two_sessions, busy_target, m
     (entry,) = inbox._load(inbox._inbox_path("t1"))
     assert entry["steer"] == {"command_id": "send_cmd1", "execution_id": "j_help"}
     monkeypatch.setattr(steer, "taken", lambda command_id: command_id == "send_cmd1")
-    monkeypatch.setattr(inbox, "_ready", lambda sid, e: True)
+    busy_target.clear()
     inbox.drain("t1")
     assert inbox.pending_count("t1") == 0 and calls == []
 

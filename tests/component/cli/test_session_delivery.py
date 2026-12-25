@@ -426,13 +426,14 @@ def test_remote_update_list_and_read_use_the_worker(worker, monkeypatch, capsys)
 
 
 def test_real_dispatch_acknowledges_once_if_http_reply_is_lost(worker, monkeypatch):
-    from openprogram.runtime.conversation.peer_agents import inbox, sub_agent_run
+    from openprogram.runtime.conversation.peer_agents import inbox
 
     submitted = []
     monkeypatch.setattr(dispatch, "deliver", DISPATCH)
     monkeypatch.setattr(inbox, "target_busy", lambda *a: False)
-    monkeypatch.setattr(inbox, "note_session_delivery", lambda *a: None)
-    monkeypatch.setattr(sub_agent_run, "run_agent_turn_async", lambda **kw: submitted.append(kw) or "j_demo")
+    monkeypatch.setattr(jobs.types, "mint_job_id", lambda: "j_demo")
+    monkeypatch.setattr(inbox, "drain", lambda sid: inbox.discard_job(sid, "j_demo"))
+    worker.runner.admit_job_entity = lambda job, **kw: submitted.append(job)
     code, result = worker.call("send", SID, "--from", OTHER)
     assert (code, result["status"], result["execution_id"]) == (0, "replied", "j_demo")
     assert len(submitted) == 1
@@ -440,7 +441,7 @@ def test_real_dispatch_acknowledges_once_if_http_reply_is_lost(worker, monkeypat
     code, result = worker.call("send", SID, "--from", OTHER)
     assert code == 1 and "unconfirmed" in result["error"]
     assert len(submitted) == len(worker.requests) == 2 and not worker.local
-    assert all(item["session_id"] == SID and item["caller_session_id"] == OTHER for item in submitted)
+    assert all(job.parent_session_id == SID and job.caller_session_id == OTHER for job in submitted)
 
 
 def test_a_steer_and_its_fallback_share_the_admitted_command_id(worker, monkeypatch):
