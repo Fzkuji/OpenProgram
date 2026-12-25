@@ -259,7 +259,7 @@
 <tr><th scope="row"><code translate="no">channels</code></th><td>账号变化，适配器启动、停止或重试，或运行标记出现、清除</td><td>渠道设置和渠道状态点，代替每 5 秒和 30 秒</td></tr>
 <tr><th scope="row"><code translate="no">application-state</code></th><td>应用实例的状态文档被保存（key：实例）</td><td>该应用的窗口，作为它的 <code translate="no">state</code> 事件</td></tr>
 <tr><th scope="row"><code translate="no">application-audio</code></th><td>宿主为实例做的录制开始、收到或交出一段、结束</td><td>该应用的窗口，作为它的 <code translate="no">audio</code> 事件；会议录音时不再每 4 秒读取</td></tr>
-<tr><th scope="row"><code translate="no">files</code></th><td>屏幕上的文件或文件夹变了，不论谁写的（见下）。键是显示它的那个回答里的 <code translate="no">watch</code></td><td>文档窗口的文件元数据</td></tr>
+<tr><th scope="row"><code translate="no">files</code></th><td>屏幕上的文件或文件夹变了，不论谁写的（见下）。键是显示它的那个回答里的 <code translate="no">watch</code></td><td>文件树和文件夹卡片的列表、查看器显示的文本、文档窗口对它的文件的检查</td></tr>
 <tr><th scope="row"><code translate="no">processes</code></th><td>命令的监管进程写 <code translate="no">processes.db</code> 或它的 <code translate="no">-wal</code></td><td>对话的程序面板</td></tr>
 <tr><th scope="row"><code translate="no">routing</code></th><td>用量账本记下一次模型调用或路由事件、一个冷会话打开完毕，或凭据变化</td><td>模型服务设置里的路由概览</td></tr>
 <tr><th scope="row"><code translate="no">embedded_windows</code></th><td>在标签页或预览里显示的、其他应用的窗口移动、缩放、最小化或还原、改名、获得焦点或关闭，或它的进程退出。按窗口 id 分键</td><td>这个窗口视图的状态，代替每 1.5 秒一次</td></tr>
@@ -287,6 +287,17 @@
 </table>
 
 <p>列文件夹或读文件之前，Worker 先开始跟它，所以中间不会漏掉改动。最新的 128 个文件和 128 个文件夹一直跟着；更早的，窗口再读它时重新跟。</p>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">谁再读</th><th scope="col">读什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">文件树</th><td>键被通知、并且显示在屏幕上的文件夹，各自读到原来已加载的分页为止；新的行读全之前保留旧行。收起的文件夹下面留存的列表丢弃，展开时再列。已经不在的文件夹从文件树的状态中移除。不重新统计文件夹大小，也不重新运行打开着的搜索：只有“刷新”和文件树自己的操作才这样做</td></tr>
+<tr><th scope="row">文档窗口</th><td>文件的版本；版本不同时再读内容</td></tr>
+<tr><th scope="row"><code translate="no">FileViewer</code>、<code translate="no">FolderCard</code></th><td>文本，或文件夹的第一页。图片、PDF 等按地址加载的文件没有键，打开时读取</td></tr>
+</tbody>
+</table>
+
+<p>重新连接后，以及重新使用窗口时（最多每 3 秒一次），文件树重新列出屏幕上的全部文件夹：机器上的程序写入的内容，以及最新 128 个以外的文件夹，由此更新。</p>
 
 <h2 id="kept">保留的计时器</h2>
 

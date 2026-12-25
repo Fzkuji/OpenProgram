@@ -587,11 +587,10 @@
 </table>
 </details>
 
-<h3 id="caches">Cache and drafts</h3>
+<h3 id="caches">Drafts</h3>
 <table class="stack">
 <thead><tr><th scope="col">Store</th><th scope="col">Limit</th><th scope="col">Rules</th></tr></thead>
 <tbody>
-<tr><th scope="row">Read cache</th><td>64 entries, 16 MiB, LRU; keyed project, path, revision</td><td>Successful complete reads only; no dirty text</td></tr>
 <tr><th scope="row">Document drafts, text included</th><td>32 entries, 64 MiB each, 256 MiB total; the draft and its save under way both count towards the total</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs, never evicted by LRU</td></tr>
 </tbody>
 </table>
@@ -638,7 +637,7 @@
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review scopes, filtered pages, snapshot-bound diffs</td><td>Project search</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>, <code translate="no">rewind.py</code></th><td>Single-turn and multi-turn transactions</td><td>Git reset or revert; those keep separate entries</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>Request ids, pending registry, timeouts, response checks</td><td>Match by type</td></tr>
-<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>Bounded read cache, invalidation</td><td>Review pages, socket listeners</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>The project of a conversation, addresses of file contents</td><td>Keep what was read; a window reads again when <a href="../reliability/change-notification.html#files">told</a></td></tr>
 <tr><th scope="row"><code translate="no">FileTree</code>, <code translate="no">FilesPage</code></th><td>Server pages and search results</td><td>Scan loaded nodes as search</td></tr>
 <tr><th scope="row"><code translate="no">ReviewTabPane</code></th><td>Scope, filter, snapshot, cursor, selection</td><td>Current-page filtering</td></tr>
 <tr><th scope="row"><code translate="no">FileTabPane</code></th><td>Buffers, conflicts, draft lifecycle</td><td>Direct turn diffs; comparisons open in Review</td></tr>
@@ -675,7 +674,7 @@
 <tr><th scope="row">Shared workspace, ownership</th><td>Checkout, active-lineage fold, ownership</td><td>Switching permits normal work on current files, with rereads before edits. Running owned children block parent restore; finished ones join. Peers and worktrees untouched.</td><td>Workspace cloning</td></tr>
 <tr><th scope="row">Query snapshots</th><td><code translate="no">files/</code> query, <code translate="no">FileTree</code></td><td>Search finds unexpanded files. Directory changes after page one cannot enter old cursors; cross-project cursors rejected. Concurrent create or rename restarts in stable order.</td><td>Full-text search, layout</td></tr>
 <tr><th scope="row">Request identity</th><td>File dispatch, <code translate="no">ws-request.ts</code>, idempotency</td><td>Out-of-order responses reach the right caller. Missing <code translate="no">request_id</code> rejected. Retries replay; different fingerprints conflict.</td><td>Non-file protocols</td></tr>
-<tr><th scope="row">Cache, drafts</th><td><code translate="no">files-shared.ts</code>, <code translate="no">file-draft-store.ts</code>, IndexedDB, tab lifecycle</td><td>Only clean LRU entries evicted. Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
+<tr><th scope="row">Drafts</th><td><code translate="no">file-draft-store.ts</code>, IndexedDB, tab lifecycle</td><td>Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
 <tr><th scope="row">Filtered Review</th><td><code translate="no">turn_files/</code>, <code translate="no">ReviewTabPane</code></td><td>Categories cover all pages. Changes invalidate cursors and diffs. Later index or worktree changes report stale.</td><td>New fact sources</td></tr>
 <tr><th scope="row">Single entry path</th><td>File module call graph</td><td>No global queues, id-less actions, direct <code translate="no">turn_file_diff</code> UI calls or legacy fallbacks</td><td>Hidden compatibility switches</td></tr>
 <tr><th scope="row">Documents</th><td><code translate="no">write</code>, sessions, history</td><td>DOCX and PPTX versioned; byte-identical undo and reapply; external changes conflict; failed writes keep targets; text writes still valid</td><td>Differences of the look</td></tr>

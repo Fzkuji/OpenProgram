@@ -32,10 +32,6 @@ export function reportDraftPersistenceError(message: string): void {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("project-draft-error", { detail: { message } }));
 }
 
-export function fileScopeKey(projectId: string, path: string): string {
-  return `${projectId}:${path}`;
-}
-
 export type FileReadResult = {
   project_id: string;
   path: string;
@@ -43,6 +39,8 @@ export type FileReadResult = {
   size: number;
   mtime: number;
   revision?: string;
+  /** The key the Worker tells when the file changes (host/file_changes.py). */
+  watch?: string;
   truncated?: boolean;
   binary?: boolean;
   too_large?: boolean;

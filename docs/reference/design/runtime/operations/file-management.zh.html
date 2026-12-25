@@ -587,11 +587,10 @@
 </table>
 </details>
 
-<h3 id="caches">缓存与草稿</h3>
+<h3 id="caches">草稿</h3>
 <table class="stack">
 <thead><tr><th scope="col">存储</th><th scope="col">上限</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">读取缓存</th><td>64 项、16 MiB、LRU；键为项目、路径、版本</td><td>只缓存成功的完整读取；不存未保存文本</td></tr>
 <tr><th scope="row">文档草稿（包括文本）</th><td>32 项、每项 64 MiB、合计 256 MiB；草稿与正在进行的保存都计入合计</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>，存储 <code translate="no">document_drafts</code>、<code translate="no">document_draft_metadata</code>；按文件存 Blob，绝不被 LRU 淘汰</td></tr>
 </tbody>
 </table>
@@ -638,7 +637,7 @@
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review 范围、筛选分页、绑定快照的差异</td><td>项目搜索</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>、<code translate="no">rewind.py</code></th><td>单轮和多轮事务</td><td>Git reset 或 revert；它们有单独入口</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>请求 id、待处理表、超时、响应校验</td><td>按类型匹配</td></tr>
-<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>有界读取缓存、失效</td><td>Review 分页、socket 监听</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>对话所在的项目、文件内容的地址</td><td>不保留读到的内容；窗口<a href="../reliability/change-notification.zh.html#files">收到通知</a>时再读</td></tr>
 <tr><th scope="row"><code translate="no">FileTree</code>、<code translate="no">FilesPage</code></th><td>服务端分页和搜索结果</td><td>把已加载节点当搜索</td></tr>
 <tr><th scope="row"><code translate="no">ReviewTabPane</code></th><td>范围、筛选、快照、游标、选择</td><td>当前页筛选</td></tr>
 <tr><th scope="row"><code translate="no">FileTabPane</code></th><td>缓冲区、冲突、草稿生命周期</td><td>直接取轮次差异；比较在 Review 中打开</td></tr>
@@ -675,7 +674,7 @@
 <tr><th scope="row">共享工作区、归属</th><td>切换、活动谱系折叠、归属</td><td>切换后可正常处理当前文件，编辑前重新读取。运行中的所属子任务阻止父级恢复；结束的纳入。同伴和 worktree 不动。</td><td>工作区克隆</td></tr>
 <tr><th scope="row">查询快照</th><td><code translate="no">files/</code> 查询、<code translate="no">FileTree</code></td><td>搜索能找到未展开的文件。第一页后的目录变化不进入旧游标；拒绝跨项目游标。并发创建或重命名后按稳定顺序重来。</td><td>全文搜索、布局</td></tr>
 <tr><th scope="row">请求身份</th><td>文件分发、<code translate="no">ws-request.ts</code>、幂等</td><td>乱序响应到达正确调用方。缺少 <code translate="no">request_id</code> 被拒绝。重试重放；不同指纹冲突。</td><td>非文件协议</td></tr>
-<tr><th scope="row">缓存、草稿</th><td><code translate="no">files-shared.ts</code>、<code translate="no">file-draft-store.ts</code>、IndexedDB、标签生命周期</td><td>只淘汰干净的 LRU 项。未保存草稿在重新加载、标签和项目切换后仍在。配额失败时原子保留旧草稿并提示。</td><td>协作、远程同步</td></tr>
+<tr><th scope="row">草稿</th><td><code translate="no">file-draft-store.ts</code>、IndexedDB、标签生命周期</td><td>未保存草稿在重新加载、标签和项目切换后仍在。配额失败时原子保留旧草稿并提示。</td><td>协作、远程同步</td></tr>
 <tr><th scope="row">筛选 Review</th><td><code translate="no">turn_files/</code>、<code translate="no">ReviewTabPane</code></td><td>类别覆盖所有页。变化使游标和差异失效。后续 index 或 worktree 变化报告过期。</td><td>新的事实来源</td></tr>
 <tr><th scope="row">单一入口</th><td>文件模块调用图</td><td>没有全局队列、无 id 动作、界面直接调用 <code translate="no">turn_file_diff</code> 或旧回退</td><td>隐藏的兼容开关</td></tr>
 <tr><th scope="row">文档</th><td><code translate="no">write</code>、会话、历史</td><td>DOCX 和 PPTX 有版本；undo 和 reapply 字节一致；外部修改冲突；失败写入保留目标；文本写入仍有效</td><td>外观的差异</td></tr>

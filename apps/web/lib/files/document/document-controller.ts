@@ -1,5 +1,4 @@
 import { IndexedDbDocumentDraftStore, type DocumentDraftPending, type DocumentDraftRecord } from "../drafts/file-draft-store";
-import { invalidateFileRead } from "../files-shared";
 import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
 import { changedText, documentIdentityKey, isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
@@ -388,7 +387,6 @@ export class DocumentController {
         const newer = this.state.generation !== operation.generation;
         this.setState({ snapshot: { bytes: operation.bytes, encoding, revision: result.revision, mtime: result.mtime },
           draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null, externalChanged: false });
-        if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
         await this.persistCurrent();
       }
     }).catch((error) => { this.fail(error); throw error; });
@@ -474,7 +472,6 @@ export class DocumentController {
         await this.resetRichEditor();
         this.baselineRevision = disk.revision;
         this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
-        if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
       } finally { this.richEditor?.setInputEnabled?.(true); this.setState({ restoring: false }); }
     })();
     this.refreshTask = task.finally(() => { this.refreshTask = null; this.release(); });
@@ -501,7 +498,6 @@ export class DocumentController {
         this.baselineRevision = disk.revision;
         this.pending = undefined;
         this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
-        if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
         await this.persistCurrent();
       })();
       this.request = task.finally(() => { this.request = null; this.release(); });

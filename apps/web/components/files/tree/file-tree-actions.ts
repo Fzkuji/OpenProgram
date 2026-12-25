@@ -57,7 +57,7 @@ export function createFileTreeActions({
     const { dir, kind } = creating;
     setCreating(null);
     const full = joinPath(dir, name);
-    const result = await fileOp("create", { path: full, kind }, [dir]);
+    const result = await fileOp("create", { path: full, kind });
     if (result.status === "ready" && kind === "file") {
       recordNavigation(full, "file");
       openFile(full);
@@ -82,8 +82,7 @@ export function createFileTreeActions({
 
   async function commitRename(oldPath: string, name: string) {
     if (name === baseOf(oldPath)) return;
-    const dir = parentOf(oldPath);
-    await moveOne(oldPath, joinPath(dir, name), [dir]);
+    await moveOne(oldPath, joinPath(parentOf(oldPath), name));
   }
 
   async function copyPathTo(rel: string, absolute: boolean) {
@@ -93,8 +92,8 @@ export function createFileTreeActions({
   }
 
   /** Move one entry on the server, and the open tabs with it. */
-  async function moveOne(from: string, to: string, refresh: string[]): Promise<boolean> {
-    const result = await renameWithoutDrafts(projectId, from, to, () => fileOp("rename", { path: from, new_path: to }, refresh));
+  async function moveOne(from: string, to: string): Promise<boolean> {
+    const result = await renameWithoutDrafts(projectId, from, to, () => fileOp("rename", { path: from, new_path: to }));
     if (result.ok) retargetOpenTabs(from, to);
     else if (result.message) showToast(result.message, { tone: "error" });
     return result.ok;
@@ -109,7 +108,7 @@ export function createFileTreeActions({
     for (const from of paths) {
       const to = joinPath(targetDir, baseOf(from));
       if (to === from || targetDir === from || targetDir.startsWith(from + "/")) continue;
-      if (await moveOne(from, to, [parentOf(from), targetDir])) moved.push([from, to]);
+      if (await moveOne(from, to)) moved.push([from, to]);
       else complete = false;
     }
     if (moved.length) {
@@ -123,7 +122,7 @@ export function createFileTreeActions({
           action: {
             label: text("Undo", "撤销"),
             run: () => void (async () => {
-              for (const [from, to] of [...moved].reverse()) await moveOne(to, from, [parentOf(from), targetDir]);
+              for (const [from, to] of [...moved].reverse()) await moveOne(to, from);
             })(),
           },
         },
@@ -144,7 +143,7 @@ export function createFileTreeActions({
     }
     for (const path of clip.paths) {
       const dest = joinPath(targetDir, baseOf(path));
-      if (dest !== path) await fileOp("copy", { path, new_path: dest }, [targetDir]);
+      if (dest !== path) await fileOp("copy", { path, new_path: dest });
     }
   }
 
@@ -156,7 +155,7 @@ export function createFileTreeActions({
       ), { tone: "error" });
       return;
     }
-    const deleted = await fileOp("delete", { path }, [parentOf(path)]);
+    const deleted = await fileOp("delete", { path });
     if (deleted.status !== "ready") return;
     setSelected(current => current && (current.path === path || current.path.startsWith(path + "/")) ? { path: parentOf(path), type: "dir" } : current);
     setDetailsPath(current => current && (current === path || current.startsWith(path + "/")) ? null : current);

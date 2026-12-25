@@ -13,12 +13,13 @@ import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { fileResponseMatchesOwner } from "@/lib/files/files-shared";
 import { writeProjectPaths } from "@/lib/files/project-path-drag";
 import { useTranslation } from "@/lib/i18n";
+import { useChanged } from "@/lib/net/ws/changes";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import styles from "./workbench-preview.module.css";
 
 interface Entry { name: string; type: "file" | "dir" }
-interface Listing { entries?: Entry[]; next_cursor?: string | null; error_code?: string | null; error?: string }
+interface Listing { entries?: Entry[]; next_cursor?: string | null; watch?: string; error_code?: string | null; error?: string }
 
 /** The same order as the Files panel's default: folders first, then by name. */
 const SORT = "name:asc:folders:hidden:ignored";
@@ -28,6 +29,9 @@ export function FolderCard({ projectId, folder, live }: { projectId: string; fol
   const root = folder.replace(/\/+$/, "");
   const [at, setAt] = useState(root);
   const [reload, setReload] = useState(0);
+  // The key the Worker tells when the folder's entries change; the list shown stays until the new one is here.
+  const [watch, setWatch] = useState<string | null>(null);
+  useChanged("files", () => setReload((n) => n + 1), watch ? [watch] : []);
   const [listing, setListing] = useState<{ path: string; entries: Entry[]; more: boolean } | { path: string; error: string } | null>(null);
 
   useEffect(() => {
@@ -37,6 +41,7 @@ export function FolderCard({ projectId, folder, live }: { projectId: string; fol
       (data) => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, payload), 8000)
       .then((data) => {
         if (!current) return;
+        if (data?.watch) setWatch(data.watch);
         if (!data) setListing({ path: at, error: text("No answer from the files service", "文件服务没有回应") });
         else if (data.error_code || data.error) setListing({ path: at, error: data.error_code === "NOT_FOUND" ? text("This folder is no longer there", "这个文件夹已经不在了") : data.error ?? data.error_code ?? "" });
         else setListing({ path: at, entries: data.entries ?? [], more: Boolean(data.next_cursor) });

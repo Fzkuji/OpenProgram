@@ -13,15 +13,13 @@ import { describeFileFormat } from "@/lib/documents/file-formats";
 import { isTextBlob } from "@/lib/files/document/document-types";
 import { siblingPath } from "@/lib/model3d/model-formats";
 import { useTranslation } from "@/lib/i18n";
+import { useChanged } from "@/lib/net/ws/changes";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
   absFileReadUrl,
   absRawFileUrl,
-  cacheFileRead,
   type FileReadResult,
   fileResponseMatchesOwner,
-  getCachedFileRead,
-  latestFileMtime,
   rawFileUrl,
 } from "@/lib/files/files-shared";
 import { ImagePreview } from "./preview/image/image-preview";
@@ -272,6 +270,7 @@ function TextViewer({
   // Ref so a changing callback identity never re-triggers the fetch.
   const onLoadedRef = useRef(onLoaded);
   onLoadedRef.current = onLoaded;
+  const readAgain = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -281,6 +280,7 @@ function TextViewer({
       if (cancelled) return;
       console.warn("file read failed; reading again", { path, reason });
       onLoadedRef.current?.(null);
+      clearTimeout(timer);
       timer = setTimeout(() => setRetry({ key: readKey, n: retry + 1 }), Math.min(30_000, 1000 * 2 ** retry));
     };
     if (snapshot) {
@@ -313,40 +313,38 @@ function TextViewer({
         clearTimeout(timer);
       };
     }
-    const knownMtime = latestFileMtime.get(`${projectId}:${path}`);
-    const hit = getCachedFileRead(projectId, path, knownMtime);
-    if (hit) {
-      setData(hit);
-      onLoadedRef.current?.(hit);
-      return;
-    }
     if (retry === 0) setData(null);
-    wsRequest<FileReadResult>(
-      "project_file_read",
-      { project_id: projectId, path },
-      "project_file_read_result",
-      (data) => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, {
-        project_id: projectId,
-        path,
-      }),
-      4000,
-      { signal: controller.signal },
-    ).then((res) => {
+    const read = async () => {
+      const res = await wsRequest<FileReadResult>(
+        "project_file_read",
+        { project_id: projectId, path },
+        "project_file_read_result",
+        (data) => fileResponseMatchesOwner(data as unknown as Record<string, unknown>, {
+          project_id: projectId,
+          path,
+        }),
+        4000,
+        { signal: controller.signal },
+      );
       if (cancelled) return;
       if (!res || res.project_id !== projectId || res.error || res.path !== path) {
         failed(res?.error ?? "no reply");
         return;
       }
-      cacheFileRead(res);
       setData(res);
       onLoadedRef.current?.(res);
-    });
+    };
+    readAgain.current = read;
+    void read();
     return () => {
       cancelled = true;
+      readAgain.current = null;
       clearTimeout(timer);
       controller.abort();
     };
   }, [projectId, path, abs, sessionId, snapshot, attachmentKey, retry, readKey, fresh]);
+  // The Worker tells the key of a file that changed; the text shown stays until the new one is here.
+  useChanged("files", () => readAgain.current?.(), loadedData?.watch ? [loadedData.watch] : []);
 
   if (!data) return <div className={styles.viewerHint} />;
 

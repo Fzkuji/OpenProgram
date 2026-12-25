@@ -9,9 +9,9 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { useSessionStore } from "@/lib/session-store";
-import { fileScopeKey, type FileReadResult, type Project } from "./drafts/file-state-shared";
+import type { Project } from "./drafts/file-state-shared";
 
-export { fileResponseMatchesOwner, fileScopeKey } from "./drafts/file-state-shared";
+export { fileResponseMatchesOwner } from "./drafts/file-state-shared";
 export type { FileReadResult, Project } from "./drafts/file-state-shared";
 
 interface ProjectListResponse {
@@ -68,105 +68,6 @@ export function useCurrentProject(scope?: { sessionId: string | null; chatKey: s
   }, [sessionId, pendingProjectId]);
 
   return useSyncExternalStore(subscribe, current, () => undefined);
-}
-
-/** Last mtime seen per project-relative file path (fed by the tree
- * listing) — lets the viewer cache invalidate on refetch. */
-export const latestFileMtime = new Map<string, number>();
-export const LATEST_MTIME_MAX_ENTRIES = 256;
-
-export const READ_CACHE_MAX_ENTRIES = 64;
-export const READ_CACHE_MAX_BYTES = 16 * 1024 * 1024;
-const utf8 = new TextEncoder();
-
-/** Read cache revisions use mtime as the worker's content identity. */
-export function fileReadCacheKey(projectId: string, path: string, mtime: number): string {
-  return `${fileScopeKey(projectId, path)}:${mtime}`;
-}
-
-/** Read-result cache. Production writes use cacheFileRead to enforce bounds. */
-export const readCache = new Map<string, FileReadResult>();
-const readCacheBytes = new Map<string, number>();
-
-function readResultBytes(result: FileReadResult): number {
-  return result.content === undefined ? 0 : utf8.encode(result.content).byteLength;
-}
-
-function touchReadCache(key: string, value: FileReadResult): void {
-  readCache.delete(key);
-  readCache.set(key, value);
-}
-
-function dropReadCacheScope(scope: string): void {
-  for (const key of [...readCache.keys()]) {
-    if (!key.startsWith(`${scope}:`)) continue;
-    readCache.delete(key);
-    readCacheBytes.delete(key);
-  }
-}
-
-export function getCachedFileRead(projectId: string, path: string, mtime?: number): FileReadResult | undefined {
-  const scope = fileScopeKey(projectId, path);
-  // Without a current tree mtime, a cached read has no verifiable identity.
-  // Never return it merely because it is the newest entry for this path.
-  const knownMtime = mtime ?? latestFileMtime.get(scope);
-  if (knownMtime === undefined) return undefined;
-  const key = fileReadCacheKey(projectId, path, knownMtime);
-  if (!key) return undefined;
-  const value = readCache.get(key);
-  if (!value) return undefined;
-  touchReadCache(key, value);
-  return value;
-}
-
-export function cacheFileRead(result: FileReadResult): void {
-  if (result.error || result.content === undefined || result.truncated) return;
-  const key = fileReadCacheKey(result.project_id, result.path, result.mtime);
-  const bytes = readResultBytes(result);
-  if (bytes > READ_CACHE_MAX_BYTES) return;
-  readCache.delete(key);
-  readCacheBytes.delete(key);
-  let total = [...readCacheBytes.values()].reduce((sum, value) => sum + value, 0);
-  while (
-    (readCache.size >= READ_CACHE_MAX_ENTRIES || total + bytes > READ_CACHE_MAX_BYTES) &&
-    readCache.size > 0
-  ) {
-    const oldest = readCache.keys().next().value as string | undefined;
-    if (!oldest) break;
-    total -= readCacheBytes.get(oldest) ?? 0;
-    readCacheBytes.delete(oldest);
-    readCache.delete(oldest);
-  }
-  if (readCache.size >= READ_CACHE_MAX_ENTRIES || total + bytes > READ_CACHE_MAX_BYTES) return;
-  readCache.set(key, result);
-  readCacheBytes.set(key, bytes);
-}
-
-export function noteFileMtime(projectId: string, path: string, mtime: number): void {
-  const scope = fileScopeKey(projectId, path);
-  const previous = latestFileMtime.get(scope);
-  latestFileMtime.delete(scope);
-  latestFileMtime.set(scope, mtime);
-  while (latestFileMtime.size > LATEST_MTIME_MAX_ENTRIES) {
-    const oldest = latestFileMtime.keys().next().value as string | undefined;
-    if (!oldest) break;
-    latestFileMtime.delete(oldest);
-    dropReadCacheScope(oldest);
-  }
-  if (previous === undefined || previous === mtime) return;
-  dropReadCacheScope(scope);
-}
-
-/** Drop the cached read (and known mtime) for one file so the next
- * viewer mount refetches — called after a successful save. */
-export function invalidateFileRead(projectId: string, path: string): void {
-  const scope = fileScopeKey(projectId, path);
-  for (const key of [...readCache.keys()]) {
-    if (!key.startsWith(`${scope}:`) && !key.startsWith(`${scope}/`)) continue;
-    readCache.delete(key);
-    readCacheBytes.delete(key);
-  }
-  latestFileMtime.delete(scope);
 }
 
 /** URL of the worker's raw-bytes endpoint (same origin — single port). */
