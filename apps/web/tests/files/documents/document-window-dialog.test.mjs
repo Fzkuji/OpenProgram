@@ -259,12 +259,12 @@ test("for every state of a file the window has at most one notice, and a changed
   const failure = (more) => Object.assign(new Error("reason"), more);
   const idle = { reading: false, changed: false };
   for (const externalChanged of [false, true]) for (const draft of [null, new Blob(["mine"], { type: "text/plain" })])
-    for (const error of [null, failure({ status: 409, code: "CONFLICT" }), failure({ status: 503 }), new TypeError("offline")])
+    for (const error of [null, failure({ status: 409, code: "CONFLICT" }), failure({ status: 422, code: "NOT_IN_ENCODING" }), failure({ status: 503 }), new TypeError("offline")])
       for (const encoding of ["utf-8", "unknown", null]) {
         const { snapshot } = controller.getState();
         const state = { ...controller.getState(), externalChanged, draft, error, status: error ? "error" : draft ? "dirty" : "idle",
           snapshot: encoding && { ...snapshot, encoding } };
-        const expected = externalChanged ? "changed" : error && (encoding || error.status === 409) ? "failed" : encoding === "unknown" ? "unknown-encoding" : null;
+        const expected = externalChanged ? "changed" : error?.status === 422 ? "encoding" : error && (encoding || error.status === 409) ? "failed" : encoding === "unknown" ? "unknown-encoding" : null;
         await view.act(async () => { show(state); });
         const drawn = [...view.container.querySelectorAll("[data-document-notice]")];
         assert.deepEqual(drawn.map((each) => each.getAttribute("data-document-notice")), expected ? [expected] : []);

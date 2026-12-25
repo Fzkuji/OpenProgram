@@ -96,11 +96,16 @@ def holds_text(data: bytes) -> bool:
     return b"\0" not in head or wide_encoding(head) is not None
 
 
+def _declaration(head: bytes) -> re.Match[bytes] | None:
+    """Where the text of a file declares its encoding: group 1 is the name, at its place in ``head``."""
+    first_two = b"".join(head[:4096].splitlines(True)[:2]).replace(b"\r", b"\n")
+    return (_PEP263_ENCODING_RE.search(first_two) or _XML_ENCODING_RE.search(first_two)
+            or _META_CHARSET_RE.search(head[:2048]))
+
+
 def declared_encoding(head: bytes) -> str | None:
     """The codec the text of a file names: a Python coding line, an XML declaration, an HTML ``charset``."""
-    first_two = b"\n".join(head[:4096].splitlines()[:2])
-    match = (_PEP263_ENCODING_RE.search(first_two) or _XML_ENCODING_RE.search(first_two)
-             or _META_CHARSET_RE.search(head[:2048]))
+    match = _declaration(head)
     if match is None:
         return None
     try:
@@ -380,6 +385,15 @@ def shown_text(data: bytes) -> tuple[str, str]:
     return file.text, file.name
 
 
+def fitting(data: bytes) -> dict[str, str]:
+    """The encodings a file may be read in when its own is :data:`UNKNOWN`, each with the text it gives. Every
+    byte is text in them, so which one is right only a reader can tell. A byte order mark leaves no choice."""
+    if any(data.startswith(mark) for mark, _ in BYTE_ORDER_MARKS):
+        return {}
+    texts = {encoding: _strict(data, encoding) for encoding in (*_east_asian(data, ""), "cp1252", "cp1251")}
+    return {encoding: text for encoding, text in texts.items() if text is not None}
+
+
 def text_of(data: bytes) -> str:
     """The text of a file whose bytes are ``data``, with ``\n`` line ends."""
     return with_lf(shown_text(data)[0])
@@ -426,6 +440,22 @@ def as_the_file(text: str, data: bytes) -> bytes:
     before = replace(file_text(data), also=())
     payload = before.encoded(with_line_ends(text.removeprefix("\ufeff") if before.mark else text, before.text))
     return payload if isinstance(payload, bytes) else payload.encode("utf-8")
+
+
+def as_utf8(text: str, data: bytes) -> str:
+    """``text``, which a person wrote in place of that of a file that holds ``data``, for storing in UTF-8: with
+    the line ends of the file, and ``utf-8`` for the encoding it declares."""
+    head = text[:4096].encode("ascii", "replace")  # One byte for each character.
+    declaration = _declaration(head)
+    if declaration and declared_encoding(head) != "utf-8":
+        text = f"{text[:declaration.start(1)]}utf-8{text[declaration.end(1):]}"
+    try:
+        before = file_text(data).text
+    except UndecodableText:
+        # A line end is the same byte in every encoding a file without a mark can have.
+        encoding = next((encoding for mark, encoding in BYTE_ORDER_MARKS if data.startswith(mark)), "latin-1")
+        before = data.decode(encoding, "replace")
+    return with_line_ends(text, before)
 
 
 def rewritten(path: str | os.PathLike, data: bytes, content: str) -> tuple[str | bytes, str]:

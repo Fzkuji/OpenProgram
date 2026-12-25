@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from openprogram.host._platform.filesystem import filesystem_path
-from openprogram.state.files.text_encoding import holds_text, shown_text
+from openprogram.state.files.text_encoding import UNKNOWN, as_utf8, fitting, for_powershell, holds_text, shown_text
 from openprogram.state.store.document_history import (
     DocumentHistory, DocumentHistoryError, MAX_BYTES, resolve_document,
 )
@@ -25,7 +25,7 @@ MAX_SELECTION_BYTES = 4 * 1024 * 1024
 
 def _error(exc: DocumentHistoryError) -> JSONResponse:
     status = {"CONFLICT": 409, "PAYLOAD_TOO_LARGE": 413, "NOT_FOUND": 404,
-              "INVALID_REQUEST": 400, "NOT_STORABLE": 422, "HISTORY_CORRUPT": 503,
+              "INVALID_REQUEST": 400, "NOT_STORABLE": 422, "NOT_IN_ENCODING": 422, "HISTORY_CORRUPT": 503,
               "PROJECT_LOCATION_UNAVAILABLE": 409, "RECOVERY_REQUIRED": 503}.get(exc.code, 500)
     return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=status)
 
@@ -125,11 +125,11 @@ def shown(raw: bytes, text: bool) -> tuple[bytes, dict[str, str]]:
     return content.encode("utf-8", "replace"), {"X-Document-Encoding": encoding}
 
 
-def _remote_content(remote, path: str, text: bool) -> Response:
+def _remote_content(remote, path: str, text: bool, read_as: str) -> Response:
     from openprogram.interfaces.server.websocket_actions.files.remote import content
 
     raw, version = content(remote, path)
-    return _bytes_response(raw, path, version, text=text)
+    return _bytes_response(raw, path, version, text=text, read_as=read_as)
 
 
 def _remote_save(project_id: str, path: str, content: bytes | str, baseline: str) -> dict | None:
@@ -138,8 +138,29 @@ def _remote_save(project_id: str, path: str, content: bytes | str, baseline: str
     return _on_its_machine(project_id, lambda remote: replace(remote, path, content, baseline))
 
 
-def _bytes_response(raw: bytes, relative: str, version: str, *, text: bool = False, **headers: str) -> Response:
+def _in_utf8(project_id: str, path: str, text: str) -> bytes:
+    """The file with ``text`` in UTF-8 (:func:`as_utf8`), made from the one that is there."""
+    from openprogram.interfaces.server.websocket_actions.files.remote import content
+
+    try:
+        there = _on_its_machine(project_id, lambda remote: content(remote, path)[0])
+        if there is not None:
+            return as_utf8(text, there).encode("utf-8")
+        target, _ = _document(project_id, path)
+        return for_powershell(target, as_utf8(text, DocumentHistory._read_bounded(target)[0])).encode("utf-8")
+    except DocumentHistoryError as exc:
+        if exc.code != "NOT_FOUND":
+            raise
+        return text.encode("utf-8")  # The save compares the baseline, and says that the file changed.
+
+
+def _bytes_response(raw: bytes, relative: str, version: str, *, text: bool = False, read_as: str = "",
+                    **headers: str) -> Response:
     body, encoding = shown(raw, text)
+    if encoding.get("X-Document-Encoding") == UNKNOWN:
+        fits = fitting(raw)
+        encoding["X-Document-Fits"] = ",".join(fits)
+        body = fits[read_as].encode("utf-8") if read_as in fits else body
     return Response(body, media_type="application/octet-stream", headers={
         "X-Document-Path": quote(relative, safe="/"), "X-Document-Version": version,
         "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **headers, **encoding,
@@ -149,25 +170,28 @@ def _bytes_response(raw: bytes, relative: str, version: str, *, text: bool = Fal
     })
 
 
-def _current_content(project_id: str, path: str, text: bool) -> Response:
-    there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path, text))
+def _current_content(project_id: str, path: str, text: bool, read_as: str) -> Response:
+    there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path, text, read_as))
     if there is not None:
         return there
     target, relative = _document(project_id, path)
     before = disk_version(target)
     raw, mode = DocumentHistory._read_bounded(target)
     version = before if before == disk_version(target) else ""
-    return _bytes_response(raw, relative, version, text=text, **{"X-Document-Mode": str(mode)})
+    return _bytes_response(raw, relative, version, text=text, read_as=read_as, **{"X-Document-Mode": str(mode)})
 
 
 def register(app):
     router = APIRouter()
 
     @router.get("/api/documents/content")
-    async def get_content(project_id: str, path: str, text: bool = False):
-        """The bytes of the file, or with ``text`` its text (:func:`shown`). The revision is always that of the file."""
+    async def get_content(project_id: str, path: str, text: bool = False, encoding: str = ""):
+        """The bytes of the file, or with ``text`` its text (:func:`shown`). The revision is always that of the file.
+
+        When the encoding of a text is not known, ``X-Document-Fits`` lists those it may be read in, and
+        ``encoding`` names the one of them to read it in."""
         try:
-            return await asyncio.to_thread(_current_content, project_id, path, text)
+            return await asyncio.to_thread(_current_content, project_id, path, text, encoding)
         except DocumentHistoryError as exc:
             return _error(exc)
         except FileNotFoundError:
@@ -212,12 +236,15 @@ def register(app):
             baseline = _baseline(request.headers.get("x-baseline-revision"))
             key = _key(request.headers.get("idempotency-key"))
             content: bytes | str = await _raw_body(request)
-            if request.headers.get("x-document-text") == "true":
-                # A whole new text from an editor of the page: the file keeps its own form.
+            text_form = request.headers.get("x-document-text")
+            if text_form in ("true", "utf-8"):
+                # A whole new text from an editor of the page: the file keeps its own form, or goes into UTF-8.
                 try:
                     content = content.decode("utf-8")
                 except UnicodeDecodeError as exc:
                     raise DocumentHistoryError("the text is not UTF-8", "INVALID_REQUEST") from exc
+                if text_form == "utf-8":
+                    content = await asyncio.to_thread(_in_utf8, project_id, path, content)
             there = await asyncio.to_thread(_remote_save, project_id, path, content, baseline)
             if there is not None:
                 return _result(there)

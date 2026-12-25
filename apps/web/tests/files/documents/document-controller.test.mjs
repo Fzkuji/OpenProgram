@@ -58,7 +58,7 @@ test("an edit while a request is pending publishes against the confirmed revisio
 test("a text the encoding of its file lacks is refused with the reason, and the next one is saved",async()=>{
   const calls=[];
   const value=controller(async(_url,init)=>{calls.push(init);return calls.length===1
-    ? Response.json({error:"NOT_STORABLE",message:"no code for: \u{1f600}"},{status:422}) : committed(b)});
+    ? Response.json({error:"NOT_IN_ENCODING",message:"no code for: \u{1f600}"},{status:422}) : committed(b)});
   await value.hydrate({bytes:"old",revision:a});value.update("a\u{1f600}");
   await assert.rejects(value.flush(),/no code for/);
   assert.equal(await value.currentDraft().text(),"a\u{1f600}");

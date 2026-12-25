@@ -2,13 +2,14 @@
  *  components/files/surfaces/document-notice.tsx. What came of an action is a toast. */
 import { isPermanent } from "@/lib/abilities/kept-read";
 import type { DocumentControllerState } from "./document-controller";
-import { UNKNOWN_ENCODING } from "./document-types";
+import { NOT_IN_ENCODING, UNKNOWN_ENCODING } from "./document-types";
 
 /** The order is the precedence. */
 export type DocumentNotice =
   | { kind: "changed"; draft: boolean }
+  | { kind: "encoding"; message: string }
   | { kind: "failed"; message: string; draft: boolean }
-  | { kind: "unknown-encoding" }
+  | { kind: "unknown-encoding"; fits: string[]; readAs?: string }
   | { kind: "read-change" };
 
 /**
@@ -31,9 +32,11 @@ export function documentReadOutcome(failure: unknown): "retry" | "gone" | "final
 export function documentNotice(state: DocumentControllerState, request: { reading: boolean; changed: boolean }): DocumentNotice | null {
   const draft = Boolean(state.draft);
   if (state.externalChanged) return request.reading ? null : { kind: "changed", draft };
+  if (state.error?.code === NOT_IN_ENCODING) return { kind: "encoding", message: state.error.message };
   // A first read that is asked again is no news.
   if (state.error && (state.snapshot || documentReadOutcome(state.error) !== "retry")) return { kind: "failed", message: state.error.message, draft };
-  if (state.identity.kind === "project" && state.snapshot?.encoding === UNKNOWN_ENCODING) return { kind: "unknown-encoding" };
+  if (state.identity.kind === "project" && state.snapshot?.encoding === UNKNOWN_ENCODING)
+    return { kind: "unknown-encoding", fits: state.snapshot.fits ?? [], readAs: state.snapshot.readAs };
   return request.changed ? { kind: "read-change" } : null;
 }
 

@@ -634,6 +634,16 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
+  async function saveAsUtf8() {
+    if (unknownEncoding && (await currentBytes?.text())?.includes("\ufffd") && !(await confirmAction({
+      title: text("Save without the characters that cannot be read?", "保存并丢失无法读取的字符？"),
+      description: text("The characters shown as \ufffd are stored as \ufffd and are lost. If you know the encoding of the file, choose it under Read as first.",
+        "显示为 \ufffd 的字符将存储为 \ufffd，原内容会丢失。如果知道文件的编码，请先在“读取编码”中选择。"),
+      confirmLabel: text("Save as UTF-8", "保存为 UTF-8"),
+      destructive: true,
+    }))) return;
+    await perform(() => controller.saveAsUtf8());
+  }
   async function discard() {
     if (!(await confirmAction({
       title: text("Discard your local changes?", "丢弃本地修改？"),
@@ -719,6 +729,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     {notice && <DocumentNoticeBar notice={notice} actions={{
       refresh: () => void refresh(), saveCopy: askForCopy, showDisk: () => void showDisk(), exportDraft, discard: () => void discard(),
       retry: () => { if (state.snapshot) void perform(() => controller.flush()); else setOpening((turn) => turn + 1); },
+      saveAsUtf8: () => void saveAsUtf8(), readAs: (encoding) => void perform(() => controller.refresh(encoding)),
+      busy: state.restoring || state.renaming,
       showExternal: documentRequests.showExternal, change: documentRequests.change,
     }} />}
     {documentRequests.note}

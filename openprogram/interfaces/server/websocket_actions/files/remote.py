@@ -286,7 +286,7 @@ def document_errors() -> Iterator[None]:
     except OSError as exc:
         raise DocumentHistoryError(str(exc), "INVALID_REQUEST") from exc
     except UnwritableText as exc:
-        raise DocumentHistoryError(exc.for_person(), "NOT_STORABLE") from exc
+        raise DocumentHistoryError(exc.for_person(), "NOT_IN_ENCODING") from exc
 
 
 @document_errors()

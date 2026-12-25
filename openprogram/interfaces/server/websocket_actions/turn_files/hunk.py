@@ -127,7 +127,7 @@ def _reverted(read: Callable[[], bytes], save: Callable[[bytes, str], dict],
             return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
         after = before.encoded(reverted[0])
     except UnwritableText as exc:
-        return {"status": "error", "error_code": "NOT_STORABLE", "error": exc.for_person()}
+        return {"status": "error", "error_code": "NOT_IN_ENCODING", "error": exc.for_person()}
     try:
         result = save(after if isinstance(after, bytes) else after.encode("utf-8"), hashlib.sha256(raw).hexdigest())
     except DocumentHistoryError as exc:

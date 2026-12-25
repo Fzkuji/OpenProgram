@@ -5,13 +5,19 @@ import test from "node:test";
 import { installLoader, STUBS } from "../../_support/load.mjs";
 import { installDom, render } from "../../_support/dom.mjs";
 
+globalThis.__asked = [];
 const nothing = (name) => `export const ${name} = () => null;`;
 installLoader({
   stubs: {
     "@/lib/i18n": STUBS.i18n,
     "@/components/animated-icons": "export const FileTextIcon = () => null; export const RefreshCwIcon = () => null; export const SearchIcon = () => null; export const XIcon = () => null;",
     "@/components/chat/messages/bubbles/use-action-icon-animation": "export const useActionIconAnimation = () => ({});",
-    "@/components/ui/confirm-dialog": "export const confirmAction = async () => false;",
+    "@/components/ui/confirm-dialog": "export const confirmAction = async (asked) => { globalThis.__asked.push(asked); return globalThis.__answer; };",
+    "@/components/ui/select": [
+      "import { createElement as h } from 'react';",
+      "export const SimpleSelect = ({ value, onValueChange, options, 'aria-label': label }) => h('div', { 'aria-label': label, 'data-value': value },",
+      "  options.map((each) => h('button', { key: each.value, onClick: () => onValueChange(each.value) }, each.label)));",
+    ].join("\n"),
     "@/lib/net/ws/changes": "export const useChanged = () => {}; export const onReconnected = () => () => {};",
     "@/lib/documents/office-editor": nothing("convertOfficeDocument"),
     "@/lib/documents/raster-format": nothing("convertRasterToPng"),
@@ -120,6 +126,57 @@ test("a text of unknown encoding is shown without an editor, and a file that hol
   Object.assign(disk, { text: "after", encoding: "utf-8" });
   await view.act(() => controller.refresh());
   await settle(view);
+  assert.ok(buttons(view).includes("Edit"));
+  await view.unmount();
+});
+
+test("a refused text and one of unknown encoding are saved as UTF-8 from the notice and then edited", async () => {
+  const PAGE = (charset, text) => `<meta charset="${charset}"><p>${text}</p>`;
+  const disk = { text: PAGE("gbk", "\u4f60\u597d"), encoding: "gbk", revision: "a".repeat(64) }, puts = [];
+  let answer = 200;
+  const controller = new DocumentController({ projectId: "p", path: "page.vue", draftStore: new Records(), debounceMs: 60000, maxDebounceMs: 60000, fetchImpl: async (url, init) => {
+    if (url.includes("/stat?")) return Response.json({ version: disk.revision });
+    if (init?.method === "PUT") {
+      const text = await init.body.text(), form = init.headers["x-document-text"];
+      puts.push([form, text]);
+      if (form === "true" && disk.encoding !== "utf-8") return Response.json({ error: "NOT_IN_ENCODING", message: "no code for it" }, { status: 422 });
+      if (answer !== 200) return Response.json({ error: "NOT_STORABLE", message: "a hard link" }, { status: answer });
+      Object.assign(disk, { text: text.replace("gbk", "utf-8"), encoding: "utf-8", revision: "b".repeat(64) });
+      return Response.json({ ok: true, status: "committed", revision: disk.revision });
+    }
+    const unknown = disk.encoding === "unknown";
+    return new Response(unknown && url.includes("encoding=gb18030") ? disk.chosen : disk.text, { headers: {
+      "x-document-revision": disk.revision, "x-document-version": disk.revision, "x-document-encoding": disk.encoding, ...(unknown ? { "x-document-fits": "gb18030,cp1252" } : {}) } });
+  } });
+  const view = await render(createElement(DocumentWindow, { projectId: "p", path: "page.vue" }));
+  await settle(view);
+  const notice = () => view.container.querySelector("[data-document-notice]");
+  const press = async (label) => { await view.act(async () => { [...notice().querySelectorAll("button")].find((each) => each.textContent === label).click(); }); await settle(view); };
+  const mine = PAGE("gbk", "\u{1f600}");
+  await view.act(async () => { controller.update(mine); await controller.flush().catch(() => {}); });
+  assert.equal(notice().getAttribute("data-document-notice"), "encoding");
+  assert.match(notice().textContent, /no code for it/);
+  answer = 422;
+  await press("Save as UTF-8");
+  assert.deepEqual([await controller.currentDraft().text(), notice().getAttribute("data-document-notice"), controller.getState().restoring], [mine, "encoding", false]);
+  answer = 200;
+  await press("Save as UTF-8");
+  assert.deepEqual([notice(), controller.hasLocalChanges(), controller.getState().snapshot.encoding], [null, false, "utf-8"]);
+  assert.equal(view.container.querySelector("pre").textContent, PAGE("utf-8", "\u{1f600}"), "the declaration on screen names utf-8");
+
+  Object.assign(disk, { text: "\ufffd\ufffd", chosen: "\u4f60\u597d", encoding: "unknown", revision: "c".repeat(64) });
+  await view.act(() => controller.refresh());
+  await settle(view);
+  puts.length = 0;
+  globalThis.__answer = false;
+  await press("Save as UTF-8");
+  assert.deepEqual([puts, globalThis.__asked.length], [[], 1], "characters are lost only when the person agrees");
+  await press("Simplified Chinese (GB18030)");
+  assert.equal(notice().querySelector('[aria-label="Read as"]').getAttribute("data-value"), "gb18030");
+  assert.equal(view.container.querySelector("pre").textContent, "\u4f60\u597d");
+  await press("Save as UTF-8");
+  assert.deepEqual([puts, globalThis.__asked.length], [[["utf-8", "\u4f60\u597d"]], 1]);
+  assert.equal(notice(), null);
   assert.ok(buttons(view).includes("Edit"));
   await view.unmount();
 });

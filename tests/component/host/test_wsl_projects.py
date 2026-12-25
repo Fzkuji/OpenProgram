@@ -214,7 +214,7 @@ def test_a_file_there_keeps_its_encoding(distribution):
     assert opened["revision"] == hashlib.sha256(declared.read_bytes()).hexdigest()
     with pytest.raises(DocumentHistoryError, match="世") as refused:
         remote.replace(there, "old.py", "# coding: latin-1\n世", opened["revision"])
-    assert refused.value.code == "NOT_STORABLE"
+    assert refused.value.code == "NOT_IN_ENCODING"
 
 
 def _git(folder: Path, *args: str) -> None:
