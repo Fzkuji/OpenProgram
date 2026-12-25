@@ -255,8 +255,8 @@
 <tr><th scope="row"><code translate="no">append_message</code></th><td>Moves HEAD only when the node's predecessor is the current HEAD. Summary splices, side-branch writes and relics leave it alone</td></tr>
 <tr><th scope="row">Spawned turns</th><td>Same-session sub-agent turns run with <code translate="no">TurnRequest.advance_head=False</code>; every inner write is head-neutral, so the user's window is not switched mid-run. Cross-session sends do advance the target's head</td></tr>
 <tr><th scope="row">Writes that are not moves</th><td>Attach cards, inbox and sub-agent paths that append through the store restore <code translate="no">head_before</code> afterwards</td></tr>
-<tr><th scope="row"><code translate="no">TurnWriter</code> (<code translate="no">turn_runtime/turn_writer.py</code>)</th><td>Performs a turn's chain writes and alone applies <code translate="no">advance_head</code>. In that package only this file moves HEAD, plus the user-initiated function-run path in <code translate="no">forced_tool.py</code> and the restores in <code translate="no">slash_actions.py</code></td></tr>
-<tr><th scope="row">Mirrors</th><td>The webui <code translate="no">conv</code> mirror and one-shot <code translate="no">load_session</code> snapshot are read-only. The React session store is the only live transcript. <code translate="no">save_meta</code> strips <code translate="no">head_id</code>; no mirror row becomes stored</td></tr>
+<tr><th scope="row"><code translate="no">TurnWriter</code> (<code translate="no">turn_runtime/turn_writer.py</code>)</th><td>Performs a turn's chain writes and alone applies <code translate="no">advance_head</code>. In that package only this file moves HEAD, plus the user-initiated function-run path in <code translate="no">forced_tool.py</code></td></tr>
+<tr><th scope="row">No copy in the Server</th><td><code translate="no">server._sessions</code> holds the settings, the runtime and the last count of an open conversation, and neither a message nor the head: these are read from the store. The React session store is the only live transcript. <code translate="no">save_meta</code> strips <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">Stored HEAD on a call</th><td>Older sessions can hold one; a call has no predecessor, so the next request would have no history. <code translate="no">Conversation.head_id</code> in <code translate="no">store/session/conversation.py</code> reads it as the reply that made the call</td></tr>
 </tbody>
 </table>
@@ -371,7 +371,7 @@
 <tr><th scope="row">Compaction never moves HEAD</th><td>Scenario suite</td></tr>
 <tr><th scope="row"><code translate="no">covers_ids</code> never names a node off the summarized chain</th><td><code translate="no">tests/unit/dag/test_graph_builder_covers.py</code></td></tr>
 <tr><th scope="row">HEAD survives restart, session load, model switch, meta save</th><td><code translate="no">tests/integration/dag/test_dag_mutation_scenarios.py</code></td></tr>
-<tr><th scope="row">No mirror row or head writes back into the store</th><td>Web UI persistence tests</td></tr>
+<tr><th scope="row">An open conversation holds no message and no head</th><td>Web UI persistence tests</td></tr>
 </tbody>
 </table>
 <p class="note">The scenario suite runs chat, fork, checkout, compact, chat, compact, chat, restart-load on a real <code translate="no">SessionStore</code>, checking head and rendering after every step.</p>

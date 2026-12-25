@@ -173,9 +173,11 @@ def _get_or_create_session(session_id: str = None,
                                 *,
                                 channel: str = None,
                                 account_id: str = None,
-                                peer: str = None,
-                                hydrate_messages: bool = True) -> dict:
-    """Get or create a conversation with its own DAG session + Runtime.
+                                peer: str = None) -> dict:
+    """Get or create the open conversation: its settings, runtime and usage.
+
+    Its messages and its head are not kept here; they belong to its record
+    and everybody asks the store for them.
 
     If ``agent_id`` is provided the new conversation is bound to that
     agent; otherwise it lands in the registry's default agent. Existing
@@ -192,31 +194,22 @@ def _get_or_create_session(session_id: str = None,
     with state._sessions_lock:
         known = session_id in state._sessions
     if not known:
-        # Read outside the lock: a first read of a long conversation must
-        # not hold every other conversation's lookup. Protocol-3 bounded loads
-        # pass ``hydrate_messages=False`` so the first screen does not walk the
-        # entire branch before sending the newest page of turns.
+        # Read outside the lock: opening one conversation must not hold every
+        # other conversation's lookup.
         try:
             from openprogram.runtime.context.session_database import default_db
-            _db = default_db()
-            _sess = _db.get_session(session_id)
-            _hydrated = (_db.get_branch_outline(session_id) or []) if _sess and hydrate_messages else []
-            _hydrated_head = _sess.get("head_id") if _sess else None
+            _sess = default_db().get_session(session_id)
         except StillOld:
             raise       # it is there, so nobody begins an empty one in its place
         except Exception:
-            _hydrated = []
             _sess = None
-            _hydrated_head = None
     with state._sessions_lock:
         if session_id not in state._sessions:
             resolved_agent = agent_id or state._default_agent_id()
             if known:
                 # Removed while unlocked: read it again.
                 from openprogram.runtime.context.session_database import default_db
-                _hydrated = (default_db().get_branch_outline(session_id) or []) if hydrate_messages else []
                 _sess = default_db().get_session(session_id)
-                _hydrated_head = _sess.get("head_id") if _sess else None
             resolved_agent = (
                 agent_id
                 or ((_sess or {}).get("agent_id") if isinstance(_sess, dict) else None)
@@ -252,9 +245,6 @@ def _get_or_create_session(session_id: str = None,
                                      or _inherit_prov,
                 "model_override": ((_sess or {}).get("model_override") if isinstance(_sess, dict) else None)
                                   or _inherit_model,
-                "messages": _hydrated,
-                "_messages_hydrated": hydrate_messages,
-                "head_id": _hydrated_head,
                 "tools_override": ((_sess or {}).get("tools_override") if isinstance(_sess, dict) else None),
                 "thinking_effort": ((_sess or {}).get("thinking_effort") if isinstance(_sess, dict) else None),
                 "permission_mode": ((_sess or {}).get("permission_mode") if isinstance(_sess, dict) else None),

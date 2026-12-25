@@ -178,15 +178,14 @@
 <p class="note"><code translate="no">reconcile_interrupted_runs()</code> turns a row still <code translate="no">running</code> into <code translate="no">interrupted</code> and <code translate="no">cancelling</code> into <code translate="no">cancelled</code>, separately from the node sweep, because a Worker killed between the status write and the placeholder leaves a running row with no running node.</p>
 
 <h2 id="moving-head">Moving HEAD</h2>
-<p><code translate="no">_set_active_head</code> (<code translate="no">interfaces/server/server_runtime/session_persistence.py</code>) coordinates an explicit checkout. SessionStore owns HEAD; <code translate="no">_save_session</code> does not write the mirror’s head or messages back.</p>
+<p><code translate="no">_set_active_head</code> (<code translate="no">interfaces/server/server_runtime/session_persistence.py</code>) coordinates an explicit checkout. The head and the messages belong to the conversation’s record: the store writes them, and everybody reads them through the store (<code translate="no">_selected_head</code>). <code translate="no">server._sessions</code> holds the settings, the runtime and the last count of an open conversation.</p>
 <ol>
 <li>Atomically compare the source head, branch identity and settings, then save the source configuration and select the destination. The expected settings are read in their stored form, so a record that has no <code translate="no">agent_id</code> yet (one first written by a model pin) still compares equal.</li>
-<li>Under the mirror lock, re-read current branch settings, head and messages. Branch references retain independent settings even at the same head.</li>
-<li>Drop the message cache.</li>
+<li>Under <code translate="no">_sessions_lock</code>, put the settings of the branch selected now on the open conversation; a switch of branches closes its runtime. Branch references retain independent settings even at the same head.</li>
 </ol>
 <ul>
-<li>Used by retry, edit, sibling checkout, deepest-leaf jump, branch checkout, branch delete, attach, rewind.</li>
-<li>Refused while a run is in flight (<code translate="no">_is_run_active</code>): <code translate="no">RUN_ACTIVE_ERROR</code>, <code translate="no">code: "run_active"</code>. Otherwise a reply lands on a branch the user left, or on a tail being deleted.</li>
+<li>Used by the sibling and branch checkout, <code translate="no">POST /api/chat/branch</code> (the SDK’s <code translate="no">fork_at</code>) and branch delete. A turn, a merge and a rewind move the head in the store themselves; an attach leaves it where it is.</li>
+<li>A checkout is never refused because of a run. A branch delete is refused while a turn writes into what it removes (<code translate="no">reserve_branch_operation</code>).</li>
 </ul>
 
 <h2 id="attachments">Files of a conversation</h2>

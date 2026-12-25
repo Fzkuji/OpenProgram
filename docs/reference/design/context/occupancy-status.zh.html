@@ -23,7 +23,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">由谁写</th><td>轮次结束（<code translate="no">_broadcast_context_stats</code>）和每次图变化（<code translate="no">refresh_context_stats</code>），包括不移动 HEAD 的压缩。每次都整个替换对话目录中的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD。面板自己的读取不写</td></tr>
+<tr><th scope="row">由谁写</th><td>轮次结束（<code translate="no">_broadcast_context_stats</code>）和每次图变化（<code translate="no">refresh_context_stats</code>），包括不移动 HEAD 的压缩。每次都整个替换对话目录中的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD；HEAD 处的回复还在写入时，写它所回答的消息，因为回复会在同一个 id 下继续增长。面板自己的读取不写</td></tr>
 <tr><th scope="row">字段</th><td><code translate="no">context_head_id</code>、<code translate="no">context_tokens</code>、<code translate="no">context_window</code>、<code translate="no">breakdown</code></td></tr>
 <tr><th scope="row">在同一个 HEAD 打开</th><td><code translate="no">load_session</code> 读这份记录，不计数；面板在对话打开之前来问时也一样</td></tr>
 <tr><th scope="row">HEAD 沿同一条链前进了</th><td>只数存下的 HEAD 之后的消息，最多 64 条，从 HEAD 往回走找到（<code translate="no">SessionStore.get_branch_since</code>）；结果标 <code translate="no">counted_since</code></td></tr>

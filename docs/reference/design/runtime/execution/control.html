@@ -50,7 +50,7 @@
 <thead><tr><th scope="col">Part</th><th scope="col">Turn on the selected branch</th><th scope="col">Turn on another branch</th></tr></thead>
 <tbody>
 <tr><th scope="row">Branch taken</th><td>The one selected when the message arrives</td><td>The one the message names; refused while another turn has it, a scheduled run included</td></tr>
-<tr><th scope="row">Writes</th><td>Move the head and the selected branch</td><td>Go under the branch's tip and move only that branch's record; the head, selection and live mirror stay</td></tr>
+<tr><th scope="row">Writes</th><td>Move the head and the selected branch</td><td>Go under the branch's tip and move only that branch's record; the head and the selection stay</td></tr>
 <tr><th scope="row">Model input</th><td>The selected branch</td><td>Its own branch's history and settings (Agent, model, permission)</td></tr>
 <tr><th scope="row">Conversation state</th><td>Status, unread dot, model, token count, title, channel reply</td><td>None of these; they stay the selected branch's</td></tr>
 <tr><th scope="row">Branch state</th><td colspan="2">Each turn compacts its own chain when over budget (the summary lands on that chain and the head stays) and records its last request's occupancy on its own branch record (<code translate="no">last_prompt_tokens</code>); the conversation's figure is the selected branch's. A background check-in does neither: it reads a bounded tail.</td></tr>
@@ -119,7 +119,7 @@
 <tbody>
 <tr><th scope="row">Rewind apply</th><td><code translate="no">idempotency_key</code></td><td rowspan="2">Waits for the first to end (up to a minute, the store's lock budget), then takes the branch; the store returns the first's recorded outcome (<a href="../session/storage-consistency.html">storage consistency</a>), so files and head change once and both callers get one result, <code translate="no">head_changed</code> included</td></tr>
 <tr><th scope="row">Revert, reapply</th><td><code translate="no">idempotency_key</code> with the turn</td></tr>
-<tr><th scope="row">Head after a rewind</th><td><code translate="no">idempotency_key</code></td><td>The request that applies the rewind mirrors the new head in the server and re-measures the context before it frees the branch. A repeat mirrors it again only while the stored head is still the one the rewind left, so a conversation that has moved on is never pulled back</td></tr>
+<tr><th scope="row">Head after a rewind</th><td><code translate="no">idempotency_key</code></td><td>The rewind moves the stored head, and its request measures the context again before it frees the branch. A repeat returns the same outcome and moves no head, so a conversation that has moved on is never pulled back</td></tr>
 <tr><th scope="row">Chat send, function run</th><td><code translate="no">client_request_id</code></td><td>A <a href="../../ui/turn-lifecycle/send-queue-reliability.html#repeated-send">repeat</a> uses the same ID. The Worker reports a pending reservation, a matching receipt (including a finished execution), conflicting input or a message that was never saved. None of these replies contains <code translate="no">retry_query</code>.</td></tr>
 <tr><th scope="row">Another key, or none</th><td>Any</td><td>Refused, <code translate="no">run_active</code>. The branch is taken before the store is asked, so a repeat is known there too</td></tr>
 </tbody>

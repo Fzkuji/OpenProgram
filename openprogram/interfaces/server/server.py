@@ -172,10 +172,8 @@ def _install_observability_and_siem() -> None:
 # the TUI decides how many rows fit for the current terminal size.
 WELCOME_STATS_SESSION_LIMIT = 48
 
-# Conversation storage (in-memory). The conv dict owns runtime +
-# metadata; the ``messages`` array is a derived view of SessionDB's
-# active branch.
-# Execution traces are DAG nodes in SessionDB, not a conv field.
+# The open conversations: settings, runtime and last usage of each. Its
+# messages, its head and its execution traces are read from the store.
 _sessions: dict[str, dict] = {}
 
 # Last (provider, model) the user picked from the chat ModelBadge

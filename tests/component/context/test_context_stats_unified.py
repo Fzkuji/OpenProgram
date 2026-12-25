@@ -213,13 +213,14 @@ def test_panel_drops_stale_breakdown_after_refresh_without_head_move(session):
     assert panel.get("messages", 0) != 125_400
 
 
-def test_panel_re_estimates_for_a_different_branch(session):
+def test_panel_re_estimates_for_a_different_branch(monkeypatch, session):
     """A measurement belongs to the branch it was taken on, not to another."""
     conv, _sent = session
     conv["_last_context_stats"] = {
         "context_usage_version": 2,
-        "window": 200_000, "total_used": 77_777, "basis": "measured", "head_id": "head-a",
+        "window": 200_000, "total_used": 77_777, "basis": "measured",
     }
+    monkeypatch.setattr(srv, "_selected_head", lambda _sid: "head-a")
     assert srv.session_context_stats("ctx-test", head_id="head-a")["total_used"] == 77_777
     stats = srv.session_context_stats("ctx-test", head_id="head-b")
     assert stats["basis"] == "estimated"

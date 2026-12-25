@@ -245,7 +245,7 @@
 <tbody>
 <tr><th scope="row">Control</th><td>Pin as chapter or Unpin chapter on a reply. While pinned the bookmark is filled purple on the pressed fill and that action row stays shown.</td></tr>
 <tr><th scope="row">Stored</th><td><code translate="no">metadata.chapter = {"pinned_at": &lt;epoch seconds&gt;}</code> on the turn's user node; <code translate="no">None</code> or missing means unpinned. Follows the node through every branch and returns from <code translate="no">load_session</code> as <code translate="no">chapter</code>.</td></tr>
-<tr><th scope="row">Protocol</th><td><code translate="no">set_message_chapter {session_id, message_id, pinned}</code> accepts only a user message of that session and broadcasts <code translate="no">message_chapter_updated {session_id, message_id, chapter}</code>. The server patches its mirror; a read takes the pin from the stored row.</td></tr>
+<tr><th scope="row">Protocol</th><td><code translate="no">set_message_chapter {session_id, message_id, pinned}</code> accepts only a user message of that session and broadcasts <code translate="no">message_chapter_updated {session_id, message_id, chapter}</code>. A read takes the pin from the stored row.</td></tr>
 <tr><th scope="row">Mark</th><td><code translate="no">--accent-purple</code>, 4px thick instead of 2.5px, 18px at rest (<code translate="no">CHAPTER_W</code>), never shorter on hover, full purple while the rail dims</td></tr>
 <tr><th scope="row">Selector</th><td>One more scalar in <code translate="no">packRailRow</code>, so rows still compare as flat strings</td></tr>
 </tbody>

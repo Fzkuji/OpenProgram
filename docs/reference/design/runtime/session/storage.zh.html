@@ -178,15 +178,14 @@
 <p class="note"><code translate="no">reconcile_interrupted_runs()</code> 把仍为 <code translate="no">running</code> 的行改成 <code translate="no">interrupted</code>、<code translate="no">cancelling</code> 改成 <code translate="no">cancelled</code>，它独立于节点清扫，因为在写状态和插入占位之间被杀的 Worker 会留下运行中的行，却没有运行中的节点。</p>
 
 <h2 id="moving-head">移动 HEAD</h2>
-<p><code translate="no">_set_active_head</code>（<code translate="no">interfaces/server/server_runtime/session_persistence.py</code>）协调显式切换。SessionStore 拥有 HEAD；<code translate="no">_save_session</code> 不会把镜像的消息位置或消息列表写回。</p>
+<p><code translate="no">_set_active_head</code>（<code translate="no">interfaces/server/server_runtime/session_persistence.py</code>）协调显式切换。head 和消息属于会话的记录：由 store 写入，所有读取方都通过 store 读取（<code translate="no">_selected_head</code>）。<code translate="no">server._sessions</code> 保存已打开会话的设置、runtime 和最近一次计数。</p>
 <ol>
 <li>原子比较来源消息位置、分支身份及设置，保存来源配置并选择目标分支。预期设置按存储形式读取，所以还没有 <code translate="no">agent_id</code> 的记录（最先由模型固定写入的记录）也能比较相等。</li>
-<li>在镜像锁内重新读取当前分支的配置、消息位置和消息列表。同一消息位置的不同分支引用仍保留独立设置。</li>
-<li>丢弃消息缓存。</li>
+<li>在 <code translate="no">_sessions_lock</code> 内把当前选中分支的设置写到已打开的会话上；切换分支会关闭它的 runtime。同一消息位置的不同分支引用仍保留独立设置。</li>
 </ol>
 <ul>
-<li>用于 retry、edit、兄弟切换、跳到最深叶子、分支切换、分支删除、attach、rewind。</li>
-<li>运行中拒绝（<code translate="no">_is_run_active</code>）：<code translate="no">RUN_ACTIVE_ERROR</code>，<code translate="no">code: "run_active"</code>。否则回复会落到用户离开的分支，或正被删除的末端。</li>
+<li>用于兄弟切换、分支切换、<code translate="no">POST /api/chat/branch</code>（SDK 的 <code translate="no">fork_at</code>）和分支删除。一轮对话、合并和回退由 store 自己移动 head；attach 不移动 head。</li>
+<li>切换不会因为有运行而被拒绝。有一轮正在写入要删除的部分时，分支删除被拒绝（<code translate="no">reserve_branch_operation</code>）。</li>
 </ul>
 
 <h2 id="attachments">对话的文件</h2>

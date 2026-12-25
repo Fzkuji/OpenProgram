@@ -217,14 +217,7 @@ def _check_page_request(cmd: dict) -> None:
             raise OperationError("invalid_request", scope="session")
 
 
-def _create_session_for_load(_s, session_id, *, hydrate_messages: bool):
-    try:
-        return _s._get_or_create_session(session_id, hydrate_messages=hydrate_messages)
-    except TypeError:
-        return _s._get_or_create_session(session_id)
-
-
-async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = True):
+async def _find_or_hydrate_session(_s, session_id):
     """The in-memory session, hydrated from SessionDB on a cold load; None when it does not exist."""
     with _s._sessions_lock:
         conv = _s._sessions.get(session_id)
@@ -250,9 +243,7 @@ async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = T
         except Exception:
             _exists = False
         if _exists:
-            conv = await _session_io(
-                _create_session_for_load, _s, session_id, hydrate_messages=hydrate_messages,
-            )
+            conv = await _session_io(_s._get_or_create_session, session_id)
     return conv
 
 
@@ -858,7 +849,7 @@ async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
         _check_page_request(cmd)
     is_protocol_3 = getattr(ws, "_history_protocol", 0) == 3
     t_hyd = time.monotonic()
-    conv = await _find_or_hydrate_session(_s, session_id, hydrate_messages=not is_protocol_3)
+    conv = await _find_or_hydrate_session(_s, session_id)
     if trace is not None:
         trace.add_stage("hydrate_ms", time.monotonic() - t_hyd)
     if conv is None and is_history_page:

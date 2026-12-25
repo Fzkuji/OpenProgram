@@ -165,7 +165,6 @@ def _build_context_occupancy(session_id, conv, *, head_id=None, measured_total=N
             request_input_estimate=request_input_estimate,
             offset=offset,
         )
-        occupancy["head_id"] = head_id
         snapshot = occupancy.pop("_breakdown", None)
         if conv is not None and estimated_total is None:
             # The rows as counted: the finalized ones are scaled to one report.
@@ -391,8 +390,7 @@ def session_context_stats(
         conv.get("_context_rev") or 0
     )
     if prev.get("context_usage_version") == 2 and prev.get("basis") in ("measured", "estimated") and (
-        # A record of an earlier version does not name the message it was counted at.
-        head_id is None or head_id == (prev.get("head_id") or state._selected_head(session_id))
+        head_id is None or head_id == state._selected_head(session_id)
     ) and same_rev:
         out = {k: prev[k] for k in
                 ("window", "total_used", "basis", "estimated", "offset", "_context_rev")

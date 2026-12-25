@@ -52,7 +52,7 @@ def test_an_open_conversation_holds_no_message_and_no_head(server) -> None:
     assert srv._set_active_head("c1", "m2") and srv._selected_head("c1") == "m2"
     srv._save_session("c1")
     assert srv._selected_head("c1") == "m2"
-# @@KEYS@@
+    assert not {"messages", "head_id"} & conv.keys()
 
 
 def test_the_first_message_creates_the_conversation(server) -> None:
