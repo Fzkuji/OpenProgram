@@ -466,7 +466,7 @@ def test_running_execution_uses_only_its_own_questions(worker, monkeypatch):
     worker.record.status = ExecutionStatus.PAUSED
     def questions(self, **filters):
         calls.append(filters)
-        return [SimpleNamespace(request={"prompt": "this question" if filters.get("execution_id") == RUN else "other"})]
+        return [SimpleNamespace(kind="ask", request={"prompt": "this question" if filters.get("execution_id") == RUN else "other"})]
 
     monkeypatch.setattr(DurableWaitStore, "list_open", questions)
     code, payload = worker.call("watch", RUN)

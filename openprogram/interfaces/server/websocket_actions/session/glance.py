@@ -21,6 +21,7 @@ import json
 import re
 
 from openprogram.host import runtime_facts
+from openprogram.host.language import read
 
 from .load import _session_io
 
@@ -124,14 +125,14 @@ def _steps(session_id: str, calls: list[dict]) -> dict | None:
 
 def _question(session_id: str, *, execution_id: str | None = None) -> str:
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.waits import DurableWaitStore
+    from openprogram.runtime.execution.waits import DurableWaitStore, shown_request
     from openprogram.state.store.session.reading.text_clip import shorten
 
     for wait in DurableWaitStore(default_store()).list_open(session_id=session_id, execution_id=execution_id):
-        request = wait.request
+        request = shown_request(wait.kind, wait.request)
         questions = request.get("questions") or [{}]
         first = questions[0] if isinstance(questions[0], dict) else {}
-        asked = request.get("prompt") or first.get("question") or first.get("prompt") or request.get("detail")
+        asked = read(request, "prompt") or first.get("question") or first.get("prompt") or request.get("detail")
         if asked:
             return shorten(asked, PROMPT_CHARS)
     return ""

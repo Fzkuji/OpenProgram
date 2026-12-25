@@ -815,7 +815,6 @@ def test_requested_escalation_is_published_before_dispatch(monkeypatch):
     assert meta["approval_reason"] == "SANDBOX_ESCALATION"
     assert meta["args"]["_sandbox_escalation"]["justification"] == "Push the commit to GitHub."
     assert meta["allowed_scopes"] == ["once", "session"]
-    assert "Push the commit to GitHub." in manifest["detail"]
 
 
 def test_requested_escalation_asks_once_and_runs_outside_the_sandbox(monkeypatch):

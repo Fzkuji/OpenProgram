@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Mapping
 
 LANGUAGES = ("en", "zh")
 
@@ -52,6 +52,11 @@ def told() -> str:
 def tr(en: str, zh: str) -> str:
     """The text in the reader's language."""
     return zh if current() == "zh" else en
+
+
+def read(data: Mapping[str, Any], key: str) -> Any:
+    """What a frame carries as ``key`` and, in Chinese, as ``key_zh``, in the reader's language."""
+    return tr(data.get(key), data.get(f"{key}_zh") or data.get(key))
 
 
 def said(error: BaseException) -> str:

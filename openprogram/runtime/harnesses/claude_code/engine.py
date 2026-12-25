@@ -1138,11 +1138,11 @@ class ClaudeTurn:
         suggestions = request.get("permission_suggestions") or []
         from openprogram.state.store.session.external_import.claude_code import tool_name
         shown_tool, shown_arguments = tool_name(tool), arguments
-        prompt, detail = f"允许执行 {shown_tool}？", str(request.get("decision_reason") or "")
+        reason = str(request.get("decision_reason") or "")
         mode_allows = None
         if tool == "ExitPlanMode":
-            # The plan itself is what is approved: shown as written, not as an argument list.
-            prompt, detail, shown_arguments = "批准这个计划？", str(arguments.get("plan") or detail), {}
+            # The plan itself is what is approved.
+            shown_arguments, reason = {"plan": str(arguments.get("plan") or reason)}, ""
         else:
             # Claude Code asks when its own mode did not take (no auto mode on this
             # account, Bypass not allowed at launch) or was changed mid-turn: the
@@ -1157,8 +1157,7 @@ class ClaudeTurn:
                 return
             mode_allows = allowed_now(self.req, tool=shown_tool, arguments=arguments)
         decision = ask_live_approval(
-            owner, tool=shown_tool, arguments=shown_arguments, prompt=prompt, detail=detail,
-            reason=detail if tool != "ExitPlanMode" else "",
+            owner, tool=shown_tool, arguments=shown_arguments, reason=reason,
             allowed_scopes=("once", "session") if suggestions else ("once",),
             judged=known_call(shown_tool, shown_arguments),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),

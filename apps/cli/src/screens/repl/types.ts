@@ -149,8 +149,8 @@ export interface PendingDecision {
   /** approval-only: how far an answer may allow (`once`, `session`, `always`).
    *  The Worker refuses any other. */
   scopes?: string[];
-  /** approval-only: a folder the tool may also write to once it is allowed for the conversation. */
-  writeRoot?: string;
+  /** approval-only: why it is asked, and what allowing it for longer covers. */
+  reason?: string;
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
   /** form-only: flat-object field schema (field name → field def). The

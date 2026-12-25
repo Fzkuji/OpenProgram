@@ -48,9 +48,9 @@ describe('decisionFromFrame', () => {
     const d = decisionFromFrame({
       id: 'q4', kind: 'approval', prompt: 'Run it?',
       options: ['allow', 'deny'], tool: 'Bash', args: { cmd: 'rm -rf /' },
-      allowed_scopes: ['once', 'session'], write_root: '/srv',
+      allowed_scopes: ['once', 'session'], reason: 'Needs it', reason_zh: '需要',
     });
-    expect(d).toMatchObject({ scopes: ['once', 'session'], writeRoot: '/srv' });
+    expect(d).toMatchObject({ scopes: ['once', 'session'], reason: 'Needs it' });
     expect(d?.kind).toBe('approval');
     expect(d?.tool).toBe('Bash');
     expect(d?.args).toEqual({ cmd: 'rm -rf /' });

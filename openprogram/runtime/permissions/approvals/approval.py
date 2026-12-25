@@ -21,8 +21,9 @@ from openprogram.runtime.permissions.approvals.file_state import capture as capt
 from openprogram.runtime import program_host
 from openprogram.runtime.permissions import refusal, site_rules, tool_profiles
 from openprogram.runtime.permissions.auto_mode.risk_tier import card_level
-from openprogram.runtime.permissions.identity import RISKY_TOOLS, page_script
-from openprogram.runtime.permissions.policy import can_approve, kept_rules, kept_text, one_shot_approval, permission_decision
+from openprogram.runtime.permissions.approvals.card_text import ESCALATION_SUFFIX
+from openprogram.runtime.permissions.identity import RISKY_TOOLS
+from openprogram.runtime.permissions.policy import can_approve, kept_rules, permission_decision
 
 EventCallback = Callable[[dict], None]
 
@@ -84,7 +85,6 @@ def save_allow_rules(sessions: list[str], rules: list[str], scope: str) -> bool:
 # leave the sandbox before the command runs, as Codex does, and the approval
 # is published at the Agent safe point like any other.
 ESCALATION_TOOLS = frozenset({"bash"})
-ESCALATION_SUFFIX = "sandbox-escalation"
 
 # "Allow for this conversation" on an escalation: the exact commands, in
 # memory, so a worker restart asks again. Never written as a permission rule,
@@ -242,25 +242,18 @@ def wrap_with_approval(
             kept = kept_rules(name, args, getattr(req, "permission_rules", None))
             scopes += ["session", "always"] if kept else []
         shown = _shown_args(name, args, req)
-        detail = _approval_detail(name, shown)
-        why = "\n\n".join(filter(None, (site_rules.card_text(asked_sites), kept_text(name, kept))))
-        if why:
-            # The terminal UI and the chat channels show only the detail; the
-            # web card shows the reason above the arguments instead.
-            detail = f"{why}\n\n{detail}"
+        runs = tool_profiles.call_names(name, args)[-1]
         return {
+            # What the card says of it: ``approvals/card_text.py``.
             "kind": "approval",
-            "prompt": f"允许执行 {tool_profiles.call_names(name, args)[-1]}？",
-            "options": ["允许", "拒绝"],
             "allow_custom": False,
-            "detail": detail,
             "request_metadata": {
                 "tool": name, "args": args, "tool_call_id": str(call_id),
+                **({"runs": runs} if runs != name else {}),
                 **({"shown_args": shown} if shown is not args else {}),
                 **_asker_metadata(req),
                 "risk_level": card_level(name, args),
                 "approval_reason": reason,
-                **({"reason": why} if why else {}),
                 "kept_rules": kept,
                 **({"asked_sites": asked_sites} if asked_sites else {}),
                 "allowed_scopes": scopes,
@@ -282,17 +275,10 @@ def wrap_with_approval(
         from openprogram.state.worktree.context import current_worktree_path
         import os
         shown = _escalation_args(args)
-        justification = str(args.get("justification") or "").strip()
-        detail = _approval_detail(name, {"command": args.get("command"), "workdir": args.get("workdir")})
-        if justification:
-            detail = f"{justification}\n\n{detail}"
         scopes = ["once", "session"]
         return {
             "kind": "approval",
-            "prompt": f"允许 {name} 在沙箱外执行？",
-            "options": ["允许", "拒绝"],
             "allow_custom": False,
-            "detail": detail,
             "request_metadata": {
                 "tool": f"{name}:{ESCALATION_SUFFIX}", "args": shown, "tool_call_id": str(call_id),
                 **_asker_metadata(req),
@@ -610,20 +596,6 @@ def _rules_on_the_card(req, name: str, args: dict) -> list[str]:
     wait = DurableWaitStore(default_store()).get_wait(wait_id) if wait_id else None
     named = wait.request.get("kept_rules") if wait is not None else None
     return kept_rules(name, args, getattr(req, "permission_rules", None)) if named is None else list(named)
-
-
-def _approval_detail(tool_name: str, args: dict) -> str:
-    """批准卡片的危险摘要：工具名 + 参数全文（超长截断，首尾保留）。
-    第一版不做危险 token 高亮（docs/reference/design/ui/composer/composer-interaction-modes.html 决策）。"""
-    try:
-        import json
-        body = json.dumps(args, ensure_ascii=False, indent=2) if args else ""
-    except Exception:
-        body = str(args)
-    if (len(body) > 2000 and tool_name != "self_update"
-            and not one_shot_approval(tool_name, args) and not page_script(tool_name, args)):
-        body = body[:1200] + "\n…（已截断）…\n" + body[-600:]
-    return f"{tool_name}\n{body}".rstrip()
 
 
 class UserDeclineReason(str):

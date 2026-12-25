@@ -58,10 +58,10 @@ def ask_live_approval(
     *,
     tool: str,
     arguments: Mapping[str, Any],
-    prompt: str,
-    detail: str = "",
     reason: str = "",
     write_root: str = "",
+    view_of: str = "",
+    kept_rules: Sequence[str] = (),
     allowed_scopes: Sequence[str] = ("once", "session"),
     judged: Optional[tuple[str, Mapping[str, Any]]] = None,
     publish: Callable[[dict], None],
@@ -83,9 +83,10 @@ def ask_live_approval(
     ``publish`` sends the ``question.asked`` frame (the turn's event sink);
     the bus also gets the event, so a channel bound to the conversation
     relays it. A Stop (``cancel_event``) closes the wait and returns
-    ``cancelled``. ``reason`` is why the agent asks, ``write_root`` a folder an
-    allowance for the session also opens for writing: the card shows both above
-    what is asked. ``ended`` says the request is gone (the agent stopped, or
+    ``cancelled``. ``reason`` is why the agent asks, in its own words, ``write_root``
+    a folder an allowance for the session also opens for writing, ``view_of`` the
+    MCP server whose view asks, and ``kept_rules`` what a longer yes is kept as: the
+    card says each (``card_text``). ``ended`` says the request is gone (the agent stopped, or
     withdrew it): the card is taken back and the wait ends ``cancelled``.
     ``call`` is the call the agent asks about, by the id of its reply and its
     own id there: it is recorded as waiting while the wait is open.
@@ -95,11 +96,11 @@ def ask_live_approval(
 
     scopes = [scope for scope in allowed_scopes if scope in ("once", "session", "always")] or ["once"]
     request = {
-        "prompt": prompt, "options": ["允许", "拒绝"], "multi": False, "allow_custom": False,
-        "detail": detail, "schema": {}, "questions": [],
+        "allow_custom": False,
         "tool": tool, "args": dict(arguments), "risk_level": card_level(*(judged or (tool, arguments))),
         "allowed_scopes": scopes,
-        **({"reason": reason} if reason else {}), **({"write_root": write_root} if write_root else {}),
+        **{key: value for key, value in (("reason", reason), ("write_root", write_root), ("view_of", view_of),
+                                         ("kept_rules", list(kept_rules))) if value},
     }
     granted: list[bool] = []
     checked_at = [time.monotonic()]

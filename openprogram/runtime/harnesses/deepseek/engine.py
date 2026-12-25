@@ -660,7 +660,7 @@ class DshTurn:
             self.server.respond(message["id"], reject)
             return
         decision = ask_live_approval(
-            owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail="",
+            owner, tool=tool, arguments=arguments,
             allowed_scopes=("once",), judged=known_call(tool, arguments, kind),
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,

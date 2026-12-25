@@ -24,6 +24,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { useExecutionDebugger } from "@/lib/execution/use-execution-debugger";
@@ -353,8 +354,9 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   // ---- second-level pages -------------------------------------------------------
   const scopeTitle: ActivityPanelContext["scopeTitle"] = scope => scope.head ? scope.name : conversationTitle || mainName;
   const waitingFor: ActivityPanelContext["waitingFor"] = item => {
-    const decision = item.status === "paused" ? decisionFor(item.execution_id) : undefined;
-    if (decision) {
+    const asked = item.status === "paused" ? decisionFor(item.execution_id) : undefined;
+    if (asked) {
+      const decision = inReadersLanguage(asked, text);
       const approval = decision.kind === "approval";
       return {
         answerLabel: approval ? text("Review in chat", "去聊天里授权") : text("Answer in chat", "去聊天里回答"),

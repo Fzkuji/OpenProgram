@@ -65,19 +65,6 @@ def kept_rules(name: str, args: dict, rules=None) -> list[str]:
     return rules_for_yes(name, args, [raw for behavior, raw in rules_for_tool(rules, name) if behavior == "allow"])
 
 
-def kept_text(name: str, rules: list[str]) -> str:
-    """What an approval card says about ``rules``: that a yes beyond this call keeps them."""
-    if not rules or _screen_profile(name) is not None:
-        # The card of a screen names the application, the screen or the browser itself.
-        return ""
-    shown = [raw.replace("\x1e", ", ") for raw in rules]
-    return "\n".join((
-        "Allowed for this conversation or always, this is what is no longer asked about:",
-        "选择“允许此对话”或“始终允许”后，不再询问的是：",
-        *(raw if len(raw) <= 300 else f"{raw[:300]}…" for raw in shown),
-    ))
-
-
 # A screen is granted whole, once: what the target's provider asks about
 # (an application, the whole screen, the user's own browser), with everything
 # done in it (clicks, typing, page scripts). In the modes that ask, the first

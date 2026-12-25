@@ -270,7 +270,7 @@ def _decide(access: Access, name: str, arguments: dict[str, Any]) -> tuple[str, 
         if owner is None:
             return "The command needs an approval, and nobody can give one here.", None
         answer = ask_live_approval(
-            owner, tool=runs.tool.name, arguments=command, prompt=f"允许执行 {runs.tool.name}？",
+            owner, tool=runs.tool.name, arguments=command,
             allowed_scopes=("once",), publish=access.publish,
             cancel_event=access.cancel_event, ended=access.ended.is_set,
             allowed_now=allowed_now(access.req, tool=name, arguments=arguments),

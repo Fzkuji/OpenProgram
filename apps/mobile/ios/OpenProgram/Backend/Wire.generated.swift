@@ -640,8 +640,10 @@ enum Wire {
         var tool: String? { return json["tool"] as? String }
         var args: Any? { return json["args"] }
         var riskLevel: String? { return json["risk_level"] as? String }
+        var promptZh: String? { return json["prompt_zh"] as? String }
+        var optionsZh: [String]? { return json["options_zh"] as? [String] }
         var reason: String? { return json["reason"] as? String }
-        var writeRoot: String? { return json["write_root"] as? String }
+        var reasonZh: String? { return json["reason_zh"] as? String }
         var askedBy: String? { return json["asked_by"] as? String }
         var secureForm: SecureForm? { return (json["secure_form"] as? [String: Any]).map { SecureForm(json: $0) } }
         var visualId: String? { return json["visual_id"] as? String }

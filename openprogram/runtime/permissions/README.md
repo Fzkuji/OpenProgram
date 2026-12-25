@@ -15,6 +15,7 @@ permission policy independently.
 | `policy.py` | Shared decisions, explicit rules, Plan restrictions and hard constraints |
 | `auto_mode/classifier.py` | Auto-mode risk classification; only JSON boolean `true` grants approval |
 | `approvals/approval.py` | Approval manifests, exact wait consumption and authorized tool execution |
+| `approvals/card_text.py` | What an approval card says, in English and Chinese, from the facts its wait keeps |
 | `approvals/lifecycle.py` | Per-call snapshots, confirmed live changes and durable wait reconciliation |
 | `modes.py` | Permission modes (`VALID_PERMISSION`, `DEFAULT_PERMISSION`) and `PermissionRules`; session settings re-export them |
 | `session_facts.py` | The session and turn facts permission code reads, registered by the conversation package |

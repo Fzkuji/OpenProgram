@@ -350,8 +350,11 @@ class QuestionAsked(TypedDict):
     tool: NotRequired[str | None]
     args: NotRequired[Any]
     risk_level: NotRequired[str | None]
+    # Of an approval, whose words come in English and here in Chinese.
+    prompt_zh: NotRequired[str]
+    options_zh: NotRequired[list[str]]
     reason: NotRequired[str]
-    write_root: NotRequired[str]
+    reason_zh: NotRequired[str]
     asked_by: NotRequired[str]
     # kind "secure_input": who asks and which fields; its values go to
     # ``POST /api/execution/wait/secure-input``, never into an answer.

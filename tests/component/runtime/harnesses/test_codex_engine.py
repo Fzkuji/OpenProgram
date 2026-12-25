@@ -236,7 +236,7 @@ def test_an_approval_request_waits_for_the_person(codex, monkeypatch, outcome, s
     codex.script([APPROVAL])
     _run(_request(mode="ask"))
     assert asked[0]["tool"] == "bash" and asked[0]["arguments"] == {"command": "rm -rf build", "workdir": "/w"}
-    assert asked[0]["detail"] == "needs write"
+    assert asked[0]["reason"] == "needs write"
     answer = next(row for row in codex.log("in") if row.get("id") == 1000)
     assert answer["result"] == {"decision": decision}
     assert asked[0]["call"] == ("m1_reply", "c1")

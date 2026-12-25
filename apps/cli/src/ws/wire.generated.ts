@@ -396,8 +396,10 @@ export interface QuestionAsked {
   tool?: string | null;
   args?: unknown;
   risk_level?: string | null;
+  prompt_zh?: string;
+  options_zh?: string[];
   reason?: string;
-  write_root?: string;
+  reason_zh?: string;
   asked_by?: string;
   secure_form?: SecureForm;
   visual_id?: string;

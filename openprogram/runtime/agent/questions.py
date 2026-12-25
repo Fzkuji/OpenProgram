@@ -247,8 +247,9 @@ def get_question_registry() -> QuestionRegistry:
 
 def _pending_from_wait(wait) -> PendingQuestion:
     from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.waits import shown_request
 
-    request = dict(wait.request)
+    request = shown_request(wait.kind, wait.request)
     execution = default_store().get_execution(wait.execution_id)
     return PendingQuestion(
         id=wait.wait_id, session_id=(execution.session_id if execution is not None else ""), kind=wait.kind,

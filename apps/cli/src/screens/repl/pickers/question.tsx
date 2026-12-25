@@ -31,7 +31,7 @@ import { usePanelWidth, useTerminalHeight } from '../../../utils/useTerminalWidt
 import { plainRequest } from '../../../../../web/lib/interface-view/plain-words.ts';
 import { useSimpleView } from '../../../utils/interfaceView.js';
 import type { PendingDecision } from '../types.js';
-import { approvalPrompt, approve, replyAction, rejectAction, type Answering } from '../questionDecision.js';
+import { approve, replyAction, rejectAction, type Answering } from '../questionDecision.js';
 import { FormPicker } from './form.js';
 import { SecureFormPicker } from './secure-form.js';
 import { MultiAskPicker } from './multi-ask.js';
@@ -196,7 +196,7 @@ export function QuestionPicker({
   const heading = fitCells(q.askedBy ? `${badge} · ${q.askedBy}` : badge, innerWidth, false);
   lines.push(q.kind === 'approval' ? cWarn(heading) : cPB(heading));
   lines.push(cRule('─'.repeat(innerWidth)));
-  for (const l of wrapAnsi(isApproval ? approvalPrompt(q.prompt) : q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
+  for (const l of wrapAnsi(q.prompt, innerWidth, { hard: true, trim: false }).split('\n')) {
     lines.push(cPB(l));
   }
   // The simple view says first what allowing it means; the request follows whole.
@@ -204,8 +204,8 @@ export function QuestionPicker({
   if (meaning) {
     for (const l of wrapAnsi(meaning, innerWidth, { hard: true, trim: false }).split('\n')) lines.push(l);
   }
-  if (q.detail || q.writeRoot) {
-    const text = [q.detail, q.writeRoot && tr(`Allowing it in this conversation also lets it write to ${q.writeRoot}`, `在此会话中允许后，它也可以写入 ${q.writeRoot}`)].filter(Boolean).join('\n');
+  if (q.detail || q.reason) {
+    const text = [q.reason, q.detail].filter(Boolean).join('\n\n');
     const all = wrapAnsi(text, innerWidth, { hard: true, trim: false }).split('\n');
     // The choices stay on the screen, and what is left out is said.
     const room = Math.max(3, termRows - lines.length - Math.min(options.length, 5) - 8);

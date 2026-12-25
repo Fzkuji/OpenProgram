@@ -521,7 +521,7 @@ def test_a_yes_to_a_website_is_for_the_site_on_the_card(tmp_path, monkeypatch, p
             named_call=lambda call: tool_profiles.NamedCall(inner, dict(call["input"]), "input")))
     tool = permissions_approval.wrap_with_approval(tool_named(name), req, lambda _event: None, _live=False)
     card = tool._interaction_manifest("call", args)["request_metadata"]
-    assert "a.test (set to ask)" in card["reason"]
+    assert card["asked_sites"] == [("a.test", "computer_use(domain:a.test)")]
     store, service, _execution, _attempt, wait = _durable_approval_wait(
         tmp_path, monkeypatch, tool=name, args=args, card=card)
     _resolve_approval_wait(service, store, wait, {"answer": "允许", "scope": "once"})
