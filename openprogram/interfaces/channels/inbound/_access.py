@@ -54,7 +54,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.channels.inbound._room import (
     GROUP_USER_KEYS,
     clear_room_users,

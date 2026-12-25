@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.operations import import_loading
 
 from .found import APPS

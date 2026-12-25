@@ -25,7 +25,7 @@ from itertools import zip_longest
 from typing import Any
 
 from openprogram.host import runtime_facts
-from openprogram.host.language import read, tr
+from openprogram.host._platform.language import read, tr
 from openprogram.state.messages.call_state import OPEN
 
 from .load import _session_io

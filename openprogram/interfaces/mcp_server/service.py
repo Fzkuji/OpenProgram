@@ -17,7 +17,7 @@ import anyio
 from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import McpError
 
-from openprogram.host.language import said
+from openprogram.host._platform.language import said
 from openprogram.runtime.execution.branch_holder import BranchTaken, take
 from openprogram.runtime.permissions.authority import (
     mcp_client_authority,

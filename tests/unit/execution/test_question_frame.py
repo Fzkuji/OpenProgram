@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import types
 
-from openprogram.host.language import _HAN
+from openprogram.host._platform.language import _HAN
 from openprogram.runtime.execution.waits import question_frame_data
 
 

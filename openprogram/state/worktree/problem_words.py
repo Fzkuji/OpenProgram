@@ -7,7 +7,7 @@ words of the program.
 """
 from __future__ import annotations
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.worktree.folder_git import FolderGitError
 
 _ZH = {

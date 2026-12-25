@@ -38,7 +38,7 @@ from typing import Any, Iterable, Mapping
 
 from openprogram.host._platform.filesystem import deep_directory, remove_tree, replace_file
 from openprogram.host._platform.locking import advisory_lock
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.files.frontmatter import dump_frontmatter, parse_frontmatter
 
 from . import loader

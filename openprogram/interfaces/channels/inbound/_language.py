@@ -15,7 +15,7 @@ import re
 import threading
 from collections import OrderedDict
 
-from openprogram.host import language
+from openprogram.host._platform import language
 
 #: Chats whose language is kept in memory.
 MOST = 2000

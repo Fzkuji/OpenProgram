@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal, worker_client
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 

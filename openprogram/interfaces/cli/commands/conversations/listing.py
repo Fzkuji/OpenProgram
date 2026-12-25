@@ -13,7 +13,7 @@ import sys
 import urllib.parse
 from typing import Any
 
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.commands.conversations import session_receipts

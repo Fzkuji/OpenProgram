@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from openprogram.host import language
+from openprogram.host._platform import language
 from openprogram.interfaces.server import client_language
 from openprogram.state.user import language as user_language
 

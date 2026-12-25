@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from openprogram.host import language
+from openprogram.host._platform import language
 
 
 def setting() -> str:

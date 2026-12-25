@@ -52,7 +52,7 @@ import time
 from urllib.parse import quote
 
 from openprogram.host._platform import changes
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 

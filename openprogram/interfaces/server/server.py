@@ -708,7 +708,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     from fastapi import FastAPI
 
-    from openprogram.host.language import use_for_process
+    from openprogram.host._platform.language import use_for_process
 
     # A Worker started from a terminal serves everybody: each request says its own language.
     use_for_process("")

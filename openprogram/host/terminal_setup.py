@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import replace_file
 
 #: What a kitty-protocol terminal sends for Shift+Enter; the TUI reads it as such.

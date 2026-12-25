@@ -37,7 +37,7 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 HISTORY_LIMIT = 50
 TURN_LIMIT = 10

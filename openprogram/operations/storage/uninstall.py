@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 _log = logging.getLogger(__name__)
 

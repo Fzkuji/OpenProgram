@@ -29,7 +29,7 @@ from pathlib import Path
 from collections.abc import Callable, Mapping
 from typing import Optional
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 from openprogram.host._platform.filesystem import open_append, replace_file

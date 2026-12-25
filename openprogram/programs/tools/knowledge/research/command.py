@@ -5,7 +5,7 @@ import re
 import shlex
 from typing import Any
 
-from openprogram.host.language import current, told
+from openprogram.host._platform.language import current, told
 
 from . import control, export, notes, state
 

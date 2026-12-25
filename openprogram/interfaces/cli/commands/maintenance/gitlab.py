@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 
 _HINTS = {

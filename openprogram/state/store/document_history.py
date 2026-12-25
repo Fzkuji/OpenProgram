@@ -20,7 +20,7 @@ from typing import Any
 from openprogram.host._platform.filesystem import (
     PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, renamed_by_windows, resolved_path,
 )
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import UnwritableText, as_the_file
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock

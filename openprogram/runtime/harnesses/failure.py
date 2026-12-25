@@ -1,7 +1,7 @@
 """Why an outside agent could not run a turn, in both languages.
 
 The sentences are ``message`` and ``zh``, what an exception for a person is
-made with (``host/language.py``, :func:`said`). :func:`agent_failed` makes the
+made with (``host/_platform/language.py``, :func:`said`). :func:`agent_failed` makes the
 error of a turn from what the agent said.
 """
 from __future__ import annotations

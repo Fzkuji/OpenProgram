@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 
 class Refusal(str):

@@ -37,7 +37,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.runtime_layout import running_base
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host.security import http_proxy
 
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not

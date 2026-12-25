@@ -18,7 +18,7 @@ def dispatch_approvals(args, parser) -> int:
         )
 
         if verb == "pending":
-            from openprogram.host.language import tr
+            from openprogram.host._platform.language import tr
             from openprogram.runtime.permissions.approvals.card_text import heading
 
             waits = DurableWaitStore(default_store()).list_open(

@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal
 
 _log = logging.getLogger(__name__)

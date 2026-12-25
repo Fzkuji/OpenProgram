@@ -74,7 +74,7 @@ from typing import Any
 
 from openprogram.host._platform.environment import ensure_utf8_stdio, private_stdin
 from openprogram.host._platform.filesystem import written_file_uri_parts
-from openprogram.host.language import read, tr
+from openprogram.host._platform.language import read, tr
 from openprogram.interfaces.acp.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -82,7 +82,7 @@ from openprogram.interfaces.acp.jsonrpc import (
     Connection,
     RPCError,
 )
-from openprogram.host.language import said
+from openprogram.host._platform.language import said
 from openprogram.runtime.execution.branch_holder import BranchTaken, Claim, take
 from openprogram.runtime.execution.control import ObservedCancelSubmission, submit_observed_cancel
 from openprogram.state.store.session.files.session_lock import SessionLockTimeout

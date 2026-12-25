@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from typing import Any, Mapping, Optional
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 
 def nothing_to_continue() -> str:

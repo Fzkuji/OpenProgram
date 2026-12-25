@@ -15,7 +15,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
-from openprogram.host.language import said, tr
+from openprogram.host._platform.language import said, tr
 
 from .chat_input import parse_chat_input
 

@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from openprogram.host import language
+from openprogram.host._platform import language
 from openprogram.runtime.commands import registry
 from openprogram.runtime.conversation.turn_admission import local_commands
 

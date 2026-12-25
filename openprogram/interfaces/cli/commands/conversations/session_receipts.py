@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import wraps
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli.commands._output import emit_error
 from openprogram.runtime.conversation.peer_agents.addressing import literal_target
 

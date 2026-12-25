@@ -7,7 +7,7 @@ mixing its structure with dispatch logic.
 
 import argparse
 
-from openprogram.host.language import current
+from openprogram.host._platform.language import current
 
 
 def _add_provider_args(parser):

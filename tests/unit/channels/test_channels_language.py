@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.host import language
-from openprogram.host.language import speaking
+from openprogram.host._platform import language
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.channels.inbound import _language, _limits, _question_bridge, _question_commands, _room
 
 HERE = ("telegram", "a1", "701")

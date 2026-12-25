@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 
 def terminal_setup_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:

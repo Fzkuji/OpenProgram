@@ -20,7 +20,7 @@ from heapq import merge
 from itertools import islice
 from typing import Any
 
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 from openprogram.state.messages.failure_text import words_of
 from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER, WITHIN_CALL, call_as_read
 from openprogram.state.store.session.reading.parts import parts_of

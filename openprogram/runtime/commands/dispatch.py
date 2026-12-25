@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 from . import loader as _loader
 from . import registry as _reg

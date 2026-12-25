@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 from openprogram.host.machines.remote import ABSENT, ChangedThere, RemoteStat
 from openprogram.interfaces.server.websocket_actions.files import remote
 from openprogram.interfaces.server.websocket_actions.turn_files import hunk as review

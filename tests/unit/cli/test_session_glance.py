@@ -1,7 +1,7 @@
 """The card's facts: words out of markdown, the end of an answer, what an answer that is being written is at."""
 import json
 
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.server.websocket_actions.session import glance
 from tests.support.conversations import HeldStore
 

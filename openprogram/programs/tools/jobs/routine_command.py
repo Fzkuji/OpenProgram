@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from openprogram.host.language import said, tr
+from openprogram.host._platform.language import said, tr
 
 USAGE = """\
 /routine                          the saved routines

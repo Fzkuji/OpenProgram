@@ -10,7 +10,7 @@ import os
 import time
 from typing import Any
 
-from openprogram.host.language import said, tr
+from openprogram.host._platform.language import said, tr
 from openprogram.state.knowledge import collections as store
 from openprogram.state.knowledge.collections import NOTE, Collection, KnowledgeError
 

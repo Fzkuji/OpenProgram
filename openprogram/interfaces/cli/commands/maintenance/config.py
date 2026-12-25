@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal
 
 

@@ -156,7 +156,7 @@ def _no_language_of_an_earlier_command():
     import sys
 
     yield
-    language = sys.modules.get("openprogram.host.language")
+    language = sys.modules.get("openprogram.host._platform.language")
     if language is not None:
         language.use_for_process("")
 

@@ -66,7 +66,7 @@ import json
 import logging
 from typing import Any
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.store.session.reading.parts import CallView, Part, block_of, call_id_of, call_of, parts_of
 
 _log = logging.getLogger(__name__)

@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
 from openprogram.state.store.project import command_settings, folder_trust, registry, same_project

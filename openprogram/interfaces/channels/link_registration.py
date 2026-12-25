@@ -73,7 +73,7 @@ class Channels:
                                       thread_id=thread_id)
 
     def limit_line(self, view: dict[str, Any], chat: tuple[str, str, str]) -> str:
-        from openprogram.host.language import speaking
+        from openprogram.host._platform.language import speaking
         from openprogram.interfaces.channels.inbound import _language
         from openprogram.interfaces.channels.inbound._limits import limit_line
         with speaking(_language.of_chat(*chat)):

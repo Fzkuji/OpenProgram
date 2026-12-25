@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 
 def _count(folder) -> int:

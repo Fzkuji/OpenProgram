@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from functools import wraps
 
 import openprogram.programs.tools.planning.goal as goals
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.programs._authoring import guides
 from openprogram.runtime.conversation.run_control.priority import (
     USER_TURN_GRACE_S,

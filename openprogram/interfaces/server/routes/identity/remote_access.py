@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.host.security import remote_access as ways
 from openprogram.host.security.backend_endpoint import canonicalize_origin, is_loopback_host
 

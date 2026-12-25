@@ -14,7 +14,7 @@ import sys
 import time
 from typing import Any
 
-from openprogram.host.language import current, speaking, tr
+from openprogram.host._platform.language import current, speaking, tr
 from openprogram.interfaces.cli import terminal
 
 #: Tools by what a person calls the work; other engines' names are in lower case.

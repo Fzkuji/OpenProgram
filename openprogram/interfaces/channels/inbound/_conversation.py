@@ -29,8 +29,8 @@ import time
 import uuid
 from typing import Callable, Iterator, Optional, Sequence
 
-from openprogram.host.language import current, tr
-from openprogram.host.language import said as _said
+from openprogram.host._platform.language import current, tr
+from openprogram.host._platform.language import said as _said
 from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
 from openprogram.runtime.execution.branch_holder import BranchTaken, Claim, take

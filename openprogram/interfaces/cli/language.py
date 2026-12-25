@@ -12,7 +12,7 @@ import os
 import sys
 from typing import Any, Sequence
 
-from openprogram.host import language
+from openprogram.host._platform import language
 
 SETTING = "interface.language"
 _FOR_SCRIPTS = ("--json", "--output-format", "--json-schema")

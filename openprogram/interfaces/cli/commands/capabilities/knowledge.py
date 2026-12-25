@@ -10,7 +10,7 @@ import os
 import sys
 from typing import Any
 
-from openprogram.host.language import said, tr
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 

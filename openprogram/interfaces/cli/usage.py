@@ -8,7 +8,7 @@ import argparse
 import sys
 from typing import Any
 
-from openprogram.host.language import current, tr
+from openprogram.host._platform.language import current, tr
 from openprogram.interfaces.cli import terminal
 
 #: The verbs of a large command by what they are for; any other one changes something.

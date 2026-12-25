@@ -52,6 +52,7 @@ and ``asyncio``.
 - **`host_facts.py`** — What the layers above tell the platform layer
 - **`json_codec.py`** — JSON of the logs, sockets, imports and transcripts: ``orjson`` with exact rules
 - **`keychain.py`** — macOS' keychain: the one way to it, and when it may be taken
+- **`language.py`** — The language a person reads: English or Chinese
 - **`lean_imports.py`** — Leave out what third-party packages import for features OpenProgram never uses
 - **`locking.py`** — Advisory file locking with the POSIX ``fcntl.flock`` surface on every platform
 - **`own_browser.py`** — How a browser OpenProgram starts for itself is kept from the person's stored passwords

@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 
 _log = logging.getLogger(__name__)
 

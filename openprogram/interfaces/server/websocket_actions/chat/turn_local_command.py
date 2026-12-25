@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from openprogram.host.language import tr
+from openprogram.host._platform.language import tr
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .turn_request import _ChatRequest

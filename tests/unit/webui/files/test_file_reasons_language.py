@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.host.language import speaking
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.server.websocket_actions.files import mutations, websocket
 from openprogram.interfaces.server.websocket_actions.files.query import _fs_query_failure, _query_error, _tree_query
 from openprogram.interfaces.server.websocket_actions.files.reasons import Refusal, in_reader_language, reply
