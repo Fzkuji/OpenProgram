@@ -14,6 +14,7 @@ WebSocket's file actions name a project and a path inside it, and
 """
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
@@ -61,7 +62,6 @@ def refuse_outside_projects(request: Request) -> None:
     caller names a file it may not read. What it may read, the route itself still checks as for the owner."""
     if not _is_limited(request):
         return
-    import inspect
 
     asked = request.query_params
     # Only where the route itself looks for the path in that project: another one does not read the name.

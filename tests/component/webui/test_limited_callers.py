@@ -329,14 +329,33 @@ def test_a_limited_key_is_told_of_the_project_it_names_and_no_other(tmp_path):
     assert set(home["counts"]["projects"]) == {"default"} and other not in json.dumps(home)
 
 
+def test_a_search_in_a_project_that_does_not_exist_finds_nothing(tmp_path):
+    from openprogram.interfaces.server.websocket_actions.session.search import handle_search_messages
+
+    _conversations_of_two_projects(tmp_path)
+
+    def found(authority: dict, **where) -> list[dict]:
+        ws = _WS(authority)
+        asyncio.run(handle_search_messages(ws, {"query": "Talk", "include_titles": True, "group_by_session": True, **where}))
+        return ws.sent[-1]["data"]["results"]
+
+    assert found(OWNER), "the search itself finds them"
+    assert found({**KEY, "workspace_id": "no-such-project"}, project_id="no-such-project") == []
+
+
 @pytest.mark.parametrize("route", ["/api/file-raw", "/api/file-read"])
 def test_a_project_named_beside_a_path_opens_nothing_for_a_limited_key(tmp_path, monkeypatch, route):
     """A route that does not look in the project it is told of reads the path as it does without one."""
     from openprogram.interfaces.server.routes.files import file_search, limited_callers
+    from openprogram.state import attachments
 
     other = _conversations_of_two_projects(tmp_path)
-    private = tmp_path / "diary.txt"
+    home = tmp_path / "home"
+    home.mkdir()
+    private = home / "diary.txt"
     private.write_text("private words", encoding="utf-8")
+    # The owner reads it there: a conversation without a project has the home folder.
+    monkeypatch.setattr(attachments, "readable_roots", lambda *_args, **_kwargs: [home])
     monkeypatch.setattr(limited_callers, "_roots", lambda _session_id: [])
     app = FastAPI()
     file_search.register(app)
@@ -345,6 +364,7 @@ def test_a_project_named_beside_a_path_opens_nothing_for_a_limited_key(tmp_path,
         scope.setdefault("state", {})["authority"] = {**KEY, "scopes": ["*"]}
         await app(scope, receive, send)
 
+    assert TestClient(app).get(route, params={"path": str(private), "session_id": "in-home"}).status_code == 200
     client = TestClient(as_key)
     for named in ({}, {"project_id": other}):
         answer = client.get(route, params={"path": str(private), "session_id": "in-home", **named})
