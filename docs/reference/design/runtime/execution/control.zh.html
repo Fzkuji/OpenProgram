@@ -98,7 +98,8 @@
 
 <h3 id="branch-operations">每个分支一个前台操作</h3>
 
-<p>一个分支同一时间只由一个前台操作占用。每个操作都有 <code translate="no">op_id</code>、种类，以及停止时会加一的版本；加载、<code translate="no">running_task</code> 和 <code translate="no">branch_running_task</code> 都报告种类，所以运行条可以显示“正在压缩上下文”和停止按钮，刷新后也一样。</p>
+<p>一个分支同一时间只由一个前台操作占用。还没有执行能说明它时，由<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#the-claim">占用对象</a>代表它；只有 <code translate="no">branch_holder.take</code> 发放占用对象。</p>
+<p>每个操作都有 <code translate="no">op_id</code>、种类，以及停止时会加一的版本；加载、<code translate="no">running_task</code> 和 <code translate="no">branch_running_task</code> 都报告种类，所以运行条可以显示“正在压缩上下文”和停止按钮，刷新后也一样。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">种类</th><th scope="col">占用分支的是什么</th><th scope="col">停止</th></tr></thead>
@@ -171,7 +172,7 @@
 <tbody>
 <tr><th scope="row">删除消息、轮次文件历史操作</th><td>线上含有该节点的每个分支；公共祖先碰到它下面的每个分支</td></tr>
 <tr><th scope="row">切换 Agent</th><td>自己的分支</td></tr>
-<tr><th scope="row">定时运行</th><td>开始前读自己分支的持久记录，分支忙就跳过这次</td></tr>
+<tr><th scope="row">定时运行</th><td>自己的分支。有记录在案的操作占用它时跳过这次；另一个轮次占用它时等待</td></tr>
 <tr><th scope="row">命令、技能、Agent 调用</th><td>消息指定的分支。只有 <code translate="no">/clear</code>、<code translate="no">/rename</code> 和开始 Goal 改变整个会话，留在选中分支</td></tr>
 </tbody>
 </table>
@@ -226,7 +227,7 @@
 <tr><th scope="row">下一条消息上的说明</th><td>停止时在回复上写 <code translate="no">interruption</code>（原因、阶段、是否截断了调用）。下一条消息的轮次块里加一句说明上一条为什么停了；截断过调用时再加 "A tool call that was stopped may have partly run."。它只写一次，存在这条消息的节点上，之后每次请求字节相同。</td><td>文字跟 Codex，位置跟 Grok Build</td></tr>
 <tr><th scope="row">空的被停止回复</th><td>助手位置不写任何内容。Anthropic 和 Gemini 的请求把相邻的两条普通用户消息合成一条。</td><td>Codex</td></tr>
 <tr><th scope="row">终端界面的停止键</th><td>一轮在流式输出、或发出后还没收到确认时，Ctrl-C 或 Esc 第一下就停止；否则按 <code translate="no">op_id</code> 停止这个分支上的 <code translate="no">/compact</code>。之后再按，用同一个命令 id 重发同一个停止，不再加行。空闲时双击 Ctrl-C 仍是退出。</td><td>Claude Code；一键停当前任务跟 Codex</td></tr>
-<tr><th scope="row">有 id 之前的停止</th><td>聊天、函数运行和重试都带 <code translate="no">client_request_id</code>；确认之前的停止指明它。网页保留 <code translate="no">_optimisticStops</code>，免得确认消息把已停止的一轮重新显示成运行中。</td><td>Claude Code 的 <code translate="no">queryGuard</code>；返回 id 跟 Codex</td></tr>
+<tr><th scope="row">有 id 之前的停止</th><td>聊天、函数运行和重试都带 <code translate="no">client_request_id</code>；确认之前的停止指明它。网页保留 <code translate="no">sendStops</code>，免得确认消息把已停止的一轮重新显示成运行中。</td><td>Claude Code 的 <code translate="no">queryGuard</code>；返回 id 跟 Codex</td></tr>
 <tr><th scope="row">信号怎么到达</th><td>停止操作设置当前回合的 Event。<code translate="no">run_control/wakeups.py</code> 在所属事件循环中直接取消模型读取。来自其他线程或循环的通知只需调度一次。仅设置 Event 的调用由每 0.5 秒一次的检查处理。重复通知不会中断清理。如果一秒后读取任务仍在运行，所属回合会再次取消它。执行命令仍采用异步通知，跨进程的停止操作通过函数日志传递。</td><td>Codex <code translate="no">or_cancel(&amp;token)</code></td></tr>
 <tr><th scope="row">后台代理</th><td>停止不连带它们。在它自己那一行停止时，给发起它的会话排一条 "Background agent … was stopped by the user."。</td><td>Claude Code</td></tr>
 <tr><th scope="row">排队的消息</th><td>服务端释放被停止的一轮后发出。</td><td>Claude Code</td></tr>
@@ -414,11 +415,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情形</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">Owner</th><td>激活的执行有一个当前尝试，由租约中写明（编号和启动时间）的进程拥有，没有心跳</td></tr>
+<tr><th scope="row">Owner</th><td>已启动的执行有一个当前尝试，由租约中写明（编号和启动时间）的进程拥有，没有心跳</td></tr>
+<tr><th scope="row">尝试在哪里创建</th><td>在两个函数里：第一次启动用 <code translate="no">AttemptStore.lease</code>，从暂停处接着运行（继续、单步、得到回答、重启）用 <code translate="no">BranchesOperations._resume_transaction</code>。各自在一个事务里检查并写入</td></tr>
 <tr><th scope="row">Worker 的租约</th><td>写明属于 Worker。下一个持有 <code translate="no">worker.lock</code> 的进程因此知道前一个 Worker 不再运行任何一轮，即使那个进程还没有完全退出</td></tr>
 <tr><th scope="row">进程退出，锁被释放</th><td>新 Worker 拿到锁后可关闭 record 中仍开放的尝试，除非记录的进程还在运行；这时等该进程退出后读取这一轮的结局</td></tr>
 <tr><th scope="row">有序停止、自更新检查点</th><td>都不碰别的进程拥有的一轮</td></tr>
-<tr><th scope="row">另一轮占用这条分支</th><td>不创建尝试。这一轮等待，Job 保留排队位置，“继续”以 <code translate="no">branch_busy</code> 被拒绝（<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">规则</a>）。</td></tr>
+<tr><th scope="row">另一轮占用这条分支</th><td>两个函数都不创建尝试，而是抛出 <code translate="no">BranchBusy</code>。这一轮等待，Job 保留排队位置，“继续”以 <code translate="no">branch_busy</code> 被拒绝（<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">规则</a>）。</td></tr>
 <tr><th scope="row">暂停或停止抢在启动方前面</th><td>启动一轮的每一步都是比较并交换（租约、激活），或是驱动可能拒绝的交接。无论哪一步输了，都由同一个检查重新读取执行，给它看到的控制意图让路。其他情况是启动方自己的失败。</td></tr>
 <tr><th scope="row">启动方输了时看到的情况</th><td>已暂停、没有检查点也没有尝试：什么也不写，之后的 Continue 再启动这一轮。取消中或已取消、没有尝试：由停止自己结束排队中的这一轮。取消中、尝试是启动方自己的且没有驱动收到过：这个尝试报告自己丢失，执行以已取消结束，取消命令生效，尝试以 <code translate="no">cancelled_during_activation</code> 结束。</td></tr>
 <tr><th scope="row">一轮无法启动</th><td>无论在哪一步失败，都由 <code translate="no">CanonicalAgentEntry.activate</code> 把这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，然后抛出异常。调用方不再结束它，重启也不会再接手。会话的锁被其他写入方持有时，它在约一分钟内重试。Worker 正在停止时，这一轮留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>
@@ -581,7 +583,7 @@
 <tr><th scope="row">执行控制</th><td>共享命令、检查点和修订；能力因执行而异</td><td>只测试声明的控制。强制工具、派生和合并路径保留限制。</td></tr>
 <tr><th scope="row">进程和恢复</th><td>默认 macOS App 上的归属、独立停止、输出保留和刷新</td><td>这些检查不能确立 Windows 和 Linux 的结果</td></tr>
 <tr><th scope="row">多个分支上的轮次</th><td>服务端：按分支准入、写入归分支、按分支报告运行状态和停止</td><td>两个分支并发完成且各有自己的 head；停止一个，另一个继续运行；运行时切换照常进行，那一轮在自己的分支上结束，选中不变</td></tr>
-<tr><th scope="row">前台操作</th><td>每个操作对分支的一次占用（<code translate="no">branch_holder.take</code>），由 <code translate="no">server_runtime/run_slots.py</code> 与其他 Worker 共享；compact、rewind、retry、edit、branch 和 function 都走 <code translate="no">reserve_operation</code>；<code translate="no">operation.cancel</code>；持久化记录和改动文件的回退 hold</td><td>一个分支上的操作和另一个分支的轮次并行；改动文件的回退被拒绝并写明正在运行的分支；另一个进程的 hold 会让本进程的操作被拒绝；第一个运行期间带同一个键重复的回退或撤销拿到第一个的结果，别的键照旧被拒绝，重复的发送得到 原请求的状态（<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>）</td></tr>
+<tr><th scope="row">前台操作</th><td>每个操作一个占用对象（<code translate="no">branch_holder.take</code>），由 <code translate="no">server_runtime/run_slots.py</code> 与其他 Worker 共享；服务端经 <code translate="no">reserve_operation</code> 取得它；<code translate="no">operation.cancel</code>；持久化记录和改动文件的回退 hold</td><td>一个分支上的操作和另一个分支的轮次并行；改动文件的回退被拒绝并写明正在运行的分支；另一个进程的 hold 会让本进程的操作被拒绝；第一个运行期间带同一个键重复的回退或撤销拿到第一个的结果，别的键照旧被拒绝，重复的发送得到 原请求的状态（<code translate="no">tests/component/webui/chat/test_keyed_operation_repeat.py</code>）</td></tr>
 </tbody>
 </table>
 

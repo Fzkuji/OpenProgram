@@ -388,7 +388,7 @@
 <tr><th scope="row"><code translate="no">/compact</code> 作为操作</th><td><code translate="no">server_runtime/run_slots.py</code>、<code translate="no">websocket_actions/chat/commands.py</code>；终端 Ctrl-C 在 <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
 <tr><th scope="row">HEAD 完整性</th><td><code translate="no">state/store/session/session_store/messages.py</code>；<code translate="no">interfaces/server/persistence.py</code> 去掉 <code translate="no">head_id</code></td></tr>
 <tr><th scope="row">未实现：在当前轮内部切分</th><td>轮次中途和超长压缩只覆盖该轮用户消息之前的历史；自身步骤超出窗口的轮次仍依赖请求检查点。覆盖该轮已完成的步骤需要每一步结束时就存储，并把转录标记放在轮次中间</td></tr>
-<tr><th scope="row">未实现：进程内终端经由服务器</th><td>旧的 Python REPL 的 <code translate="no">/compact</code> 在自己的进程里运行，不经过分支的前台槽位</td></tr>
+<tr><th scope="row">未实现：进程内终端经由服务器</th><td>旧的 Python REPL 的 <code translate="no">/compact</code> 在自己的进程里运行，不占用分支</td></tr>
 <tr><th scope="row">未实现：未读的任务结果</th><td>恢复的状态列出运行中的任务；结果从未被读过的已结束任务还没有跟踪</td></tr>
 </tbody>
 </table>

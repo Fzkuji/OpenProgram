@@ -205,7 +205,7 @@
 <details>
 <summary>Why, and acceptance</summary>
 <p>Page loads, run-state probes, branch switches, renames and settings read a conversation inside <code translate="no">async def</code> handlers. A turn holding the conversation, or another process writing it, froze every connection for up to the lock's 60 s wait.</p>
-<p>Slot admission waited only 0.25 s and read a timeout as a running turn, so a send to a conversation held that long was refused <code translate="no">run_active</code> and re-queued behind a turn that did not exist.</p>
+<p>Taking a branch waited only 0.25 s and read a timeout as a running turn, so a send to a conversation held that long was refused <code translate="no">run_active</code> and re-queued behind a turn that did not exist.</p>
 <p>Codex keeps one writer lock file per thread (<code translate="no">~/.codex/thread-writer-locks</code>) and serves its clients from an async runtime; a request waiting for a thread's writer waits in its own task. The same rule here: the loop never waits for a conversation.</p>
 <table class="stack fixed">
 <caption>With the conversation held on another thread</caption>

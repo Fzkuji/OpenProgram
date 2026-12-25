@@ -251,7 +251,7 @@
 
 <h2 id="check-in-turn">检查轮次</h2>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 212" role="img" aria-label="wake 在线程启动前记录检查。检查在从 head 分出的隐藏旁支上运行，只读工具，不占运行槽位。finish_check_in 以 nothing_new、reported 或 interrupted 结束。">
+<svg class="fig-wide" viewBox="0 0 680 212" role="img" aria-label="wake 在线程启动前记录检查。检查在从 head 分出的隐藏旁支上运行，只读工具，不占用分支。finish_check_in 以 nothing_new、reported 或 interrupted 结束。">
   <defs><marker id="ao-c" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="40">开始</text>
   <text class="t-cmd notranslate" translate="no" x="0" y="66">wake()</text>
@@ -259,7 +259,7 @@
   <line class="ln" x1="150" y1="33" x2="222" y2="33" marker-end="url(#ao-c)"/>
   <text class="t-big" x="230" y="40">旁支</text>
   <text class="t-soft" x="230" y="66">从 head 分出，隐藏</text>
-  <text class="t-soft" x="230" y="86">只读工具，不占运行槽位</text>
+  <text class="t-soft" x="230" y="86">只读工具，不占用分支</text>
   <line class="ln" x1="400" y1="33" x2="462" y2="33" marker-end="url(#ao-c)"/>
   <text class="t-big" x="470" y="40">结束</text>
   <text class="t-cmd notranslate" translate="no" x="470" y="66">finish_check_in()</text>
@@ -275,7 +275,7 @@
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>开始</strong><small><code translate="no">wake()</code></small><small>先记录 check_in</small></li>
-  <li><strong>旁支</strong><small>从 head 分出，隐藏</small><small>只读工具，不占运行槽位</small></li>
+  <li><strong>旁支</strong><small>从 head 分出，隐藏</small><small>只读工具，不占用分支</small></li>
   <li><strong>结束</strong><small><code translate="no">finish_check_in()</code></small></li>
   <li class="flow-end"><small><code translate="no">nothing_new</code>: 没有要说的</small><small><code translate="no">reported</code>: 写了一条报告</small><small><code translate="no">interrupted</code>: 被重启打断</small></li>
 </ol>
@@ -289,7 +289,7 @@
 <tr><th scope="row">上下文</th><td><code translate="no">prepare(tail_tokens=16000)</code>：当前摘要（不计入）加上放得下的最新步骤，按模型实际收到的内容计量，在步骤边界处截断（<code translate="no">context/session_dag/tail.py</code>）。一个步骤是一条用户消息、一条回复，或一次调用连同结果；保留的调用会连带保留它的回复。超出预算的最新步骤同样不放入。有内容被略去时，尾部前有一条说明，指向 <code translate="no">read_conversation</code>。</td></tr>
 <tr><th scope="row">溢出</th><td>自动压缩和溢出恢复都跳过；溢出使该轮失败，记为 <code translate="no">interrupted</code>。</td></tr>
 <tr><th scope="row"><code translate="no">background=True</code></th><td>不设状态、未读圆点、模型、上下文大小、标题，不清收件箱，不命名分支。<code translate="no">bound_reply</code> 不投递。</td></tr>
-<tr><th scope="row">不占运行槽</th><td>所有者可以同时输入。它不占用分支（<code translate="no">branch_holder.branch_of</code>）：<code translate="no">background</code>，权限 <code translate="no">runtime_authority(local_owner_authority(), "always_on")</code>，非交互。</td></tr>
+<tr><th scope="row">不占用分支</th><td>所有者可以同时输入（<code translate="no">branch_holder.branch_of</code>）：<code translate="no">background</code>，权限 <code translate="no">runtime_authority(local_owner_authority(), "always_on")</code>，非交互。</td></tr>
 <tr><th scope="row">权限</th><td>对话的模式和规则，不增加。需要审批的调用被拒绝；提示词要求用 <code translate="no">approval</code> 类汇报询问。</td></tr>
 <tr><th scope="row"><code translate="no">model_override</code></th><td><code translate="no">check_in_model</code>，否则用对话所选模型</td></tr>
 <tr><th scope="row"><code translate="no">tools_override</code></th><td><code translate="no">read</code>、<code translate="no">grep</code>、<code translate="no">glob</code>、<code translate="no">list</code>、<code translate="no">web_search</code>、<code translate="no">web_fetch</code>、<code translate="no">read_conversation</code>、<code translate="no">list_agents</code>、<code translate="no">memory_search</code>、<code translate="no">memory_get</code>、<code translate="no">task_list</code>、<code translate="no">open_work</code>、<code translate="no">get_goal</code>、<code translate="no">always_on_report</code>、<code translate="no">always_on_schedule</code>。对话的网页搜索选择为关时，或对话没有选择而 Agent 的选择为关时（Agent 的指定工具里没有它也算关），去掉 <code translate="no">web_search</code>；<code translate="no">web_fetch</code> 保留，和普通回合一样。</td></tr>

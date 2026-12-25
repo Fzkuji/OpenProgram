@@ -205,7 +205,7 @@
 <details>
 <summary>原因与验收</summary>
 <p>页面加载、运行状态查询、切换分支、改名和设置都在 <code translate="no">async def</code> 处理器里读会话。一轮占着会话，或别的进程在写它，所有连接都会冻结，最长到锁的 60 秒等待。</p>
-<p>槽位准入只等 0.25 秒，并把超时当成有轮次在运行，于是发往被占这么久的会话的消息被拒绝为 <code translate="no">run_active</code>，排到一个并不存在的轮次后面。</p>
+<p>占用分支只等 0.25 秒，并把超时当成有轮次在运行，于是发往被占这么久的会话的消息被拒绝为 <code translate="no">run_active</code>，排到一个并不存在的轮次后面。</p>
 <p>Codex 每个线程一个写入锁文件（<code translate="no">~/.codex/thread-writer-locks</code>），由异步运行时服务客户端；等线程写入者的请求在自己的任务里等。这里是同一条规则：循环从不等会话。</p>
 <table class="stack fixed">
 <caption>会话被另一线程占着时</caption>
