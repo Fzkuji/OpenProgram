@@ -483,7 +483,6 @@ class ActivationOperations:
 
     def fail_admission(
         self, admission: shared.CanonicalAgentAdmission, *, reason_code: str,
-        target: ExecutionStatus = ExecutionStatus.FAILED,
         failure_text: str | None = None,
     ) -> bool:
         """Finish an admitted turn that could not create a live owner.
@@ -508,8 +507,8 @@ class ActivationOperations:
                 attempt_id=attempt.attempt_id,
                 generation=attempt.generation,
                 expected_execution_version=leased.status_version,
-                target=target,
-                outcome="cancelled" if target is ExecutionStatus.CANCELLED else "failed",
+                target=ExecutionStatus.FAILED,
+                outcome="failed",
                 reason_code=reason_code,
                 failure_text=failure_text,
             )

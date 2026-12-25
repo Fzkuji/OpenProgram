@@ -849,11 +849,10 @@ class CanonicalAgentAdapter:
         admission: CanonicalAgentAdmission,
         *,
         reason_code: str = "activation_failed",
-        target: ExecutionStatus = ExecutionStatus.FAILED,
         failure_text: str | None = None,
     ) -> bool:
         return bool(self.driver.fail_admission(
-            admission, reason_code=reason_code, target=target, failure_text=failure_text,
+            admission, reason_code=reason_code, failure_text=failure_text,
         ))
 
 

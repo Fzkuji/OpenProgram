@@ -396,7 +396,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         # Admission itself can consume the remaining time. Do not start
         # the model, or cancel an execution that another owner took over.
         with print_stop.signals_noted():
-            closed = _cancel_admission(adapter, admission)
+            closed = _cancelled(admission.execution_id, unless_taken=True)
         claim.release()
         run.timed_out(
             f"Timed out before activating execution {run.execution_id}."
@@ -434,7 +434,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
             # from it as a Worker client can. Never stop by session ID.
             if not finished.is_set():
                 with print_stop.signals_noted() as noted:
-                    _stop_run(adapter, admission, finished, outcome, run, noted=noted)
+                    _stop_run(admission, finished, outcome, run, noted=noted)
             run.timed_out(
                 f"Timed out waiting for execution {run.execution_id}. "
                 + (_LEFT_RUNNING if run.left_running else "The local run has ended."))
@@ -446,7 +446,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
             on_stop()
         while True:
             try:
-                _stop_run(adapter, admission, finished, outcome, run)
+                _stop_run(admission, finished, outcome, run)
                 break
             except KeyboardInterrupt:
                 # A second signal raised before the hold took it in: it
@@ -500,20 +500,27 @@ _LEFT_RUNNING = ("the run had not stopped when the command left; the usage "
                  "summary may miss its last requests")
 
 
-def _cancel_admission(adapter, admission) -> bool:
-    """Close this admission if the driver has not activated it yet."""
+def _cancelled(execution_id: str, *, unless_taken: bool = False) -> bool:
+    """Cancel an execution, and whether it has ended by that: at once when nothing runs it yet.
+    With ``unless_taken`` one that another owner runs meanwhile goes on."""
+    from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.model import ExecutionStatus
+    from openprogram.runtime.execution.run_control import cancel_execution
+
+    def status() -> ExecutionStatus:
+        return default_store().get_execution(execution_id).status
 
     try:
-        return adapter.fail_admission(
-            admission, reason_code="cli_print_cancelled", target=ExecutionStatus.CANCELLED,
-        )
-    except Exception:  # noqa: BLE001 - already settled by the driver
-        _log.debug("print admission already settled", exc_info=True)
+        if unless_taken and status() is not ExecutionStatus.QUEUED:
+            return False
+        cancel_execution(execution_id)
+        return status() is ExecutionStatus.CANCELLED
+    except Exception:  # noqa: BLE001 - it ended by itself
+        _log.debug("print run %s not cancelled", execution_id, exc_info=True)
         return False
 
 
-def _stop_run(adapter, admission, finished: threading.Event,
+def _stop_run(admission, finished: threading.Event,
               outcome: dict[str, Any], run: PrintRun, *,
               noted: threading.Event | None = None) -> None:
     """Cancel an interrupted run and wait for it to stop.
@@ -531,13 +538,7 @@ def _stop_run(adapter, admission, finished: threading.Event,
     # raised into the middle of a store write, and shortens the wait below.
     if noted is None:
         noted = hold_signals()
-    from openprogram.runtime.execution.run_control import cancel_execution
-
-    _cancel_admission(adapter, admission)
-    try:
-        cancel_execution(admission.execution_id)
-    except Exception:  # noqa: BLE001 - already ended, or never activated
-        _log.debug("print run %s not cancelled", admission.execution_id, exc_info=True)
+    _cancelled(admission.execution_id)
     clock = print_stop.StopClock(noted)
     clock.sent()
     if not clock.wait_for(finished):

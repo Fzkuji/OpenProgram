@@ -19,7 +19,6 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
 from openprogram.interfaces.send_refusal import SEND_REFUSALS
 from tests.support.refusal_frames import CASES, REPEAT_CASES, frames_of
 from tests.component.cli.test_print_turn import MODEL, provider  # noqa: F401
-from tests.component.webui.chat.test_send_after_result import slots  # noqa: F401
 from tests.component.providers.scripted_provider import ScriptedText
 from tests.support.claims import give_back, have
 
@@ -309,7 +308,7 @@ def test_standalone_does_not_resolve_or_contact_worker(provider, monkeypatch, ca
 
 
 def test_print_reconciles_the_worker_receipt_across_real_handlers(
-    real_agent_chat, slots, monkeypatch, capsys,
+    real_agent_chat, monkeypatch, capsys,
 ):
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
     from openprogram.interfaces.server.websocket_actions.runtime import handle_execution_replay

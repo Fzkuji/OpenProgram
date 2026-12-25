@@ -805,9 +805,11 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
 
     from openprogram.interfaces.cli.print_mode import print_turn
     from openprogram.runtime.conversation import production_driver
+    from openprogram.runtime.execution import default_store
 
     stopped = Event()
-    cancelled, activated, closed = [], [], []
+    cancelled, activated = [], []
+    record = SimpleNamespace(status=ExecutionStatus.RUNNING if stage == "taken_elsewhere" else ExecutionStatus.QUEUED)
     clock = SimpleNamespace(now=0)
     if stage != "active":
         monkeypatch.setattr(print_turn.print_stop, "time", SimpleNamespace(monotonic=lambda: clock.now))
@@ -824,15 +826,14 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
             activated.append(admission.execution_id)
             return None, SimpleNamespace(stopped=stopped.wait(2), final_text="late", structured_output=None)
 
-        def fail_admission(self, admission, *, target, **kwargs):
-            closed.append((admission.execution_id, target))
-            return stage == "before_activation"
-
     def cancel(execution_id):
         cancelled.append(execution_id)
+        record.status = ExecutionStatus.CANCELLED
         stopped.set()
 
     monkeypatch.setattr("openprogram.runtime.execution.run_control.cancel_execution", cancel)
+    if stage != "active":
+        monkeypatch.setattr(type(default_store()), "get_execution", lambda _store, _id: record)
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", Adapter)
     monkeypatch.setattr(print_turn, "chosen_model", lambda *args: "p/model")
     monkeypatch.setattr(print_turn, "_prepare_session", lambda *args, **kwargs: None)
@@ -841,8 +842,8 @@ def test_stream_send_standalone_timeout_only_stops_its_own_admission(send_print,
     assert final["error_reason"] == "timeout" and final["error_retryable"] is False
     assert final["execution_id"] == RUN and not final["reply"]
     assert final["error_kind"] == ("execution_unconfirmed" if stage == "taken_elsewhere" else "wait_timeout")
-    assert closed == [(RUN, ExecutionStatus.CANCELLED)]
-    assert activated == cancelled == ([RUN] if stage == "active" else [])
+    assert activated == ([RUN] if stage == "active" else [])
+    assert cancelled == ([] if stage == "taken_elsewhere" else [RUN])
 
 
 @pytest.mark.parametrize("seconds", ["0", "-1"])
