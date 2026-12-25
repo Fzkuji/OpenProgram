@@ -19,7 +19,8 @@ The Worker serves the server with the gateway's own MCP servers
 worthless once it ended. The call runs in the turn's own context, so the tool knows the
 conversation, its folder and its processes. What a call runs is decided by the conversation's
 permission mode and put to the person on the same card the agent's own requests use; the agent
-itself is told not to ask a second time.
+itself is told not to ask a second time. The call is matched with the agent's card of it
+(``HarnessTurn.card_of``), so one that was refused or got no answer ends as not run.
 """
 from __future__ import annotations
 
@@ -34,7 +35,11 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from openprogram.runtime.harnesses.turn import HarnessTurn
+    from openprogram.runtime.permissions.refusal import Refusal
 
 _log = logging.getLogger(__name__)
 
@@ -64,7 +69,6 @@ class Access:
 
     req: Any
     harness_id: str
-    publish: Callable[[dict], None]
     cancel_event: threading.Event
     execution_context: Mapping[str, Any]
     context: contextvars.Context = field(repr=False)
@@ -72,6 +76,8 @@ class Access:
     ended: threading.Event = field(default_factory=threading.Event)
     #: What the tools say beside their own description, by name; a tool of :data:`TOOLS` it lacks is not given.
     about: Mapping[str, str] = field(default_factory=dict)
+    #: The turn the calls belong to, set when it begins.
+    turn: Optional[HarnessTurn] = field(default=None, repr=False)
 
     def _address(self) -> tuple[str, str]:
         from openprogram.models.gateway import keys
@@ -114,15 +120,14 @@ def current() -> Optional[Access]:
 
 
 @contextmanager
-def turn(req: Any, harness_id: str, *, on_event: Any, cancel_event: Any,
-         execution_context: Any) -> Iterator[Optional[Access]]:
+def turn(req: Any, harness_id: str, *, cancel_event: Any, execution_context: Any) -> Iterator[Optional[Access]]:
     """Serve the tools to the agent while its turn runs."""
     about = _about(req)
     if not _given(about):
         yield None
         return
-    access = Access(req, harness_id, on_event or (lambda _frame: None), cancel_event or threading.Event(),
-                    execution_context or {}, contextvars.copy_context(), about=about)
+    access = Access(req, harness_id, cancel_event or threading.Event(), execution_context or {},
+                    contextvars.copy_context(), about=about)
     _turns[access.token] = access
     mark = _current.set(access)
     try:
@@ -198,9 +203,14 @@ def call(token: str, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _run(access: Access, tool: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    refused, runs = _decide(access, tool.name, arguments)
-    if refused:
-        return _result(refused, True)
+    from openprogram.runtime.execution.run_control.stop_reasons import NOT_RUN_TEXT
+
+    call_id = access.turn.card_of(tool.name, arguments) if access.turn is not None else ""
+    allowed, refused, runs = _decide(access, call_id, tool.name, arguments)
+    if not allowed:
+        if refused is not None and access.turn is not None:
+            access.turn.refused[call_id] = refused
+        return _result(refused.text if refused is not None else NOT_RUN_TEXT, True)
     if runs:
         arguments[_FILLED] = runs  # what was approved is what runs
     stop = _Stop(access)
@@ -243,18 +253,20 @@ async def _execute(tool: Any, arguments: dict[str, Any], stop: _Stop) -> Any:
         watcher.cancel()
 
 
-def _decide(access: Access, name: str, arguments: dict[str, Any]) -> tuple[str, Optional[dict[str, Any]]]:
-    """Why the call is refused ("" for one that runs), and the command it was approved to run."""
+def _decide(access: Access, call_id: str, name: str, arguments: dict[str, Any]
+            ) -> tuple[bool, Optional[Refusal], Optional[dict[str, Any]]]:
+    """Whether the call runs; the refusal of one that does not, None when nobody answered; and the
+    command it was approved to run."""
     from openprogram.runtime.harnesses.permissions import allowed_now, current_request, evaluate_harness_permission
-    from openprogram.runtime.permissions import tool_profiles
+    from openprogram.runtime.permissions import refusal, tool_profiles
     from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
 
     if name == _SEARCH:
-        return "", None     # it reads what the person gave this conversation, in every mode
+        return True, None, None     # it reads what the person gave this conversation, in every mode
     request = current_request(access.req)
     profile = tool_profiles.profile(name)
     if profile is not None and profile.reads_only is not None and profile.reads_only(arguments):
-        return "", None
+        return True, None, None
     runs = tool_profiles.named_call(name, arguments)
     if runs is not None:
         # The command found now is the one decided on and run.
@@ -262,22 +274,22 @@ def _decide(access: Access, name: str, arguments: dict[str, Any]) -> tuple[str, 
         arguments = {**arguments, _FILLED: command}
     decision = evaluate_harness_permission(request, tool=name, arguments=arguments)
     if decision.refusal is not None:
-        return decision.refusal.text, None
+        return False, decision.refusal, None
     if runs is None:
-        return "", None     # it acts on what an approved call started, so nobody is asked
+        return True, None, None     # it acts on what an approved call started, so nobody is asked
     if decision.outcome == "ask":
         owner = live_owner_from(access.execution_context, access.req.session_id, access.harness_id)
-        if owner is None:
-            return "The command needs an approval, and nobody can give one here.", None
-        answer = ask_live_approval(
-            owner, tool=runs.tool.name, arguments=command,
-            allowed_scopes=("once",), publish=access.publish,
-            cancel_event=access.cancel_event, ended=access.ended.is_set,
+        if owner is None or access.turn is None:
+            return False, refusal.outside_agent(runs.tool.name, command, "NO_ONE_TO_APPROVE"), None
+        answer = access.turn.ask(
+            ask_live_approval, owner, call_id, tool=runs.tool.name, arguments=command,
+            allowed_scopes=("once",), ended=access.ended.is_set,
             allowed_now=allowed_now(access.req, tool=name, arguments=arguments),
         )
         if not answer.allowed:
-            return "The person declined this command.", None
-    return "", command
+            declined = answer.outcome == "deny"
+            return False, refusal.declined(runs.tool.name, command, note=answer.note) if declined else None, None
+    return True, None, command
 
 
 def _result(text: str, is_error: bool = False) -> dict[str, Any]:

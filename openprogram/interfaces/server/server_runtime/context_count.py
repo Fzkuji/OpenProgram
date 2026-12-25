@@ -109,11 +109,13 @@ def _count(session_id: str, conv: dict) -> None:
         if is_behind(conv) and not _goes_on(session_id, conv):
             estimate(session_id)
         return
-    usage = conv.pop("_turn_usage", None)
-    if is_behind(conv):
+    # A report of a branch that was left says nothing of the shown one.
+    branch_id, msg_id, usage = conv.pop("_turn_usage", None) or (None, "", None)
+    counted = (conv.get("_last_context_stats") or {}).get("head_id")
+    if usage is not None and not is_behind(conv) and branch_id == (state._selected_branch(session_id) or ""):
+        record_ended_turn(session_id, conv, msg_id, usage)
+    elif is_behind(conv) or _counted_head(session_id) != counted:
         estimate(session_id)
-    elif usage is not None:
-        record_ended_turn(session_id, conv, *usage)
 
 
 def _goes_on(session_id: str, conv: dict) -> bool:

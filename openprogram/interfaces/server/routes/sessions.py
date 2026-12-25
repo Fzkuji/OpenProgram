@@ -1463,9 +1463,9 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         sess_row, _ = resolve_session_by_id_or_title(db, target, include_archived=True)
         if sess_row is not None:
             sid = str(sess_row["id"])
+            discarded = inbox.clear(sid, detail=reason)
             cancelled = cancel_session_executions(sid)
             stopped_count = sum(_checked_cancellation(item, sid) for item in cancelled)
-            discarded = inbox.clear(sid, reason=reason or "stopped from CLI")
             if archive and not sess_row.get("archived"):
                 if not db.set_archived(sid, True):
                     return _unconfirmed("Archive")

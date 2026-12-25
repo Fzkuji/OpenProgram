@@ -35,7 +35,7 @@ def _state(row: dict[str, Any]) -> str:
         done = row.get("progress")
         return (tr("updating", "正在更新") if row.get("updating") else tr("downloading", "正在下载")) + (
             f" {round(done * 100)}%" if done is not None else "")
-    download = tr(" · download ", " · 需要下载") + read(row, "size") if row["size"] else ""
+    download = tr(" · download ", " · 下载量") + read(row, "size") if row["size"] else ""
     if row.get("covered"):
         # Something already on this computer does the job; a download is still possible.
         return tr("not needed", "不需要") + f" · {read(row, 'detail')}{download}"

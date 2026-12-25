@@ -854,9 +854,9 @@ class CodexTurn(HarnessTurn):
             return
         result, is_error, outcome = codex_items.result_of(item)
         self._start_item(item_id, card)
-        if outcome != "not_started":
+        if outcome == "completed" or kind == "commandExecution" and outcome != "not_started":
             self.refused.pop(item_id, None)  # the command ran, and what was declined is a part of it
-        elif self.refused.get(item_id) is None and not self.cancel_event.is_set():
+        elif outcome == "not_started" and self.refused.get(item_id) is None and not self.cancel_event.is_set():
             from openprogram.runtime.permissions.refusal import outside_agent
             self.refused[item_id] = outside_agent(card.tool, card.arguments, "AGENT_DENIED")
         if card.provider_executed:
@@ -904,7 +904,7 @@ class CodexTurn(HarnessTurn):
                 self.refused[item_id] = verdict.refusal
             self.server.respond(message["id"], {"decision": "accept" if verdict.outcome == "allow" else "decline"})
             return
-        decision = self._ask(
+        decision = self.ask(
             ask_live_approval, owner, item_id, tool=tool, arguments=arguments,
             reason=reason, write_root=str(params.get("grantRoot") or "") if tool == "apply_patch" else "",
             allowed_scopes=("once", "session"),

@@ -47,7 +47,7 @@ def _delete(session_id: str) -> list[str]:
     from openprogram.runtime.context.session_database import default_db
 
     # A turn that went on would write into the deleted record, and its questions would stay open in every window.
-    _s._stop_session_work(session_id, reason="the target session was deleted")
+    _s._stop_session_work(session_id)
     _s._cleanup_session_resources(session_id)
     if not private_chats.is_private(session_id):
         default_db().delete_session(session_id)

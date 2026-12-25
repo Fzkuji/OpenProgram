@@ -238,8 +238,7 @@ def _chart_event(event: Mapping[str, Any], index: Any, chart: ChartReads, jobs: 
     if kind == "replied":
         return {"kind": kind, "at": event["at"], "text": event["text"][:CHART_VALUE_CHARS]}
     if kind == "attempt":
-        failure = event["failure_text"]
-        return {**event, "failure_text": failure[:CHART_ERROR_CHARS] if isinstance(failure, str) else None}
+        return {**event, **{key: event[key] and event[key][:CHART_ERROR_CHARS] for key in ("failure_text", "failure_text_zh")}}
     if kind != "subagent":
         return None
     job = jobs.get(event["job_id"])
@@ -510,6 +509,7 @@ def _attempt_events(link: RunExecution, reads: RunReads) -> list[dict[str, Any]]
             "number": attempt.generation,
             "ended_at": attempt.ended_at, "status": attempt.status.value, "outcome": attempt.outcome,
             "reason_code": record.reason_code if last else None, "failure_text": attempt.failure_text,
+            "failure_text_zh": attempt.failure_text_zh,
             "checkpoint_id": checkpoints.get(attempt.attempt_id) or (record.checkpoint_head_id if last else None),
         })
     return events

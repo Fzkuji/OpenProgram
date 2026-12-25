@@ -75,7 +75,7 @@
 <tr><th scope="row"><code translate="no">runtime/conversation/turn_runtime/error_path.py</code></th><td>对话轮；分类、保存 <code translate="no">error_metadata</code>、填 <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/transcript/rows.py</code></th><td>从存储的消息投影出这些字段，并加上 <code translate="no">errorHeadline</code> 和 <code translate="no">errorHeadlineZh</code></td></tr>
 <tr><th scope="row">手机 App</th><td>显示说明，没有说明时显示通用的一句；原文作为错误详情折叠在下面。通用的一句由 <code translate="no">failure_text.py</code> 的 <code translate="no">UNSAID</code> 生成</td></tr>
-<tr><th scope="row">网页、终端</th><td>绘制该行：先是说明，原文在下方。工具定义被拒绝时，原文如果也出现在回复里，网页会隐藏它</td></tr>
+<tr><th scope="row">网页、终端</th><td>绘制该行：先是说明，没有说明时是同样生成的通用的一句，原文在下方。工具定义被拒绝时，原文如果也出现在回复里，网页会隐藏它</td></tr>
 <tr><th scope="row">聊天渠道、终端里的 <code translate="no">openprogram -p</code></th><td>用读者的语言给出说明</td></tr>
 </tbody>
 </table>

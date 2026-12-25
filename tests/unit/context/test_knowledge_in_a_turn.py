@@ -176,7 +176,7 @@ def test_an_outside_agent_searches_the_collections_of_its_conversation(tmp_path,
     monkeypatch.setattr(knowledge_updates, "update_if_due", lambda collections: None)
     monkeypatch.setattr(execution, "current_session_id", lambda: "c1")
     default_db().create_session("c1", "main")
-    turn = lambda: host_tools.turn(_req(), "codex", on_event=None, cancel_event=None, execution_context=None)  # noqa: E731
+    turn = lambda: host_tools.turn(_req(), "codex", cancel_event=None, execution_context=None)  # noqa: E731
     with turn() as access:
         assert access is None, "a conversation without collections is given no search"
 

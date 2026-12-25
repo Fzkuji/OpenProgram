@@ -244,10 +244,11 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">分支已不存在</th><td>立即退回（<code translate="no">delivery.branch_deleted</code>）</td></tr>
 <tr><th scope="row">资源限制拒绝它，等待也不会改变</th><td>立即退回（<code translate="no">delivery.refused</code>）</td></tr>
 <tr><th scope="row">其他失败，例如数据库被锁定</th><td>在 2、4、8、16、32、60、60 秒后重试，与结果通知相同（<code translate="no">notices.next_try</code>）。第八次失败时退回（<code translate="no">delivery.not_started</code>）。尝试次数保存在条目上，重启后不会从头开始</td></tr>
+<tr><th scope="row">整个对话被停止或删除</th><td>在取消它的执行之前退回（<code translate="no">delivery.stopped</code>、<code translate="no">delivery.deleted</code>；<code translate="no">inbox.clear</code>）。对话发给自己的消息随它结束，不通知任何一方</td></tr>
 </tbody>
 </table>
 <ul>
-<li>退回是指这条消息的 Job 以该原因失败结束（<code translate="no">JobRunner.give_back</code>）。发送方得知它的方式与得知其他结束相同：对话收到通知，<code translate="no">openprogram sessions send</code> 和 MCP 桥从所等待的 Job 得知。<code translate="no">agent_result.NOT_DELIVERED</code> 是唯一写明这些原因的地方。</li>
+<li>退回是指这条消息的 Job 以该原因失败结束（<code translate="no">JobRunner.give_back</code>）。发送方得知它的方式与得知其他结束相同：对话收到通知，<code translate="no">openprogram sessions send</code> 和 MCP 桥从所等待的 Job 得知。引导消息的后备条目没有 Job，其发送方收到同样的通知（<code translate="no">notices.queue_returned</code>）。<code translate="no">agent_result.NOT_DELIVERED</code> 是唯一写明这些原因的地方。</li>
 <li>先结束 Job，再删除条目；崩溃留下的条目由下一次排空删除。同一分支上更晚的消息在同一次排空中继续。</li>
 <li>要重新发送，由发送方再次发送原文。不需要撤回，因为已没有消息在等待。</li>
 <li>缺少模型、登录被拒绝或缺少文件是在交出之后由运行发现的。它只结束那个 Job，不会阻塞队列。</li>

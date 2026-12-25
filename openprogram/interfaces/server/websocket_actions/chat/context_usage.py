@@ -17,7 +17,7 @@ def record_turn_usage(session_id: str, branch_id: str, usage: dict, *, msg_id: s
     conv = _s._sessions.get(session_id)
     if conv is None or (_s._selected_branch(session_id) or "") != branch_id:
         return
-    conv["_turn_usage"] = (msg_id, usage)
+    conv["_turn_usage"] = (branch_id, msg_id, usage)
     if not ended:
         _record_context_usage(session_id, msg_id, conv, usage, model=model, context_window=context_window)
 

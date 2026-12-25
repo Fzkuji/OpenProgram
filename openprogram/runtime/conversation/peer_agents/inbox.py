@@ -19,7 +19,8 @@ acceptable).
 A message that cannot be handed over does not stay: :func:`_give_back` ends
 its Job as failed with a reason (``agent_result.NOT_DELIVERED``), which tells
 its sender, and the later messages go on. A branch that is no longer there and
-a refusal that a wait does not change give it back at once. Any other failure
+a refusal that a wait does not change give it back at once, and so does a stop
+or the deletion of the whole conversation (:func:`clear`). Any other failure
 is tried again after a growing pause, with the numbers of a result notice
 (``notices.next_try``, ``notices.ADMIT_ATTEMPTS``). The tries are counted on
 the entry, so a restart goes on where it was.
@@ -240,7 +241,7 @@ def enqueue(
             _due.add(target_session_id)
             from openprogram.runtime.jobs.notices import announce_due
             announce_due()
-    if dropped is not None:
+    if dropped is not None and not _steer_taken(dropped):  # one the turn took needs no fallback
         try:
             _give_back(target_session_id, dropped, "delivery.inbox_full")
         except Exception:
@@ -248,33 +249,6 @@ def enqueue(
             _log.warning("message dropped from the full inbox of session %s not given back",
                          target_session_id, exc_info=True)
     return "queued"
-
-
-def _notify_sender(entry: dict[str, Any], content: str) -> None:
-    """Leave a system notice in the entry's sender session. Best-effort;
-    the notice is a runtime-display node and must not move the sender's
-    head."""
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        from openprogram.runtime.conversation.peer_agents.addressing import _session_meta
-        store = default_db()
-        sender = entry.get("sender_session_id")
-        meta = _session_meta(store, sender) if sender else None
-        if not sender or meta is None:
-            return
-        head_before = meta.get("head_id")
-        store.append_message(sender, {
-            "id": uuid.uuid4().hex[:12],
-            "role": "assistant",
-            "display": "runtime",
-            "function": "send_message",
-            "content": content,
-            "predecessor": head_before,
-            "timestamp": time.time(),
-        }, advance_head=False)
-    except Exception:
-        # Best-effort notice: the inbox operation itself already succeeded.
-        _log.warning("inbox notice not recorded in sender session %s", entry.get("sender_session_id"), exc_info=True)
 
 
 def discard_job(session_id: str, job_id: str) -> bool:
@@ -310,13 +284,12 @@ def discard_tracked_job(job_id: str) -> bool:
     return removed
 
 
-def clear(session_id: str, *, reason: str = "the target session was stopped") -> int:
-    """Session-level cancel: drop every queued entry for ``session_id``
-    and leave a system notice in each sender session.
+def clear(session_id: str, reason_code: str = "delivery.stopped", *, detail: str = "") -> int:
+    """Give back every message that waits for ``session_id``, which is stopped or deleted as a whole.
 
-    A user stopping a session wants all of its work to stop — the turn
-    in flight AND the queued messages that would each have started a new
-    turn at drain time. Returns the number of entries cleared.
+    Called before its executions are cancelled: a cancelled Job says nothing to
+    its sender. A message from this conversation itself is stopped with its
+    sender, and nobody is told. Returns the number of entries cleared.
     """
     path = _inbox_path(session_id)
     if path is None or not path.exists():
@@ -326,23 +299,17 @@ def clear(session_id: str, *, reason: str = "the target session was stopped") ->
         if entries:
             _write(path, [])
     for entry in entries:
-        preview = str(entry.get("message") or "").replace("\n", " ")[:200]
-        _notify_sender(entry, (
-            f"[send_message] your queued message to session {session_id} "
-            f"was discarded: {reason}. It was not delivered. "
-            f"Message: {preview}"
-        ))
-        # A tracked-job entry has a pending Job entity waiting on the
-        # delivery — flip it to cancelled so the dispatcher's
-        # The tracked execution does not wait forever on work that will never run.
-        tid = entry.get("job_id")
-        if tid:
-            try:
+        job_id = entry.get("job_id")
+        try:
+            if entry.get("sender_session_id") != session_id:
+                if not _steer_taken(entry):
+                    _give_back(session_id, entry, reason_code, detail=detail)
+            elif job_id:
                 from openprogram.runtime.jobs import get_runner
-                get_runner().cancel_execution(str(tid), reason=f"withdrawn: {reason}")
-            except Exception:
-                # The entry is already withdrawn; a stale job is reconciled later.
-                _log.warning("tracked job %s not cancelled after inbox discard in session %s", tid, session_id, exc_info=True)
+                get_runner().cancel_execution(str(job_id), reason_code="cancel.session")
+        except Exception:
+            # The entry is withdrawn already; its Job ends with the conversation's work, or in the recovery.
+            _log.warning("message to session %s not given back", session_id, exc_info=True)
     return len(entries)
 
 
@@ -445,16 +412,13 @@ def _pause(session_id: str, entry: dict[str, Any]) -> None:
 
 def _give_back(session_id: str, entry: dict[str, Any], reason_code: str, *, detail: str = "") -> None:
     """Tell the sender that the message was not delivered, and why: its Job
-    ends as failed, which reaches whoever waits for it. An entry without a Job
-    (the fallback of a steer) leaves a notice in the sender's conversation."""
-    from openprogram.runtime.jobs import get_runner
-    from openprogram.runtime.jobs.agent_result import not_delivered
+    ends as failed, which reaches whoever waits for it. For an entry without a
+    Job (the fallback of a steer) the sender gets the same notice."""
+    from openprogram.runtime.jobs import get_runner, notices
     job_id = entry.get("job_id")
     if job_id and get_runner().give_back(str(job_id), reason_code, detail=detail) is not None:
         return
-    said, _zh = not_delivered(str(entry.get("label") or session_id), reason_code)
-    _notify_sender(entry, f"[send_message] {' '.join(filter(None, (said, detail)))}\n"
-                          f"The message:\n{entry.get('message') or ''}")
+    notices.queue_returned(session_id, entry, reason_code, detail=detail)
 
 
 def _steer_taken(entry: dict[str, Any]) -> bool:

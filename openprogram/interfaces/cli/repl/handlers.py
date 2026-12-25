@@ -406,7 +406,7 @@ def _handle_run(args: list[str], console, agent, session_id: str) -> bool:
     if run is None or run["status"] != "failed":
         return False
     try:
-        wanted = console.input(tr("Ask the agent about this failure? [y/N] ", "让 Agent 看看这次失败吗？\\[y/N] ")).strip().lower() in ("y", "yes")
+        wanted = console.input(tr("Ask the agent about this failure? [y/N] ", "让 Agent 看看这次失败吗？[y/N] ")).strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
         console.print()
         return False
@@ -528,7 +528,7 @@ def _handle_compact(args: list[str], console, session_id: str) -> bool:
         preview = summary[:200] + "..." if len(summary) > 200 else summary
         console.print(tr(f"[green]Compacted.[/]  Summarized {covered} messages.", f"[green]已压缩。[/]  为 {covered} 条消息生成了摘要。"))
         if preview:
-            console.print(tr(f"[dim]Summary: {preview}[/]", f"[dim]摘要：{preview}[/]"))
+            console.print(tr("Summary: ", "摘要：") + preview, style="dim", markup=False)
     except Exception as e:
         console.print(tr(f"[red]Compact failed: {type(e).__name__}: {e}[/]", f"[red]压缩失败：{type(e).__name__}: {e}[/]"))
     return False
@@ -1034,7 +1034,7 @@ def _handle_copy(console, agent, session_id: str) -> bool:
     else:
         reason = clipboard.support()["reason"] or tr("The clipboard tool refused the text.", "剪贴板程序没有接受这段文字。")
         console.print(tr(f"[dim]{reason} Printing instead:[/]", f"[dim]{reason} 改为在这里显示：[/]"))
-        console.print(text)
+        console.print(text, markup=False)
     return False
 
 
@@ -1164,7 +1164,7 @@ def _handle_mcp(args: list[str], console) -> bool:
            "connect <service> | signin <name> | finish <name> | cancel <name>][/]\n"
            "[dim]For add/set/test use `openprogram mcp ...` in a "
            "separate shell.[/]",
-           "[yellow]用法：/mcp \\[list | show <名称> | restart <名称> | "
+           "[yellow]用法：/mcp [list | show <名称> | restart <名称> | "
            "enable <名称> | disable <名称> | rm <名称> | services | "
            "connect <服务> | signin <名称> | finish <名称> | cancel <名称>][/]\n"
            "[dim]add、set 和 test 请在另一个终端中用 `openprogram mcp ...`。[/]")

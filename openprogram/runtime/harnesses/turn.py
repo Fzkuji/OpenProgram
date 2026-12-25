@@ -15,7 +15,7 @@ import json
 import threading
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import split_ref
+from openprogram.runtime.harnesses import host_tools, split_ref
 
 
 class HarnessTurn:
@@ -43,6 +43,11 @@ class HarnessTurn:
         self.refused: dict[str, Any] = {}
         #: What each open call has written so far, in pieces.
         self.written: dict[str, list[str]] = {}
+        #: The calls of OpenProgram's own tools that have arrived here, by id.
+        self.host_calls: set[str] = set()
+        access = host_tools.current()
+        if access is not None:
+            access.turn = self  # a call of OpenProgram's own tools is asked about and refused as any other
 
     def _emit(self, event: dict) -> None:
         self.on_event({"type": "chat_response", "data": {
@@ -73,7 +78,17 @@ class HarnessTurn:
         if not provider_executed:
             self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
 
-    def _ask(self, ask: Callable[..., Any], owner: Any, call_id: str, *asked: Any, **card: Any) -> Any:
+    def card_of(self, tool: str, arguments: dict) -> str:
+        """The open call of the agent's that is this call of a tool OpenProgram gives it, by id: an
+        agent that calls the tool does not name its own call. "" when it has shown none."""
+        for call_id, block in list(self.open_cards.items()):
+            if (call_id not in self.host_calls and tool in block["tool"] and host_tools.is_own(block["tool"], arguments)
+                    and json.loads(block["input"]) == arguments):
+                self.host_calls.add(call_id)
+                return call_id
+        return ""
+
+    def ask(self, ask: Callable[..., Any], owner: Any, call_id: str, *asked: Any, **card: Any) -> Any:
         """Ask the person about a call with ``ask`` (``approvals/live.py``). It has not begun while
         they are asked, and does not when they give no answer."""
         self.refused.setdefault(call_id, None)

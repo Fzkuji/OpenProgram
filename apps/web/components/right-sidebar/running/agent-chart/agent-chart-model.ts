@@ -214,7 +214,7 @@ function eventRow(item: Item, end: number, depth: number, parent: ChartNode, tex
   if (!event) return makeNode({ ...base, line: `${text("Running", "正在运行")} ${item.live}`, strong: true });
   const { label } = eventLabel(event, text);
   if (event.kind === "step") return makeNode({ ...base, event, line: label, strong: event.failed, detail: event.failed ? errorOf(event.result) : undefined });
-  if (event.kind === "attempt") return makeNode({ ...base, event, line: label, strong: true, detail: errorOf(event.failure_text ?? event.reason_code) });
+  if (event.kind === "attempt") return makeNode({ ...base, event, line: label, strong: true, detail: errorOf(event.failure_text ? text(event.failure_text, event.failure_text_zh || event.failure_text) : event.reason_code) });
   if (event.kind === "subagent") return subAgentRow(event, id, end, depth, parent, text, looks);
   return makeNode({ ...base, event, line: label });
 }

@@ -118,10 +118,9 @@ def ask_live_approval(
                 _log.debug("live approval mode check failed", exc_info=True)
         return False
 
-    with _call_waits(owner, call, "approval"):
-        status, answer = _live_wait(owner, "approval", request, {"allowed_scopes": scopes},
-                                    publish=publish, cancel_event=cancel_event, timeout=timeout,
-                                    ended=gone if (ended is not None or allowed_now is not None) else None)
+    status, answer = _live_wait(owner, "approval", request, {"allowed_scopes": scopes},
+                                publish=publish, cancel_event=cancel_event, timeout=timeout,
+                                ended=gone if (ended is not None or allowed_now is not None) else None, call=call)
     if granted and status is WaitStatus.CANCELLED:
         return LiveDecision("allow", "once")
     if status is WaitStatus.RESOLVED:
@@ -133,12 +132,13 @@ def ask_live_approval(
 
 
 @contextmanager
-def _call_waits(owner: LiveOwner, call: Optional[tuple[str, str]], kind: str) -> Iterator[None]:
-    """The call an outside agent asks about waits while this is open, and runs from then on. One
-    without a card, or that the agent did not name, has nothing to record, and one that ended
-    with its reply meanwhile stays as it ended."""
+def _call_waits(owner: LiveOwner, call: Optional[tuple[str, str]], kind: str) -> Iterator[Callable[[], None]]:
+    """The call an outside agent asks about waits while this is open. It runs from then on if the
+    function given here was called, and has not begun otherwise. One without a card, or that the
+    agent did not name, has nothing to record, and one that ended with its reply meanwhile stays
+    as it ended."""
     from openprogram.state.store.session.record_nodes import calls_named
-    from openprogram.state.store.session.record_turns import start_call, suspend_call
+    from openprogram.state.store.session.record_turns import start_call, suspend_call, withhold_call
 
     def record(step: Callable[[Any, int], None]) -> None:
         if call is None or not all(call):
@@ -155,11 +155,12 @@ def _call_waits(owner: LiveOwner, call: Optional[tuple[str, str]], kind: str) ->
         except Exception:  # noqa: BLE001 - the person is asked all the same
             _log.warning("the wait of call %s was not recorded", call[1], exc_info=True)
 
+    begins = threading.Event()
     record(lambda w, n: suspend_call(w, n, kind))
     try:
-        yield
+        yield begins.set
     finally:
-        record(lambda w, n: start_call(w, n, {}))
+        record((lambda w, n: start_call(w, n, {})) if begins.is_set() else withhold_call)
 
 
 @dataclass(frozen=True)
@@ -188,9 +189,8 @@ def ask_live_questions(
 
     request = {"prompt": "", "options": [], "multi": False, "allow_custom": False, "detail": "",
                "schema": {}, "questions": [dict(question) for question in questions]}
-    with _call_waits(owner, call, "ask_many"):
-        status, answer = _live_wait(owner, "ask_many", request, {}, publish=publish,
-                                    cancel_event=cancel_event, timeout=timeout, ended=ended)
+    status, answer = _live_wait(owner, "ask_many", request, {}, publish=publish,
+                                cancel_event=cancel_event, timeout=timeout, ended=ended, call=call)
     if status is WaitStatus.RESOLVED:
         return LiveAnswer("answered", answer if isinstance(answer, list) else [])
     if status is WaitStatus.DECLINED:
@@ -201,10 +201,22 @@ def ask_live_questions(
 def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
                publish: Callable[[dict], None], cancel_event: Optional[threading.Event],
                timeout: Optional[float], ended: Optional[Callable[[], bool]] = None,
-               wait_id: Optional[str] = None):
+               wait_id: Optional[str] = None, call: Optional[tuple[str, str]] = None):
     """Open a live wait on the running attempt, show it, and block until it is settled:
     its final status and answer. A Stop (``cancel_event``) closes it. ``wait_id`` is the
-    wait's id where the caller must know it before the card is shown."""
+    wait's id where the caller must know it before the card is shown.
+
+    ``call`` begins when the answer is a yes, and when the request is gone without one
+    (``ended``), as the agent then decides by itself."""
+    with _call_waits(owner, call, kind) as let_begin:
+        return _until_settled(owner, kind, request, policy, publish=publish, cancel_event=cancel_event,
+                              timeout=timeout, ended=ended, wait_id=wait_id, let_begin=let_begin)
+
+
+def _until_settled(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
+                   publish: Callable[[dict], None], cancel_event: Optional[threading.Event],
+                   timeout: Optional[float], ended: Optional[Callable[[], bool]],
+                   wait_id: Optional[str], let_begin: Callable[[], None]):
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.store.distributed_wait_bridge import get_distributed_wait_bridge
     from openprogram.runtime.execution.waits import (
@@ -251,11 +263,14 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
             if current is None:
                 return WaitStatus.CANCELLED, None
             if current.status in (WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED):
+                if current.status is WaitStatus.RESOLVED:
+                    let_begin()
                 return current.status, current.answer
             if 0 < current.expires_at <= time.time():
                 waits.expire_due()
                 continue
             if ended is not None and ended():
+                let_begin()
                 return close()
             if current.expires_at == 0 and (time.monotonic() - last_kv_refresh) >= 120.0:
                 last_kv_refresh = time.monotonic()

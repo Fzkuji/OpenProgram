@@ -939,8 +939,8 @@ def run_cli_chat(oneshot: str | None = None,
                         os.dup2(saved, std_fd)
                     except OSError:
                         pass
-            from rich.console import Console
-            console = Console()
+            from openprogram.interfaces.cli.repl.console import ChatConsole
+            console = ChatConsole()
             reason = f"{type(e).__name__}: {e}"
             console.print(
                 tr(f"[yellow]TUI failed to start ({reason}); ", f"[yellow]终端界面未能启动（{reason}）；")
@@ -952,8 +952,8 @@ def run_cli_chat(oneshot: str | None = None,
                 sys.exit(1)
 
     if console is None:
-        from rich.console import Console
-        console = Console()
+        from openprogram.interfaces.cli.repl.console import ChatConsole
+        console = ChatConsole()
 
     # Provider detection probes 5+ providers (CLI binaries + API hosts)
     # on cold cache; that takes several seconds. Tell the user something

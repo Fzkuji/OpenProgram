@@ -158,7 +158,7 @@ def test_a_message_to_a_deleted_branch_is_given_back_at_once(two_sessions, busy_
     assert "no longer there" in item["message"] and "目标分支已不存在" in item["message_zh"]
     text = notices.notice_text([job])
     assert text.startswith("A message you sent was not delivered.") and "The message:\naudit the config" in text
-    assert "Error:" not in text
+    assert "Details:" not in text
 
     busy_target.clear()
     assert inbox.drain("t1") == 1 and calls[0]["branch_from"] == "b9"
@@ -199,7 +199,7 @@ def test_a_hand_over_that_never_succeeds_ends_and_the_next_message_goes_on(two_s
     assert pauses == [2, 4, 8, 16, 32, 60, 60, 0]
     (job,) = _returned(two_sessions)
     assert job.reason_code == "delivery.not_started" and "database is locked" in job.error
-    assert "Error: OSError: database is locked" in notices.notice_text([job])
+    assert "Details: OSError: database is locked" in notices.notice_text([job])
     assert inbox.pending_count("t1") == 0
 
 
@@ -265,11 +265,38 @@ def test_cap_drops_oldest_and_notifies_sender(two_sessions):
     messages = [e["message"] for e in entries]
     assert "msg 0" not in messages           # oldest dropped
     assert "one too many" in messages
-    # The dropped message's sender got a system notice.
-    notes = [m for m in (two_sessions.get_messages("p1") or [])
-             if "inbox is full" in str(m.get("content") or "")]
-    assert notes
-    assert "msg 0" in notes[0]["content"]
+    # It has no Job, and its sender gets the same notice as for one that has.
+    from openprogram.runtime.jobs import notices
+    ((job,), _settled) = notices._pending_jobs("p1", notices._load(notices._path("p1"))[0])
+    (item,) = notices.notice_items([job])
+    assert item["kind"] == "returned" and "inbox is full" in item["message"] and "已达到上限" in item["message_zh"]
+    assert "\nThe message:\nmsg 0\n" in notices.notice_text([job])
+
+
+def test_a_stopped_conversation_gives_its_waiting_messages_back(two_sessions, busy_target, monkeypatch):
+    """Their senders learn it; what the conversation sent to itself ends with it, and nobody is told."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.attempts import AttemptStore
+    from openprogram.runtime.jobs import notices
+    from openprogram.runtime.jobs.store import list_jobs
+    _capture_async(monkeypatch)
+    _send_message_impl("audit the config", to="t1:b1")
+    inbox.enqueue("t1", message="to itself", sender_session_id="t1", sender_msg_id="b1", sender_agent_id="main",
+                  agent_id="main", chain_messages=0, target_head_id="b1")
+    assert inbox.clear("t1", detail="wrong plan") == 2 and inbox.pending_count("t1") == 0
+    (job,) = _returned(two_sessions)
+    assert job.reason_code == "delivery.stopped" and "Details: wrong plan" in notices.notice_text([job])
+    assert not notices._path("t1").exists()
+    # The attempt that is shown in the target conversation says it in both languages.
+    (attempt,) = AttemptStore(default_store()).list_for_execution(job.id)
+    assert (attempt.failure_text, attempt.failure_text_zh) == (
+        'The message to "target" was not delivered: the conversation it was sent to was stopped.',
+        "发给“target”的消息没有送达：目标对话已被停止。")
+    # A deleted conversation takes its Jobs with it; the sender's copy still says it.
+    two_sessions.delete_session("t1")
+    assert list_jobs("t1") == []
+    ((told,), _settled) = notices._pending_jobs("p1", notices._load(notices._path("p1"))[0])
+    assert told.id == job.id and told.reason_code == "delivery.stopped"
 
 
 def test_duplicate_within_window_rejected(two_sessions, busy_target, monkeypatch):

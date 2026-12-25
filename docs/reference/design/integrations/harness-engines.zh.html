@@ -141,7 +141,7 @@
 <p>授权卡片在请求内容上方显示代理给出的理由；Codex 的补丁还写明本对话内允许后会一并开放写入的文件夹。代理退出，或者自己了结了请求（在 Codex App 里打断、Claude Code 撤回请求），卡片随即撤回。</p>
 <p>请求指明它的调用：Codex 用 <code translate="no">itemId</code>，ACP 用 <code translate="no">toolCallId</code>，Claude Code 用 <code translate="no">tool_use_id</code>。该调用随后与 OpenProgram 自己的调用有相同的<a href="../runtime/session/conversation-record.zh.html">状态</a>：</p>
 <ul>
-<li><code translate="no">live.py</code> 在卡片打开之前把它记录为等待中，在卡片有了结果之后记录为运行中。</li>
+<li><code translate="no">live.py</code> 在卡片打开之前把它记录为等待中；得到批准，或 Agent 撤回请求之后，记录为运行中。被拒绝、超时或停止之后，它仍未开始；如果 Worker 在 Agent 报告该调用之前结束，它显示<em>未运行</em>。</li>
 <li>被拒绝的调用以结局 <code translate="no">not_started</code> 和<a href="../runtime/security/permission-decision.zh.html#refusal-contract">拒绝</a>的 details 结束，不论智能体自己用什么词。由用户拒绝时，对话显示<em>已拒绝</em>；由模式、规则或智能体自身拒绝时，显示<em>未获允许</em>。</li>
 <li>命令是否运行以 Codex 自己的词为准。未以 <code translate="no">declined</code> 结束的命令已经运行，用户拒绝的只是其中一部分。因对话轮被停止而以 <code translate="no">declined</code> 结束的命令显示<em>未运行</em>。</li>
 <li>对话轮被停止时，<code translate="no">turn.py</code> 按已知的情况结束每个未结束的调用，各引擎相同。Agent 请求过审批而没有得到批准：<code translate="no">not_started</code>，显示<em>未运行</em>。Agent 已经发来该调用的输出：<code translate="no">cancelled</code>，显示为已停止，并保留这些输出。</li>
@@ -302,6 +302,7 @@
 
 <h2 id="host-tools">第三方智能体中的 OpenProgram 工具</h2>
 <p>智能体用自己的工具处理文件、命令和网页。作用于 App 中当前对话的工具 <code translate="no">project_preview</code>，以及对话使用<a href="../../../capabilities/knowledge.zh.html">知识库</a>时的 <code translate="no">search_knowledge</code>，以 MCP 服务器 <code translate="no">openprogram_conversation</code> 提供给它（<code translate="no">runtime/harnesses/host_tools.py</code>）。</p>
+<p>Agent 调用这些工具时不说明是自己的哪个调用。<code translate="no">HarnessTurn.card_of</code> 找到工具和参数相同的未结束卡片，因此拒绝、等待和停止对这张卡片的处理与其他卡片相同。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Harness</th><th scope="col">如何得到工具</th></tr></thead>
 <tbody>

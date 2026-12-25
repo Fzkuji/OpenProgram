@@ -99,12 +99,13 @@ def _remove_deleted_session_files(session_id: str) -> None:
         _log.warning("files stored in deleted session %s not removed", session_id, exc_info=True)
 
 
-def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
+def _stop_session_work(session_id: str) -> list[str]:
     """Stop everything still working for a session that is going away.
 
-    Cancels every unfinished root execution (its descendants follow the
-    cancel) and every operation that is none, closes the session's open
-    questions and approvals and drops the queued inbox entries. Each step is
+    Gives the messages that wait for it back to their senders, cancels every
+    unfinished root execution (its descendants follow the cancel) and every
+    operation that is none, and closes the session's open questions and
+    approvals. Each step is
     best-effort: a deleted session must still be deleted when one of them
     fails. Returns the execution ids a cancel was requested for.
     """
@@ -122,6 +123,11 @@ def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
 
     disk_reserve.use()      # on a full disk the cancels are written with the space kept for deleting
     cancelled: list[str] = []
+    try:
+        from openprogram.runtime.conversation.peer_agents import inbox
+        inbox.clear(session_id, "delivery.deleted")
+    except Exception as exc:
+        state._log(f"[stop_session_work] inbox {session_id}: {exc}")
     try:
         store = default_store()
         executions = store.list_nonterminal(session_id=session_id)
@@ -148,11 +154,6 @@ def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
                 waits.cancel_execution(execution_id)
         except Exception as exc:
             state._log(f"[stop_session_work] waits {session_id}: {exc}")
-    try:
-        from openprogram.runtime.conversation.peer_agents import inbox
-        inbox.clear(session_id, reason=reason)
-    except Exception as exc:
-        state._log(f"[stop_session_work] inbox {session_id}: {exc}")
     return cancelled
 
 

@@ -407,7 +407,7 @@ class CancellationOperations:
         job = shared._store_load(execution.session_id, job_id) if execution is not None else None
         if job is None or shared.is_terminal(job.status) or self._execution_store.job_released(job_id):
             return job
-        said = not_delivered(agent_name(job), reason_code)[0]
+        said = not_delivered(agent_name(job), reason_code)
         attempt, leased = self._execution_control.attempts.lease(
             job_id, expected_version=execution.status_version, owner_id=f"job-given-back-{self._instance_id}", starts=False)
         ended = self._execution_control.finish_attempt(
@@ -415,7 +415,7 @@ class CancellationOperations:
             expected_execution_version=leased.status_version, target=ExecutionStatus.FAILED,
             outcome="failed", reason_code=reason_code, failure_text=said)
         self._project_canonical_terminal(ended.execution, terminal_fields=shared._terminal_fields(
-            shared.JobStatus.ERRORED, reason_code, error=f"{said} {detail}".strip()))
+            shared.JobStatus.ERRORED, reason_code, error=f"{said[0]} {detail}".strip()))
         job = shared._store_load(job.parent_session_id, job_id) or job
         self._broadcast_job_status(job)
         self._wake_done(job_id)

@@ -26,6 +26,16 @@ FAILURE_TEXT_CHARS = 4000
 _SCRUBBED_FAILURE_CHARS = 4 * FAILURE_TEXT_CHARS
 
 
+#: Why something failed: the text of an error, or a sentence in English and Chinese.
+Failure = str | tuple[str, str]
+
+
+def stored_failure(failure: Failure | None) -> dict[str, str | None]:
+    """The columns of an attempt that say why it failed."""
+    en, zh = failure if isinstance(failure, tuple) else (failure, None)
+    return {"failure_text": stored_failure_text(en), "failure_text_zh": stored_failure_text(zh)}
+
+
 def stored_failure_text(text: str | None) -> str | None:
     """The readable failure as an attempt keeps it: scrubbed, then bounded."""
     if not text or not text.strip():
@@ -58,6 +68,8 @@ class AttemptRecord:
     fenced: bool = False
     # Read only by the Activity events endpoint; to_dict feeds event payloads.
     failure_text: str | None = None
+    #: The same sentence in Chinese; None for the text of an error, which has no translation.
+    failure_text_zh: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -297,7 +309,7 @@ class AttemptStore:
         target: ExecutionStatus,
         outcome: str,
         reason_code: str | None = None,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
         with self.executions._ending_transaction(self._execution_id_of(attempt_id)) as connection:
             attempt = self._require(connection, attempt_id)
@@ -332,7 +344,7 @@ class AttemptStore:
             connection.update(
                 "attempts",
                 {"status": AttemptStatus.ENDED.value, "outcome": outcome, "ended_at": now, "updated_at": now,
-                 "failure_text": stored_failure_text(failure_text)},
+                 **stored_failure(failure_text)},
                 attempt_id=attempt_id,
             )
             ended = self._require(connection, attempt_id)
@@ -356,7 +368,7 @@ class AttemptStore:
         target: ExecutionStatus,
         outcome: str,
         reason_code: str | None = None,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
         """Finish an active attempt under a caller-owned transaction."""
         attempt = self._require(connection, attempt_id)
@@ -378,7 +390,7 @@ class AttemptStore:
         connection.update(
             "attempts",
             {"status": AttemptStatus.ENDED.value, "outcome": outcome, "ended_at": now, "updated_at": now,
-             "failure_text": stored_failure_text(failure_text)},
+             **stored_failure(failure_text)},
             attempt_id=attempt_id,
         )
         ended = self._require(connection, attempt_id)
@@ -525,4 +537,5 @@ class AttemptStore:
             outcome=row["outcome"],
             fenced=bool(row["fenced"]),
             failure_text=row.get("failure_text"),
+            failure_text_zh=row.get("failure_text_zh"),
         )
