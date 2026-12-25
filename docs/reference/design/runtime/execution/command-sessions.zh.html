@@ -161,7 +161,7 @@
 <ol>
 <li><code translate="no">unreported_exits()</code>：<code translate="no">background</code>、未 <code translate="no">reported</code>、状态 <code translate="no">exited</code> 或 <code translate="no">failed</code>。<code translate="no">stopped</code> 的命令不发通知。</li>
 <li>会话有运行中轮次或非终态执行时跳过，之后重试。</li>
-<li>克隆最新的聊天请求，设 <code translate="no">source="process_exit"</code>、新的用户消息 id 和通知文本（命令、退出码、耗时、最后 2000 字符），以键 <code translate="no">process_exit:&lt;id&gt;</code> 准入。没有聊天执行时直接标记已报告，不发通知。</li>
+<li><a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#what-a-following-turn-has">接着</a>对话的最后一个聊天轮次，带 <code translate="no">source="process_exit"</code>、新的用户消息 id 和通知文本（命令、退出码、耗时、最后 2000 字符），以键 <code translate="no">process_exit:&lt;id&gt;</code> 准入。没有聊天执行时直接标记已报告，不发通知。</li>
 <li>用户节点为 <code translate="no">display="runtime"</code>，记忆跳过它。</li>
 </ol>
 

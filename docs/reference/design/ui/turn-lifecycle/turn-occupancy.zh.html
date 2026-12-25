@@ -108,6 +108,20 @@
 <li><strong>测试</strong>：<code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>、<code translate="no">tests/unit/processes/test_exit_notices.py</code>、<code translate="no">tests/unit/agent/workflows/test_chat_goal.py</code>。</li>
 </ul>
 
+<h3 id="what-a-following-turn-has">它从前一轮继承什么</h3>
+<p>有四种轮次接着一个已存储的轮次继续，它们的请求都由 <code translate="no">following_request</code>（<code translate="no">runtime/agent/turns/request.py</code>）构造。<code translate="no">INHERITED_FIELDS</code> 列出继承的字段：对话和分支、Agent、设置和权限、发言者、这是谁的工作，以及回答发往哪里。</p>
+<p>其他字段只属于一个轮次，从默认值开始：文字、附件、附注和斜杠操作，以及 <code translate="no">starts_goal</code>、<code translate="no">compare</code>、<code translate="no">restart_resume</code>、<code translate="no">notice</code> 这类标记。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">轮次</th><th scope="col">接着哪一轮，自己写明什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">后台命令的通知、拉取请求的修复</th><td>对话的最后一个聊天轮次；只有没有别的轮次时才接着检查或定时任务的运行。写明自己的来源，<code translate="no">detached</code> 和 <code translate="no">automation</code> 由那一轮得出</td></tr>
+<tr><th scope="row">达到限额后的继续</th><td>失败的那一轮，带上此后选择的设置和它在计数中的位置。定时任务的运行按原样再执行一次</td></tr>
+<tr><th scope="row">重启后的继续</th><td>被中断的那一轮。它回答的是同一条消息，所以 Goal、模型对比和限额继续的计数都延续</td></tr>
+<tr><th scope="row">Goal 的下一轮</th><td>Goal 的上一轮，写明所绑定的 Goal；完成核实带有自己的文字和候选</td></tr>
+</tbody>
+</table>
+<p><code translate="no">TurnRequest</code> 的新字段要放进 <code translate="no">INHERITED_FIELDS</code>，或放进测试里“只属于一个轮次”的列表；在此之前 <code translate="no">tests/unit/agent/execution/test_following_request.py</code> 不通过。</p>
+
 <h2 id="a-client-that-connects-mid-turn">中途连上的客户端</h2>
 <p>运行帧在轮次开始时才发，所以新连接问一次：<code translate="no">get_running_sessions</code> 的回答是 <code translate="no">running_sessions</code>，每个有轮次在跑（任何分支）的对话一条运行状态，形状和 <code translate="no">run_state</code> 相同（<code translate="no">run_active</code>、<code translate="no">run_task</code>、<code translate="no">running_branches</code>、<code translate="no">run_seq</code>）。客户端逐条应用（<code translate="no">applyRunState</code>）；它还显示为运行中、回答里却没有的对话，发 <code translate="no">get_run_state</code> 再问，由回答清掉。</p>
 <p class="note">一个可恢复的轮次是不是页面的当前轮次，只有一条规则：<a href="#who-has-a-branch">它的分支</a>和此刻选中的分支比较，服务端（<code translate="no">holder</code>）和页面（<code translate="no">onSelectedBranch</code>）一样；准入时冻结的 <code translate="no">side_branch</code> 只在页面不知道两者之一时回答。</p>

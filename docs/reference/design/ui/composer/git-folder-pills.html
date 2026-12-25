@@ -173,7 +173,7 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">GIT_OPTIONAL_LOCKS=0</code> keeps status from contending with the user's git. <code translate="no">GIT_TERMINAL_PROMPT=0</code> makes a push needing credentials fail, not hang.</p>
-<p>The window's logic is in <code translate="no">openprogram/state/worktree/pull_requests.py</code>, the repair in <code translate="no">openprogram/operations/pull_request_repair.py</code>: a binding of the forge store that stands for the <code translate="no">gh</code> sign-in instead of a GitHub App, whose attempts the pull request watchdog counts.</p>
+<p>The window's logic is in <code translate="no">openprogram/state/worktree/pull_requests.py</code>, the repair in <code translate="no">openprogram/operations/pull_request_repair.py</code>: a binding of the forge store that stands for the <code translate="no">gh</code> sign-in instead of a GitHub App, whose attempts the pull request watchdog counts. The prompt of its turn is the runtime's (<code translate="no">display="runtime"</code>): the chat shows the reply, and memory skips it.</p>
 </details>
 
 <h2>Implementation status</h2>

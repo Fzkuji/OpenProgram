@@ -108,6 +108,20 @@
 <li><strong>Tests</strong>: <code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code>, <code translate="no">tests/unit/processes/test_exit_notices.py</code>, <code translate="no">tests/unit/agent/workflows/test_chat_goal.py</code>.</li>
 </ul>
 
+<h3 id="what-a-following-turn-has">What it has from the turn before it</h3>
+<p>Four turns continue a stored one, and <code translate="no">following_request</code> (<code translate="no">runtime/agent/turns/request.py</code>) builds the request of each. <code translate="no">INHERITED_FIELDS</code> names what goes on: the conversation and branch, the Agent, settings and permissions, who spoke, whose work it is and where the answer goes.</p>
+<p>Every other field belongs to one turn and starts at its default: its text, attachments, notes and slash action, and marks such as <code translate="no">starts_goal</code>, <code translate="no">compare</code>, <code translate="no">restart_resume</code> and <code translate="no">notice</code>.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Turn</th><th scope="col">What it continues, and what it says itself</th></tr></thead>
+<tbody>
+<tr><th scope="row">Notice of a background command, repair of a pull request</th><td>The conversation's last chat turn; a check-in or a scheduled run only when there is no other. Its own source, and <code translate="no">detached</code> and <code translate="no">automation</code> worked out from that turn</td></tr>
+<tr><th scope="row">Continuation after a usage limit</th><td>The turn that failed, with settings chosen since and its place in the count. A scheduled task's run is asked the same again</td></tr>
+<tr><th scope="row">Continuation after a restart</th><td>The turn that was cut off. It answers the same message, so its Goal, its comparison and the count of limit continuations go on</td></tr>
+<tr><th scope="row">A Goal's next turn</th><td>The Goal's last turn, with the Goal it is bound to; a completion check brings its own text and candidate</td></tr>
+</tbody>
+</table>
+<p>A new field of <code translate="no">TurnRequest</code> is put in <code translate="no">INHERITED_FIELDS</code> or in the test's list of what belongs to one turn; <code translate="no">tests/unit/agent/execution/test_following_request.py</code> fails until then.</p>
+
 <h2 id="a-client-that-connects-mid-turn">A client that connects mid-turn</h2>
 <p>Run frames announce a turn as it starts, so a new connection asks once: <code translate="no">get_running_sessions</code> is answered <code translate="no">running_sessions</code>, one run state per conversation with a turn on any branch, each shaped like <code translate="no">run_state</code> (<code translate="no">run_active</code>, <code translate="no">run_task</code>, <code translate="no">running_branches</code>, <code translate="no">run_seq</code>). The client applies each (<code translate="no">applyRunState</code>) and sends <code translate="no">get_run_state</code> for a conversation it still shows running that the answer leaves out, which clears it.</p>
 <p class="note">One rule decides whether a durable turn is the page's running turn: <a href="#who-has-a-branch">its branch</a> against the branch selected now, on the server (<code translate="no">holder</code>) and on the page (<code translate="no">onSelectedBranch</code>); the <code translate="no">side_branch</code> flag frozen at admission answers on the page when one of the two is unknown.</p>

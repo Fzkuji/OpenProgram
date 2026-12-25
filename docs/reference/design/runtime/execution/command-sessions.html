@@ -162,7 +162,7 @@
 <ol>
 <li><code translate="no">unreported_exits()</code>: <code translate="no">background</code>, not <code translate="no">reported</code>, status <code translate="no">exited</code> or <code translate="no">failed</code>. A <code translate="no">stopped</code> command sends nothing.</li>
 <li>Skip while the conversation has a running turn or nonterminal execution; retried after it.</li>
-<li>Clone the newest chat request, set <code translate="no">source="process_exit"</code>, a fresh user message id and the notice text (command, exit code, duration, last 2000 characters), and admit with key <code translate="no">process_exit:&lt;id&gt;</code>. No chat execution: marked reported without a notice.</li>
+<li><a href="../../ui/turn-lifecycle/turn-occupancy.html#what-a-following-turn-has">Continue</a> the conversation's last chat turn with <code translate="no">source="process_exit"</code>, a fresh user message id and the notice text (command, exit code, duration, last 2000 characters), and admit with key <code translate="no">process_exit:&lt;id&gt;</code>. No chat execution: marked reported without a notice.</li>
 <li>The user node is <code translate="no">display="runtime"</code>, and memory skips it.</li>
 </ol>
 
