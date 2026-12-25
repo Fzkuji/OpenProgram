@@ -1,6 +1,6 @@
 "use client";
 
-import { approvalDisplayText, COMMAND_TOOLS, readSandboxEscalation, type SandboxEscalation } from "./approvals/approval-display-text";
+import { askedTool, COMMAND_TOOLS } from "./approvals/approval-display-text";
 
 /** Questions use a current-question panel above the composer.
  * All answers are submitted together through the existing acknowledged wait
@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 import styles from "./question-mode.module.css";
 import { useWaitAnswer } from "./use-wait-answer";
 import { AnswerSummary } from "./answer-summary";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useDecisionDrafts, type DecisionDraft, type DecisionAnswer } from "@/lib/chat/decisions/decision-drafts";
 import { submittedAnswer } from "@/lib/chat/decisions/decision-submissions";
 import approvalStyles from "../approval/approval-mode.module.css";
@@ -63,12 +64,10 @@ type Step =
       prompt: string;
       detail?: string;
       risk?: "low" | "medium" | "high";
-      escalation?: SandboxEscalation;
       allowedScopes?: string[];
       tool?: string;
       args?: Record<string, unknown>;
       reason?: string;
-      writeRoot?: string;
     }
   | { kind: "form"; prompt: string; detail?: string; schema: Record<string, FormFieldSchema> };
 
@@ -87,12 +86,10 @@ function toSteps(q: PendingDecision): Step[] {
       prompt: q.prompt,
       detail: q.detail,
       risk: q.risk_level,
-      escalation: readSandboxEscalation(q.args),
       allowedScopes: q.allowedScopes,
       tool: q.tool,
       args: q.args,
       reason: q.reason,
-      writeRoot: q.writeRoot,
     }];
   }
   if (q.kind === "ask_many") {
@@ -140,12 +137,13 @@ function stepAnswered(step: Step, a: Answer): boolean {
   return true; // form 字段都有默认/可空，恒算已答
 }
 
-export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
+export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
   const { text } = useTranslation();
+  const q = inReadersLanguage(decision, text);
   const isMac = useIsMacPlatform();
   const submitShortcut = platformKeyCaps("⌘ ↵", isMac);
   const [discussionPending, setDiscussionPending] = useState(false);
-  const { sendAnswer, submission, answerPending, answerLocked } = useWaitAnswer(q, onResolve);
+  const { sendAnswer, submission, answerPending, answerLocked } = useWaitAnswer(decision, onResolve);
 
   const steps = toSteps(q);
   const draftKey = JSON.stringify([q.sessionId, q.id]);
@@ -306,9 +304,9 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
         {cur.kind === "approval" ? (
           <StepBody step={cur} answer={curAns} onChange={(a) => patch(0, a)} />
         ) : discussionOpen ? (
-          <AnswerSummary decision={q} answer={undefined} />
+          <AnswerSummary decision={decision} answer={undefined} />
         ) : answerLocked && submittedAnswer(submission) !== undefined ? (
-          <AnswerSummary decision={q} answer={submittedAnswer(submission)} />
+          <AnswerSummary decision={decision} answer={submittedAnswer(submission)} />
         ) : (
           <div className={styles.questionList}>
             {q.kind === "ask_many" && q.prompt && <div className={styles.groupPrompt}>{q.prompt}</div>}
@@ -485,14 +483,14 @@ function StepBody({
   }
 
   // A website the user's rules ask about comes with its reason, which the general card shows.
-  if (step.kind === "approval" && step.tool === "computer_use" && !step.escalation && !step.reason && step.args) {
+  if (step.kind === "approval" && step.tool === "computer_use" && !step.reason && step.args) {
     const call = callTarget(step.args);
     const one = callStep(step.args);
     if (asksAboutComputerUse(call, one)) {
       return <ComputerUseApproval args={one} target={call} allowedScopes={step.allowedScopes} />;
     }
   }
-  if (step.kind === "approval" && step.tool === "terminal_use" && !step.escalation && step.args) {
+  if (step.kind === "approval" && step.tool === "terminal_use" && step.args) {
     return (
       <>
         {simple && step.args.action === "input"
@@ -502,25 +500,17 @@ function StepBody({
     );
   }
   if (step.kind === "approval") {
-    const esc = step.escalation;
-    const tool = (step.tool ?? "").replace(/:sandbox-escalation$/, "");
-    const { prompt, summary } = approvalDisplayText(step.prompt, step.detail, esc, text, tool);
+    const { tool, outsideSandbox } = askedTool(step.tool);
     const command = COMMAND_TOOLS.includes(tool) && typeof step.args?.command === "string"
       ? step.args.command
       : step.tool === "write_stdin" && typeof step.args?.chars === "string" ? step.args.chars : null;
     return (
       <>
-        <div className={styles.prompt}>{prompt}</div>
-        {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={!!esc} allowedScopes={step.allowedScopes} /> : null}
+        <div className={styles.prompt}>{step.prompt}</div>
+        {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={outsideSandbox} allowedScopes={step.allowedScopes} /> : null}
         {command ? <OperationCode value={command} language="bash" /> : null}
         {/* Why it is asked, the rules a longer yes keeps, and what else allowing it opens, above what it asks for. */}
-        {summary && (esc || tool === "permissions") ? <pre className={approvalStyles.summary}>{summary}</pre> : null}
-        {!esc && tool !== "permissions" && step.args && Object.keys(step.args).length > 0 && (step.reason || step.writeRoot) ? (
-          <pre className={approvalStyles.summary}>{[
-            step.reason ?? "",
-            step.writeRoot ? text(`Allowing it for this conversation also lets it write to ${step.writeRoot}`, `本会话允许后，它还可以写入 ${step.writeRoot}`) : "",
-          ].filter(Boolean).join("\n")}</pre>
-        ) : null}
+        {step.reason ? <pre className={approvalStyles.summary}>{step.reason}</pre> : null}
         {step.args && Object.keys(step.args).length > 0 ? (
           command || simple ? (
             <>
@@ -530,7 +520,7 @@ function StepBody({
             </ExecutionDetails>
             </>
           ) : <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
-        ) : !esc && summary ? <OperationCode value={summary} language="text" /> : null}
+        ) : step.detail ? <OperationCode value={step.detail} language="text" /> : null}
       </>
     );
   }

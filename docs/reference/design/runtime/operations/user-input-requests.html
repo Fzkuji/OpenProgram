@@ -55,6 +55,14 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <dt>Rejected</dt><dd>Duplicate answers and replies from another execution, by the command protocol</dd>
 </dl>
 
+<h2 id="approval-words">Words of an approval card</h2>
+<p>The wait of an approval keeps facts and no sentence. <code translate="no">approvals/card_text.py</code> is the only place that words them, when the wait is read (<code translate="no">waits.shown_request</code>). A wait stored by an earlier version is worded in the same way.</p>
+<dl class="pairs">
+<dt>Kept</dt><dd>The tool and its arguments, the Program it runs, <code translate="no">kept_rules</code>, <code translate="no">asked_sites</code>, <code translate="no">write_root</code>, and the words of an outside agent</dd>
+<dt>Sent</dt><dd><code translate="no">prompt</code> and <code translate="no">reason</code> in English, <code translate="no">prompt_zh</code> and <code translate="no">reason_zh</code> in Chinese, and <code translate="no">detail</code>: the call, or the plan as written</dd>
+<dt>Shown</dt><dd>Each client shows the reader's language, a chat channel the language of its chat</dd>
+</dl>
+
 <h2 id="protected-form">Protected form</h2>
 <p><code translate="no">request_secure_input</code> opens a live wait of kind <code translate="no">secure_input</code> for what the person types into a page or a command (<a href="../../../../capabilities/protected-input.html">what the person sees</a>). The value is in one request and in the memory of the process that delivers it; between two processes it is stored only sealed.</p>
 <dl class="pairs">

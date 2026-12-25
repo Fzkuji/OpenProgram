@@ -275,7 +275,7 @@ def bind_durable_question_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def _open_acp_question(store, execution, attempt, *, wait_id, kind="approval",
-                       prompt="允许执行 bash？", options=None, detail=""):
+                       prompt="Run this command?", options=None, detail=""):
     from openprogram.runtime.execution.waits import DurableWaitStore
 
     wait = DurableWaitStore(store).open_wait(
@@ -1162,7 +1162,7 @@ def test_permission_request_is_forwarded_and_answered(
     c.server._on_question(SimpleNamespace(payload={
         "id": "wait_acp_allow", "session_id": sid,
         "execution_id": execution.execution_id, "kind": "approval",
-        "prompt": "允许执行 bash？", "tool": "bash", "args": {},
+        "prompt": "Run this command?", "prompt_zh": "允许执行这条命令？", "tool": "bash", "args": {},
         "wait_generation": 0, "allowed_scopes": ["once", "always"],
     }))
     assert c.pump(lambda: waits.get_wait("wait_acp_allow") is not None and waits.get_wait("wait_acp_allow").status.value == "resolved"), "the gate's question was never answered"
@@ -1174,6 +1174,7 @@ def test_permission_request_is_forwarded_and_answered(
     req = c.permission_requests[0]
     assert req["sessionId"] == sid
     assert req["toolCall"]["title"] == "bash"
+    assert req["toolCall"]["content"][0]["content"]["text"] == "Run this command?"
     assert req["toolCall"]["kind"] == "execute"
     assert req["toolCall"]["status"] == "pending"
     assert [o["optionId"] for o in req["options"]] == [
@@ -1197,7 +1198,7 @@ def test_permission_reject_declines_the_question(
     c.server._on_question(SimpleNamespace(payload={
         "id": "wait_acp_decline", "session_id": sid,
         "execution_id": execution.execution_id, "kind": "approval",
-        "prompt": "允许执行 bash？", "tool": "bash", "args": {},
+        "prompt": "Run this command?", "prompt_zh": "允许执行这条命令？", "tool": "bash", "args": {},
         "wait_generation": 0,
     }))
     assert c.pump(lambda: waits.get_wait("wait_acp_decline") is not None and waits.get_wait("wait_acp_decline").status.value == "declined")

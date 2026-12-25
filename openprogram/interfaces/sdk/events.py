@@ -113,6 +113,8 @@ class ApprovalRequest(Event):
     tool: str | None = None
     arguments: Any = None
     prompt: str = ""
+    #: Why it is asked, and what a yes for longer covers.
+    reason: str = ""
     detail: str = ""
     risk_level: str | None = None
     scopes: tuple[str, ...] = ("once",)
@@ -303,7 +305,7 @@ def waiting_event(data: dict, answer: Callable[..., Any]) -> Event:
             session_id, data, id=str(data.get("id") or ""),
             execution_id=str(data.get("execution_id") or ""), tool=data.get("tool"),
             arguments=data.get("args"), prompt=str(data.get("prompt") or ""),
-            detail=str(data.get("detail") or ""), risk_level=data.get("risk_level"),
+            reason=str(data.get("reason") or ""), detail=str(data.get("detail") or ""), risk_level=data.get("risk_level"),
             scopes=tuple(scopes) if isinstance(scopes, list) and scopes else ("once",),
             _answer=answer,
         )

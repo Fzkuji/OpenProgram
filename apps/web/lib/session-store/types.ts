@@ -52,6 +52,10 @@ export interface PendingDecision {
   expectedVersion: number;
   kind: "ask" | "confirm" | "approval" | "form" | "ask_many" | "secure_input";
   prompt: string;
+  /** approval-only: `prompt`, `reason` and `options` in Chinese; `inReadersLanguage` picks. */
+  promptZh?: string;
+  reasonZh?: string;
+  optionsZh?: string[];
   options: string[];
   multi: boolean;
   allow_custom: boolean;
@@ -64,9 +68,8 @@ export interface PendingDecision {
   allowedScopes?: string[];
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
-  /** approval-only, an outside agent's: why it asks, and a folder allowing it for the session also opens for writing. */
+  /** approval-only: why it is asked, and what allowing it for longer covers. */
   reason?: string;
-  writeRoot?: string;
   /** form-only: flat-object field schema (field name → {type, title,
    *  description, enum, default, …}). The answer is an object (field → value).
    *  See runtime.form / docs/design/runtime/user-input-requests.md Phase 4a. */

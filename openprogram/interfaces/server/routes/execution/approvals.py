@@ -90,7 +90,7 @@ def register(app) -> None:
 
         def _load() -> list[dict[str, Any]]:
             from openprogram.runtime.execution import default_store
-            from openprogram.runtime.execution.waits import DurableWaitStore
+            from openprogram.runtime.execution.waits import DurableWaitStore, shown_request
             from openprogram.runtime.permissions.approvals.escalation import (
                 get_approval_escalation_router,
             )
@@ -118,7 +118,7 @@ def register(app) -> None:
                     "claim_generation": wait.claim_generation,
                     "expires_at": wait.expires_at,
                     "created_at": wait.created_at,
-                    "request": dict(wait.request),
+                    "request": shown_request(wait.kind, wait.request),
                     "escalation": esc,
                 })
             if not _is_scoped(actor):
@@ -167,7 +167,7 @@ def register(app) -> None:
                         "claim_generation": int(cwait.get("claim_generation") or 0),
                         "expires_at": float(cwait.get("expires_at") or 0.0),
                         "created_at": float(cwait.get("created_at") or 0.0),
-                        "request": dict(cwait.get("request") or {}),
+                        "request": shown_request(ckind, cwait.get("request") or {}),
                         "escalation": None,
                         "remote_worker_id": str(cwait.get("owner_worker_id") or ""),
                     })

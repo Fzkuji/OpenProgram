@@ -90,7 +90,7 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
         execution = _chat(harness, permission_mode="ask")
         assert execution.capabilities.names() == frozenset({"steer"})
         question = _pending_question(harness, kind="approval")
-        assert question.prompt == "允许执行 bash？"
+        assert question.prompt == "Run this command?"
         assert _call_state(harness) == {"state": "waiting", "reason": "approval"}
         _question_action(harness, "question_reply", question.id, answer="allow")
         reply = _completed(harness)

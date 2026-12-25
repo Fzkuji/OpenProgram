@@ -12,6 +12,7 @@ from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals import approval
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 from openprogram.runtime.permissions.modes import PermissionRules
+from openprogram.runtime.permissions.approvals.card_text import reasons
 from openprogram.runtime.permissions.policy import kept_rules, match_rule, permission_decision, rule_for_call
 
 
@@ -143,7 +144,7 @@ def test_the_card_names_the_rules_and_exactly_they_are_saved(monkeypatch):
     asked = wrapped._interaction_manifest("c", call)["request_metadata"]
     assert asked["allowed_scopes"] == ["once", "session", "always"]
     assert asked["kept_rules"] == ["bash(mkdir:*)", "bash(echo x > a/b)"]
-    assert all(rule in asked["reason"] for rule in asked["kept_rules"])
+    assert all(rule in said for rule in asked["kept_rules"] for said in reasons(asked))
 
     async def answer(**_):
         return True, None, "session"

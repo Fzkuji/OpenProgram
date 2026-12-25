@@ -91,14 +91,16 @@ final class TelegramWaitItem {
         self.waitGeneration = (dict["wait_generation"] as? Int) ?? 0
         self.expectedVersion = (dict["expected_version"] as? Int) ?? 0
         self.allowedScopes = (dict["allowed_scopes"] as? [String]) ?? ["once"]
-        self.prompt = (dict["prompt"] as? String) ?? ""
+        // A computer words an approval in both languages.
+        let zh = Self.isChinese
+        self.prompt = (zh ? dict["prompt_zh"] as? String : nil) ?? (dict["prompt"] as? String) ?? ""
         self.detail = (dict["detail"] as? String) ?? ""
         self.tool = dict["tool"] as? String
         let approval = TelegramApproval(tool: self.tool, args: dict["args"])
         self.toolTitle = approval.title
         self.asked = approval.fields
         self.riskLevel = dict["risk_level"] as? String
-        self.reason = dict["reason"] as? String
+        self.reason = (zh ? dict["reason_zh"] as? String : nil) ?? dict["reason"] as? String
         self.writeRoot = dict["write_root"] as? String
         self.askedBy = dict["asked_by"] as? String
         self.steps = Self.steps(of: dict, kind: (dict["kind"] as? String) ?? "question")

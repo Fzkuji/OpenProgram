@@ -31,7 +31,7 @@
 <tr><th scope="row">结果</th><td><code translate="no">ask</code>，代码 <code translate="no">RULE_OUTBOUND_HOLD</code>，与模式无关，有 allow 规则也一样。无法批准的轮次得到 <code translate="no">NO_ONE_TO_APPROVE</code>。</td></tr>
 <tr><th scope="row">哪个 Agent</th><td>该轮的 <code translate="no">req.agent_id</code>，缺省为 <code translate="no">main</code>。未知 Agent 不暂扣。带 <code translate="no">profile_snapshot</code> 的轮次（如试运行未保存的草稿）在快照开启暂扣时同样暂扣；快照不能解除已保存 Agent 的暂扣。</td></tr>
 <tr><th scope="row">批准</th><td><code translate="no">one_shot_approval</code> 覆盖所有发送工具，无论是否暂扣：不提供“始终允许”，不写 allow 规则。每条消息单独批准。</td></tr>
-<tr><th scope="row">草稿</th><td>审批卡片上的工具名和完整参数；<code translate="no">approval._approval_detail</code> 不截断一次性调用。</td></tr>
+<tr><th scope="row">草稿</th><td>审批卡片上的工具名和完整参数；<code translate="no">card_text.detail</code> 不截断一次性调用。</td></tr>
 <tr><th scope="row">拒绝并附言</th><td>附言作为工具结果返回模型。模型的下一次调用是新草稿，再次询问。</td></tr>
 </tbody>
 </table>

@@ -315,7 +315,7 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
     from openprogram.runtime.execution.model import ExecutionStatus
     from openprogram.runtime.permissions.approvals.approval import save_allow_rules
     from openprogram.runtime.permissions.approvals.live import LiveOwner, ask_live_approval
-    from openprogram.runtime.permissions.policy import kept_rules, kept_text
+    from openprogram.runtime.permissions.policy import kept_rules
 
     store = default_store()
     revision = store.create_revision(manifest={"entrypoint": "mcp_app_call", "tool": namespaced})
@@ -333,10 +333,7 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
                       attempt_id=attempt.attempt_id, generation=int(attempt.generation),
                       producer_id=f"{_PRODUCER}:{attempt.attempt_id}", store=store),
             tool=namespaced, arguments=args,
-            prompt=f"允许执行 {namespaced}？",
-            detail=json.dumps(args, ensure_ascii=False, indent=2, default=str)[:4000],
-            reason="\n\n".join(filter(None, (f"The {server} view in this conversation asks to run it.",
-                                            kept_text(namespaced, kept)))),
+            view_of=server, kept_rules=kept,
             allowed_scopes=("once", "session", "always") if kept else ("once",),
             publish=emit_ws_frame,
         )

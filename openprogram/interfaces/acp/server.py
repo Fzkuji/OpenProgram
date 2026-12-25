@@ -74,6 +74,7 @@ from typing import Any
 
 from openprogram.host._platform.environment import ensure_utf8_stdio, private_stdin
 from openprogram.host._platform.filesystem import written_file_uri_parts
+from openprogram.host.language import read, tr
 from openprogram.interfaces.acp.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -818,13 +819,15 @@ class ACPServer:
                     "kind": _tool_kind(tool),
                     "status": "pending",
                     "rawInput": data.get("args") or {},
+                    "content": [{"type": "content", "content": {"type": "text", "text": "\n\n".join(
+                        filter(None, (read(data, "prompt"), read(data, "reason"), data.get("detail"))))}}],
                 },
                 "options": [
-                    {"optionId": _ALLOW_ONCE, "name": "Allow",
+                    {"optionId": _ALLOW_ONCE, "name": tr("Allow once", "允许一次"),
                      "kind": "allow_once"},
-                    *([{"optionId": _ALLOW_ALWAYS, "name": "Always allow",
+                    *([{"optionId": _ALLOW_ALWAYS, "name": tr("Always allow", "始终允许"),
                         "kind": "allow_always"}] if _ALLOW_ALWAYS in scopes else []),
-                    {"optionId": _REJECT_ONCE, "name": "Reject",
+                    {"optionId": _REJECT_ONCE, "name": tr("Deny", "拒绝"),
                      "kind": "reject_once"},
                 ],
             }, timeout=timeout)

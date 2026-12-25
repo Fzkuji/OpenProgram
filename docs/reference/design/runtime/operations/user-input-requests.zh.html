@@ -55,6 +55,14 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <dt>拒绝</dt><dd>重复回答和其他 execution 的回答，由命令协议拒绝</dd>
 </dl>
 
+<h2 id="approval-words">审批卡片的文字</h2>
+<p>审批的等待记录只保存事实，不保存句子。只有 <code translate="no">approvals/card_text.py</code> 把它们写成句子，在读取等待记录时进行（<code translate="no">waits.shown_request</code>）。旧版本保存的等待记录也按同样方式处理。</p>
+<dl class="pairs">
+<dt>保存</dt><dd>工具及其参数、它运行的程序、<code translate="no">kept_rules</code>、<code translate="no">asked_sites</code>、<code translate="no">write_root</code>，以及外部代理自己写的理由</dd>
+<dt>发送</dt><dd>英文的 <code translate="no">prompt</code> 和 <code translate="no">reason</code>，中文的 <code translate="no">prompt_zh</code> 和 <code translate="no">reason_zh</code>，以及 <code translate="no">detail</code>：调用内容，或计划原文</dd>
+<dt>显示</dt><dd>每个客户端只显示读者的语言，聊天渠道用该聊天的语言</dd>
+</dl>
+
 <h2 id="protected-form">受保护的表单</h2>
 <p><code translate="no">request_secure_input</code> 为用户输入到页面或命令的内容创建一个 <code translate="no">secure_input</code> 类型的运行中等待（<a href="../../../../capabilities/protected-input.zh.html">用户看到的内容</a>）。内容只存在于一个请求和负责送达的进程内存里；在两个进程之间只以加密形式存储。</p>
 <dl class="pairs">

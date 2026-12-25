@@ -9,7 +9,7 @@
   line-height: 1.5;
   color: var(--text-secondary);
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   max-height: 180px;
   overflow: auto;
   padding: 8px 11px;

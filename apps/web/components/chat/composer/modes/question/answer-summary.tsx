@@ -1,12 +1,14 @@
 "use client";
 
 import type { PendingDecision } from "@/lib/session-store";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
 import styles from "./question-mode.module.css";
 
 /** Present the actual submitted values alongside their original questions. */
-export function AnswerSummary({ decision, answer }: { decision: PendingDecision; answer: unknown }) {
+export function AnswerSummary({ decision: asked, answer }: { decision: PendingDecision; answer: unknown }) {
   const { text } = useTranslation();
+  const decision = inReadersLanguage(asked, text);
   function valueText(value: unknown): string {
     if (value === undefined || value === null || value === "") return text("Not provided", "未填写");
     if (typeof value === "boolean") return value ? text("Yes", "是") : text("No", "否");

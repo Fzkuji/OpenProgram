@@ -5,7 +5,8 @@
  */
 import type { PendingDecision } from "@/lib/session-store/types";
 import type { RequestInfo, Text } from "@/lib/voice/spoken-request";
-import { approvalDisplayText, COMMAND_TOOLS, readSandboxEscalation } from "../modes/question/approvals/approval-display-text";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
+import { askedTool, COMMAND_TOOLS } from "../modes/question/approvals/approval-display-text";
 
 /** Arguments that name what a call works on. */
 const NAMING = ["path", "file_path", "file", "url", "query", "pattern", "name", "prompt"] as const;
@@ -29,13 +30,12 @@ function subjectOf(q: PendingDecision, tool: string, text: Text): string {
 
 export function requestInfo(q: PendingDecision, unconfirmed: boolean, text: Text): RequestInfo {
   if (q.kind !== "approval") return { decision: q, unconfirmed };
-  const tool = (q.tool ?? "").replace(/:sandbox-escalation$/, "");
-  const { prompt } = approvalDisplayText(q.prompt, q.detail, readSandboxEscalation(q.args), text, tool);
-  const subject = subjectOf(q, tool, text);
+  const { prompt, reason } = inReadersLanguage(q, text);
+  const subject = subjectOf(q, askedTool(q.tool).tool, text);
   return {
     decision: q,
     unconfirmed,
     title: q.askedBy ? text(`${q.askedBy} asks: ${prompt}`, `${q.askedBy} 请求：${prompt}`) : prompt,
-    subject: subject && q.reason ? `${subject}\n${q.reason}` : subject,
+    subject: subject && reason ? `${subject}\n${reason}` : subject,
   };
 }

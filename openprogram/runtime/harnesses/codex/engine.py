@@ -23,6 +23,7 @@ from openprogram.runtime.harnesses.codex import items as codex_items, rate_limit
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 from openprogram.runtime.harnesses.failure import agent_failed, stopped
 from openprogram.runtime.permissions import tool_profiles
+from openprogram.runtime.permissions.approvals.card_text import MORE_ACCESS
 
 _log = logging.getLogger(__name__)
 
@@ -947,7 +948,6 @@ class CodexTurn:
             command = codex_items.shown_command(params.get("command") or started.get("command"))
             tool, arguments = "bash", {"command": command,
                                        **({"workdir": params["cwd"]} if params.get("cwd") else {})}
-            detail = reason
         else:
             changes = started.get("changes") or []
             arguments = {"input": codex_items.patch_envelope(changes)}
@@ -955,8 +955,6 @@ class CodexTurn:
             if paths:
                 arguments["path"] = paths[0]
             tool = "apply_patch"
-            detail = "\n".join(part for part in (reason, f"Write access to {params['grantRoot']}"
-                                                  if params.get("grantRoot") else "") if part)
         from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
         verdict = live_verdict(self.req, tool=tool, arguments=arguments).outcome
         if verdict != "ask":
@@ -965,7 +963,7 @@ class CodexTurn:
             self.server.respond(message["id"], {"decision": "accept" if verdict == "allow" else "decline"})
             return
         decision = ask_live_approval(
-            owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail=detail,
+            owner, tool=tool, arguments=arguments,
             reason=reason, write_root=str(params.get("grantRoot") or "") if tool == "apply_patch" else "",
             allowed_scopes=("once", "session"),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(message["id"]),
@@ -1039,10 +1037,10 @@ class CodexTurn:
             self.server.respond(request_id, {"permissions": wanted, "scope": "turn"})
             return
         decision = ask_live_approval(
-            owner, tool=_MORE_ACCESS, arguments=wanted, prompt="允许额外权限？",
-            detail=str(params.get("reason") or ""), allowed_scopes=("once", "session"),
+            owner, tool=MORE_ACCESS, arguments=wanted,
+            reason=str(params.get("reason") or ""), allowed_scopes=("once", "session"),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
-            allowed_now=allowed_now(self.req, tool=_MORE_ACCESS, arguments=wanted),
+            allowed_now=allowed_now(self.req, tool=MORE_ACCESS, arguments=wanted),
             call=(self.assistant_msg_id, str(params.get("itemId") or "")),
         )
         if str(request_id) in self.resolved_requests:
@@ -1080,8 +1078,7 @@ class CodexTurn:
 
 
 #: The name on the card of a request for more access than the sandbox gives.
-_MORE_ACCESS = "permissions"
-tool_profiles.register(_MORE_ACCESS, tool_profiles.ToolProfile(danger=lambda _args: "access beyond the sandbox"))
+tool_profiles.register(MORE_ACCESS, tool_profiles.ToolProfile(danger=lambda _args: "access beyond the sandbox"))
 
 #: Codex's requests this engine answers itself; the rest get the client's default answer.
 _ANSWERED_REQUESTS = frozenset({"item/commandExecution/requestApproval", "item/fileChange/requestApproval",

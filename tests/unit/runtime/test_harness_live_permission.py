@@ -75,7 +75,7 @@ def test_a_card_taken_back_by_the_mode_counts_as_allowed(monkeypatch):
         return (WaitStatus.CANCELLED, None) if ended() else (WaitStatus.DECLINED, None)
 
     monkeypatch.setattr(live, "_live_wait", wait)
-    ask = dict(tool="bash", arguments={}, prompt="?", publish=lambda frame: None)
+    ask = dict(tool="bash", arguments={}, publish=lambda frame: None)
     assert live.ask_live_approval(None, allowed_now=lambda: True, **ask).allowed
     assert live.ask_live_approval(None, allowed_now=lambda: False, **ask).outcome == "deny"
     # Stopped, with no mode change: still cancelled.
@@ -238,7 +238,7 @@ def test_a_card_shows_the_danger_the_decision_reads(monkeypatch, tool, arguments
     shown = []
     monkeypatch.setattr(live, "_live_wait", lambda _owner, _kind, request, *_a, **_k: (
         shown.append(request) or (WaitStatus.DECLINED, None)))
-    assert engine._MORE_ACCESS == "permissions"
-    live.ask_live_approval(None, tool=tool, arguments=arguments, prompt="?", publish=lambda frame: None,
+    assert engine.MORE_ACCESS == "permissions"
+    live.ask_live_approval(None, tool=tool, arguments=arguments, publish=lambda frame: None,
                            judged=permissions.known_call(tool, arguments, kind))
     assert shown[0]["risk_level"] == level
