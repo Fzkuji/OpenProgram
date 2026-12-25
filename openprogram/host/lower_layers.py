@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from openprogram.host._platform import host_facts as platform_facts
+from openprogram.host._platform.language import tr
 from openprogram.state.facts import host as state_facts
 from openprogram.state.facts import setting_rules
 
@@ -117,27 +118,29 @@ def _validate_web_bind_host(value: Any) -> str | None:
     try:
         canonicalize_bind_host(str(value))
     except OwnerAuthError as exc:
-        return str(exc)
+        return tr(str(exc), "必须是主机名或 IP 地址，不含端口或 URL 语法")
     return None
 
 
 def _validate_web_origins(value: Any) -> str | None:
     if not isinstance(value, list) or not all(isinstance(origin, str) for origin in value):
-        return "must be a JSON list of Origin strings"
+        return tr("must be a JSON list of Origin strings", "必须是由 Origin 组成的 JSON 列表")
     from openprogram.host.security.backend_endpoint import OwnerAuthError, canonicalize_origin
 
     for origin in value:
         try:
             canonicalize_origin(origin)
         except OwnerAuthError as exc:
-            return f"invalid Origin {origin!r}: {exc}"
+            return tr(f"invalid Origin {origin!r}: {exc}",
+                      f"Origin {origin!r} 无效：只能包含协议、主机和端口，并且 http 只能用于 localhost 或 IP 地址")
     return None
 
 
 def _validate_outbound_url(value: Any) -> str | None:
     from openprogram.host.security import outbound_settings
 
-    return outbound_settings.validation_error(value)
+    error = outbound_settings.validation_error(value)
+    return error and tr(error, "出站 URL 安全配置无效")
 
 
 def _normalize_outbound_url(value: Any) -> Any:
@@ -149,7 +152,8 @@ def _normalize_outbound_url(value: Any) -> Any:
 def _validate_network_domains(value: Any) -> str | None:
     from openprogram.host.sandbox import network_policy
 
-    return network_policy.validation_error(value)
+    error = network_policy.validation_error(value)
+    return error and tr(error, '必须是 null 或 JSON 对象，把域名（或 *.example.com）对应到 "allow" 或 "deny"，同一域名不能冲突')
 
 
 def register() -> None:

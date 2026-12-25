@@ -6,6 +6,7 @@ import threading
 import time
 from typing import Any, Iterable, Optional
 
+from openprogram.host._platform.language import said, tr
 from openprogram.state.user import output_style
 
 from .found import (
@@ -88,11 +89,11 @@ def bring(ids: Iterable[str], with_secrets: Iterable[str] = (), conversations: I
                 undo = _WRITERS[form]().write(item, item.id in secret, run)
             except Exception as exc:  # noqa: BLE001 - one item that fails leaves the others
                 _log.warning("setup import: %s failed", item.id, exc_info=True)
-                row.update(status="failed", error=str(exc) or type(exc).__name__)
+                row.update(status="failed", error=said(exc) or type(exc).__name__)
                 if isinstance(exc, NotImported):
                     row.update(code=exc.code, values=exc.values)
                 if isinstance(exc, PartlyImported):
-                    run.add({**row, "status": "added", "target": item.target, "form": form, "folder": item.folder,
+                    run.add({**row, "status": "added", "error": str(exc), "target": item.target, "form": form, "folder": item.folder,
                              "before": before, "undo": {"target": item.target, **exc.undo}})
             else:
                 if undo is None:
@@ -105,7 +106,7 @@ def bring(ids: Iterable[str], with_secrets: Iterable[str] = (), conversations: I
         _adopt(items, run.journal)
         run.save()
         missing = wanted - {item.id for item in chosen}
-        results += [{"id": i, "status": "failed", "error": "no longer there", "code": "gone", "values": {}}
+        results += [{"id": i, "status": "failed", "error": tr("no longer there", "已不存在"), "code": "gone", "values": {}}
                     for i in sorted(missing)]
         _commands_changed(run.results)
     recorded = bool(run.results or run.conversations)
@@ -224,7 +225,8 @@ def undo(run_id: str = "") -> dict[str, Any]:
         run = next((r for r in reversed(journal.runs)
                     if (r["id"] == run_id if run_id else not r.get("undone_at"))), None)
         if run is None:
-            raise LookupError("there is no such import" if run_id else "there is no import to undo")
+            raise LookupError(tr("there is no such import", "没有这次导入") if run_id
+                              else tr("there is no import to undo", "没有可以撤销的导入"))
         for row in reversed(run["results"]):
             if row.get("undo_status") not in (None, "failed"):
                 continue

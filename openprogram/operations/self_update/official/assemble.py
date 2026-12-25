@@ -39,6 +39,7 @@ import threading
 
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.filesystem import filesystem_path, move_folder, retry_sharing_violation
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions import store as sealed
@@ -75,6 +76,7 @@ class Plan:
     base: str
     state: str
     detail: str = ""
+    detail_zh: str = ""
     runtime: Layer | None = None  # Only when the base is new here.
     missing: dict[str, Location] = field(default_factory=dict)
     # Files already here that are likely the same, to adopt; for a file in pieces, its earlier version.
@@ -203,7 +205,9 @@ def _fetch_objects(
         pack_total = sum(span.end - span.start for span in spans)
         if say is not None:
             item_count = sum(len(span.members) for span in spans)
-            say(f"Downloading {item_count} files from {pack} ({pack_total / 1024 ** 2:.1f} MB in {len(spans)} requests)")
+            size = f"{pack_total / 1024 ** 2:.1f} MB"
+            say(tr(f"Downloading {item_count} files from {pack} ({size} in {len(spans)} requests)",
+                   f"正在从 {pack} 下载 {item_count} 个文件（{size}，{len(spans)} 个请求）"))
         span_sizes = {f"{pack}.{index}": span.end - span.start for index, span in enumerate(spans)}
         committed_state: tuple[threading.Lock, list[int], set[str]] = (threading.Lock(), [0], set())
 
@@ -352,6 +356,11 @@ def _listed(published: Channel, layer: Layer) -> None:
         raise ReleaseError(f"the {layer.name} layer of {published.name} is in packs its pointer does not list")
 
 
+def contained(name: str) -> tuple[str, str]:
+    """That an update is here already, in English and Chinese."""
+    return f"This installation already contains {name}.", f"这一份已包含 {name}。"
+
+
 def plan(
     layout: Layout, published: Channel, transport: Transport, *, platform: str | None = None,
 ) -> Plan:
@@ -368,7 +377,7 @@ def plan(
     _plan_shell(layout, published, transport, platform, result, app)
     if repository.has_official(layout, published.commit):
         if result.shell is None and not result.shell_staged:
-            result.state, result.detail = UP_TO_DATE, f"This installation already contains {published.name}."
+            result.state, (result.detail, result.detail_zh) = UP_TO_DATE, contained(published.name)
             return result
         # Only the App shell is new: the code was taken before, by an App that could not replace itself then.
         result.shell_only = True
@@ -380,7 +389,7 @@ def plan(
         coming = result.shell.meta if result.shell is not None else (
             shells.read_staged(layout) if result.shell_staged else None)
         if coming is None or not shells.hosts(coming, published.shell_compat, base):
-            result.state, result.detail = WAITING_FOR_SHELL, waiting
+            result.state, (result.detail, result.detail_zh) = WAITING_FOR_SHELL, waiting
             return result
         result.needs_swap = True
     if not layout.base(base).is_dir():
@@ -388,6 +397,7 @@ def plan(
         if ref is None:
             result.state = WAITING_FOR_RUNTIME
             result.detail = f"{published.name} needs a new runtime, which is not published for {platform} yet"
+            result.detail_zh = f"{published.name} 需要新的运行时，但还没有为 {platform} 发布"
             return result
         result.runtime = load_layer(layout, transport, f"runtime-{platform}", ref)
         _listed(published, result.runtime)
@@ -420,7 +430,9 @@ def check_space(layout: Layout, update: Plan) -> None:
         raise ReleaseError(
             f"Not enough disk space for this update: it needs about {required / GIB:.1f} GB and "
             f"{free / GIB:.1f} GB is free, {paths.disk_shortfall(required, free)} short. "
-            "Free some space and run `openprogram upgrade` again."
+            "Free some space and run `openprogram upgrade` again.",
+            f"磁盘空间不足以完成这次更新：约需 {required / GIB:.1f} GB，可用 {free / GIB:.1f} GB，"
+            f"还差 {paths.disk_shortfall(required, free)}。请释放一些空间，然后重新运行 `openprogram upgrade`。",
         )
     if update.shell is not None and update.shell_app is not None:
         staging_parent = shells.staging_root(update.shell_app).parent
@@ -431,7 +443,9 @@ def check_space(layout: Layout, update: Plan) -> None:
                 f"Not enough disk space in {staging_parent} to stage the new App: it needs about "
                 f"{shell_bytes / GIB:.1f} GB and {app_free / GIB:.1f} GB is free, "
                 f"{paths.disk_shortfall(shell_bytes, app_free)} short. "
-                "Free some space and run `openprogram upgrade` again."
+                "Free some space and run `openprogram upgrade` again.",
+                f"{staging_parent} 的磁盘空间不足以放置新 App：约需 {shell_bytes / GIB:.1f} GB，可用 {app_free / GIB:.1f} GB，"
+                f"还差 {paths.disk_shortfall(shell_bytes, app_free)}。请释放一些空间，然后重新运行 `openprogram upgrade`。",
             )
 
 

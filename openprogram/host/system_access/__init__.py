@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable, Iterable
 
+from openprogram.host._platform.language import tr
+
 _REQUEST_LOCK = threading.Lock()
 _RESTART_LOCK = threading.Lock()
 _PROCESS_PERMISSION_RESTART_NEEDED = False
@@ -1350,11 +1352,14 @@ def setup_all_access() -> dict:
     }
 
 
+_STATUS_ZH = {'granted': '已授权', 'not_granted': '未授权', 'unknown': '未知', 'unavailable': '不可用', 'unsupported': '不支持'}
+
+
 def doctor_rows() -> list[dict]:
     """Optional capability advice never blocks installation or upgrades."""
     snapshot = report()
     return [{'id': 'system_access:' + row['id'], 'ok': True,
-             'label': row['label'], 'status': row['status'], 'optional': True,
-             'detail': f"{row['status']}: {row['detail']}" +
+             'label': tr(row['label'], row['label_zh']), 'status': row['status'], 'optional': True,
+             'detail': tr(f"{row['status']}: ", f"{_STATUS_ZH.get(row['status'], row['status'])}：") + row['detail'] +
                        ('' if row['status'] == 'granted' else ' ' + row['instruction'])}
             for row in snapshot['capabilities']]

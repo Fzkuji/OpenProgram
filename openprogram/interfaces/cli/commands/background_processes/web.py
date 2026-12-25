@@ -100,7 +100,7 @@ def _cmd_web_auth_url(base_url: str) -> int:
         except ValueError:
             asked = None
         if asked is not None and _port_in_use(asked):
-            owner = port_owner_hint(asked).strip().removeprefix("Held by — ")
+            owner = port_owner_hint(asked).strip().removeprefix(tr("Held by — ", "占用者："))
             print(
                 tr(f"port {asked} is in use by {owner or 'another program or account'}",
                    f"端口 {asked} 已被{' ' + owner + ' ' if owner else '其他程序或账户'}占用"),

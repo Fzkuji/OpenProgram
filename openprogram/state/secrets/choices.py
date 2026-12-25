@@ -32,6 +32,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
+from openprogram.host._platform.language import tr
+
 #: The shortest value, and the characters a pattern starts with: anything
 #: shorter stands in ordinary text too, and the model would misread it.
 SHORTEST = 6
@@ -254,7 +256,7 @@ def _change(work: Callable[[sqlite3.Connection, Path], Any]) -> Any:
     global _state
     path = _file()
     if path is None:
-        raise NotAccepted("no_profile", "This run may not change the profile.")
+        raise NotAccepted("no_profile", tr("This run may not change the profile.", "这次运行不能更改配置档。"))
     with _lock:
         try:
             with closing(_open(path)) as db, db:
@@ -268,7 +270,7 @@ def _change(work: Callable[[sqlite3.Connection, Path], Any]) -> Any:
 
 def _room(db: sqlite3.Connection, table: str) -> None:
     if db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] >= MOST_ENTRIES:
-        raise NotAccepted("full", f"At most {MOST_ENTRIES} entries are kept.")
+        raise NotAccepted("full", tr(f"At most {MOST_ENTRIES} entries are kept.", f"最多保留 {MOST_ENTRIES} 个条目。"))
 
 
 # Values and patterns of the user's own
@@ -315,20 +317,22 @@ def check_own(kind: str, text: str) -> str:
     text = text.strip()
     if kind == "value":
         if len(text) < SHORTEST:
-            raise NotAccepted("too_short", f"A value needs at least {SHORTEST} characters: a shorter one "
-                                           "also stands in ordinary text.")
+            raise NotAccepted("too_short", tr(
+                f"A value needs at least {SHORTEST} characters: a shorter one also stands in ordinary text.",
+                f"值至少需要 {SHORTEST} 个字符：更短的值也会出现在普通文字中。"))
         if len(text) > 8192:
-            raise NotAccepted("too_long", "A value has at most 8192 characters.")
+            raise NotAccepted("too_long", tr("A value has at most 8192 characters.", "值最多 8192 个字符。"))
         return text
     if kind != "pattern":
-        raise NotAccepted("kind", "An entry is a value or a pattern.")
+        raise NotAccepted("kind", tr("An entry is a value or a pattern.", "条目只能是值或模式。"))
     if not text or any(char.isspace() for char in text) or len(text) > 200:
-        raise NotAccepted("pattern", "A pattern has at most 200 characters and no spaces.")
+        raise NotAccepted("pattern", tr("A pattern has at most 200 characters and no spaces.", "模式最多 200 个字符，不能包含空格。"))
     if re.sub(r"\*+", "*", text).count("*") > 2:
-        raise NotAccepted("pattern", "A pattern has at most two *.")
+        raise NotAccepted("pattern", tr("A pattern has at most two *.", "模式中最多有两个 *。"))
     if len(re.split(r"[*?]", text, maxsplit=1)[0]) < FIXED_START:
-        raise NotAccepted("too_wide", f"A pattern starts with at least {FIXED_START} characters before the first "
-                                      "* or ?, or it would match ordinary words.")
+        raise NotAccepted("too_wide", tr(
+            f"A pattern starts with at least {FIXED_START} characters before the first * or ?, or it would match ordinary words.",
+            f"模式在第一个 * 或 ? 之前至少要有 {FIXED_START} 个字符，否则会匹配普通的词。"))
     return text
 
 
@@ -337,7 +341,7 @@ def add_own(name: str, kind: str, text: str) -> dict[str, Any]:
     text = check_own(kind, text)
     name = " ".join(name.split())[:80]
     if kind == "value" and name and (text in name):
-        raise NotAccepted("name", "The name is shown in lists, so it must not contain the value.")
+        raise NotAccepted("name", tr("The name is shown in lists, so it must not contain the value.", "名称会显示在列表中，因此不能包含这个值。"))
 
     def work(db: sqlite3.Connection, path: Path) -> dict[str, Any]:
         for found in db.execute("SELECT * FROM own WHERE kind = ?", (kind,)).fetchall():

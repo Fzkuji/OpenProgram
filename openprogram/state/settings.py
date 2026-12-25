@@ -30,6 +30,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.user import config as user_config, preferences
 from openprogram.state.sandbox import settings as sandbox_settings
 from openprogram.state.facts import setting_rules
@@ -72,9 +73,9 @@ def _validate_port(v: Any) -> Optional[str]:
     try:
         p = int(v)
     except (TypeError, ValueError):
-        return "must be a whole number"
+        return tr("must be a whole number", "必须是整数")
     if not 1 <= p <= 65535:
-        return "must be in 1–65535"
+        return tr("must be in 1–65535", "必须在 1–65535 之间")
     return None
 
 
@@ -82,7 +83,7 @@ def _validate_mcp_exposed_tools(value: Any) -> Optional[str]:
     if not isinstance(value, list) or not all(
         isinstance(name, str) for name in value
     ):
-        return "must be a JSON list of tool-name strings"
+        return tr("must be a JSON list of tool-name strings", "必须是由工具名称组成的 JSON 列表")
     return None
 
 
@@ -91,7 +92,7 @@ def _validate_fallback_models(value: Any) -> Optional[str]:
         isinstance(spec, str) and spec.count("/") >= 1 and spec.split("/", 1)[0] and spec.split("/", 1)[1]
         for spec in value
     ):
-        return 'must be a JSON list of "provider/model" strings'
+        return tr('must be a JSON list of "provider/model" strings', '必须是由 "provider/model" 组成的 JSON 列表')
     return None
 
 
@@ -101,16 +102,16 @@ def _validate_compared_models(value: Any) -> Optional[str]:
         and all(entry["model"].partition("/")[::2]) and (entry.get("effort") is None or isinstance(entry["effort"], str))
         for entry in value
     ):
-        return 'must be a JSON list of at most four {"model": "provider/model", "effort": "high"} objects'
+        return tr('must be a JSON list of at most four {"model": "provider/model", "effort": "high"} objects', '必须是 JSON 列表，最多四个 {"model": "provider/model", "effort": "high"} 对象')
     return None
 
 
 def _validate_otlp_endpoint(v: Any) -> Optional[str]:
     if not isinstance(v, str):
-        return "must be an http:// or https:// address"
+        return tr("must be an http:// or https:// address", "必须是 http:// 或 https:// 地址")
     text = v.strip()
     if text and not re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", text):
-        return "must be an http:// or https:// address"
+        return tr("must be an http:// or https:// address", "必须是 http:// 或 https:// 地址")
     return None
 
 
@@ -118,7 +119,7 @@ def _validate_otlp_headers(v: Any) -> Optional[str]:
     if not isinstance(v, dict) or not all(
         isinstance(k, str) and k.strip() and isinstance(val, str) for k, val in v.items()
     ):
-        return 'must be a JSON object of header names to strings'
+        return tr('must be a JSON object of header names to strings', '必须是 JSON 对象，把请求头名称对应到字符串')
     return None
 
 
@@ -175,13 +176,13 @@ def _coerce(widget: str, value: Any) -> Any:
 
 def _validate_model_ref(v: Any) -> Optional[str]:
     if not isinstance(v, str) or (v and ("/" not in v or v.startswith("/") or v.endswith("/"))):
-        return "must be empty or provider/model"
+        return tr("must be empty or provider/model", "必须为空，或写成 provider/model")
     return None
 
 
 def _validate_auto_compact_percent(v: Any) -> Optional[str]:
     if not isinstance(v, int) or not 50 <= v <= 95:
-        return "must be a whole number from 50 to 95"
+        return tr("must be a whole number from 50 to 95", "必须是 50 到 95 之间的整数")
     return None
 
 
@@ -196,7 +197,7 @@ AUTO_COMPACT_TOKEN_LIMIT_MIN = 100_000
 
 def _validate_auto_compact_token_limit(v: Any) -> Optional[str]:
     if type(v) is not int or (v != 0 and v < AUTO_COMPACT_TOKEN_LIMIT_MIN):
-        return f"must be 0 (no limit) or a whole number from {AUTO_COMPACT_TOKEN_LIMIT_MIN}"
+        return tr(f"must be 0 (no limit) or a whole number from {AUTO_COMPACT_TOKEN_LIMIT_MIN}", f"必须是 0（不限制），或不小于 {AUTO_COMPACT_TOKEN_LIMIT_MIN} 的整数")
     return None
 
 
@@ -214,22 +215,22 @@ def _validate_limit(v: Any) -> Optional[str]:
     try:
         n = int(v)
     except (TypeError, ValueError):
-        return "must be a whole number (0 = no limit)"
+        return tr("must be a whole number (0 = no limit)", "必须是整数（0 表示不限制）")
     if n < 0:
-        return "must be 0 (no limit) or a positive whole number"
+        return tr("must be 0 (no limit) or a positive whole number", "必须是 0（不限制）或正整数")
     return None
 
 
 def _validate_nonnegative_number(v: Any) -> Optional[str]:
     """A spend limit: any number >= 0, where 0 = no limit."""
     if isinstance(v, bool):
-        return "must be a number (0 = no limit)"
+        return tr("must be a number (0 = no limit)", "必须是数字（0 表示不限制）")
     try:
         n = float(v)
     except (TypeError, ValueError):
-        return "must be a number (0 = no limit)"
+        return tr("must be a number (0 = no limit)", "必须是数字（0 表示不限制）")
     if n != n or n < 0 or n == float("inf"):
-        return "must be 0 (no limit) or a positive number"
+        return tr("must be 0 (no limit) or a positive number", "必须是 0（不限制）或正数")
     return None
 
 
@@ -237,7 +238,7 @@ def _validate_positive_optional(v: Any) -> Optional[str]:
     if v is None:
         return None
     if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
-        return "must be empty (inherit/unlimited) or a positive whole number"
+        return tr("must be empty (inherit/unlimited) or a positive whole number", "必须为空（继承或不限制）或正整数")
     return None
 
 
@@ -245,76 +246,76 @@ def _validate_positive_decimal_optional(v: Any) -> Optional[str]:
     if v is None:
         return None
     if not isinstance(v, str):
-        return "must be a decimal string"
+        return tr("must be a decimal string", "必须是写成字符串的十进制数")
     try:
         value = Decimal(v)
     except InvalidOperation:
-        return "must be a decimal string"
+        return tr("must be a decimal string", "必须是写成字符串的十进制数")
     if not value.is_finite() or value <= 0 or value.as_tuple().exponent < -6:
-        return "must be positive with at most 6 decimal places"
+        return tr("must be positive with at most 6 decimal places", "必须是正数，最多 6 位小数")
     return None
 
 
 def _validate_memory_writer_trigger(v: Any) -> Optional[str]:
     if v not in {8_000, 16_000, 32_000}:
-        return "must be one of 8000, 16000, 32000"
+        return tr("must be one of 8000, 16000, 32000", "必须是 8000、16000、32000 之一")
     return None
 
 
 def _validate_memory_idle_minutes(v: Any) -> Optional[str]:
     if isinstance(v, bool) or not isinstance(v, int) or not 5 <= v <= 10_080:
-        return "must be a whole number of minutes from 5 to 10080 (7 days)"
+        return tr("must be a whole number of minutes from 5 to 10080 (7 days)", "必须是 5 到 10080（7 天）之间的整数分钟")
     return None
 
 
 def _validate_memory_daily_tokens(v: Any) -> Optional[str]:
     if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 1_000_000_000:
-        return "must be a whole number from 0 (no cap) to 1000000000"
+        return tr("must be a whole number from 0 (no cap) to 1000000000", "必须是 0（不限制）到 1000000000 之间的整数")
     return None
 
 
 def _validate_memory_top_k(v: Any) -> Optional[str]:
     if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 10:
-        return "must be a whole number in 1–10"
+        return tr("must be a whole number in 1–10", "必须是 1–10 之间的整数")
     return None
 
 
 def _validate_memory_recent_limit(v: Any) -> Optional[str]:
     if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 500:
-        return "must be a whole number in 1–500"
+        return tr("must be a whole number in 1–500", "必须是 1–500 之间的整数")
     return None
 
 
 def _validate_hooks(v: Any) -> Optional[str]:
     if not isinstance(v, dict):
-        return 'must be a JSON object: {"<event>": [{"command": "...", "timeout": 60}]}'
+        return tr('must be a JSON object: {"<event>": [{"command": "...", "timeout": 60}]}', '必须是 JSON 对象：{"<event>": [{"command": "...", "timeout": 60}]}')
     for event, entries in v.items():
         if not isinstance(entries, list):
-            return f"{event}: must map to a list of entries"
+            return tr(f"{event}: must map to a list of entries", f"{event}：必须对应一个条目列表")
         for e in entries:
             needs = {"http": "url", "prompt": "prompt"}.get(e.get("type"), "command") if isinstance(e, dict) else "command"
             if not isinstance(e, dict) or not isinstance(e.get(needs), str) or not e[needs].strip():
-                return f'{event}: each entry needs a non-empty "{needs}" string'
+                return tr(f'{event}: each entry needs a non-empty "{needs}" string', f'{event}：每个条目都需要非空的字符串 "{needs}"')
             if (m := e.get("matcher")) is not None:
                 try:
                     re.compile(m if m != "*" else "")
                 except (re.error, TypeError):
-                    return f'{event}: matcher must name tools ("Bash|Edit") or be a regular expression'
+                    return tr(f'{event}: matcher must name tools ("Bash|Edit") or be a regular expression', f'{event}：matcher 必须写明工具（"Bash|Edit"）或是正则表达式')
             if e.get("if") is not None and not isinstance(e["if"], str):
-                return f'{event}: if must be a permission rule such as "Bash(git *)"'
+                return tr(f'{event}: if must be a permission rule such as "Bash(git *)"', f'{event}：if 必须是权限规则，例如 "Bash(git *)"')
             if e.get("enabled") is not None and not isinstance(e["enabled"], bool):
-                return f"{event}: enabled must be true or false"
+                return tr(f"{event}: enabled must be true or false", f"{event}：enabled 必须是 true 或 false")
             if e.get("cwd") is not None and not isinstance(e["cwd"], str):
-                return f"{event}: cwd must be a folder"
+                return tr(f"{event}: cwd must be a folder", f"{event}：cwd 必须是文件夹")
             if e.get("shell") is not None and e.get("shell") not in ("bash", "powershell"):
-                return f'{event}: shell must be "bash" or "powershell"'
+                return tr(f'{event}: shell must be "bash" or "powershell"', f'{event}：shell 必须是 "bash" 或 "powershell"')
             a = e.get("args")
             if a is not None and not (isinstance(a, list) and all(isinstance(x, str) for x in a)):
-                return f"{event}: args must be a list of strings"
+                return tr(f"{event}: args must be a list of strings", f"{event}：args 必须是字符串列表")
             t = e.get("timeout")
             if t is not None and (not isinstance(t, int) or isinstance(t, bool)
                                   or t <= 0):
-                return f"{event}: timeout must be a positive whole number of seconds"
+                return tr(f"{event}: timeout must be a positive whole number of seconds", f"{event}：timeout 必须是正整数，以秒为单位")
     return None
 
 
@@ -360,7 +361,7 @@ SETTINGS: list[SettingSpec] = [
         key="execution.auto_resume_window_seconds", path=("execution", "auto_resume_window_seconds"),
         group="Execution", label="Automatic restart window (seconds)", widget="number",
         apply=APPLY_LIVE, default=-1, minimum=-1,
-        validate=lambda v: None if type(v) is int and v >= -1 else "must be -1 or a nonnegative whole number",
+        validate=lambda v: None if type(v) is int and v >= -1 else tr("must be -1 or a nonnegative whole number", "必须是 -1 或非负整数"),
         help="Automatically continue restart-owned checkpoints after interruption. "
              "Default: -1 (no time limit). Zero disables automatic restart; positive values set a deadline in seconds. Existing deadlines never extend; "
              "user pauses, cancellation and unconfirmed external operations require explicit recovery.",
@@ -397,7 +398,7 @@ SETTINGS: list[SettingSpec] = [
         key="execution.trash_retention_days", path=("execution", "trash_retention_days"),
         group="Storage", label="Keep deleted files (days)", widget="number",
         apply=APPLY_LIVE, default=30, minimum=0,
-        validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (keep) or a positive whole number",
+        validate=lambda v: None if type(v) is int and v >= 0 else tr("must be 0 (keep) or a positive whole number", "必须是 0（保留）或正整数"),
         help="A run's deleted files are removed from the trash this many days after its last "
              "deletion. Default 30; 0 keeps them until the size limit applies.",
         label_zh="已删除文件保留天数",
@@ -407,7 +408,7 @@ SETTINGS: list[SettingSpec] = [
         key="execution.trash_max_mb", path=("execution", "trash_max_mb"),
         group="Storage", label="Trash size limit (MB)", widget="number",
         apply=APPLY_LIVE, default=5120, minimum=0,
-        validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (no limit) or a positive whole number",
+        validate=lambda v: None if type(v) is int and v >= 0 else tr("must be 0 (no limit) or a positive whole number", "必须是 0（不限制）或正整数"),
         help="When the trash on this computer holds more than this, the oldest runs' deleted "
              "files go first. Default 5120 (5 GB); 0 means no limit.",
         label_zh="回收站大小上限（MB）",
@@ -734,7 +735,7 @@ SETTINGS: list[SettingSpec] = [
         group="Computer use", label="Refused apps", widget="json",
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list) and all(isinstance(x, str) for x in v)
-                            else "must be a JSON list of app names or bundle ids"),
+                            else tr("must be a JSON list of app names or bundle ids", "必须是由 App 名称或 bundle ID 组成的 JSON 列表")),
         help="Applications computer_use refuses to read or operate, as a JSON list of names or bundle ids. "
              "On Windows a name is the program's (chrome) or the one in the Start menu (Google Chrome), and an "
              "id is the application id list_apps shows. Empty by default. For example com.bitwarden.desktop.",
@@ -1356,7 +1357,7 @@ SETTINGS: list[SettingSpec] = [
         key="harnesses.context_cap", path=("harnesses", "context_cap"),
         group="Harness Models", label="Longest context window told to outside agents (tokens)", widget="number",
         apply=APPLY_LIVE, default=0, minimum=0,
-        validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (no cap) or a positive whole number",
+        validate=lambda v: None if type(v) is int and v >= 0 else tr("must be 0 (no cap) or a positive whole number", "必须是 0（不限制）或正整数"),
         help="Every model's window an outside agent is told is held to this many tokens at most, a model "
              "whose window isn't known included (the agent's own default for one, such as ZCode's 200000). "
              "It only lowers: a shorter window is told as it is. 0 is no cap.",
@@ -1677,7 +1678,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
-                            else "must be a JSON list of directory paths"),
+                            else tr("must be a JSON list of directory paths", "必须是由文件夹路径组成的 JSON 列表")),
         help="Directories a sandboxed command may write besides the "
              "working directory, as a JSON list. `~` is expanded.",
     ),
@@ -1689,7 +1690,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=list(sandbox_settings.DEFAULT_DENY_READ),
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
-                            else "must be a JSON list of glob patterns"),
+                            else tr("must be a JSON list of glob patterns", "必须是由 glob 模式组成的 JSON 列表")),
         help="Globs a sandboxed command cannot read, as a JSON list. "
              "Ships loaded with the credential paths, because a command "
              "that reads a key can still deliver it without any network: "
@@ -1710,7 +1711,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
-                            else "must be a JSON list of paths"),
+                            else tr("must be a JSON list of paths", "必须是由路径组成的 JSON 列表")),
         help="Concrete paths re-opened inside a wider sandbox.deny_read "
              "entry. Narrower path wins; an equally-specific deny still "
              "blocks. Cannot open ~/.openprogram/auth or the agentics "
@@ -1724,7 +1725,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=list(sandbox_settings.DEFAULT_DENY_WRITE),
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
-                            else "must be a JSON list of glob patterns"),
+                            else tr("must be a JSON list of glob patterns", "必须是由 glob 模式组成的 JSON 列表")),
         help="Globs a sandboxed command cannot write even inside the "
              "working directory, as a JSON list — the paths that arrange "
              "for code to run later outside the sandbox. Shell startup "
@@ -1762,7 +1763,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=[],
         validate=lambda v: (None if isinstance(v, list)
                             and all(isinstance(x, str) for x in v)
-                            else "must be a JSON list of variable names"),
+                            else tr("must be a JSON list of variable names", "必须是由变量名组成的 JSON 列表")),
         help="A sandboxed command inherits only PATH, HOME, SHELL, USER, "
              "LOGNAME, TERM, TMPDIR, TZ, PWD, LANG and LC_*, so API keys "
              "in your environment do not reach it. Name any additional "
@@ -1790,7 +1791,7 @@ SETTINGS: list[SettingSpec] = [
         key="shell.windows_bash_path", path=("shell", "windows_bash_path"),
         group="Execution", label="Bash for commands on Windows", widget="text",
         apply=APPLY_LIVE, default="",
-        validate=lambda v: None if isinstance(v, str) else "must be a path to bash.exe",
+        validate=lambda v: None if isinstance(v, str) else tr("must be a path to bash.exe", "必须是 bash.exe 的路径"),
         help="The bash.exe commands, hooks and the environment block use on "
              "Windows, for a Git or MSYS2 installed where it is not found on "
              "its own. The environment variable OPENPROGRAM_GIT_BASH_PATH "
@@ -2160,19 +2161,20 @@ def auto_compact_tokens(window: int) -> int:
 
 def set_setting(key: str, value: Any) -> dict:
     """Validate + persist one setting. Returns ``{applied, value[, note]}``
-    on success or ``{error}`` on failure. ``applied`` is ``"live"`` or
+    on success or ``{error}`` on failure, in the language of whoever set it. ``applied`` is ``"live"`` or
     ``"next_start"``. Routes through the existing typed writer when one
     exists (``ui.*`` → ``set_ui_ports``), else a guarded dot-path write.
     """
     # Provider status rows are read-only (configure via /login or the web).
     if key.startswith("providers."):
-        return {"error": "provider status is read-only — use /login or the Providers page"}
+        return {"error": tr("provider status is read-only — use /login or the Providers page",
+                            "服务商的状态是只读的；请使用 /login 或“服务商”页面")}
 
     # Dynamic per-tool toggles: ``on`` = enabled = not in tools.disabled.
     if key.startswith("tools.disabled."):
         name = key[len("tools.disabled."):]
         if not name:
-            return {"error": "invalid tool key"}
+            return {"error": tr("invalid tool key", "工具的键无效")}
         enable = _coerce("toggle", value)
 
         def _toggle_tool(cfg: dict) -> None:
@@ -2186,7 +2188,8 @@ def set_setting(key: str, value: Any) -> dict:
 
     spec = _BY_KEY.get(key)
     if spec is None:
-        return {"error": f"unknown setting: {key}"}
+        return {"error": tr(f"unknown setting: {key}", f"没有设置 {key}")}
+    label = tr(spec.label, spec.label_zh or spec.label)
 
     # Resource limits use an empty value for null/inherit. Cost stays a
     # decimal string at the API boundary; integer limits use normal numbers.
@@ -2203,23 +2206,19 @@ def set_setting(key: str, value: Any) -> dict:
             coerced = _coerce(spec.widget, value)
     except (TypeError, ValueError):
         if spec.key == "security.outbound_url":
-            return {
-                "error": (
-                    "Outbound URL security: "
-                    "invalid outbound URL security configuration"
-                )
-            }
-        return {"error": f"invalid value for {spec.label!r}: {value!r}"}
+            return {"error": tr("Outbound URL security: invalid outbound URL security configuration",
+                                "出站 URL 安全：出站 URL 安全配置无效")}
+        return {"error": tr(f"invalid value for {spec.label!r}: {value!r}", f"“{label}”的值无效：{value!r}")}
 
     if spec.validate is not None:
         err = spec.validate(coerced)
         if err:
-            return {"error": f"{spec.label}: {err}"}
+            return {"error": tr(f"{label}: {err}", f"{label}：{err}")}
 
     if spec.widget == "enum" and spec.choices is not None:
         opts = list(spec.choices())
         if coerced not in opts:
-            return {"error": f"{spec.label}: must be one of {', '.join(opts)}"}
+            return {"error": tr(f"{label}: must be one of {', '.join(opts)}", f"{label}：必须是 {'、'.join(opts)} 之一")}
 
     if spec.key == "memory.retrieval.method" and coerced in {
         "embedding", "hybrid",
@@ -2228,24 +2227,21 @@ def set_setting(key: str, value: Any) -> dict:
             default_model_is_available,
         )
         if not default_model_is_available():
-            return {
-                "error": (
-                    f"{spec.label}: embedding model is not available locally"
-                )
-            }
+            return {"error": tr(f"{label}: embedding model is not available locally", f"{label}：本机没有可用的嵌入模型")}
 
     if spec.key in {"record_replay.mode", "record_replay.file"}:
         current = user_config.read_config().get("record_replay", {})
         candidate_mode = coerced if spec.key.endswith(".mode") else current.get("mode", "off")
         candidate_file = coerced if spec.key.endswith(".file") else current.get("file", "")
         if candidate_mode in {"record", "replay"} and not str(candidate_file).strip():
-            return {"error": "record_replay.file is required when mode is record or replay"}
+            return {"error": tr("record_replay.file is required when mode is record or replay",
+                                "模式为 record 或 replay 时必须设置 record_replay.file")}
         if candidate_mode == "record" and (
             Path(str(candidate_file)).is_absolute()
             or "/" in str(candidate_file)
             or "\\" in str(candidate_file)
         ):
-            return {"error": "record mode requires a managed recording ID"}
+            return {"error": tr("record mode requires a managed recording ID", "record 模式需要受管理的录制 ID")}
 
     if setting_rules.has(spec.key, "check"):
         candidate = user_config.read_config()

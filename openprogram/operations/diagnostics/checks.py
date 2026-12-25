@@ -3,7 +3,8 @@
 ``openprogram doctor``, the server's ``/api/doctor`` route and the
 self-update system probe all run these. Each check returns
 ``(ok, label, detail)``; :func:`run_checks` collects them, plus the Runtime
-HTTP, platform and system-access rows, into JSON-serialisable dicts.
+HTTP, platform and system-access rows, into JSON-serialisable dicts. Labels and
+details are in the language of whoever asked; a row is told by its ``id``.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import Callable
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.runtime_layout import immutable_runtime
 from openprogram.state import paths as state_paths
 from openprogram.host._platform.filesystem import format_byte_size
@@ -26,39 +28,38 @@ from openprogram.host._platform.filesystem import format_byte_size
 
 def _check_python_version() -> tuple[bool, str, str]:
     ok = sys.version_info >= (3, 12)
-    return ok, "python ≥ 3.12", f"running {sys.version.split()[0]}"
+    return ok, "python ≥ 3.12", tr(f"running {sys.version.split()[0]}", f"正在运行 {sys.version.split()[0]}")
+
+
+def _on_path(program: str) -> tuple[bool, str, str]:
+    found = shutil.which(program)
+    return found is not None, tr(f"{program} available", f"{program} 可用"), found or tr("not on PATH", "不在 PATH 中")
 
 
 def _check_node() -> tuple[bool, str, str]:
     if immutable_runtime():
-        return True, "node available", "not required in immutable product runtime"
-    n = shutil.which("node")
-    if n is None and immutable_runtime():
-        return True, "node available", "not required by managed runtime"
-    return (n is not None), "node available", n or "not on PATH"
+        return True, tr("node available", "node 可用"), tr("not required in immutable product runtime", "不可变的产品运行时不需要它")
+    return _on_path("node")
 
 
 def _check_npm() -> tuple[bool, str, str]:
     if immutable_runtime():
-        return True, "npm available", "not required in immutable product runtime"
-    n = shutil.which("npm")
-    if n is None and immutable_runtime():
-        return True, "npm available", "not required by managed runtime"
-    return (n is not None), "npm available", n or "not on PATH"
+        return True, tr("npm available", "npm 可用"), tr("not required in immutable product runtime", "不可变的产品运行时不需要它")
+    return _on_path("npm")
 
 
 def _check_git() -> tuple[bool, str, str]:
-    n = shutil.which("git")
-    return (n is not None), "git available", n or "not on PATH"
+    return _on_path("git")
 
 
 def _check_skills_loader() -> tuple[bool, str, str]:
+    label = tr("skills load", "加载技能")
     try:
         from openprogram.extensions.skills.loader import list_skills
         skills = list_skills()
-        return True, "skills load", f"{len(skills)} skill(s) discovered"
+        return True, label, tr(f"{len(skills)} skill(s) discovered", f"找到 {len(skills)} 个技能")
     except Exception as e:
-        return False, "skills load", f"{type(e).__name__}: {e}"
+        return False, label, f"{type(e).__name__}: {e}"
 
 
 def _worker_plugins() -> list[dict]:
@@ -89,6 +90,8 @@ def _worker_plugins() -> list[dict]:
 def _check_plugin_loader() -> tuple[bool, str, str]:
     """A plugin that does not load fails the check. One that runs with a
     notice, such as a hook this computer cannot run, is a warning only."""
+    label = tr("plugins load", "加载插件")
+
     def told(found: list[tuple[str, bool, str]]) -> str:
         return "; ".join(f"{name}: {error.splitlines()[0]}" for name, _loaded, error in found)
 
@@ -103,12 +106,12 @@ def _check_plugin_loader() -> tuple[bool, str, str]:
             states.append((p.name, bool(row.get("loaded", p.loaded)), str(row.get("error") or p.error or "").strip()))
         failed = [state for state in states if state[2] and not state[1]]
         if failed:
-            return False, "plugins load", f"{len(failed)} error(s): {told(failed)}"
+            return False, label, tr(f"{len(failed)} error(s): {told(failed)}", f"{len(failed)} 个错误：{told(failed)}")
         warned = [state for state in states if state[2]]
-        return True, "plugins load", f"{len(plugins)} plugin(s)" + (
-            f"; {len(warned)} warning(s): {told(warned)}" if warned else "")
+        return True, label, tr(f"{len(plugins)} plugin(s)", f"{len(plugins)} 个插件") + (
+            tr(f"; {len(warned)} warning(s): {told(warned)}", f"；{len(warned)} 个警告：{told(warned)}") if warned else "")
     except Exception as e:
-        return False, "plugins load", f"{type(e).__name__}: {e}"
+        return False, label, f"{type(e).__name__}: {e}"
 
 
 def _check_providers() -> tuple[bool, str, str]:
@@ -123,16 +126,18 @@ def _check_providers() -> tuple[bool, str, str]:
     gemini-cli, openai, openai-codex" no matter what the user had
     actually logged into. Query the auth store directly instead.
     """
+    label = tr("providers", "服务商")
     try:
         from openprogram.models.auth.store import get_store
         pools = get_store().list_pools()
     except Exception as e:  # noqa: BLE001
-        return False, "providers", f"{type(e).__name__}: {e}"
+        return False, label, f"{type(e).__name__}: {e}"
 
     if not pools:
-        return False, "providers", (
+        return False, label, tr(
             "0 configured — run `openprogram providers setup` or "
-            "`openprogram providers keys <name> add`"
+            "`openprogram providers keys <name> add`",
+            "没有配置服务商；请运行 `openprogram providers setup` 或 `openprogram providers keys <name> add`",
         )
 
     names_seen: list[str] = []
@@ -140,45 +145,48 @@ def _check_providers() -> tuple[bool, str, str]:
         # Pools with at least one credential count as "have something".
         if not p.credentials:
             continue
-        label = p.provider_id
-        if label not in names_seen:
-            names_seen.append(label)
+        if p.provider_id not in names_seen:
+            names_seen.append(p.provider_id)
 
     if not names_seen:
-        return False, "providers", "pools exist but no credentials inside"
+        return False, label, tr("pools exist but no credentials inside", "有服务商的凭据池，但其中没有凭据")
 
     head = ", ".join(names_seen[:5])
     if len(names_seen) > 5:
         head += "…"
-    return True, "providers", f"{len(names_seen)} authed: {head}"
+    return True, label, tr(f"{len(names_seen)} authed: {head}", f"{len(names_seen)} 个已登录：{head}")
 
 
 def _check_mcp() -> tuple[bool, str, str]:
+    label = tr("mcp servers", "MCP 服务器")
     try:
         from openprogram.extensions.mcp.config import load_configs
         all_servers = load_configs(include_disabled=True)
         enabled = load_configs(include_disabled=False)
-        return True, "mcp servers", f"{len(enabled)}/{len(all_servers)} enabled"
+        return True, label, tr(f"{len(enabled)}/{len(all_servers)} enabled", f"已启用 {len(enabled)}/{len(all_servers)}")
     except Exception as e:
-        return False, "mcp servers", f"{type(e).__name__}: {e}"
+        return False, label, f"{type(e).__name__}: {e}"
 
 
 def _check_disk_space() -> tuple[bool, str, str]:
     """Whether what a reply writes still fits."""
     from openprogram.state.free_space import free_space
 
-    left = free_space()
+    label, left = tr("disk space", "磁盘空间"), free_space()
     if left is None:
-        return True, "disk space", "could not be read"
-    detail = f"{format_byte_size(float(left['free']))} free"
+        return True, label, tr("could not be read", "无法读取")
+    size = format_byte_size(float(left["free"]))
+    detail = tr(f"{size} free", f"可用 {size}")
     if left["level"] == "ok":
-        return True, "disk space", detail
-    why = "no message is sent until some space is free" if left["level"] == "full" else "almost full"
-    return False, "disk space", f"{detail}: {why}; `openprogram storage` shows what uses it"
+        return True, label, detail
+    why = (tr("no message is sent until some space is free", "释放一些空间之前不会发送消息") if left["level"] == "full"
+           else tr("almost full", "空间即将用完"))
+    return False, label, tr(f"{detail}: {why}; `openprogram storage` shows what uses it",
+                            f"{detail}：{why}；`openprogram storage` 可以查看占用空间的内容")
 
 
 def _check_disk_cache() -> tuple[bool, str, str]:
-    state = state_paths.get_state_dir()
+    label, state = tr("disk cache", "磁盘缓存"), state_paths.get_state_dir()
     sizes: dict[str, int] = {}
     for sub in ("skills", "plugins", "cache"):
         p = state / sub
@@ -195,19 +203,20 @@ def _check_disk_cache() -> tuple[bool, str, str]:
                     total += found.st_size
         sizes[sub] = total
     if not sizes:
-        return True, "disk cache", "no cache yet"
+        return True, label, tr("no cache yet", "还没有缓存")
     total = sum(sizes.values())
     by_kind = ", ".join(f"{k}={format_byte_size(v)}" for k, v in sizes.items() if v > 0)
-    return True, "disk cache", f"total {format_byte_size(total)} ({by_kind})"
+    return True, label, tr(f"total {format_byte_size(total)} ({by_kind})", f"共 {format_byte_size(total)}（{by_kind}）")
 
 
 def _check_backend_port() -> tuple[bool, str, str]:
     from openprogram.operations.worker.lifecycle import resolve_worker_port
     from openprogram.host.worker.ports import port_in_use
     port = resolve_worker_port()
+    label = tr(f"worker on :{port}", f"端口 {port} 上的 Worker")
     if port_in_use(port):
-        return True, f"worker on :{port}", "reachable"
-    return False, f"worker on :{port}", "not running — `openprogram worker run`"
+        return True, label, tr("reachable", "可以连接")
+    return False, label, tr("not running — `openprogram worker run`", "未运行；请运行 `openprogram worker run`")
 
 
 def _check_command_shell() -> tuple[bool, str, str]:
@@ -226,31 +235,35 @@ def _check_command_shell() -> tuple[bool, str, str]:
         host = profile.host
         host_name = f"{host.name} {host.edition}" if host.edition else host.name
         from openprogram.host.sandbox import limits_writing_only
-        limited = "sandboxed (writing only)" if limits_writing_only() else "sandboxed"
-        parts.append(f"{limited}; outside the sandbox {host_name} ({host.path})")
+        limited = tr("sandboxed (writing only)", "在沙箱中运行（只限制写入）") if limits_writing_only() else tr("sandboxed", "在沙箱中运行")
+        parts.append(tr(f"{limited}; outside the sandbox {host_name} ({host.path})",
+                        f"{limited}；沙箱外使用 {host_name}（{host.path}）"))
     else:
-        parts.append("not sandboxed")
+        parts.append(tr("not sandboxed", "不在沙箱中运行"))
         try:
             from openprogram.host import sandbox
             reason = sandbox.command_sandbox_reason() if sandbox.resolve_policy() is not None else None
         except Exception:  # noqa: BLE001 - the row still reports the shell
             reason = None
         if reason:
-            parts.append(f"the sandbox is on but cannot run here: {reason}")
+            parts.append(tr(f"the sandbox is on but cannot run here: {reason}", f"沙箱已开启，但无法在这里运行：{reason}"))
     if profile.override_unused:
-        parts.append(f"the named bash {profile.override_unused} is not a file and is not used "
-                     "(OPENPROGRAM_GIT_BASH_PATH or shell.windows_bash_path)")
+        parts.append(tr(f"the named bash {profile.override_unused} is not a file and is not used "
+                        "(OPENPROGRAM_GIT_BASH_PATH or shell.windows_bash_path)",
+                        f"指定的 bash {profile.override_unused} 不是文件，没有使用"
+                        "（OPENPROGRAM_GIT_BASH_PATH 或 shell.windows_bash_path）"))
     parts.append(", ".join(f"{key}={value}" for key, value in profile.promises.items()))
     source = ("Write-Output '你好'; exit 3" if profile.is_powershell
               else "echo '你好'; exit 3")
     result = LocalBackend().run(source, timeout=20)
     ok = result.exit_code == 3 and result.stdout.strip() == "你好"
     if ok:
-        parts.append("round trip: UTF-8 text and exit code 3 came back")
+        parts.append(tr("round trip: UTF-8 text and exit code 3 came back", "试运行：正确返回了 UTF-8 文字和退出码 3"))
     else:
         got = (result.stdout or result.stderr or "").strip()[:120]
-        parts.append(f"round trip failed: exit {result.exit_code}, output {got!r}")
-    return ok, "command shell", "; ".join(parts)
+        parts.append(tr(f"round trip failed: exit {result.exit_code}, output {got!r}",
+                        f"试运行失败：退出码 {result.exit_code}，输出 {got!r}"))
+    return ok, tr("command shell", "命令使用的 Shell"), tr("; ", "；").join(parts)
 
 
 def _check_background_commands() -> tuple[bool, str, str]:
@@ -264,17 +277,18 @@ def _check_background_commands() -> tuple[bool, str, str]:
     from openprogram.host.processes.presentation import command_display
     from openprogram.host.processes.unlisted import unlisted_commands
 
-    left = unlisted_commands(ProcessStore())
+    label, left = tr("background commands", "后台命令"), unlisted_commands(ProcessStore())
     if not left:
-        return True, "background commands", "every running one is listed"
+        return True, label, tr("every running one is listed", "所有正在运行的后台命令都在列表中")
     # With dashes, because Git Bash rewrites "/F" to a path; cmd and PowerShell take both.
     stop = (lambda item: f"taskkill -F -T -PID {item.supervisor_pid}") if os.name == "nt" else (
         lambda item: f"kill -TERM -- -{item.leader_pid}")
     # ``bash -c`` in front of it is how it was started, not what runs.
-    name = (lambda item: command_display(re.sub(r"^\S*sh -l?c ", "", item.command))["name"] or "unknown command")
-    return False, "background commands", (
-        f"{len(left)} still running that no list shows; end one with the command after it: "
-        + "; ".join(f"{name(item)} ({stop(item)})" for item in left))
+    name = (lambda item: command_display(re.sub(r"^\S*sh -l?c ", "", item.command))["name"] or tr("unknown command", "未知命令"))
+    return False, label, tr(
+        f"{len(left)} still running that no list shows; end one with the command after it: ",
+        f"有 {len(left)} 个仍在运行，但不在任何列表中；用后面的命令可以结束它：",
+    ) + "; ".join(f"{name(item)} ({stop(item)})" for item in left)
 
 
 def runtime_http_checks(
@@ -308,12 +322,14 @@ def runtime_http_checks(
     )
     registry_ok = registry_gaps == 0
     registry_detail = (
-        "all Runtime HTTP calls and registry consumers classified"
+        tr("all Runtime HTTP calls and registry consumers classified", "所有 Runtime HTTP 调用和注册表中的使用方都已归类")
         if registry_ok
-        else (
+        else tr(
             f"{len(inventory.unregistered)} raw call(s), "
             f"{len(inventory.registry_without_consumer)} consumer gap(s), "
-            f"{len(inventory.stale_exclusions)} stale exclusion(s)"
+            f"{len(inventory.stale_exclusions)} stale exclusion(s)",
+            f"{len(inventory.unregistered)} 个未注册的调用，{len(inventory.registry_without_consumer)} 个没有使用方的注册项，"
+            f"{len(inventory.stale_exclusions)} 个过期的排除项",
         )
     )
 
@@ -328,17 +344,11 @@ def runtime_http_checks(
     except ValueError:
         settings = None
 
+    none = tr("none", "无")
     if settings is None:
-        owner_row = (
-            False,
-            "runtime-http-owner-exceptions",
-            "invalid outbound URL security configuration",
-        )
-        proxy_row = (
-            False,
-            "runtime-http-policy-proxy",
-            "invalid outbound URL security configuration",
-        )
+        invalid = tr("invalid outbound URL security configuration", "出站 URL 安全配置无效")
+        owner_row = (False, "runtime-http-owner-exceptions", invalid)
+        proxy_row = (False, "runtime-http-policy-proxy", invalid)
     else:
         exception_details = [
             f"{item.consumer}={item.origin or item.cidr}"
@@ -347,16 +357,17 @@ def runtime_http_checks(
         owner_row = (
             True,
             "runtime-http-owner-exceptions",
-            ", ".join(exception_details) if exception_details else "none",
+            ", ".join(exception_details) or none,
         )
         proxy = settings.policy_proxy
         proxy_row = (
             True,
             "runtime-http-policy-proxy",
             (
-                f"delegated to {proxy.url}; target-policy enforcement asserted"
+                tr(f"delegated to {proxy.url}; target-policy enforcement asserted",
+                   f"交由 {proxy.url} 处理；配置声明由它执行目标地址策略")
                 if proxy is not None
-                else "disabled"
+                else tr("disabled", "未启用")
             ),
         )
 
@@ -367,7 +378,7 @@ def runtime_http_checks(
             for event in denials[-5:]
         )
         if denials
-        else "none"
+        else none
     )
     unmanaged = inventory.active_unmanaged_transports
     return [
@@ -378,7 +389,7 @@ def runtime_http_checks(
         (
             not unmanaged,
             "runtime-http-unmanaged-transport",
-            ", ".join(unmanaged) if unmanaged else "none active",
+            ", ".join(unmanaged) or tr("none active", "没有正在使用的"),
         ),
     ]
 
@@ -403,6 +414,9 @@ CHECKS: tuple[Callable[[], tuple[bool, str, str]], ...] = (
     _check_backend_port,
 )
 
+
+#: The names of the platform rows in Chinese; their ids are made of the English ones.
+_PLATFORM_ZH = {"linux sandbox": "Linux 沙箱", "systemd user service": "systemd 用户服务", "windows long paths": "Windows 长路径"}
 
 #: Of ``CHECKS``, those that wait for the disk or the network: they run beside the others.
 _WAITING = (_check_disk_cache, _check_backend_port)
@@ -477,7 +491,7 @@ def run_checks() -> list[dict]:
         for ok, label, detail in http_rows
     )
     results.extend(
-        {"id": "platform:" + label, "ok": ok, "label": label, "detail": detail}
+        {"id": "platform:" + label, "ok": ok, "label": tr(label, _PLATFORM_ZH.get(label, label)), "detail": detail}
         for ok, label, detail in platform_rows.result()
     )
     results.extend(access_rows.result())
