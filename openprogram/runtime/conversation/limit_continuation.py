@@ -12,8 +12,8 @@ keyed by the failed reply, so a Worker that starts again goes on with them.
 The person can cancel one, ask for one that is not waiting, and turn all of
 them off (setting ``limits.auto_continue``).
 
-The continuation is a turn of the same branch admitted from the failed
-turn's own request, so it has the model, tools and permissions that turn had,
+The continuation is a turn of the same branch that continues the failed
+turn (``following_request``), so it has the model, tools and permissions that turn had,
 except for a model, effort, Fast, Sandbox or permission mode the person chose
 for the branch meanwhile (``branch_config.changed_choices``). A Goal goes on
 through its own next turn instead (the ``limit_reset`` turn moment): its
@@ -408,6 +408,7 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
 
     The turn takes its branch before it is admitted and has it until it
     ends, like a message the person types."""
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.session_settings.branch_config import with_choices
     from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
@@ -421,29 +422,22 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
     source = store.get_execution_input(record["execution_id"])
     key = f"limit_reset:{record['execution_id']}"
     message_id = store.admission_execution_id(session_id, key) + "_user"
-    request = dict(payload["request"])
-    request = with_choices(request, _changed(record, request, source))
-    if _task(request):
+    failed = payload["request"]
+    asked: dict[str, Any] = {"user_text": PROMPT}
+    if _task(failed):
         # A run starts clean, so it is the whole task again and not "continue".
-        notes = [note for note in (request.get("run_note"), TASK_NOTE) if note]
-        request["run_note"] = "\n\n".join(dict.fromkeys(notes))
-    else:
-        request.update(user_text=PROMPT, history_override=None, attachments=None)
-    request.update(
-        user_msg_id=message_id, user_already_persisted=False,
-        spawn_caller=None, surface_context=None, goal_context=None, goal_trigger=False,
-        goal_verification=None, goal_previous_execution=None, notice=None, starts_goal=False, restart_resume=False,
-        auto_choice=None, model_switch=None,
-        limit_continuation={"message_id": message_id, "count": int(record.get("count") or 0) + 1},
-    )
-    if request.get("source") in CHANNEL_SOURCES:
+        asked = {name: failed[name] for name in ("user_text", "history_override", "quiet_finish") if name in failed}
+        # Once, however often the run is made again.
+        asked["run_note"] = "\n\n".join(dict.fromkeys(note for note in (failed.get("run_note"), TASK_NOTE) if note))
+    if failed.get("source") in CHANNEL_SOURCES:
         # The receiving thread of that message has ended: the chat's bound
         # channel gets the reply (``bound_reply.delivered_here``).
-        request["source"] = "web"
-    request.pop("branch_from", None)
-    branch_id = _branch(session_id, request, source)
-    if branch_id:
-        request["branch_id"] = branch_id
+        asked["source"] = "web"
+    branch_id = _branch(session_id, failed, source)
+    request = following_request(
+        with_choices(failed, _changed(record, failed, source)), **asked, user_msg_id=message_id, branch_id=branch_id,
+        limit_continuation={"message_id": message_id, "count": int(record.get("count") or 0) + 1},
+    )
     try:
         claim = take(session_id, branch_id, owner=message_id, at_once=True)
     except (BranchTaken, SessionLockTimeout):
