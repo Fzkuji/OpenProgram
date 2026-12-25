@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.host._platform.language import Both
+
 
 class ForkError(ValueError):
     """The fork cannot start; ``status`` is the HTTP status that says why."""
@@ -85,12 +87,12 @@ def plan_fork(messages: list[dict[str, Any]], pivot_id: str, new_content: Option
     by_id = {m.get("id"): m for m in messages}
     pivot = by_id.get(pivot_id)
     if pivot is None:
-        raise ForkError("unknown msg", 404)
+        raise ForkError(Both("unknown msg", "没有这条消息"), 404)
     cur = pivot
     while cur is not None and cur.get("role") != "user":
         cur = by_id.get(cur.get("predecessor"))
     if cur is None:
-        raise ForkError("no user message to fork from", 400)
+        raise ForkError(Both("no user message to fork from", "没有可以重试的用户消息"), 400)
     source = cur
     has_reply = any(m.get("predecessor") == source.get("id") and m.get("role") == "assistant"
                     for m in messages)

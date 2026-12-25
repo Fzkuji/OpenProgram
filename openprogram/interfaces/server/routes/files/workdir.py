@@ -10,6 +10,8 @@ import sys
 
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import tr
+
 
 def _pick_folder_native(start: str):
     """Open the OS-native directory chooser and block until the user
@@ -219,7 +221,7 @@ def register(app):
             raw_path = payload.get("manual_path")
             if not isinstance(raw_path, str) or not raw_path.strip():
                 return JSONResponse(
-                    content={"path": None, "error": "folder path is required"},
+                    content={"path": None, "error": tr("folder path is required", "需要文件夹路径")},
                     status_code=400,
                 )
             raw_path = raw_path.strip()
@@ -229,13 +231,13 @@ def register(app):
             expanded = os.path.expanduser(raw_path)  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isabs(expanded):
                 return JSONResponse(
-                    content={"path": None, "error": "folder path must be absolute"},
+                    content={"path": None, "error": tr("folder path must be absolute", "文件夹路径必须是绝对路径")},
                     status_code=400,
                 )
             path = os.path.abspath(expanded)  # noqa: ASYNC240 - path arithmetic, no I/O
             if not os.path.isdir(path):  # noqa: ASYNC240 - one stat of a local folder
                 return JSONResponse(
-                    content={"path": None, "error": f"not a directory: {raw_path}"},
+                    content={"path": None, "error": tr(f"not a directory: {raw_path}", f"不是文件夹：{raw_path}")},
                     status_code=400,
                 )
             return JSONResponse(content={"path": path, "unsupported": False})

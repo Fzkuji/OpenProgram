@@ -28,6 +28,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 
 CONNECTED = "connected"
@@ -104,7 +106,7 @@ def _check(machine) -> None:
     try:
         ok, message = check_machine(machine)
     except Exception as exc:  # a check must never take the worker down
-        ok, message = False, str(exc)
+        ok, message = False, Both.of(exc)
     finally:
         with _lock:
             _checking.discard(machine.id)

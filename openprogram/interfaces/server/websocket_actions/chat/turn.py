@@ -15,6 +15,7 @@ import time
 import uuid
 from contextlib import nullcontext
 
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.runtime.events import turn_performance
 from openprogram.state import disk_room
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -53,6 +54,7 @@ from .turn_launch import _AdmittedTurn
 from .turn_launch import _launch
 
 _log = logging.getLogger(__name__)
+_BRANCH_CHANGED = Both("The selected branch changed. Reload it before sending.", "所选的分支已变化。请重新加载后再发送。")
 
 
 async def handle_chat(ws, cmd: dict):
@@ -68,7 +70,8 @@ async def handle_chat(ws, cmd: dict):
         if refused.code == disk_room.CODE:
             await _refuse_full_disk(ws, cmd.get("session_id"))
             return
-        await _send_chat_error(ws, cmd.get("session_id"), refused.code, f"{refused}. The message was not sent.")
+        await _send_chat_error(ws, cmd.get("session_id"), refused.code,
+                               tr(f"{refused}. The message was not sent.", f"{said(refused)}。消息没有发送。"))
     finally:
         _client_request_id.reset(token)
 
@@ -115,7 +118,7 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                     ws,
                     req.session_id,
                     "invalid_fencing_token",
-                    "fencing_token must be an integer.",
+                    tr("fencing_token must be an integer.", "fencing_token 必须是整数。"),
                 )
                 return
         collab_store = await asyncio.to_thread(get_session_collab_store)
@@ -126,7 +129,8 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                     ws,
                     req.session_id,
                     "steering_role_forbidden",
-                    f"Collaborator role {collab['role']!r} cannot steer or submit turns.",
+                    tr(f"Collaborator role {collab['role']!r} cannot steer or submit turns.",
+                       f"协作者角色 {collab['role']!r} 不能发送消息或引导对话。"),
                 )
                 return
         ok_lease, lease_reason = await asyncio.to_thread(
@@ -140,7 +144,8 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                 ws,
                 req.session_id,
                 "steering_lease_conflict",
-                f"Turn rejected by collaborative steering lease ({lease_reason}).",
+                tr(f"Turn rejected by collaborative steering lease ({lease_reason}).",
+                   f"协作控制权在其他人手中，没有接受这一轮（{lease_reason}）。"),
             )
             return
     from openprogram.interfaces.server.branch_settings import check_branch
@@ -150,8 +155,7 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
         # Reads the conversation's branch record under its lock: off the loop.
         await run_for_conversation(req.session_id, check_branch, req.session_id, cmd)
     except BranchConfigConflict:
-        await _send_chat_error(ws, req.session_id, "branch_config_conflict",
-                               "The selected branch changed. Reload it before sending.")
+        await _send_chat_error(ws, req.session_id, "branch_config_conflict", _BRANCH_CHANGED)
         return
     if not await _prepare_agent_and_environment(ws, req):
         return
@@ -202,7 +206,8 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
 
 async def _refuse_full_disk(ws, session_id: str | None) -> None:
     """The sender keeps the message. Said before anything is written, or after what was begun is undone."""
-    await _send_chat_error(ws, session_id, disk_room.CODE, disk_room.NOT_SENT, kind=disk_room.CODE, retryable=True)
+    await _send_chat_error(ws, session_id, disk_room.CODE, tr(disk_room.NOT_SENT, disk_room.NOT_SENT_ZH),
+                           kind=disk_room.CODE, retryable=True)
 
 
 async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
@@ -228,8 +233,7 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
                 if committed is None:
                     await run_for_conversation(req.session_id, req.claim.release)
     except BranchConfigConflict:
-        await _send_chat_error(ws, req.session_id, "branch_config_conflict",
-                               "The selected branch changed. Reload it before sending.")
+        await _send_chat_error(ws, req.session_id, "branch_config_conflict", _BRANCH_CHANGED)
     except ExecutionConflict as exc:
         # Another worker can win the durable request key after the branch was
         # taken here. A repeat must never turn into a new send.
@@ -245,7 +249,7 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
         if refused.code == disk_room.CODE:
             await _refuse_full_disk(ws, req.session_id)
         else:
-            await _send_chat_error(ws, req.session_id, refused.code, str(refused), kind=refused.code)
+            await _send_chat_error(ws, req.session_id, refused.code, said(refused), kind=refused.code)
     except Exception as exc:
         if not disk_room.refused_write(exc):
             raise
@@ -420,14 +424,15 @@ async def _resolve_side_branch(ws, req: _ChatRequest) -> bool:
         req.side_branch_id = await run_for_conversation(req.session_id, side_branch_target, req.session_id, req.cmd)
     except BranchConfigConflict:
         await _send_chat_error(ws, req.session_id, "branch_gone",
-                               "The branch no longer exists; reload the conversation.")
+                               tr("The branch no longer exists; reload the conversation.", "这个分支已不存在，请重新加载对话。"))
         return False
     if req.side_branch_id is None:
         return True
     if req.text.startswith("/") and conversation_wide_command(req.text):
         await _send_chat_error(
             ws, req.session_id, "side_branch_refused",
-            "This command acts on the whole conversation; select this branch to use it.")
+            tr("This command acts on the whole conversation; select this branch to use it.",
+               "这个命令作用于整个对话；请先选择这个分支再使用它。"))
         return False
     return True
 

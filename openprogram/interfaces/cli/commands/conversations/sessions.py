@@ -461,7 +461,7 @@ def _cmd_session_new(
             live_worker=False,
         )
         if err or created is None:
-            return emit_error(err or tr("Failed to create session", "无法创建对话"), as_json=as_json)
+            return emit_error(said(err or "") or tr("Failed to create session", "无法创建对话"), as_json=as_json)
 
     sid = created.get("id", "?")
     if as_json:
@@ -721,7 +721,7 @@ def _cmd_session_update(args) -> int:
         live_worker=False,
     )
     if err or payload is None:
-        return emit_error(err or tr(f"Failed to update {target!r}", f"无法更新 {target!r}"), as_json=as_json)
+        return emit_error(said(err or "") or tr(f"Failed to update {target!r}", f"无法更新 {target!r}"), as_json=as_json)
     if as_json:
         emit_json(payload)
     else:
@@ -1075,8 +1075,8 @@ def _cmd_session_branches(args, parser) -> int:
         else:
             payload, err = list_branches_summary(default_db(), args.session_id, archived=archived)
             if err or payload is None:
-                return emit_error(err or tr(f"Session {args.session_id!r} not found",
-                                            f"没有对话 {args.session_id!r}"), as_json=as_json)
+                return emit_error(said(err or "") or tr(f"Session {args.session_id!r} not found",
+                                                        f"没有对话 {args.session_id!r}"), as_json=as_json)
 
         if as_json:
             emit_json(payload)

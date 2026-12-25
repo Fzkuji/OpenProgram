@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import contextvars
 import json
 import threading
 from typing import Optional
+
+from openprogram.host._platform.language import said, tr
 
 _log = logging.getLogger(__name__)
 
@@ -45,7 +48,7 @@ async def handle_start_channel_login(ws, cmd: dict):
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "error",
-            "data": {"message": "channel management requires a local owner connection"},
+            "data": {"message": tr("channel management requires a local owner connection", "只能由所有者在这台电脑上管理渠道")},
         }))
         return
     ch = (cmd.get("channel") or "").strip().lower()
@@ -55,7 +58,7 @@ async def handle_start_channel_login(ws, cmd: dict):
             "type": "qr_login",
             "data": {"phase": "error",
                       "channel": ch, "account_id": acct_id,
-                      "message": f"QR login not supported for {ch!r}"},
+                      "message": tr(f"QR login not supported for {ch!r}", f"{ch!r} 不支持扫码登录")},
         }))
         return
     target_loop = asyncio.get_running_loop()
@@ -64,6 +67,8 @@ async def handle_start_channel_login(ws, cmd: dict):
 
     def _push(env: dict) -> None:
         safe_env = {k: v for k, v in env.items() if k != "credentials"}
+        if env.get("message"):
+            safe_env["message"] = said(env["message"])
         env_full = {"type": "qr_login",
                      "data": {"channel": ch,
                                "account_id": acct_id,
@@ -89,9 +94,10 @@ async def handle_start_channel_login(ws, cmd: dict):
             login_account_event_driven(acct_id, _push, stop_event=stop_event)
         except Exception as e:
             _push({"phase": "error",
-                    "message": f"{type(e).__name__}: {e}"})
+                    "message": f"{type(e).__name__}: {said(e)}"})
 
-    threading.Thread(target=_runner, daemon=True).start()
+    # In the context of the command, which has the language of whoever scans the code.
+    threading.Thread(target=contextvars.copy_context().run, args=(_runner,), daemon=True).start()
 
 
 async def handle_add_channel_account(ws, cmd: dict):
@@ -99,7 +105,7 @@ async def handle_add_channel_account(ws, cmd: dict):
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "channel_account_added",
-            "data": {"ok": False, "error": "channel management requires a local owner connection"},
+            "data": {"ok": False, "error": tr("channel management requires a local owner connection", "只能由所有者在这台电脑上管理渠道")},
         }))
         return
     from openprogram.interfaces.channels import accounts as _acc
@@ -114,7 +120,7 @@ async def handle_add_channel_account(ws, cmd: dict):
     except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "channel_account_added",
-            "data": {"ok": False, "error": str(exc)},
+            "data": {"ok": False, "error": said(exc)},
         }))
         return
     try:
@@ -134,7 +140,7 @@ async def handle_remove_channel_account(ws, cmd: dict):
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "channel_account_removed",
-            "data": {"ok": False, "error": "channel management requires a local owner connection"},
+            "data": {"ok": False, "error": tr("channel management requires a local owner connection", "只能由所有者在这台电脑上管理渠道")},
         }))
         return
     from openprogram.interfaces.server import server as _s
@@ -148,7 +154,7 @@ async def handle_remove_channel_account(ws, cmd: dict):
     except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "channel_account_removed",
-            "data": {"ok": False, "error": str(exc)},
+            "data": {"ok": False, "error": said(exc)},
         }))
         return
     await ws.send_text(json.dumps({
@@ -169,7 +175,7 @@ async def handle_add_binding(ws, cmd: dict):
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "error",
-            "data": {"message": "channel management requires a local owner connection"},
+            "data": {"message": tr("channel management requires a local owner connection", "只能由所有者在这台电脑上管理渠道")},
         }))
         return
     from openprogram.interfaces.server import server as _s
@@ -194,7 +200,7 @@ async def handle_add_binding(ws, cmd: dict):
     except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "error",
-            "data": {"message": str(exc)},
+            "data": {"message": said(exc)},
         }, default=str))
         return
     if current_worker_pid() is None:
@@ -206,7 +212,7 @@ async def handle_remove_binding(ws, cmd: dict):
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "error",
-            "data": {"message": "channel management requires a local owner connection"},
+            "data": {"message": tr("channel management requires a local owner connection", "只能由所有者在这台电脑上管理渠道")},
         }))
         return
     from openprogram.interfaces.server import server as _s

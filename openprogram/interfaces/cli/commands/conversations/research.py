@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
@@ -152,12 +152,9 @@ def _run(args, parser) -> int:
             return emit_error(tr("--start, --finish and --cancel are for the research of --session, without a question.",
                                  "--start、--finish 和 --cancel 用于 --session 指定的研究，不能同时给出问题。"), as_json=as_json, code=2)
         try:
-            question = resolve_prompt(args.question)
+            question = resolve_prompt(args.question, missing=Both("research needs a question", "research 需要一个问题"))
         except PromptInputError as exc:
-            # What misses is a question here, not the prompt of --print.
-            chinese = "research 需要一个问题：请直接写出，或通过管道传入" if "--print" in str(exc) else said(exc)
-            return emit_error(tr(str(exc).replace("--print needs a prompt", "research needs a question"), chinese),
-                              as_json=as_json, code=2)
+            return emit_error(said(exc), as_json=as_json, code=2)
         words = ["/research", "--plan" if args.plan else "--now",
                  *(f"--{name}={limits[key]:g}" for name, key in (("minutes", "minutes"), ("cost", "cost_usd"), ("sources", "sources"))
                    if key in limits), "--question", question]

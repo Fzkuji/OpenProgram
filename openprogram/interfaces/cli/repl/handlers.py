@@ -700,7 +700,7 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
         target = points[pick - 1]
         plan = plan_rewind(session_id, target["msg_id"])
         if plan.get("status") != "ready":
-            console.print(tr(f"[red]Rewind blocked: {plan.get('error')}[/]", f"[red]不能回退：{plan.get('error')}[/]"))
+            console.print(tr(f"[red]Rewind blocked: {plan.get('error')}[/]", f"[red]不能回退：{said(plan['error'])}[/]"))
             return False
         console.print(tr("[bold]Rewind plan:[/] ", "[bold]回退计划：[/]") + target["summary"])
         turns, files = plan["turns_reverted"], len(plan["files"])
@@ -751,7 +751,7 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
         )
         if result.get("status") != "committed":
             for err in result["errors"]:
-                console.print(tr(f"[red]Rewind blocked: {err}[/]", f"[red]不能回退：{err}[/]"))
+                console.print(tr(f"[red]Rewind blocked: {err}[/]", f"[red]不能回退：{said(err)}[/]"))
             return False
         restored = result.get("total_restored_paths") or []
         n = result.get("turns_reverted", 0)
@@ -760,7 +760,7 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
         for p in restored:
             console.print(f"  [dim]{p}[/]")
     except Exception as e:
-        console.print(tr(f"[red]Rewind error: {type(e).__name__}: {e}[/]", f"[red]回退出错：{type(e).__name__}: {e}[/]"))
+        console.print(tr(f"[red]Rewind error: {type(e).__name__}: {e}[/]", f"[red]回退出错：{type(e).__name__}: {said(e)}[/]"))
     return False
 
 
@@ -771,7 +771,7 @@ def _handle_sandbox(console) -> bool:
     current = is_enabled()
     reason = command_sandbox_reason()
     if not current and reason:
-        console.print(tr(f"[yellow]System sandbox not available.[/]  ({reason})", f"[yellow]系统沙箱不可用。[/]（{reason}）"))
+        console.print(tr(f"[yellow]System sandbox not available.[/]  ({reason})", f"[yellow]系统沙箱不可用。[/]（{said(reason)}）"))
         return False
     # Persisted, not held on this thread's context: the flag has to reach
     # background threads and spawned subprocesses too.

@@ -15,6 +15,7 @@ from fastapi import Request
 
 from openprogram.host._platform import runtime_layout, served_version
 from openprogram.host._platform.dev_releases import Releases
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.process_ownership import run_with_deadline
 
 _log = logging.getLogger(__name__)
@@ -192,7 +193,7 @@ def register(app):
                 message="Authorize on the execution computer.",
             )
         except ProjectionAccessError:
-            return JSONResponse({"error": "System access setup requires the local owner on the execution computer."}, status_code=403)
+            return JSONResponse({"error": tr("System access setup requires the local owner on the execution computer.", "只能由所有者在执行任务的电脑上设置系统访问权限。")}, status_code=403)
         return None
 
     def _target_app(request: dict) -> str | None:
@@ -229,7 +230,7 @@ def register(app):
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception:
             _log.warning("system settings guide could not start", exc_info=True)
-            return JSONResponse({"error": "System Settings could not be opened on the execution computer."}, status_code=503)
+            return JSONResponse({"error": tr("System Settings could not be opened on the execution computer.", "无法在执行任务的电脑上打开系统设置。")}, status_code=503)
         return JSONResponse({"ok": True, "started": started}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/system/access/setup")
@@ -242,7 +243,7 @@ def register(app):
             from openprogram.host.system_access import setup_all_access
             return JSONResponse(setup_all_access(), headers={"Cache-Control": "no-store"})
         except Exception:
-            return JSONResponse({"error": "The unified system access setup could not be completed. Open System Settings on the execution computer."}, status_code=503)
+            return JSONResponse({"error": tr("The unified system access setup could not be completed. Open System Settings on the execution computer.", "无法完成系统访问权限的设置。请在执行任务的电脑上打开系统设置。")}, status_code=503)
 
     @app.post("/api/system/access/{capability}")
     def request_system_access_api(capability: str, request: Request):
@@ -258,7 +259,7 @@ def register(app):
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         except Exception:
-            return JSONResponse({"error": "The system permission request could not be opened. Open System Settings on the execution computer."}, status_code=503)
+            return JSONResponse({"error": tr("The system permission request could not be opened. Open System Settings on the execution computer.", "无法打开系统权限请求。请在执行任务的电脑上打开系统设置。")}, status_code=503)
 
     @app.get("/api/system/access/process-status")
     def system_access_process_status_api():
@@ -553,7 +554,7 @@ def register(app):
             return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
         updated = await asyncio.to_thread(get_worker_registry().mark_draining, worker_id)
         if updated is None:
-            return JSONResponse({"error": f"unknown worker: {worker_id}"}, status_code=404)
+            return JSONResponse({"error": tr(f"unknown worker: {worker_id}", f"没有这个 Worker：{worker_id}")}, status_code=404)
         return JSONResponse({"ok": True, "worker": updated.to_dict()})
 
     @app.post("/api/system/drain")

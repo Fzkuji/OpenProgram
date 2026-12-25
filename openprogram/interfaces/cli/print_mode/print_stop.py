@@ -40,6 +40,8 @@ import time
 from contextlib import contextmanager
 from typing import Callable
 
+from openprogram.host._platform.language import Both
+
 #: How long a stopped turn is given to end before the command leaves.
 CANCEL_GRACE_S = 30.0
 
@@ -108,13 +110,14 @@ class EndingWait:
         that came before says nothing about it."""
         self._refused = None
 
-    def given_up(self) -> str | None:
+    def given_up(self) -> Both | None:
         """The error the command ends with, once the wait is over."""
         refused = self._refused
         if refused is None or time.monotonic() < refused[0]:
             return None
-        return (f"the turn is over, but its end could not be recorded ({refused[1]}); "
-                "the conversation shows what was stored of it")
+        return Both(f"the turn is over, but its end could not be recorded ({refused[1]}); "
+                    "the conversation shows what was stored of it",
+                    f"这一轮已结束，但无法记录它的结果（{refused[1]}）；对话中显示已保存的部分")
 
 
 class ReplyDeadline:

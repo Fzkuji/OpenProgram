@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import Both
 from ..markdown import read_topic_tree
 from ..runtime.state import RuntimeStateStore
 from ..workspace_layout import (
@@ -168,7 +169,7 @@ def _file_lock(path: Path, timeout_s: float, *, reentrant: bool):
         held = _WRITE_LOCKS.held = {}
     if lock_path in held:
         if not reentrant:
-            raise TransactionError("CONCURRENT_UPDATE", "session write already in progress", retryable=True)
+            raise TransactionError("CONCURRENT_UPDATE", Both("session write already in progress", "对话的写入已在进行"), retryable=True)
         held[lock_path] += 1
         try:
             yield
@@ -205,7 +206,7 @@ def _acquire(handle: int, lock_path: Path, timeout_s: float) -> None:
             if time.monotonic() >= deadline:
                 raise TransactionError(
                     "CONCURRENT_UPDATE",
-                    "another memory transaction holds the requested lock",
+                    Both("another memory transaction holds the requested lock", "另一次记忆写入正在进行"),
                     details={"lock": lock_path.name}, retryable=True,
                 ) from exc
             time.sleep(0.05)
@@ -249,7 +250,7 @@ def validate_writable_path(path: str) -> None:
     if candidate.is_absolute() or ".." in candidate.parts:
         raise TransactionError(
             "PATH_OUTSIDE_WORKSPACE",
-            "path escapes the workspace",
+            Both("path escapes the workspace", "路径超出了记忆的目录"),
             path=path,
         )
     posix = candidate.as_posix()
@@ -257,7 +258,7 @@ def validate_writable_path(path: str) -> None:
         return
     raise TransactionError(
         "READ_ONLY_PATH",
-        "only topics/**/*.md is writable",
+        Both("only topics/**/*.md is writable", "只能写入 topics/**/*.md"),
         path=path,
     )
 
@@ -321,14 +322,13 @@ def staged_edit(
                     if record_history:
                         git_commit_state(root, commit_message)
                 except Exception as exc:  # noqa: BLE001
-                    return True, (
+                    return True, Both(
                         "memory changed but Git commit failed: "
-                        f"{type(exc).__name__}: {exc}"
+                        f"{type(exc).__name__}: {exc}",
+                        f"记忆已更改，但 Git 提交失败：{type(exc).__name__}: {exc}",
                     )
-    except TransactionError as exc:
-        return False, exc.message
     except Exception as exc:  # noqa: BLE001
-        return False, str(exc)
+        return False, Both.of(exc)
     return True, ""
 
 

@@ -29,6 +29,7 @@ import asyncio
 import json
 import logging
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.server.websocket_actions.replies import request_reference
 
 _log = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ async def handle_save_machine(ws, cmd: dict):
         # A kind may check its connection with one round trip before it is saved.
         machine = await asyncio.to_thread(_save_machine, payload)
     except MachineError as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc), "id": payload.get("id")}, cmd)
+        await _reply(ws, "machine_result", {"ok": False, "error": said(exc), "id": payload.get("id")}, cmd)
         return
     await _reply(ws, "machine_result", {"ok": True, "id": machine.id, "machine": machine.public()}, cmd)
     _machines_changed()
@@ -138,7 +139,7 @@ async def handle_delete_machine(ws, cmd: dict):
     try:
         await asyncio.to_thread(delete_machine, machine_id)
     except MachineError as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc), "id": machine_id}, cmd)
+        await _reply(ws, "machine_result", {"ok": False, "error": said(exc), "id": machine_id}, cmd)
         return
     await _reply(ws, "machine_result", {"ok": True, "id": machine_id}, cmd)
     _machines_changed()
@@ -150,7 +151,7 @@ async def handle_set_machine_enabled(ws, cmd: dict):
     try:
         machine = await asyncio.to_thread(set_enabled, machine_id, cmd.get("enabled") is not False)
     except MachineError as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc), "id": machine_id}, cmd)
+        await _reply(ws, "machine_result", {"ok": False, "error": said(exc), "id": machine_id}, cmd)
         return
     await _reply(ws, "machine_result", {"ok": True, "id": machine_id, "machine": machine.public()}, cmd)
     _machines_changed()
@@ -163,12 +164,12 @@ async def handle_test_machine(ws, cmd: dict):
     machine = get_machine(machine_id)
     if machine is None:
         await _reply(ws, "machine_test", {"id": machine_id, "ok": False,
-                                          "message": f"Unknown machine {machine_id!r}"}, cmd)
+                                          "message": tr(f"Unknown machine {machine_id!r}", f"没有机器 {machine_id!r}")}, cmd)
         return
     ok, message = await asyncio.to_thread(check_machine, machine)
     from openprogram.host.machines.status import note
     note(machine, ok, message)
-    await _reply(ws, "machine_test", {"id": machine_id, "ok": ok, "message": message}, cmd)
+    await _reply(ws, "machine_test", {"id": machine_id, "ok": ok, "message": said(message)}, cmd)
 
 
 def _connect(link: str, name: str):
@@ -228,7 +229,7 @@ async def handle_connect_openprogram(ws, cmd: dict):
             _rpc, p2p = await _ensure_p2p(coord, asyncio.get_running_loop())
             res = await accept_serverless_p2p_invite(coord, p2p, link.strip())
         except (P2PPairingError, MeshCoordinatorError, PermissionError, ValueError, OSError) as exc:
-            await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+            await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
             return
         await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
         await asyncio.to_thread(_machines_changed)
@@ -240,7 +241,7 @@ async def handle_connect_openprogram(ws, cmd: dict):
         try:
             res = await get_mesh_coordinator().join_remote(link)
         except MeshCoordinatorError as exc:
-            await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+            await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
             return
         await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
         await asyncio.to_thread(_machines_changed)
@@ -249,7 +250,7 @@ async def handle_connect_openprogram(ws, cmd: dict):
     try:
         machine = await asyncio.to_thread(_connect, link, str(cmd.get("name") or ""))
     except (PairingError, MachineError) as exc:
-        await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+        await _reply(ws, "machine_result", {"ok": False, "error": said(exc)}, cmd)
         return
     await _reply(ws, "machine_result", {"ok": True, "id": machine.id, "machine": machine.public()}, cmd)
     _machines_changed()

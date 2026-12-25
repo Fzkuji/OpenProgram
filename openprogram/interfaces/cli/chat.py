@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import Both, said, tr
 
 
 # Re-exports — every external caller imports through ``openprogram.interfaces.cli.chat``.
@@ -274,7 +274,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             # Said plainly: the stop was asked for, but the turn may go on.
             message = (f"{stop.detail}; the turn may still be running on the "
                        "worker, and the Web UI shows it")
-            message_zh = f"{stop.detail}；这一轮可能仍在 Worker 上运行，可以在网页界面查看"
+            message_zh = f"{said(stop.detail)}；这一轮可能仍在 Worker 上运行，可以在网页界面查看"
             if run is not None:
                 if run.client_request_id:
                     run.error_kind = "execution_unconfirmed" if run.execution_id else "admission_unknown"
@@ -625,7 +625,7 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
                 run.error or "", code=code,
                 issues=getattr(result, "structured_output_issues", None),
             ))
-        _failed(run, run.error or tr("the turn failed", "这一轮失败了"))
+        _failed(run, said(run.error or Both("the turn failed", "这一轮失败了")))
         sys.exit(1)
     if response_format is None:
         _say(run, run.reply)

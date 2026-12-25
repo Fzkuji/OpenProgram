@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.execution.admission_input.agent_input_budget import (
     AGENT_IMAGE_BYTES_MAX,
     AGENT_TURN_IMAGE_BYTES_MAX,
@@ -256,7 +257,7 @@ def normalize_agent_turn_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     try:
         budget_value = budget_payload(value)
     except AgentInputBudgetError as exc:
-        raise AgentDriverError(exc.code, str(exc)) from exc
+        raise AgentDriverError(exc.code, Both.of(exc)) from exc
     encoded = _json_payload(budget_value)
     if len(encoded.encode("utf-8")) > MAX_AGENT_TURN_INPUT_BYTES:
         raise AgentDriverError("input_too_large", "Agent admission input exceeds the size limit")

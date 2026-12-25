@@ -7,6 +7,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host import runtime_facts
+from openprogram.host._platform.language import said
 from openprogram.interfaces.server.rbac import authorize_session_request
 
 
@@ -117,7 +118,7 @@ def register(app):
                 goal = chat.resume(session_id, payload.get("expected"))
                 execution = chat.start_from_controls(session_id, trusted_actor=trusted, expected=chat.identity(goal))
             except ValueError as exc:
-                return JSONResponse(content={"error": str(exc)}, status_code=409)
+                return JSONResponse(content={"error": said(exc)}, status_code=409)
             response = goal_module.goal_projection(goal_module.load_goal(session_id), session_id)
             response["admission"] = execution
             return JSONResponse(content=response)
@@ -128,11 +129,11 @@ def register(app):
                 if not values:
                     raise ValueError("Specify at least one Goal limit")
             except (ValueError, OverflowError) as exc:
-                return JSONResponse(content={"error": str(exc)}, status_code=400)
+                return JSONResponse(content={"error": said(exc)}, status_code=400)
         try:
             goal = goal_module.apply_goal_action(session_id, action, expected=payload.get("expected"), **values)
         except goal_module.GoalStopUnconfirmed as exc:
             return JSONResponse(content={**goal_module.goal_projection(exc.goal, session_id), "stop_error": str(exc)})
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=409)
+            return JSONResponse(content={"error": said(exc)}, status_code=409)
         return JSONResponse(content=goal_module.goal_projection(goal, session_id))

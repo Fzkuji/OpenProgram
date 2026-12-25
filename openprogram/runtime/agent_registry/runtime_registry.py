@@ -20,6 +20,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Tuple
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.agent_registry.manager import AgentSpec
 import logging
 
@@ -97,7 +98,7 @@ def _build_runtime(provider: str, model_id: str) -> Any:
     if provider and model_id:
         return _build_configured(provider, model_id)
     raise RuntimeError(
-        "No model has been used yet. Pick one with /model <provider/id>."
+        Both("No model has been used yet. Pick one with /model <provider/id>.", "还没有使用过模型。请用 /model <服务商/ID> 选择一个。")
     )
 
 
@@ -116,10 +117,10 @@ def _build_configured(provider: str, model_id: str) -> Any:
     from openprogram.models.providers import get_model as _get_model
     if _get_model(provider, model_id) is None:
         # Never swap in another model: say the pick is gone.
-        raise RuntimeError(
+        raise RuntimeError(Both(
             f"Model {provider}/{model_id} is not available. "
-            "Pick another one with /model."
-        )
+            "Pick another one with /model.",
+            f"模型 {provider}/{model_id} 不可用。请用 /model 选择其他模型。"))
     return Runtime(model=f"{provider}:{model_id}")
 
 

@@ -42,6 +42,7 @@ import threading
 import time
 from typing import Optional
 
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.interfaces.channels.base import Channel
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 from openprogram.host._platform.terminal import print_qr
@@ -243,14 +244,16 @@ def login_account(account_id: str) -> dict[str, str] | None:
     from openprogram.interfaces.channels import accounts as _accounts
     existing = _accounts.load_credentials("wechat", account_id)
     if existing.get("bot_token") and existing.get("ilink_bot_id"):
-        print(f"[wechat:{account_id}] already logged in "  # noqa: T201 - terminal prompt
-              f"(ilink_bot_id={existing['ilink_bot_id']})")
+        bot = existing["ilink_bot_id"]
+        print(f"[wechat:{account_id}] "  # noqa: T201 - terminal prompt
+              + tr(f"already logged in (ilink_bot_id={bot})", f"已登录（ilink_bot_id={bot}）"))
         return existing
     creds = _qr_login()
     if creds is not None:
         _save_login(account_id, creds)
-        print(f"[wechat:{account_id}] saved credentials to "  # noqa: T201 - terminal prompt
-              f"{_accounts.account_credentials_path('wechat', account_id)}")
+        path = _accounts.account_credentials_path("wechat", account_id)
+        print(f"[wechat:{account_id}] "  # noqa: T201 - terminal prompt
+              + tr(f"saved credentials to {path}", f"已将凭据保存到 {path}"))
     return creds
 
 
@@ -271,6 +274,18 @@ def _save_login(account_id: str, creds: dict[str, str]) -> None:
         _access.approve_user("wechat", account_id, owner)
 
 
+def _no_qr(error: Exception) -> Both:
+    return Both(f"failed to fetch QR ({type(error).__name__})", f"获取二维码失败（{type(error).__name__}）")
+
+
+def _no_status(error: Exception) -> Both:
+    return Both(f"status poll failed ({type(error).__name__})", f"查询登录状态失败（{type(error).__name__}）")
+
+
+def _strange_status(status: object) -> Both:
+    return Both(f"unexpected status {status!r}", f"意外的登录状态 {status!r}")
+
+
 def _qr_login() -> dict[str, str] | None:
     try:
         with _wechat_client(DEFAULT_BASE_URL) as client:
@@ -281,7 +296,7 @@ def _qr_login() -> dict[str, str] | None:
         resp.raise_for_status()
         data = resp.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[wechat] failed to fetch QR ({type(e).__name__})")  # noqa: T201 - terminal prompt
+        print("[wechat] " + said(_no_qr(e)))  # noqa: T201 - terminal prompt
         return None
 
     token = data.get("qrcode")
@@ -291,18 +306,22 @@ def _qr_login() -> dict[str, str] | None:
     # this field for the same reason.)
     qr_url = data.get("qrcode_img_content")
     if not token or not qr_url:
-        print("[wechat] QR response missing fields; aborting login")  # noqa: T201 - terminal prompt
+        print("[wechat] " + tr("QR response missing fields; aborting login", "二维码的响应缺少字段，已停止登录"))  # noqa: T201 - terminal prompt
         return None
 
     print()  # noqa: T201 - terminal prompt
     rendered = print_qr(qr_url)
     if not rendered:
-        print(f"[wechat] QR payload URL: {qr_url}")  # noqa: T201 - terminal prompt
-        print("[wechat] QR rendering is unavailable in this installation; "  # noqa: T201 - terminal prompt
-              "reinstall the complete OpenProgram release, or paste the URL "
-              "above into a QR generator and scan with WeChat.")
+        print("[wechat] " + tr(f"QR payload URL: {qr_url}", f"二维码的 URL：{qr_url}"))  # noqa: T201 - terminal prompt
+        print("[wechat] " + tr(  # noqa: T201 - terminal prompt
+            "QR rendering is unavailable in this installation; "
+            "reinstall the complete OpenProgram release, or paste the URL "
+            "above into a QR generator and scan with WeChat.",
+            "这个安装不能显示二维码；请重新安装完整的 OpenProgram 发行版，"
+            "或用二维码生成工具把上面的 URL 生成二维码，再用微信扫描。"))
     print()  # noqa: T201 - terminal prompt
-    print("[wechat] waiting for scan + confirm (up to a few minutes)...")  # noqa: T201 - terminal prompt
+    print("[wechat] " + tr("waiting for scan + confirm (up to a few minutes)...",  # noqa: T201 - terminal prompt
+                           "正在等待扫描并确认（最多几分钟）……"))
     while True:
         try:
             with _wechat_client(DEFAULT_BASE_URL) as client:
@@ -312,7 +331,8 @@ def _qr_login() -> dict[str, str] | None:
                 )
             data = resp.json()
         except Exception as e:  # noqa: BLE001
-            print(f"[wechat] status poll failed ({type(e).__name__}); retrying...")  # noqa: T201 - terminal prompt
+            failed = _no_status(e)
+            print("[wechat] " + tr(f"{failed}; retrying...", f"{failed.zh}，正在重试……"))  # noqa: T201 - terminal prompt
             time.sleep(3)
             continue
 
@@ -320,10 +340,10 @@ def _qr_login() -> dict[str, str] | None:
         if status == "wait":
             continue
         if status == "scaned":
-            print("[wechat] scanned on phone — now tap 'confirm' there.")  # noqa: T201 - terminal prompt
+            print("[wechat] " + tr("scanned on phone — now tap 'confirm' there.", "手机已扫描，请在手机上点击“确认”。"))  # noqa: T201 - terminal prompt
             continue
         if status == "expired":
-            print("[wechat] QR expired; rerun to fetch a new one.")  # noqa: T201 - terminal prompt
+            print("[wechat] " + tr("QR expired; rerun to fetch a new one.", "二维码已过期；请重新运行以获取新的二维码。"))  # noqa: T201 - terminal prompt
             return None
         if status == "confirmed":
             creds = {
@@ -333,12 +353,14 @@ def _qr_login() -> dict[str, str] | None:
                 "ilink_user_id": data.get("ilink_user_id") or "",
             }
             if not creds["bot_token"] or not creds["ilink_bot_id"]:
-                print("[wechat] confirm response missing token/bot id; abort")  # noqa: T201 - terminal prompt
+                print("[wechat] " + tr("confirm response missing token/bot id; abort",  # noqa: T201 - terminal prompt
+                                       "确认的响应缺少令牌或机器人 ID，已停止登录"))
                 return None
-            print(f"[wechat] logged in (ilink_bot_id="  # noqa: T201 - terminal prompt
-                  f"{creds['ilink_bot_id']})")
+            bot = creds["ilink_bot_id"]
+            print("[wechat] " + tr(f"logged in (ilink_bot_id={bot})", f"已登录（ilink_bot_id={bot}）"))  # noqa: T201 - terminal prompt
             return creds
-        print(f"[wechat] unexpected status {status!r}; retrying...")  # noqa: T201 - terminal prompt
+        strange = _strange_status(status)
+        print("[wechat] " + tr(f"{strange}; retrying...", f"{strange.zh}，正在重试……"))  # noqa: T201 - terminal prompt
 
 
 def _qr_to_ascii(payload: str) -> Optional[str]:
@@ -383,7 +405,7 @@ def login_account_event_driven(
       {"phase": "scanned"}
       {"phase": "confirmed"}
       {"phase": "expired"}
-      {"phase": "error", "message": <str>}
+      {"phase": "error", "message": <Both>}
       {"phase": "done", "credentials": {...}}
 
     Returns the credentials dict on success (also persisted to disk),
@@ -408,14 +430,14 @@ def login_account_event_driven(
         data = resp.json()
     except Exception as e:  # noqa: BLE001
         on_event({"phase": "error",
-                  "message": f"failed to fetch QR ({type(e).__name__})"})
+                  "message": _no_qr(e)})
         return None
 
     token = data.get("qrcode")
     qr_url = data.get("qrcode_img_content")
     if not token or not qr_url:
         on_event({"phase": "error",
-                  "message": "QR response missing fields"})
+                  "message": Both("QR response missing fields", "二维码的响应缺少字段")})
         return None
 
     on_event({
@@ -448,7 +470,7 @@ def login_account_event_driven(
             if stop_event is not None and stop_event.is_set():
                 return None
             on_event({"phase": "error",
-                      "message": f"status poll failed ({type(e).__name__})"})
+                      "message": _no_status(e)})
             if _sleep(3):
                 return None
             continue
@@ -471,7 +493,7 @@ def login_account_event_driven(
             }
             if not creds["bot_token"] or not creds["ilink_bot_id"]:
                 on_event({"phase": "error",
-                          "message": "confirm response missing fields"})
+                          "message": Both("confirm response missing fields", "确认的响应缺少字段")})
                 return None
             on_event({"phase": "confirmed"})
             _acct.create("wechat", account_id) if not _acct.get(
@@ -480,7 +502,7 @@ def login_account_event_driven(
             on_event({"phase": "done", "already_configured": False})
             return creds
         on_event({"phase": "error",
-                  "message": f"unexpected status {status!r}"})
+                  "message": _strange_status(status)})
         if _sleep(2):
             return None
 

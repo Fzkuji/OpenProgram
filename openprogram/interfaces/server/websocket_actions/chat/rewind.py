@@ -5,6 +5,8 @@ import asyncio
 import json
 import uuid
 
+from openprogram.host._platform.language import said, tr
+
 
 async def handle_rewind_list(ws, cmd: dict):
     """List available rewind points for the session."""
@@ -79,7 +81,8 @@ async def handle_rewind(ws, cmd: dict):
                 await ws.send_text(json.dumps({
                     "type": "rewind_result",
                     "data": {"session_id": session_id,
-                             "error": f"Invalid index {idx}. Available: 1-{len(points)}"},
+                             "error": tr(f"Invalid index {idx}. Available: 1-{len(points)}",
+                                         f"序号 {idx} 无效，可用：1-{len(points)}")},
                 }))
                 return
             target_msg_id = points[idx - 1]["msg_id"]
@@ -128,17 +131,22 @@ async def handle_rewind(ws, cmd: dict):
             return
         await ws.send_text(json.dumps({
             "type": "rewind_result",
-            "data": {**result, "session_id": session_id},
+            "data": {**result, "session_id": session_id, **_worded(result)},
         }, default=str))
     except Exception as e:
         await ws.send_text(json.dumps({
             "type": "rewind_result",
             "data": {"session_id": session_id,
-                     "error": f"{type(e).__name__}: {e}"},
+                     "error": f"{type(e).__name__}: {said(e)}"},
         }))
     finally:
         if phase == "apply":
             await asyncio.to_thread(claim.release)
+
+
+def _worded(result: dict) -> dict:
+    """The ``error`` of ``result`` for whoever asked; nothing where it has none."""
+    return {"error": said(result["error"])} if result.get("error") else {}
 
 
 def rewind_slot_key(idempotency_key) -> str | None:
@@ -158,7 +166,7 @@ async def _send_run_active(ws, _s, session_id: str, refusal: dict | None = None)
     refusal = refusal or {"code": "run_active", "error": _s.RUN_ACTIVE_ERROR}
     await ws.send_text(json.dumps({
         "type": "rewind_result",
-        "data": {"session_id": session_id, **refusal},
+        "data": {"session_id": session_id, **refusal, **_worded(refusal)},
     }, default=str))
 
 
@@ -186,7 +194,7 @@ async def _handle_switch(ws, cmd: dict, *, undo: bool) -> None:
         result = {"status": "refused", "code": "run_active", "error": message}
     await ws.send_text(json.dumps({
         "type": "rewind_switch_result",
-        "data": {**result, "session_id": session_id, "action": "undo" if undo else "redo"},
+        "data": {**result, "session_id": session_id, "action": "undo" if undo else "redo", **_worded(result)},
     }, default=str))
 
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import parse_qs, quote, urlsplit
 
+from openprogram.host._platform.language import Both
 from openprogram.host.machines import here
 from openprogram.host.machines.kinds import Kind, KindError, register
 
@@ -57,7 +58,8 @@ def parse_link(link: str) -> PairingLink:
     params = parse_qs(fragment, keep_blank_values=False)
     code = (params.get("pair") or [""])[0].strip()
     if not first or not code:
-        raise PairingError("Paste the whole link the other computer shows in Settings → Devices → Add device.")
+        raise PairingError(Both("Paste the whole link the other computer shows in Settings → Devices → Add device.",
+                                "请粘贴另一台电脑在“设置 → 设备 → 添加设备”中显示的完整链接。"))
     routes = [first]
     for extra in params.get("via") or []:
         origin = _origin(extra)
@@ -163,8 +165,9 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
     parsed = parse_link(link)
     for route in parsed.routes:
         if _is_self(route, own_port):
-            raise PairingError("That link is this computer's own; open it on another computer.")
-    failures = []
+            raise PairingError(Both("That link is this computer's own; open it on another computer.",
+                                    "这是这台电脑自己的链接，请在另一台电脑上打开它。"))
+    failures: list[Both] = []
     for route in parsed.routes:
         try:
             url = f"{route}/api/auth/pair"
@@ -180,12 +183,14 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
                     if attempt + 1 == attempts:
                         raise
         except httpx.HTTPError as exc:
-            failures.append(f"{route} did not answer ({exc.__class__.__name__})")
+            failures.append(Both(f"{route} did not answer ({exc.__class__.__name__})",
+                                 f"{route} 没有响应（{exc.__class__.__name__}）"))
             continue
         if response.status_code == 401:
-            raise PairingError("The code was used or has expired. Make a new one on the other computer.")
+            raise PairingError(Both("The code was used or has expired. Make a new one on the other computer.",
+                                    "配对码已使用或已过期。请在另一台电脑上重新生成。"))
         if response.status_code != 200:
-            failures.append(f"{route} answered {response.status_code}")
+            failures.append(Both(f"{route} answered {response.status_code}", f"{route} 返回了 {response.status_code}"))
             continue
         body = response.json()
         rest = [item for item in parsed.routes if item != route]
@@ -194,7 +199,8 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
         if isinstance(host, dict) and isinstance(host.get("id"), str) and host["id"]:
             paired["host_id"] = host["id"][:64]
         return paired
-    raise PairingError("Could not pair with the other computer. " + ". ".join(failures) + ".")
+    raise PairingError(Both("Could not pair with the other computer. " + ". ".join(failures) + ".",
+                            "无法与另一台电脑配对。" + "；".join(failure.zh for failure in failures) + "。"))
 
 
 def is_paired(machine) -> bool:
@@ -216,10 +222,10 @@ def reachable(machine) -> tuple[str, str]:
     import httpx
 
     if not is_paired(machine):
-        return "", "no OpenProgram connection"
+        return "", Both("no OpenProgram connection", "不是 OpenProgram 连接")
     routes, token = credential(machine)
     if not token:
-        return "", "not paired"
+        return "", Both("not paired", "尚未配对")
     reasons = []
     for route in routes:
         try:
@@ -231,9 +237,9 @@ def reachable(machine) -> tuple[str, str]:
         if response.status_code == 204:
             return route, ""
         if response.status_code == 401:
-            return "", "the other computer revoked this one; pair again"
+            return "", Both("the other computer revoked this one; pair again", "另一台电脑已撤销这台电脑的访问权限，请重新配对")
         reasons.append(f"{route}: {response.status_code}")
-    return "", "; ".join(reasons) or "no address"
+    return "", "; ".join(reasons) or Both("no address", "没有地址")
 
 
 def _check(machine) -> tuple[bool, str]:
@@ -244,7 +250,8 @@ def _check(machine) -> tuple[bool, str]:
 def _normalize(settings: dict) -> dict:
     routes = routes_of(settings)
     if not routes:
-        raise KindError("openprogram: url must be http:// or https:// with a host")
+        raise KindError(Both("openprogram: url must be http:// or https:// with a host",
+                             "openprogram：url 必须以 http:// 或 https:// 开头并包含主机名"))
     out = {**settings, "url": routes[0]}
     if routes[1:]:
         out["routes"] = routes[1:]

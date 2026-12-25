@@ -11,6 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from openprogram.host._platform.language import tr
 from openprogram.operations.project_logo import (
     ProjectLogoError,
     auto_generate_enabled,
@@ -493,7 +494,7 @@ def register(app) -> None:
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         if item is None:
-            return JSONResponse({"ok": False, "error": "item not ready or already claimed"}, status_code=409)
+            return JSONResponse({"ok": False, "error": tr("item not ready or already claimed", "这一项还没有准备好，或已被领取")}, status_code=409)
         payload = asdict(item)
         _emit_board(project_id, "claimed", {"item": payload})
         return JSONResponse({"ok": True, "item": payload})

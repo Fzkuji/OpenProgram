@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import said, tr
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .turn_request import _ChatRequest
@@ -126,7 +126,7 @@ async def _run_local_invocation(ws, _invoke: dict, session_id: str,
     if "error" in _run:
         await _send_chat_error(
             ws, session_id, _run.get("code") or "function_call_failed",
-            str(_run.get("error") or tr("Function call failed.", "函数调用失败。")),
+            said(_run.get("error") or tr("Function call failed.", "函数调用失败。")),
             **request_receipt_fields(_run),
         )
         return

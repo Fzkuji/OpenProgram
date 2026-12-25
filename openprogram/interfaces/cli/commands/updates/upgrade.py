@@ -16,7 +16,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.host._platform.processes import console_text
 from openprogram.interfaces.cli import terminal
 from openprogram.state.user.update_channels import CHANNELS, CONFIG_KEY, DEFAULT_CHANNEL
@@ -418,21 +418,6 @@ _STEP_NAMES = {
 }
 
 
-class _Both(str):
-    """What a step found: English, as the record of the upgrade keeps it, with its Chinese as ``zh``."""
-
-    zh: str
-
-    def __new__(cls, en: str, zh: str) -> "_Both":
-        text = super().__new__(cls, en)
-        text.zh = zh
-        return text
-
-
-def _told(text: str) -> str:
-    """``text`` as the reader sees it."""
-    return tr(text, getattr(text, "zh", text))
-
 
 class _Steps:
     """Collects ``{name, ok, detail, duration_s}`` in order, printing live.
@@ -469,13 +454,13 @@ class _Steps:
         }
         self.rows.append(row)
         if self.live is not None:
-            self.live.end(tr(*_STEP_NAMES[name]), ok, _told(detail), seconds=row["duration_s"])
+            self.live.end(tr(*_STEP_NAMES[name]), ok, said(detail), seconds=row["duration_s"])
             after = self.planned[self.planned.index(name) + 1:]
             if ok and after:
                 self.live.start(tr(*_STEP_NAMES[after[0]]))
         elif not self.quiet:
             mark = tr("OK  ", "成功") if ok else tr("FAIL", "失败")
-            print(f"  [{mark}] {tr(f'{name:<10}', terminal.fit(_STEP_NAMES[name][1], 16))} {_told(detail)}")
+            print(f"  [{mark}] {tr(f'{name:<10}', terminal.fit(_STEP_NAMES[name][1], 16))} {said(detail)}")
         if self.sentinel is not None:
             _write_sentinel({**self.sentinel, "steps": self.rows,
                              "current_step": name})
@@ -496,19 +481,19 @@ def _poll_backend_identity(
     from openprogram.host.worker.ports import backend_is_ours
 
     deadline = time.monotonic() + timeout
-    last = _Both("no response", "没有响应")
+    last = Both("no response", "没有响应")
     while time.monotonic() < deadline:
         identified = backend_is_ours(
             port,
             expected_revision=expected_revision,
         )
         if identified is True and expected_revision is None:
-            return True, _Both("healthy", "正常")
+            return True, Both("healthy", "正常")
         if identified is True:
-            return True, _Both(f"serving {expected_revision[:12]}", f"正在运行 {expected_revision[:12]}")
-        last = _Both("listener ownership or revision proof not ready", "监听进程的归属或版本尚未得到确认")
+            return True, Both(f"serving {expected_revision[:12]}", f"正在运行 {expected_revision[:12]}")
+        last = Both("listener ownership or revision proof not ready", "监听进程的归属或版本尚未得到确认")
         time.sleep(0.5)
-    return False, _Both(f"timed out after {timeout:.0f}s — {last}", f"等待 {timeout:.0f} 秒后超时：{last.zh}")
+    return False, Both(f"timed out after {timeout:.0f}s — {last}", f"等待 {timeout:.0f} 秒后超时：{last.zh}")
 
 
 def _cold_start_probe(root: Path, target_sha: str) -> str:
@@ -532,7 +517,7 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
     try:
         ok, detail = _poll_backend_identity(port, timeout=60.0)
         if not ok:
-            raise UpgradeError("probe-failed", tr(f"cold start on :{port} {detail}", f"在端口 {port} 上冷启动：{_told(detail)}"))
+            raise UpgradeError("probe-failed", tr(f"cold start on :{port} {detail}", f"在端口 {port} 上冷启动：{said(detail)}"))
     finally:
         child.terminate()
         try:
@@ -564,7 +549,7 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
     if blocking:
         names = ", ".join(r["label"] for r in blocking)
         raise UpgradeError("probe-failed", tr(f"doctor check(s) failed: {names}", f"doctor 检查未通过：{names}"))
-    return _Both(f"cold start ok on :{port}, {len(results)} doctor check(s)",
+    return Both(f"cold start ok on :{port}, {len(results)} doctor check(s)",
                  f"在端口 {port} 上冷启动成功，已运行 {len(results)} 项 doctor 检查")
 
 
@@ -616,7 +601,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         target = _git(root, "rev-parse", "FETCH_HEAD")
         result["to_sha"] = target
         if target == current:
-            steps.record("preflight", True, _Both(f"already at {current[:12]}", f"已经是 {current[:12]}"), started)
+            steps.record("preflight", True, Both(f"already at {current[:12]}", f"已经是 {current[:12]}"), started)
             return finish(True, "already-up-to-date")
         if _is_ancestor(root, target, current) and not yes:
             raise UpgradeError(
@@ -633,7 +618,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
             if not no_restart:
                 planned += ["restart", "verify"]
             for step in planned:
-                steps.record(step, True, _Both("planned (dry run)", "计划执行（试运行）"), time.monotonic())
+                steps.record(step, True, Both("planned (dry run)", "计划执行（试运行）"), time.monotonic())
             return finish(True, "dry-run")
 
         # 2. checkout — fast-forward only; never force.
@@ -656,7 +641,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
                        f"{(res.stderr or '').strip()}",
                        f"无法快进，也无法检出 {target[:12]}：{(res.stderr or '').strip()}"),
                 )
-        steps.record("checkout", True, _Both(f"at {target[:12]}", f"位于 {target[:12]}"), started)
+        steps.record("checkout", True, Both(f"at {target[:12]}", f"位于 {target[:12]}"), started)
 
         # 3. deps — only when the manifests actually moved.
         started = time.monotonic()
@@ -676,7 +661,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
                 node_tool=True,
             )
             done.append("npm ci (frontend workspaces)")
-        unchanged = _Both("unchanged", "没有变化")
+        unchanged = Both("unchanged", "没有变化")
         steps.record("deps", True, ", ".join(done) or unchanged, started)
 
         # 4. build — only the frontend workspaces that changed.
@@ -722,7 +707,7 @@ def run_upgrade(*, channel: Optional[str] = None, dry_run: bool = False,
         if rc != 0:
             raise UpgradeError("restart-failed", tr(f"restart exited {rc}\n{said.getvalue()}",
                                                     f"重启以退出码 {rc} 结束\n{said.getvalue()}").strip())
-        steps.record("restart", True, _Both("worker restarted", "Worker 已重启"), started)
+        steps.record("restart", True, Both("worker restarted", "Worker 已重启"), started)
 
         # 7. verify — the real instance must report the new sha.
         started = time.monotonic()

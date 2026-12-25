@@ -18,6 +18,7 @@ from pathlib import PurePosixPath
 from typing import Any, Iterable
 
 from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS
+from openprogram.host._platform.language import Both
 
 #: A command there has the time a connection takes as well.
 _LEAST_SECONDS = 30.0
@@ -177,9 +178,10 @@ def project_folder(session_id: str, path: str = "") -> MachineFolder | None:
         return None
     try:
         machine = resolve_for_project(project)
-        fs = RemoteFS(machine) if machine.remote_files else RefusedFS(f"{machine.name} does not keep the project's files")
+        fs = RemoteFS(machine) if machine.remote_files else RefusedFS(
+            Both(f"{machine.name} does not keep the project's files", f"{machine.name} 不保存项目的文件"))
     except MachineError as exc:
-        fs = RefusedFS(str(exc))
+        fs = RefusedFS(Both.of(exc))
     return MachineFolder.on(fs, path or project.path)
 
 

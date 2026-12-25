@@ -34,6 +34,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.language import tr
 from openprogram.state import attachments as _attach
 
 _log = logging.getLogger(__name__)
@@ -62,15 +63,15 @@ def register(app) -> None:
             allow_missing=True,
         )
         if target is None:
-            raise HTTPException(status_code=403, detail="path not allowed")
+            raise HTTPException(status_code=403, detail=tr("path not allowed", "不允许访问这个路径"))
         if not target.is_file():
-            raise HTTPException(status_code=404, detail="not a file")
+            raise HTTPException(status_code=404, detail=tr("not a file", "不是文件"))
         if target.suffix.lower() not in OFFICE_SUFFIXES:
-            raise HTTPException(status_code=415, detail="not an Office file")
+            raise HTTPException(status_code=415, detail=tr("not an Office file", "不是 Office 文件"))
         async with _renders:
             picture = await asyncio.to_thread(thumbnail, target)
         if picture is None:
-            raise HTTPException(status_code=404, detail="no preview")
+            raise HTTPException(status_code=404, detail=tr("no preview", "没有预览"))
         data, media_type = picture
         return Response(data, media_type=media_type, headers={
             "X-Content-Type-Options": "nosniff",

@@ -5,6 +5,7 @@ import logging
 import asyncio
 
 from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.state.files.text_encoding import holds_text
 
 from .message_input import MessageRefused
@@ -23,8 +24,13 @@ def _keep(session_id: str, raw: bytes, name: str, media_type: str | None = None)
     except (OSError, StoreError) as exc:
         from openprogram.state import disk_room
         if is_disk_full(exc):
-            raise MessageRefused(disk_room.CODE, f"The disk is full, so {name} cannot be saved") from exc
-        raise MessageRefused("attachment_refused", f"Cannot save attachment: {name}") from exc
+            raise MessageRefused(disk_room.CODE, Both(f"The disk is full, so {name} cannot be saved",
+                                                      f"磁盘已满，无法保存 {name}")) from exc
+        raise MessageRefused("attachment_refused", Both(f"Cannot save attachment: {name}", f"无法保存附件：{name}")) from exc
+
+
+def _unreadable(name: str) -> MessageRefused:
+    return MessageRefused("attachment_refused", Both(f"Cannot read attachment: {name}", f"无法读取附件：{name}"))
 
 
 # Hard per-file / per-turn caps. Browser uploads are also frontend-capped
@@ -223,13 +229,14 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
         data = d.get("data")
         name = _attachment_name(d, idx)
         if not isinstance(data, str) or len(data) > 4 * ((MAX_ATTACH_BYTES + 2) // 3):
-            raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}")
+            raise _unreadable(name)
         try:
             raw = base64.b64decode(data, validate=True)
         except (ValueError, TypeError) as exc:
-            raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}") from exc
+            raise _unreadable(name) from exc
         if len(raw) > MAX_ATTACH_BYTES or (turn_bytes + len(raw)) > MAX_TURN_ATTACH_BYTES:
-            raise MessageRefused("attachment_refused", f"Attachment size limit exceeded: {name}")
+            raise MessageRefused("attachment_refused", Both(f"Attachment size limit exceeded: {name}",
+                                                            f"附件超出大小限制：{name}"))
         turn_bytes += len(raw)
 
         dest = _keep(session_id, raw, name, d.get("original_media_type") or d.get("media_type"))
@@ -353,8 +360,9 @@ def _attachments_for_dispatch(incoming: list) -> list | None:
         try:
             fitted, _ = fit_attachment({key: value for key, value in item.items() if key != "source_path"})
         except Unreadable as exc:
-            raise MessageRefused("attachment_refused",
-                                 f"Cannot read image {_attachment_name(item, index)}: {exc}") from exc
+            name = _attachment_name(item, index)
+            raise MessageRefused("attachment_refused", Both(f"Cannot read image {name}: {exc}",
+                                                            f"无法读取图片 {name}：{chinese_of(exc) or exc}")) from exc
         images.append(fitted)
     return images or None
 
@@ -371,7 +379,7 @@ def _save_steer_images(session_id: str, images: list) -> list[dict]:
         try:
             raw = base64.b64decode(image.get("data") or "", validate=True)
         except (ValueError, TypeError) as exc:
-            raise MessageRefused("attachment_refused", f"Cannot read attachment: {name}") from exc
+            raise _unreadable(name) from exc
         saved.append({"path": str(_keep(session_id, raw, name, media_type)), "media_type": media_type})
     return saved
 

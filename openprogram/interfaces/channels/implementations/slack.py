@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 
+from openprogram.host._platform.language import Both
 from openprogram.interfaces.channels.base import Channel
 
 _log = logging.getLogger(__name__)
@@ -48,20 +49,19 @@ class SlackChannel(Channel):
         bot_token = creds.get("bot_token")
         app_token = creds.get("app_token")
         if not bot_token or not app_token:
-            raise RuntimeError(
+            login = f"openprogram channels accounts login slack --id {account_id}"
+            raise RuntimeError(Both(
                 f"Slack account {account_id!r} needs both bot_token "
-                f"(xoxb-...) and app_token (xapp-...). Run "
-                f"`openprogram channels accounts login slack "
-                f"--id {account_id}`."
-            )
+                f"(xoxb-...) and app_token (xapp-...). Run `{login}`.",
+                f"Slack 账号 {account_id!r} 需要 bot_token（xoxb-...）和 app_token（xapp-...）。请运行 `{login}`。"))
         try:
             import slack_sdk  # type: ignore  # noqa: F401
             from slack_sdk.socket_mode import SocketModeClient  # type: ignore  # noqa: F401
         except ImportError as e:
-            raise RuntimeError(
+            raise RuntimeError(Both(
                 "Slack channel requires `slack_sdk`. "
-                "Reinstall the complete OpenProgram release."
-            ) from e
+                "Reinstall the complete OpenProgram release.",
+                "Slack 渠道需要 `slack_sdk`。请重新安装完整的 OpenProgram 发行版。")) from e
         self.account_id = account_id
         self.bot_token = bot_token
         self.app_token = app_token

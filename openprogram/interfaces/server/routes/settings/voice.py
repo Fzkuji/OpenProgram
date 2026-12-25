@@ -20,6 +20,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from openprogram.host._platform.language import said, tr
+
 
 class SpeakRequest(BaseModel):
     # The page sends an answer in pieces; OpenAI takes at most 4096 characters.
@@ -40,7 +42,7 @@ def register(app):
         try:
             audio = text_to_speech.audio(body.text)
         except text_to_speech.SpeechError as exc:
-            return JSONResponse({"error": str(exc), "code": exc.code, "service": exc.service}, status_code=422)
+            return JSONResponse({"error": said(exc), "code": exc.code, "service": exc.service}, status_code=422)
         return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/voice/transcribe")
@@ -48,10 +50,10 @@ def register(app):
         from openprogram.interfaces.speech import speech_to_text as voice
         audio = await request.body()
         if len(audio) > voice.MAX_AUDIO_BYTES:
-            return JSONResponse({"error": "The recording is too long to transcribe in one piece.",
+            return JSONResponse({"error": tr("The recording is too long to transcribe in one piece.", "录音太长，无法一次转写。"),
                                  "code": "too_long", "service": ""}, status_code=413)
         try:
             result = await asyncio.to_thread(voice.transcribe, audio)
         except voice.VoiceError as exc:
-            return JSONResponse({"error": str(exc), "code": exc.code, "service": exc.service}, status_code=422)
+            return JSONResponse({"error": said(exc), "code": exc.code, "service": exc.service}, status_code=422)
         return JSONResponse(result)

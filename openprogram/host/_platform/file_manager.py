@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
 from openprogram.host._platform.terminal import cmd_script_arguments
 
@@ -41,10 +42,12 @@ def reveal_command(target: str, platform: str | None = None,
     if platform == "win32":
         return f'explorer.exe /select,"{ntpath.normpath(target)}"'
     if not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY")):
-        raise NoFileManager("This computer has no graphical session to show the file in.")
+        raise NoFileManager(Both("This computer has no graphical session to show the file in.",
+                                 "这台电脑没有桌面会话，无法显示文件。"))
     opener = (which or shutil.which)("xdg-open")
     if opener is None:
-        raise NoFileManager("Showing a file on Linux needs xdg-open (the xdg-utils package).")
+        raise NoFileManager(Both("Showing a file on Linux needs xdg-open (the xdg-utils package).",
+                                 "在 Linux 上显示文件需要 xdg-open（xdg-utils 软件包）。"))
     return [opener, target if os.path.isdir(target) else os.path.dirname(target)]
 
 
@@ -62,7 +65,8 @@ def open_command(target: str, platform: str | None = None,
     if platform == "win32":
         return cmd_script_arguments(ntpath.join(ntpath.normpath(target), "run.cmd"), [])
     if not (environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY")):
-        raise NoFileManager("This computer has no graphical session to open the application.")
+        raise NoFileManager(Both("This computer has no graphical session to open the application.",
+                                 "这台电脑没有桌面会话，无法打开应用。"))
     return ["/bin/sh", os.path.join(target, "run.sh")]
 
 
@@ -76,7 +80,7 @@ def open_application(target: str) -> None:
     if sys.platform != "darwin":
         launcher = os.path.join(target, "run.cmd" if sys.platform == "win32" else "run.sh")
         if not os.path.isfile(launcher):
-            raise FileNotFoundError(f"{launcher} does not exist")
+            raise FileNotFoundError(Both(f"{launcher} does not exist", f"{launcher} 不存在"))
     environment = {name: value for name, value in os.environ.items()
                    if not name.upper().startswith(("OPENPROGRAM_", "PYTHON"))}
     subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -5,6 +5,8 @@ import asyncio
 import json
 import uuid
 
+from openprogram.host._platform.language import said, tr
+
 from .session_agent import _db_agent_id
 
 
@@ -33,7 +35,7 @@ async def handle_compact(ws, cmd: dict):
 
     session_id = cmd.get("session_id")
     if not session_id:
-        await _send_chat_error(ws, None, "invalid_request", "compact: missing session_id")
+        await _send_chat_error(ws, None, "invalid_request", tr("compact: missing session_id", "压缩：缺少 session_id"))
         return
 
     from openprogram.runtime.context.session_database import default_db
@@ -51,7 +53,8 @@ async def handle_compact(ws, cmd: dict):
         agent_id = None
     if agent_id is None:
         await _send_chat_error(
-            ws, session_id, "unknown_session", f"compact: unknown session {session_id}",
+            ws, session_id, "unknown_session",
+            tr(f"compact: unknown session {session_id}", f"压缩：没有对话 {session_id}"),
         )
         return
 
@@ -77,7 +80,7 @@ async def handle_compact(ws, cmd: dict):
                 "msg_id": "compact",
                 "code": refusal.get("code") or "run_active",
                 "kind": refusal.get("kind"),
-                "error": refusal.get("error"),
+                "error": said(refusal["error"]),
                 "user_initiated": True,
             },
         }))
@@ -178,19 +181,22 @@ async def handle_sandbox(ws, cmd: dict):
         await ws.send_text(json.dumps({
             "type": "chat_response",
             "data": {"type": "status",
-                     "content": f"System sandbox not available ({reason})"},
+                     "content": tr(f"System sandbox not available ({reason})", f"系统沙箱不可用（{said(reason)}）")},
         }))
         return
     # Persisted through the config, because the agent turn runs in a bare
     # thread that this asyncio task's context never reaches.
     set_mode(not current)
-    state = "ON" if not current else "OFF"
-    msg = f"Sandbox: {state}"
-    if not current:
-        msg += (" — commands write only in the working directory and a temporary folder; "
-                "reading and the network are not limited" if limits_writing_only() else
-                " — bash writes confined to the working directory, "
-                "credential paths unreadable, no network")
+    if current:
+        msg = tr("Sandbox: OFF", "沙箱：关")
+    elif limits_writing_only():
+        msg = tr("Sandbox: ON — commands write only in the working directory and a temporary folder; "
+                 "reading and the network are not limited",
+                 "沙箱：开。命令只能写入工作目录和一个临时文件夹；读取和网络不受限制")
+    else:
+        msg = tr("Sandbox: ON — bash writes confined to the working directory, "
+                 "credential paths unreadable, no network",
+                 "沙箱：开。bash 只能写入工作目录，不能读取凭据路径，不能访问网络")
     await ws.send_text(json.dumps({
         "type": "chat_response",
         "data": {"type": "status", "content": msg},

@@ -18,7 +18,7 @@ import json
 import sys
 from typing import Any
 
-from openprogram.host._platform.language import speaking, tr
+from openprogram.host._platform.language import said, speaking, tr
 
 
 def _print_resource(payload: dict[str, Any]) -> None:
@@ -262,7 +262,7 @@ def run_merge_via_worker_or_local(
             continue
         p_sid, p_tip, p_err = resolve_cross_target(db, token, target_sid, allow_archived=True)
         if p_err or not p_sid:
-            return 2, {"error": p_err or tr(f"unknown peer branch: {token}", f"没有对等分支：{token}")}
+            return 2, {"error": said(p_err or "") or tr(f"unknown peer branch: {token}", f"没有对等分支：{token}")}
         peers.append({"session_id": p_sid, "head_id": p_tip or None})
 
     base_idx, base_err = _resolve_base_peer(base_spec, clean_branches, peers)

@@ -309,13 +309,13 @@ def _memory_edit(root, path: str) -> int:
         commit_message=f"memory: edit {relative}",
     )
     if not ok:
-        print(tr(f"Rejected: {message}", f"未接受：{message}"))
+        print(tr(f"Rejected: {message}", f"未接受：{said(message)}"))
         print(kept)
         return 1
     shutil.rmtree(scratch, ignore_errors=True)
     print(tr(f"{relative} validated and derived views rebuilt", f"{relative} 已通过验证，派生视图已重建"))
     if message:
-        print(tr(f"Warning: {message}", f"警告：{message}"))
+        print(tr(f"Warning: {message}", f"警告：{said(message)}"))
     return 0
 
 
