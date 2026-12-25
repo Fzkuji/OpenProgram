@@ -442,7 +442,7 @@ def _declaration_row(
     if system not in spec.platforms:
         return _capability_row(
             spec, status='unsupported',
-            detail=Both(f'The {spec.label.lower()} backend is not supported on {system}.', f'{system} 不支持{spec.label_zh}。'),
+            detail=Both(f'{system} has no system permission of this kind.', f'{system} 没有这项系统权限。'),
             macos_identity=macos_identity,
         )
     if spec.request_mode == 'targeted':
