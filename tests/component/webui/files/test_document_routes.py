@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import types
 import uuid
 
@@ -525,3 +526,19 @@ def test_an_edited_text_keeps_the_encoding_and_the_line_ends_of_its_file(documen
         "X-Baseline-Revision": digest(before), "Idempotency-Key": "lacking", "X-Document-Text": "true"})
     assert refused.status_code == 422 and "😀 (U+1F600)" in refused.json()["message"]
     assert (root / "declared.py").read_bytes() == before
+
+
+def test_a_file_with_a_second_hard_link_opens_and_a_save_names_the_reason(documents):
+    client, root, state, _ = documents
+    (root / "index.js").write_bytes(b"old")
+    os.link(root / "index.js", root / "store.js")
+    shown = client.get("/api/documents/content", params={"project_id": "p1", "path": "index.js", "text": "true"})
+    assert (shown.status_code, shown.content) == (200, b"old")
+    refused = put(client, "index.js", b"old", b"new")
+    assert refused.status_code == 422 and "hard link" in refused.json()["message"]
+    assert (root / "index.js").read_bytes() == (root / "store.js").read_bytes() == b"old"
+    assert not list(state.rglob("intent.json")) and not history(client, "index.js")
+    assert put(client, "index.js", b"other", b"new").status_code == 409
+
+    (root / "store.js").unlink()
+    assert put(client, "index.js", b"old", b"new").status_code == 200

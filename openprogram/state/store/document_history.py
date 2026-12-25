@@ -20,6 +20,7 @@ from typing import Any
 from openprogram.host._platform.filesystem import (
     PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, renamed_by_windows, resolved_path,
 )
+from openprogram.host.language import tr
 from openprogram.state.files.text_encoding import UnwritableText, as_the_file
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
@@ -247,7 +248,7 @@ class DocumentHistory:
         path = filesystem_path(path)
         try:
             info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            if not stat.S_ISREG(info.st_mode):
                 raise DocumentHistoryError("target must be an ordinary file", "INVALID_REQUEST")
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             with os.fdopen(os.open(path, flags), "rb") as handle:
@@ -358,6 +359,12 @@ class DocumentHistory:
             if expected_mtime is not None and (
                     not os.path.exists(native) or os.stat(native).st_mtime != expected_mtime):
                 raise DocumentHistoryError("document changed on disk", "CONFLICT")
+            if current_revision != "absent" and os.lstat(native).st_nlink != 1:
+                raise DocumentHistoryError(tr(
+                    "This file has another name on this disk (a hard link), as files installed by pnpm have. Saving would "
+                    "separate the two, so nothing was changed. Replace the file with a copy of itself, then save again.",
+                    "此文件在磁盘上还有另一个名称（硬链接），pnpm 安装的文件就是这样。保存会使两者分离，因此未做修改。"
+                    "请先用文件自身的副本替换它，再重新保存。"), "NOT_STORABLE")
             if isinstance(content, str):
                 try:
                     content = as_the_file(content, current)

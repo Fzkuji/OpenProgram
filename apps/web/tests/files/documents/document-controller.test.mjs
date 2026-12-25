@@ -79,7 +79,7 @@ test("a failed storage transaction blocks PUT and retry persists before sending"
 });
 
 test("conflict blocks close and retains the draft",async()=>{
-  const value=controller(async()=>new Response("conflict",{status:409}));
+  const value=controller(async()=>Response.json({error:"CONFLICT"},{status:409}));
   await value.hydrate({bytes:"old",revision:a});value.update("draft");await assert.rejects(value.close(),/changed on disk/);
   assert.equal(value.getState().status,"conflict");assert.equal(await value.currentDraft().text(),"draft");
 });

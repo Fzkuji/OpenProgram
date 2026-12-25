@@ -100,7 +100,8 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">编辑后切换标签页</th><td>修改先存为本地草稿，再后台写入。没有保存操作，也没有常驻的“已保存”标签。</td></tr>
-<tr><th scope="row">其他程序改了文件</th><td>“文件已被其他操作修改。”草稿保留；可查看磁盘版本或另存副本。绝不覆盖。</td></tr>
+<tr><th scope="row">其他程序改了文件</th><td>“文件已被其他操作修改。”草稿保留；可查看磁盘版本或另存副本，后者把草稿存入新文件，此文件随后显示磁盘上的内容。绝不覆盖。因其他原因失败的保存提供“重试”。</td></tr>
+<tr><th scope="row">文件有第二个硬链接</th><td>可以打开。保存会使两个名称分离，因此 <code translate="no">DocumentHistory.publish</code> 在事务开始前拒绝并说明原因（<code translate="no">NOT_STORABLE</code>）。远程机器上的文件只替换所打开的名称，其他名称保留原内容。</td></tr>
 <tr><th scope="row">打开旧版本</th><td>使用当前文件的预览器，只读。恢复是一次新记录的操作，保留恢复前内容，可重新应用。</td></tr>
 </tbody>
 </table>
@@ -585,8 +586,8 @@
 <thead><tr><th scope="col">存储</th><th scope="col">上限</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">读取缓存</th><td>64 项、16 MiB、LRU；键为项目、路径、版本</td><td>只缓存成功的完整读取；不存未保存文本</td></tr>
-<tr><th scope="row">文本草稿</th><td>32 项、8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>，存储 <code translate="no">drafts</code>、<code translate="no">project_index</code>；绝不被 LRU 淘汰</td></tr>
-<tr><th scope="row">二进制文档草稿</th><td>32 项、每项 64 MiB、合计 256 MiB</td><td>存储 <code translate="no">document_drafts</code>、<code translate="no">document_draft_metadata</code>；按文件存 Blob</td></tr>
+<tr><th scope="row">早期文本编辑器的草稿</th><td>32 项、8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>，存储 <code translate="no">drafts</code>、<code translate="no">project_index</code>；绝不被 LRU 淘汰</td></tr>
+<tr><th scope="row">文档草稿（包括文本）</th><td>32 项、每项 64 MiB、合计 256 MiB；草稿与正在进行的保存都计入合计</td><td>存储 <code translate="no">document_drafts</code>、<code translate="no">document_draft_metadata</code>；按文件存 Blob</td></tr>
 </tbody>
 </table>
 <details>

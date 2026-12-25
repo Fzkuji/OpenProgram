@@ -54,7 +54,7 @@ installDom();
 const { createElement: h } = await import("react");
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
-const { documentIdentityKey } = await import("../../../lib/files/document/document-controller.ts");
+const { DocumentController, documentIdentityKey } = await import("../../../lib/files/document/document-controller.ts");
 
 function makeController(path, bytes = new Blob(["fake-jpg"], { type: "image/jpeg" })) {
   const state = {
@@ -91,7 +91,7 @@ test("BROW-02 & BROW-11: DocumentWindow source has zero window.prompt calls, zer
   assert.doesNotMatch(src, /<select\b/, "DocumentWindow must use shared SimpleSelect instead of native <select>");
   assert.match(src, /MotionDrawer/, "DocumentWindow history aside must use MotionDrawer");
   const openCalls = src.match(/openPrompt\(\{[\s\S]*?\}\)/g) ?? [];
-  assert.equal(openCalls.length, 3, "all 3 former window.prompt callsites use openPrompt");
+  assert.equal(openCalls.length, 4, "the converted file, the PNG copy, the copy of a draft and the text on an image use openPrompt");
   for (const call of openCalls) {
     assert.match(call, /\bdescription:/, `every openPrompt call must supply a DialogDescription: ${call}`);
   }
@@ -180,6 +180,72 @@ test("an image opened as a file is named to the chat after its edits are saved",
   assert.match(view.container.querySelector('[role="alert"]').textContent, /The file changed on disk/);
   await view.unmount();
   documentControllers.delete(key);
+});
+
+/** An IndexedDB with what the draft store asks of it. */
+function fakeDatabase() {
+  const stores = {};
+  const answer = (result) => { const request = { result }; queueMicrotask(() => request.onsuccess?.()); return request; };
+  const db = { transaction() {
+    let aborted = false;
+    const tx = { abort() { aborted = true; }, objectStore(name) {
+      const rows = stores[name] ??= new Map();
+      return { get: (key) => answer(rows.get(key)), getAll: () => answer([...rows.values()]),
+        put: (row) => answer(void rows.set(row.key, row)), delete: (key) => answer(void rows.delete(key)) };
+    } };
+    setTimeout(() => (aborted ? tx.onabort : tx.oncomplete)?.());
+    return tx;
+  } };
+  return { stores, open: () => answer(db) };
+}
+
+test("a text of 6 MB is saved, and a draft that is in conflict can be saved as a copy", async () => {
+  const { createHash } = await import("node:crypto");
+  const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
+  const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
+  const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
+  setDraftStoreAdapterForTests(new MemoryDraftStore());
+  const database = globalThis.indexedDB = fakeDatabase();
+  const files = new Map([["notes/a.txt", "old"]]);
+  const revision = (path) => files.has(path) ? createHash("sha256").update(files.get(path)).digest("hex") : "absent";
+  const fetchImpl = async (url, init) => {
+    const path = new URLSearchParams(url.split("?")[1]).get("path");
+    if (url.includes("/stat?")) return Response.json({ version: revision(path) });
+    if (init.method !== "PUT") return new Response(files.get(path), { headers: {
+      "x-document-revision": revision(path), "x-document-version": revision(path), "x-document-encoding": "utf-8" } });
+    if (init.headers["x-baseline-revision"] !== revision(path)) return Response.json({ error: "CONFLICT" }, { status: 409 });
+    files.set(path, await init.body.text());
+    return Response.json({ ok: true, status: "committed", revision: revision(path) });
+  };
+  const controller = new DocumentController({ projectId: "p1", path: "notes/a.txt", fetchImpl, debounceMs: 60000, maxDebounceMs: 60000 });
+  const leave = controller.subscribe(() => {});
+  await controller.load();
+  const large = "0123456789abcde\n".repeat(6 * 65536);
+  controller.update(large);
+  await controller.flush();
+  assert.ok(files.get("notes/a.txt") === large);
+  assert.equal(database.stores.document_drafts.size, 0);
+
+  controller.update("mine");
+  files.set("notes/a.txt", "theirs");
+  await assert.rejects(controller.flush(), /changed on disk/);
+  const view = await render(h(DocumentWindow, { projectId: "p1", path: "notes/a.txt" }));
+  const button = (label) => [...view.container.querySelectorAll("button")].find((each) => each.textContent === label);
+  assert.equal(button("Retry"), undefined, "the file has another content, so the same save fails again");
+  await view.act(async () => { button("Save a copy").click(); });
+  const dialog = view.container.querySelector('[role="dialog"]');
+  assert.equal(dialog.querySelector("input").value, "notes/a 2.txt");
+  await view.act(async () => {
+    dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  assert.deepEqual([...files], [["notes/a.txt", "theirs"], ["notes/a 2.txt", "mine"]]);
+  assert.ok(useCenterTabs.getState().tabs.some((tab) => tab.path === "notes/a 2.txt"));
+  assert.equal(controller.hasLocalChanges(), false);
+  assert.equal(await controller.getState().snapshot.bytes.text(), "theirs");
+  await view.unmount();
+  leave();
+  delete globalThis.indexedDB;
 });
 
 test("BROW-04: OfficeSurface hides its editor host while the content is shown in its place", () => {

@@ -495,7 +495,7 @@ export class DocumentController {
   async publishNewDocument(path: string, bytes: Blob, idempotencyKey: string): Promise<void> {
     if (this.identity.kind !== "project") throw new Error("This attachment is read-only.");
     const identity = identityFor({ projectId: this.identity.projectId, path });
-    if (identity.path === this.identity.path) throw new Error("Conversion requires a different file path.");
+    if (identity.path === this.identity.path) throw new Error(text("Choose a different file path.", "请选择其他文件路径。"));
     await this.send({ kind: "content", bytes, baseline: "absent", key: idempotencyKey,
       editor: this.editorId, close: true, generation: 0 }, identity);
   }
@@ -524,14 +524,16 @@ export class DocumentController {
       if (response.status < 500 || attempt === 1) break;
     }
     if (!response?.ok) {
-      const refused = response?.status === 422 ? (await response.json().catch(() => null) as { message?: string } | null)?.message : undefined;
-      const error = new Error(refused || (response?.status === 409
+      const answer = await response?.json().catch(() => null) as { error?: string; error_code?: string; message?: string } | null | undefined;
+      const conflict = answer?.error === "CONFLICT" || answer?.error_code === "CONFLICT";
+      const refused = response?.status === 422;
+      const error = new Error((refused && answer?.message) || (conflict
         ? identity === this.identity ? text("The file changed on disk. Your draft has been kept.", "磁盘上的文件已被修改。草稿已保留。")
           : text("The destination already exists. Choose a different file path.", "目标文件已存在。请选择其他路径。")
         : text(`The file may not have been saved (${response?.status ?? "offline"}).`, `无法确认文件是否已保存（${response?.status ?? "离线"}）。`)));
-      // The answer is about this text: what is written next is saved in its place.
-      if (response?.status === 422 && this.pending === operation) { this.pending = undefined; this.writeDraft(); }
-      if (response?.status === 409 && identity === this.identity) this.fail(error, true);
+      // The answer is about this content: what is written next is saved in its place.
+      if ((refused || conflict) && this.pending === operation) { this.pending = undefined; this.writeDraft(); }
+      if (conflict && identity === this.identity) this.fail(error, true);
       throw error;
     }
     const result = await response.json() as { ok?: boolean; status?: string; revision?: string; mtime?: number };
@@ -596,7 +598,7 @@ export class DocumentController {
       await this.resetRichEditor();
       this.richGeneration = this.state.generation + 1;
       this.baselineRevision = disk.revision;
-      this.setState({ snapshot: disk, draft: null, status: "idle", error: null });
+      this.setState({ snapshot: disk, draft: null, status: "idle", error: null, externalChanged: false });
     } finally { this.setState({ restoring: false }); }
   }
   async listHistory(limit = 25, cursor?: string): Promise<DocumentHistoryPage> {

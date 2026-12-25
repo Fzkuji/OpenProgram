@@ -21,6 +21,7 @@ import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-pag
 import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
 import { parsePlace, placeText, type Place } from "@/lib/files/file-place";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
+import { freeName } from "@/lib/files/upload-free";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { OfficeContent } from "./office-content";
@@ -616,6 +617,28 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       setSelected({ blob: disk.bytes, content: isTextBlob(disk.bytes) ? await disk.bytes.text() : undefined, disk: true });
     });
   }
+  async function saveCopy(target: string) {
+    const draft = controller.currentDraft();
+    if (!draft) return;
+    await perform(async () => {
+      await controller.publishNewDocument(target, draft, crypto.randomUUID());
+      useCenterTabs.getState().openFileTab(projectId, target);
+      // The copy holds this draft now; one that was edited meanwhile stays.
+      if (controller.getState().status === "conflict" && controller.currentDraft() === draft) await controller.discardDraft();
+    });
+  }
+  function askForCopy() {
+    const name = fileName(path);
+    openPrompt({
+      title: text("Save a copy as", "将副本保存为"),
+      description: text("The copy gets your changes. This file is then shown as it is on disk.", "副本包含你的修改，此文件随后显示磁盘上的内容。"),
+      confirmLabel: text("Save", "保存"),
+      initialValue: path.slice(0, path.length - name.length) + freeName(name, 2),
+      mono: true,
+      validate: (value) => value === path ? text("Choose a different file path.", "请选择其他文件路径。") : null,
+      onConfirm: saveCopy,
+    });
+  }
   function exportDraft() {
     if (!state.draft) return;
     const url = URL.createObjectURL(state.draft);
@@ -719,7 +742,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     {(error || state.error) && !quietLoad && <div className={styles.error} role="alert">
       {error || state.error}
       {(state.status === "error" || state.status === "conflict") && <span className="inline-flex flex-wrap items-center gap-1.5">
-        <button type="button" className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>
+        {state.status === "conflict"
+          ? <button type="button" className={BUTTON} disabled={!state.draft} onClick={askForCopy}>{text("Save a copy", "另存副本")}</button>
+          : <button type="button" className={BUTTON} onClick={() => void perform(() => state.snapshot ? controller.flush() : controller.load())}>{text("Retry", "重试")}</button>}
         <button type="button" className={BUTTON} onClick={() => void showDisk()}>{text("View disk version", "查看磁盘版本")}</button>
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>

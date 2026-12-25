@@ -100,7 +100,8 @@
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Switch tabs after editing</th><td>Edits persist as local drafts, then write in the background. No Save action or persistent Saved label.</td></tr>
-<tr><th scope="row">Another program changed the file</th><td>“File changed by another operation.” The draft stays; inspect the disk version or Save a copy. Never overwrites.</td></tr>
+<tr><th scope="row">Another program changed the file</th><td>“File changed by another operation.” The draft stays; inspect the disk version or Save a copy, which gives the draft to a new file and shows this one as it is on disk. Never overwrites. A save that failed for another reason offers Retry.</td></tr>
+<tr><th scope="row">The file has a second hard link</th><td>It opens. A save would separate its names, so <code translate="no">DocumentHistory.publish</code> refuses it with that reason before the transaction starts (<code translate="no">NOT_STORABLE</code>). A file on a machine is replaced under the name that was opened; its other names keep the earlier content.</td></tr>
 <tr><th scope="row">Open an old version</th><td>The current file's previewer, read-only. Recovery is a new recorded operation that keeps pre-recovery content and can be reapplied.</td></tr>
 </tbody>
 </table>
@@ -585,8 +586,8 @@
 <thead><tr><th scope="col">Store</th><th scope="col">Limit</th><th scope="col">Rules</th></tr></thead>
 <tbody>
 <tr><th scope="row">Read cache</th><td>64 entries, 16 MiB, LRU; keyed project, path, revision</td><td>Successful complete reads only; no dirty text</td></tr>
-<tr><th scope="row">Text drafts</th><td>32 entries, 8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">drafts</code>, <code translate="no">project_index</code>; never evicted by LRU</td></tr>
-<tr><th scope="row">Binary document drafts</th><td>32 entries, 64 MiB each, 256 MiB total</td><td>Stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs</td></tr>
+<tr><th scope="row">Drafts of the earlier text editor</th><td>32 entries, 8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">drafts</code>, <code translate="no">project_index</code>; never evicted by LRU</td></tr>
+<tr><th scope="row">Document drafts, text included</th><td>32 entries, 64 MiB each, 256 MiB total; the draft and its save under way both count towards the total</td><td>Stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs</td></tr>
 </tbody>
 </table>
 <details>
