@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import Both, said
 from openprogram.interfaces.server.rbac import authorize_route_actor
 
 
@@ -202,7 +203,7 @@ def register(app) -> None:
             store = default_store()
             wait = DurableWaitStore(store).get_wait(wait_id)
             if wait is None:
-                raise LookupError(f"wait not found: {wait_id}")
+                raise LookupError(Both(f"wait not found: {wait_id}", f"找不到这个等待：{wait_id}"))
             if not _wait_allowed_for_actor(wait, actor, bound_session, store):
                 raise PermissionError("forbidden")
             return get_approval_escalation_router().resolve_durable_wait(
@@ -281,7 +282,7 @@ def register(app) -> None:
                         return JSONResponse({"error": str(rexc) or "forbidden"}, status_code=403)
                     except ConnectionError as rexc:
                         return JSONResponse({"error": str(rexc)}, status_code=502)
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return JSONResponse({"error": said(exc)}, status_code=404)
         except PermissionError as exc:
             return JSONResponse({"error": str(exc) or "forbidden"}, status_code=403)
         except ValueError as exc:
@@ -323,7 +324,7 @@ def register(app) -> None:
             store = default_store()
             wait = DurableWaitStore(store).get_wait(wait_id)
             if wait is None:
-                raise LookupError(f"wait not found: {wait_id}")
+                raise LookupError(Both(f"wait not found: {wait_id}", f"找不到这个等待：{wait_id}"))
             if not _wait_allowed_for_actor(wait, actor, bound_session, store):
                 raise PermissionError("forbidden")
             router = get_approval_escalation_router()
@@ -346,7 +347,7 @@ def register(app) -> None:
         except PermissionError:
             return JSONResponse({"error": "forbidden"}, status_code=403)
         except LookupError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return JSONResponse({"error": said(exc)}, status_code=404)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse(payload)
@@ -397,7 +398,7 @@ def register(app) -> None:
                 return JSONResponse({"error": code}, status_code=409)
             return JSONResponse({"error": code}, status_code=400)
         except LookupError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=404)
+            return JSONResponse({"error": said(exc)}, status_code=404)
         return JSONResponse(out)
 
 

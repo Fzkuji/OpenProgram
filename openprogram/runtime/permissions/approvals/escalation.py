@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
+from openprogram.host._platform.language import Both
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
@@ -452,7 +453,7 @@ class ApprovalEscalationRouter:
         waits = DurableWaitStore(exec_store)
         wait = waits.get_wait(wait_id)
         if wait is None:
-            raise LookupError(f"wait not found: {wait_id}")
+            raise LookupError(Both(f"wait not found: {wait_id}", f"找不到这个等待：{wait_id}"))
 
         actor_dict = dict(actor or {"kind": "owner", "id": "approval_escalation", "principal_id": "owner"})
         actor_id = str(actor_dict.get("principal_id") or actor_dict.get("id") or "unknown")
@@ -473,7 +474,7 @@ class ApprovalEscalationRouter:
 
         execution = exec_store.get_execution(wait.execution_id)
         if execution is None:
-            raise LookupError(f"execution not found: {wait.execution_id}")
+            raise LookupError(Both(f"execution not found: {wait.execution_id}", f"找不到这次执行：{wait.execution_id}"))
 
         # Route through Four-Eyes Quorum whenever an approval quorum exists or ABAC requires >=2 approvers.
         from openprogram.runtime.execution.waits import (

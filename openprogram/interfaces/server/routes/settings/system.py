@@ -15,7 +15,7 @@ from fastapi import Request
 
 from openprogram.host._platform import runtime_layout, served_version
 from openprogram.host._platform.dev_releases import Releases
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import said, tr
 from openprogram.host._platform.process_ownership import run_with_deadline
 
 _log = logging.getLogger(__name__)
@@ -255,9 +255,9 @@ def register(app):
             open_settings = request.query_params.get("open_settings", "false").lower() in {"1", "true", "yes"}
             return JSONResponse(request_access(capability, open_settings=open_settings), headers={"Cache-Control": "no-store"})
         except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return JSONResponse({"error": said(exc)}, status_code=400)
         except RuntimeError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=409)
+            return JSONResponse({"error": said(exc)}, status_code=409)
         except Exception:
             return JSONResponse({"error": tr("The system permission request could not be opened. Open System Settings on the execution computer.", "无法打开系统权限请求。请在执行任务的电脑上打开系统设置。")}, status_code=503)
 

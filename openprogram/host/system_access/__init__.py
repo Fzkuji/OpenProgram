@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable, Iterable
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, chinese_of, read, tr
 
 _REQUEST_LOCK = threading.Lock()
 _RESTART_LOCK = threading.Lock()
@@ -335,6 +335,13 @@ def capability_identity_targets() -> dict[str, dict[str, str]]:
     }
 
 
+def say(row: dict, **sentences: str) -> dict:
+    """Write ``detail`` or ``instruction`` into a row, each with its Chinese beside it (``detail_zh``)."""
+    for key, sentence in sentences.items():
+        row[key], row[f'{key}_zh'] = sentence, chinese_of(sentence)
+    return row
+
+
 def _capability_row(
     spec: CapabilitySpec,
     *,
@@ -355,12 +362,17 @@ def _capability_row(
         identity_bundle_id = macos_identity.get('bundle_id') or identity_bundle_id
         identity_application = macos_identity.get('bundle_path') or identity_application
     app_name = (macos_identity.get('application') if macos_identity else None) or 'OpenProgram'
-    instruction = (
-        f'Open System Settings > {settings} on this Mac and turn on {app_name}. '
-        'This page updates when you come back.'
-        if spec.settings_pane else
-        'Access is checked when the operation runs. Select the path or target application explicitly.'
-    )
+    if status == 'unsupported':
+        instruction = ''  # nothing on this system turns it on
+    elif spec.settings_pane:
+        instruction = Both(
+            f'Open System Settings > {settings} on this Mac and turn on {app_name}. '
+            'This page updates when you come back.',
+            f'请在这台 Mac 上打开“系统设置 > 隐私与安全性 > {spec.settings_label_zh}”，然后开启 {app_name}。返回后，此页面会自动更新。',
+        )
+    else:
+        instruction = Both('Access is checked when the operation runs. Select the path or target application explicitly.',
+                           '执行操作时会检查权限。请明确选择路径或目标应用。')
     row = {
         'id': spec.id,
         'label': spec.label,
@@ -390,10 +402,9 @@ def _capability_row(
         'settings_label_zh': spec.settings_label_zh,
         'operations': list(spec.operations),
         'required_operations': list(spec.operations),
-        'instruction': instruction,
         'can_request': status == 'not_granted' and spec.request_mode == 'native',
-        'detail': detail,
     }
+    say(row, detail=detail, instruction=instruction)
     if spec.usage_key:
         row['usage_key'] = spec.usage_key
     if spec.entitlement:
@@ -431,24 +442,24 @@ def _declaration_row(
     if system not in spec.platforms:
         return _capability_row(
             spec, status='unsupported',
-            detail=f'The {spec.label.lower()} backend is not supported on {system}.',
+            detail=Both(f'The {spec.label.lower()} backend is not supported on {system}.', f'{system} 不支持{spec.label_zh}。'),
             macos_identity=macos_identity,
         )
     if spec.request_mode == 'targeted':
         return _capability_row(
             spec, status='unknown',
-            detail='Authorization is target-specific; provide the target application to check it.',
+            detail=Both('Authorization is target-specific; provide the target application to check it.', '权限按目标应用分别授予；指定目标应用后才能检查。'),
             macos_identity=macos_identity,
         )
     if spec.request_mode == 'operation':
         return _capability_row(
             spec, status='unknown',
-            detail='Authorization is scoped to the selected path and is checked by the real operation.',
+            detail=Both('Authorization is scoped to the selected path and is checked by the real operation.', '权限只针对所选路径，执行实际操作时才会检查。'),
             macos_identity=macos_identity,
         )
     return _capability_row(
         spec, status='unknown',
-        detail='This capability is declared but no nonprompting backend is available in this runtime.',
+        detail=Both('This capability is declared but no nonprompting backend is available in this runtime.', '已声明这项权限，但当前运行环境无法在不弹出请求的情况下检查它。'),
         macos_identity=macos_identity,
     )
 
@@ -662,25 +673,25 @@ def _native_probe_entry() -> None:
             rows.append({
                 'id': capability,
                 'status': 'granted' if granted else 'not_granted',
-                'detail': 'Authorized in the fresh named executor.' if granted
-                else 'Not authorized in the fresh named executor.',
+                'detail': Both('Authorized in the fresh named executor.', '在新启动的进程中检查：已授权。') if granted
+                else Both('Not authorized in the fresh named executor.', '在新启动的进程中检查：未授权。'),
             })
         except ImportError as exc:
             rows.append({
                 'id': capability,
                 'status': 'unavailable',
-                'detail': f'Native permission dependencies are missing ({type(exc).__name__}).',
+                'detail': Both(f'Native permission dependencies are missing ({type(exc).__name__}).', f'缺少检查系统权限所需的依赖（{type(exc).__name__}）。'),
             })
         except Exception as exc:
             rows.append({
                 'id': capability,
                 'status': 'unknown',
-                'detail': f'Fresh native check failed ({type(exc).__name__}).',
+                'detail': Both(f'Fresh native check failed ({type(exc).__name__}).', f'在新启动的进程中检查失败（{type(exc).__name__}）。'),
             })
     print(json.dumps({  # noqa: T201 - JSON output
         'schema': _NATIVE_PROBE_SCHEMA,
         'identity': _native_identity(),
-        'capabilities': rows,
+        'capabilities': [{**row, 'detail_zh': chinese_of(row['detail'])} for row in rows],
     }, sort_keys=True), flush=True)
 
 
@@ -736,7 +747,8 @@ def _native_probe(request_capability: str | None = None, *, timeout: float = _NA
             return None
         parsed[row['id']] = {
             'status': row['status'],
-            'detail': str(row.get('detail') or 'Fresh native check returned no detail.'),
+            'detail': Both(str(row['detail']), str(row.get('detail_zh') or '')) if row.get('detail')
+            else Both('Fresh native check returned no detail.', '在新启动的进程中检查，但没有返回说明。'),
         }
     if set(parsed) != set(_MAC):
         return None
@@ -744,31 +756,34 @@ def _native_probe(request_capability: str | None = None, *, timeout: float = _NA
 
 
 def _windows_desktop_status() -> tuple[str, str, str]:
-    default_instruction = (
+    default_instruction = Both(
         'Run in the intended signed-in desktop session. Locked screens, UAC secure desktop '
-        'and higher-privilege applications may be inaccessible. Do not run the whole application as administrator.'
+        'and higher-privilege applications may be inaccessible. Do not run the whole application as administrator.',
+        '请在已登录的桌面会话中运行。锁定的屏幕、UAC 安全桌面和权限更高的应用可能无法访问。不要以管理员身份运行整个应用。',
     )
+    unverified = Both('Desktop access is verified when the target is opened.', '打开目标时才会确认桌面访问权限。')
     if not hasattr(ctypes, 'windll'):
-        return 'unknown', 'Desktop access is verified when the target is opened.', default_instruction
+        return 'unknown', unverified, default_instruction
     try:
         user32 = ctypes.windll.user32
         desktop = user32.OpenInputDesktop(0, False, 0x0001)
         if not desktop:
             return (
                 'unavailable',
-                'No interactive input desktop is attached to this session (locked screen, UAC secure desktop, or non-interactive service).',
-                'Run OpenProgram in your signed-in interactive Windows desktop session.',
+                Both('No interactive input desktop is attached to this session (locked screen, UAC secure desktop, or non-interactive service).',
+                     '当前会话没有可交互的桌面（屏幕已锁定、处于 UAC 安全桌面，或以非交互服务运行）。'),
+                Both('Run OpenProgram in your signed-in interactive Windows desktop session.', '请在已登录的 Windows 桌面会话中运行 OpenProgram。'),
             )
         user32.CloseDesktop(desktop)
     except Exception:
-        return 'unknown', 'Desktop access is verified when the target is opened.', default_instruction
+        return 'unknown', unverified, default_instruction
     if importlib.util.find_spec('comtypes') is None:
         return (
             'unavailable',
-            'Windows UI Automation dependency (comtypes) is missing.',
-            'Install or repair the OpenProgram Windows runtime.',
+            Both('Windows UI Automation dependency (comtypes) is missing.', '缺少 Windows UI Automation 的依赖（comtypes）。'),
+            Both('Install or repair the OpenProgram Windows runtime.', '请安装或修复 OpenProgram 的 Windows 运行时。'),
         )
-    return 'granted', 'Interactive Windows desktop and UI Automation are available.', default_instruction
+    return 'granted', Both('Interactive Windows desktop and UI Automation are available.', '可以访问 Windows 桌面和 UI Automation。'), default_instruction
 
 
 _WINDOWS_CONSENT_KEYS = {
@@ -787,25 +802,26 @@ def _read_winreg_value(winreg, subkey_path: str) -> str | None:
 
 
 def _windows_privacy_status(capability: str) -> tuple[str, str, str | None]:
+    name_zh = capability_spec(capability).label_zh
     subkey, settings_url = _WINDOWS_CONSENT_KEYS.get(capability, ('', None))
     if not subkey:
-        return 'unknown', 'Authorization is checked when the operation runs.', None
+        return 'unknown', Both('Authorization is checked when the operation runs.', '执行操作时会检查权限。'), None
     try:
         winreg = importlib.import_module('winreg')
     except ImportError:
-        return 'unknown', 'Windows privacy registry is unavailable on this host.', settings_url
+        return 'unknown', Both('Windows privacy registry is unavailable on this host.', '无法读取这台电脑的 Windows 隐私设置。'), settings_url
     base = rf'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{subkey}'
     main_val = _read_winreg_value(winreg, base)
     non_packaged = _read_winreg_value(winreg, rf'{base}\NonPackaged')
     if main_val == 'Deny' or non_packaged == 'Deny':
         return (
             'not_granted',
-            f'Windows privacy access for {capability} is turned off in Windows Settings.',
+            Both(f'Windows privacy access for {capability} is turned off in Windows Settings.', f'Windows 设置中已关闭{name_zh}权限。'),
             settings_url,
         )
     if main_val == 'Allow' and (non_packaged in (None, 'Allow')):
-        return 'granted', f'Windows privacy access for {capability} is allowed.', settings_url
-    return 'unknown', f'Windows privacy status for {capability} could not be determined.', settings_url
+        return 'granted', Both(f'Windows privacy access for {capability} is allowed.', f'Windows 已允许访问{name_zh}。'), settings_url
+    return 'unknown', Both(f'Windows privacy status for {capability} could not be determined.', f'无法确定 Windows 的{name_zh}权限状态。'), settings_url
 
 
 def _linux_desktop_status() -> tuple[str, str, str]:
@@ -814,14 +830,14 @@ def _linux_desktop_status() -> tuple[str, str, str]:
     if wayland:
         return (
             'unsupported',
-            'The current desktop input backend does not provide Wayland portal authorization.',
-            'Use a supported X11 desktop session or a browser/VM backend. Do not disable desktop security.',
+            Both('The current desktop input backend does not provide Wayland portal authorization.', '当前的桌面输入后端不支持 Wayland portal 授权。'),
+            Both('Use a supported X11 desktop session or a browser/VM backend. Do not disable desktop security.', '请使用受支持的 X11 桌面会话，或使用浏览器、虚拟机后端。不要关闭桌面的安全机制。'),
         )
     if not display:
         return (
             'unavailable',
-            'No graphical desktop is configured for this process.',
-            'Run the desktop worker in the intended signed-in graphical session; browser and ordinary CLI tasks do not require desktop access.',
+            Both('No graphical desktop is configured for this process.', '这个进程没有可用的图形桌面。'),
+            Both('Run the desktop worker in the intended signed-in graphical session; browser and ordinary CLI tasks do not require desktop access.', '请在已登录的图形会话中运行 Worker；浏览器任务和普通命令行任务不需要桌面访问权限。'),
         )
     missing = []
     if shutil.which('xdotool') is None:
@@ -831,29 +847,29 @@ def _linux_desktop_status() -> tuple[str, str, str]:
     if missing:
         return (
             'unavailable',
-            f'Missing X11 automation dependencies: {", ".join(missing)}.',
-            'Install the missing packages on Debian/Ubuntu: sudo apt install xdotool python3-gi gir1.2-atspi-2.0',
+            Both(f'Missing X11 automation dependencies: {", ".join(missing)}.', f'缺少 X11 自动化依赖：{"、".join(missing)}。'),
+            Both('Install the missing packages on Debian/Ubuntu: sudo apt install xdotool python3-gi gir1.2-atspi-2.0', '在 Debian/Ubuntu 上安装缺少的软件包：sudo apt install xdotool python3-gi gir1.2-atspi-2.0'),
         )
     return (
         'granted',
-        'X11 display, xdotool, and AT-SPI bindings are available.',
-        'X11 desktop control is ready for this session.',
+        Both('X11 display, xdotool, and AT-SPI bindings are available.', 'X11 显示、xdotool 和 AT-SPI 绑定均可用。'),
+        Both('X11 desktop control is ready for this session.', '当前会话可以使用 X11 桌面控制。'),
     )
 
 
 def _linux_media_status(capability: str) -> tuple[str, str]:
     if capability == 'microphone':
         if shutil.which('pactl') or shutil.which('pw-cli') or Path('/dev/snd').is_dir():
-            return 'granted', 'Linux audio input backend is available.'
-        return 'unavailable', 'No Linux audio server or /dev/snd device was detected.'
+            return 'granted', Both('Linux audio input backend is available.', 'Linux 音频输入可用。')
+        return 'unavailable', Both('No Linux audio server or /dev/snd device was detected.', '没有检测到 Linux 音频服务或 /dev/snd 设备。')
     if capability == 'camera':
         try:
             if any(Path('/dev').glob('video*')):
-                return 'granted', 'Linux video capture device is available.'
+                return 'granted', Both('Linux video capture device is available.', 'Linux 摄像头设备可用。')
         except OSError:
             pass
-        return 'unavailable', 'No /dev/video* camera device was detected.'
-    return 'unknown', 'Media device status is checked when the operation runs.'
+        return 'unavailable', Both('No /dev/video* camera device was detected.', '没有检测到 /dev/video* 摄像头设备。')
+    return 'unknown', Both('Media device status is checked when the operation runs.', '执行操作时会检查设备状态。')
 
 
 def _non_darwin_capability_row(spec: CapabilitySpec, system: str) -> dict:
@@ -870,10 +886,11 @@ def _non_darwin_capability_row(spec: CapabilitySpec, system: str) -> dict:
         row['identity_bundle_id'] = None
         row['identity_application'] = None
         row['identity'] = {'role': 'host_session', 'scope': 'host_session', 'bundle_id': None, 'application': None}
-        row['instruction'] = (
-            f'Open Windows Settings > Privacy & security > {spec.label} and turn on access for desktop apps.'
-            if status != 'granted' else f'Windows {spec.label.lower()} access is enabled.'
-        )
+        say(row, instruction=(
+            Both(f'Open Windows Settings > Privacy & security > {spec.label} and turn on access for desktop apps.',
+                 f'请打开“Windows 设置 > 隐私和安全性 > {spec.label_zh}”，允许桌面应用访问。')
+            if status != 'granted' else Both(f'Windows {spec.label.lower()} access is enabled.', f'Windows 已开启{spec.label_zh}权限。')
+        ))
         return row
     if system == 'Linux' and spec.id in {'microphone', 'camera'}:
         status, detail = _linux_media_status(spec.id)
@@ -888,7 +905,7 @@ def _non_darwin_capability_row(spec: CapabilitySpec, system: str) -> dict:
         row['identity_bundle_id'] = None
         row['identity_application'] = None
         row['identity'] = {'role': 'host_session', 'scope': 'host_session', 'bundle_id': None, 'application': None}
-        row['instruction'] = detail
+        say(row, instruction=detail)
         return row
     return _declaration_row(spec, system)
 
@@ -902,7 +919,7 @@ def _mac_status(capability: str) -> dict:
     if probe is None:
         return _mac_row(
             capability, status='unknown',
-            detail='The fresh native permission check failed; authorization is unknown.',
+            detail=Both('The fresh native permission check failed; authorization is unknown.', '重新检查系统权限失败，无法确定是否已授权。'),
             macos_identity=macos_identity,
         )
     if isinstance(probe.get('identity'), dict):
@@ -910,15 +927,28 @@ def _mac_status(capability: str) -> dict:
     current = probe['capabilities'].get(capability)
     if current is None:
         return _mac_row(
-            capability, status='unknown', detail='Native authorization is unknown.',
+            capability, status='unknown', detail=Both('Native authorization is unknown.', '无法确定是否已授权。'),
             macos_identity=macos_identity,
         )
     row = _mac_row(capability, macos_identity=macos_identity, **current)
     if capability == 'screen_recording' and screen_recording_restart_required(row['status']):
         row['restart_required'] = True
-        row['detail'] = 'Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.'
+        say(row, detail=Both('Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.', 'macOS 已开启屏幕录制权限，OpenProgram 正在重启后台录制会话以使其生效。'))
     from openprogram.host.system_access.identity import observe
     return observe(row)
+
+
+def _desktop_row(status: str, detail: str, instruction: str) -> dict:
+    return say({
+        'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
+        'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
+        'setup_group': 'desktop', 'subject': 'desktop_session',
+        'request_mode': 'none', 'settings_available': False,
+        'operations': ['desktop_session:*'], 'required_operations': ['desktop_session:*'],
+        'identity_scope': 'host_session', 'identity_role': None,
+        'identity_bundle_id': None, 'identity_application': None,
+        'status': status, 'can_request': False,
+    }, detail=detail, instruction=instruction)
 
 
 def report() -> dict:
@@ -939,57 +969,30 @@ def report() -> dict:
             elif spec.id in _MAC:
                 row = _capability_row(
                     spec, status='unknown',
-                    detail='The fresh native permission check failed; authorization is unknown.',
+                    detail=Both('The fresh native permission check failed; authorization is unknown.', '重新检查系统权限失败，无法确定是否已授权。'),
                     macos_identity=execution_identity,
                 )
             else:
                 row = _declaration_row(spec, system, macos_identity=execution_identity)
             if spec.id == 'screen_recording' and screen_recording_restart_required(row['status']):
                 row['restart_required'] = True
-                row['detail'] = 'Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.'
+                say(row, detail=Both('Screen Recording is enabled in macOS, and OpenProgram is restarting its background capture session to apply it.', 'macOS 已开启屏幕录制权限，OpenProgram 正在重启后台录制会话以使其生效。'))
                 process_restart_required = True
             if spec.id in _MAC:
                 from openprogram.host.system_access.identity import observe
                 row = observe(row)
             rows.append(row)
     elif system == 'Linux':
-        status, detail, instruction = _linux_desktop_status()
-        desktop_row = {
-            'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
-            'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
-            'setup_group': 'desktop', 'subject': 'desktop_session',
-            'request_mode': 'none', 'settings_available': False,
-            'operations': ['desktop_session:*'], 'required_operations': ['desktop_session:*'],
-            'identity_scope': 'host_session', 'identity_role': None,
-            'identity_bundle_id': None, 'identity_application': None,
-            'status': status, 'detail': detail, 'instruction': instruction, 'can_request': False,
-        }
-        rows = [desktop_row] + [_non_darwin_capability_row(spec, system) for spec in capability_registry()]
+        desktop = _linux_desktop_status()
+        rows = [_desktop_row(*desktop)] + [_non_darwin_capability_row(spec, system) for spec in capability_registry()]
     elif system == 'Windows':
         # Session names and administrator membership do not prove desktop access.
-        status, detail, instruction = _windows_desktop_status()
-        desktop_row = {
-            'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
-            'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
-            'setup_group': 'desktop', 'subject': 'desktop_session',
-            'request_mode': 'none', 'settings_available': False,
-            'operations': ['desktop_session:*'], 'required_operations': ['desktop_session:*'],
-            'identity_scope': 'host_session', 'identity_role': None,
-            'identity_bundle_id': None, 'identity_application': None,
-            'status': status, 'detail': detail, 'instruction': instruction, 'can_request': False,
-        }
-        rows = [desktop_row] + [_non_darwin_capability_row(spec, system) for spec in capability_registry()]
+        desktop = _windows_desktop_status()
+        rows = [_desktop_row(*desktop)] + [_non_darwin_capability_row(spec, system) for spec in capability_registry()]
     else:
-        desktop_row = {'id': 'desktop_session', 'kind': 'host_session', 'label': 'Desktop access',
-                 'label_zh': '桌面访问', 'optional': True, 'category': 'desktop',
-                 'setup_group': 'desktop', 'subject': 'desktop_session',
-                 'request_mode': 'none', 'settings_available': False,
-                 'operations': ['desktop_session:*'], 'required_operations': ['desktop_session:*'],
-                 'identity_scope': 'host_session', 'identity_role': None,
-                 'identity_bundle_id': None, 'identity_application': None,
-                 'status': 'unsupported', 'detail': 'No desktop permission backend for this platform.',
-                 'instruction': 'Use a supported browser or remote VM backend.', 'can_request': False}
-        rows = [desktop_row] + [_declaration_row(spec, system) for spec in capability_registry()]
+        desktop = ('unsupported', Both('No desktop permission backend for this platform.', '当前系统没有桌面权限的检查方式。'),
+                   Both('Use a supported browser or remote VM backend.', '请使用受支持的浏览器或远程虚拟机后端。'))
+        rows = [_desktop_row(*desktop)] + [_declaration_row(spec, system) for spec in capability_registry()]
     application = ''
     if system == 'Darwin':
         if execution_identity.get('application'):
@@ -1243,14 +1246,14 @@ def request_access(capability: str, *, open_settings: bool = False) -> dict:
             row['settings_opened'] = False
         return row
     if system != 'Darwin':
-        raise ValueError('No native permission request for this capability on this platform.')
+        raise ValueError(Both('No native permission request for this capability on this platform.', '当前系统不支持请求这项权限。'))
     if spec.request_mode != 'native':
         result = _declaration_row(spec, 'Darwin', macos_identity=_native_identity())
         if open_settings and spec.settings_pane:
             result['settings_opened'] = _open_settings(capability)
         return result
     if not _REQUEST_LOCK.acquire(blocking=False):
-        raise RuntimeError('A system permission request is already in progress.')
+        raise RuntimeError(Both('A system permission request is already in progress.', '正在进行另一个系统权限请求。'))
     try:
         before = _mac_status(capability)
         if before['status'] == 'granted':
@@ -1276,7 +1279,7 @@ def request_access(capability: str, *, open_settings: bool = False) -> dict:
         prepare_request(before)
         requested = _native_probe(request_capability=capability, timeout=_NATIVE_REQUEST_TIMEOUT)
         if requested is None:
-            return _mac_row(capability, status='unknown', detail='Native authorization request did not complete; authorization was not confirmed.')
+            return _mac_row(capability, status='unknown', detail=Both('Native authorization request did not complete; authorization was not confirmed.', '系统授权请求没有完成，未确认授权。'))
         after = _mac_status(capability)
         return after
     finally:
@@ -1360,6 +1363,6 @@ def doctor_rows() -> list[dict]:
     snapshot = report()
     return [{'id': 'system_access:' + row['id'], 'ok': True,
              'label': tr(row['label'], row['label_zh']), 'status': row['status'], 'optional': True,
-             'detail': tr(f"{row['status']}: ", f"{_STATUS_ZH.get(row['status'], row['status'])}：") + row['detail'] +
-                       ('' if row['status'] == 'granted' else ' ' + row['instruction'])}
+             'detail': tr(f"{row['status']}: ", f"{_STATUS_ZH.get(row['status'], row['status'])}：") + read(row, 'detail') +
+                       ('' if row['status'] == 'granted' or not row['instruction'] else ' ' + read(row, 'instruction'))}
             for row in snapshot['capabilities']]
