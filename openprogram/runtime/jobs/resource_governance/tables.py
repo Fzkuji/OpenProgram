@@ -139,6 +139,16 @@ class TablesAccess:
     def _read(self) -> TableHandle:
         return self._tables().handle
 
+    def _branch_held(self, tables: TableHandle, job_id: str) -> bool:
+        """Whether another turn holds the branch a Job writes on, so that it cannot start yet."""
+        from openprogram.runtime.execution.branch_holder import in_the_way
+        from openprogram.runtime.execution.store import ExecutionStore
+
+        records = tables.tables.records
+        store = ExecutionStore(records.root, records=records)
+        execution = store.get_execution(job_id)
+        return execution is not None and in_the_way(store, execution) is not None
+
     def _admission(self, tables: TableHandle, job_id: str, **equals: Any) -> dict | None:
         self.ledger.ensure_job_session(tables, job_id)
         return tables.first("job_admissions", job_id=job_id, **equals)

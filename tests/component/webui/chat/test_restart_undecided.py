@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService
+from openprogram.runtime.execution import AttemptStore, DriverRegistry, ExecutionStore, RuntimeControlService, branch_holder
 from openprogram.runtime.execution.model import ExecutionStatus
 from openprogram.runtime.execution.recovery import restart
 from openprogram.state.store.session import session_store
@@ -221,13 +221,13 @@ def test_the_field_stays_while_another_run_holds_the_turn_back(h, monkeypatch):
     execution_id = _interrupted(h, monkeypatch)
     now = [1000.0]
     monkeypatch.setattr(restart, "monotonic", lambda: now[0])
-    monkeypatch.setattr(restart, "_conversation_is_busy", lambda *_a: True)
+    monkeypatch.setattr(branch_holder, "in_the_way", lambda _store, execution: execution)
     runner = _runner(h)
     for _ in range(3):
         restart.reconcile(runner)
         assert _run_state(h)[FIELD] and _announced(h) == []
         now[0] += restart._DECISION_SECS - 1
-    monkeypatch.setattr(restart, "_conversation_is_busy", lambda *_a: False)
+    monkeypatch.setattr(branch_holder, "in_the_way", lambda *_a: None)
     h.provider.add_response(ScriptedText("continued"))
     restart.reconcile(runner)
     assert len(_announced(h)) == 1

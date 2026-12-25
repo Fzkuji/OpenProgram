@@ -418,6 +418,7 @@
 <tr><th scope="row">Worker 的租约</th><td>写明属于 Worker。下一个持有 <code translate="no">worker.lock</code> 的进程因此知道前一个 Worker 不再运行任何一轮，即使那个进程还没有完全退出</td></tr>
 <tr><th scope="row">进程退出，锁被释放</th><td>新 Worker 拿到锁后可关闭 record 中仍开放的尝试，除非记录的进程还在运行；这时等该进程退出后读取这一轮的结局</td></tr>
 <tr><th scope="row">有序停止、自更新检查点</th><td>都不碰别的进程拥有的一轮</td></tr>
+<tr><th scope="row">另一轮占用这条分支</th><td>不创建尝试。这一轮等待，Job 保留排队位置，“继续”以 <code translate="no">branch_busy</code> 被拒绝（<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">规则</a>）。</td></tr>
 <tr><th scope="row">暂停或停止抢在启动方前面</th><td>启动一轮的每一步都是比较并交换（租约、激活），或是驱动可能拒绝的交接。无论哪一步输了，都由同一个检查重新读取执行，给它看到的控制意图让路。其他情况是启动方自己的失败。</td></tr>
 <tr><th scope="row">启动方输了时看到的情况</th><td>已暂停、没有检查点也没有尝试：什么也不写，之后的 Continue 再启动这一轮。取消中或已取消、没有尝试：由停止自己结束排队中的这一轮。取消中、尝试是启动方自己的且没有驱动收到过：这个尝试报告自己丢失，执行以已取消结束，取消命令生效，尝试以 <code translate="no">cancelled_during_activation</code> 结束。</td></tr>
 <tr><th scope="row">一轮无法启动</th><td>无论在哪一步失败，都由 <code translate="no">CanonicalAgentEntry.activate</code> 把这一轮以失败结束（<code translate="no">activation_failed</code>），错误文字为原因，然后抛出异常。调用方不再结束它，重启也不会再接手。会话的锁被其他写入方持有时，它在约一分钟内重试。Worker 正在停止时，这一轮留给下一个 Worker。继续执行的一轮启动失败时，仍暂停在它的检查点。</td></tr>

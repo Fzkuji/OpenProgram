@@ -85,7 +85,7 @@ class DispatchOperations:
         excluded_sessions: set[str] | None = None,
         only_job_id: str | None = None,
     ) -> DispatchClaim | None:
-        """Claim the globally oldest queued job whose session is eligible."""
+        """Claim the globally oldest queued job whose session is eligible and whose branch no other turn holds."""
         if not self._owner_holds_worker_lock(owner_instance_id):
             return None
         excluded_sessions = excluded_sessions or set()
@@ -116,6 +116,8 @@ class DispatchOperations:
                 capacity = self._capacity(tables, candidate["session_id"], resolved)
                 live = capacity["session_live"]
                 if live["limit"] is not None and live["used"] >= live["limit"]:
+                    continue
+                if self._branch_held(tables, candidate["job_id"]):
                     continue
                 now = time.time()
                 changed = tables.update(

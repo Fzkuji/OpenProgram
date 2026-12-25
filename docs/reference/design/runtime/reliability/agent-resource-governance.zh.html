@@ -130,7 +130,7 @@
 <h2 id="queue">队列与 live 容量</h2>
 <ul>
 <li>调度器选取会话有 live 容量且 <code translate="no">admitted_seq</code> 最小的任务。暂不符合的会话被跳过，其队首不会阻塞他人。</li>
-<li><code translate="no">queued</code> 到 <code translate="no">live</code> 在一个事务里释放队列名额并取得 live 名额。</li>
+<li><code translate="no">queued</code> 到 <code translate="no">live</code> 在一个事务里释放队列名额并取得 live 名额。<a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#no-start-on-a-held-branch">分支被占用</a>的 Job 会被跳过。</li>
 <li>只有持有 worker 锁的进程可以 claim。run table 就在该进程内，函数子进程和定时运行把 <code translate="no">JobRunner</code> 调用转发给它。多个执行 worker 需要单独的调度设计。</li>
 </ul>
 

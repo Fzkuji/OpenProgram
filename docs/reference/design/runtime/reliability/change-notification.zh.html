@@ -188,7 +188,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">循环</th><th scope="col">以前</th><th scope="col">现在</th></tr></thead>
 <tbody>
-<tr><th scope="row">Job 调度</th><td>每 0.5 秒领一次，每次拿自更新锁并开一个账本事务</td><td>别的线程对准入、收尾或资源意图的运行表提交，或自更新文件；60 秒兜底</td></tr>
+<tr><th scope="row">Job 调度</th><td>每 0.5 秒领一次，每次拿自更新锁并开一个账本事务</td><td>别的线程对准入、收尾、资源意图或执行（结束的轮次让出分支）的运行表提交，或自更新文件；60 秒兜底</td></tr>
 <tr><th scope="row">Job 对账</th><td>每 5 秒：每个会话目录、每条自更新记录</td><td>别的线程的运行表提交、自更新文件，或下一个持久等待的期限；有系统权限等待开着时每 5 秒到期（<code translate="no">SYSTEM_ACCESS_PROBE_SECONDS</code>、<code translate="no">waits.next_due</code>）；两遍至少相隔 5 秒；60 秒兜底。每遍还会检查写入进程意外结束的对话（<code translate="no">reconcile_index</code>），最多每 60 秒一次</td></tr>
 <tr><th scope="row">Job 预算</th><td>每秒四次</td><td>睡到最早的运行时长、空闲、停滞或强制停止期限；别的线程往 <code translate="no">commands</code> 写停止、写入助手用量（<code translate="no">roster</code>，花费检查至少相隔 5 秒）或有 Job 开始时也醒；60 秒兜底。没有 Job 时等一个开始</td></tr>
 <tr><th scope="row">事件效果</th><td>每次提交唤醒，另外每秒一次</td><td>每次提交唤醒，或到失败效果的下一次重试；300 秒兜底</td></tr>
@@ -197,6 +197,7 @@
 <tr><th scope="row">命令的 supervisor</th><td>每 50 毫秒读一次停止和 stdin 行，并查看命令是否还活着</td><td>命令结束（一个线程等进程组的最后一个成员；带终端时是 <code translate="no">SIGCHLD</code> 经 <code translate="no">set_wakeup_fd</code>；Windows 作业对象的完成端口）、写入方插入行后连上它的门铃、阻塞的 stdin 管道重新有空间，或停止的 5 秒宽限到期</td></tr>
 <tr><th scope="row">命令工具调用（<code translate="no">collect</code>）、等待生效的停止或输入、启动</th><td>每 50 毫秒读一次记录</td><td>supervisor 每写一段输出、一次状态或一次确认后的响铃；它的连接关闭；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；启动时的 <code translate="no">ready</code> 行；等待时间或时限；10 秒兜底。在 Worker、<code translate="no">--print</code> 和脚本里都一样</td></tr>
 <tr><th scope="row">命令的进程组结束</th><td>每 0.1 秒列一次进程组，直到后台子进程结束</td><td>其余每个成员的退出（kqueue <code translate="no">NOTE_EXIT</code>、pidfd），然后再列一次进程组</td></tr>
+<tr><th scope="row">等待分支的轮次（<code translate="no">CanonicalAgentEntry.activate</code>）</th><td>与另一轮同时运行</td><td><code translate="no">subscribe_idle</code>；为其他进程结束的轮次每 2 秒兜底</td></tr>
 <tr><th scope="row">Goal 下一回合的运行槽（<code translate="no">run_slot.hold_admitted</code>）</th><td>每 0.5 秒</td><td><code translate="no">subscribe_idle</code>；30 秒兜底；只在会话文件锁超时时 0.5 秒后重试</td></tr>
 <tr><th scope="row">实时运行树（<code translate="no">dag.live_progress</code>）</th><td>每 0.15 秒，逐渐放慢到 1.2 秒</td><td>运行写入节点（<code translate="no">session.records</code>），合并推送：第一棵树至少隔 0.1 秒，之后至少相隔 1 秒；60 秒兜底；结束时最后推一次</td></tr>
 <tr><th scope="row">自更新看门狗</th><td>每 10 秒</td><td>自更新文件，或更新的 <code translate="no">controller.json</code> 里写的那个进程退出，随即重新启动控制器；启动后给新控制器 30 秒说出自己是谁；300 秒兜底；只在拿不到文件事件的地方每 10 秒看</td></tr>

@@ -81,6 +81,16 @@ class AttemptConflict(RuntimeError):
         super().__init__(message)
 
 
+class BranchBusy(AttemptConflict):
+    """Another turn holds the branch this one writes on. Nothing was written: it can start later."""
+
+    def __init__(self, execution: ExecutionRecord, holder: ExecutionRecord):
+        self.holder = holder
+        super().__init__(
+            "branch_busy", f"execution {execution.execution_id} cannot start: "
+            f"execution {holder.execution_id} holds its branch in session {execution.session_id}")
+
+
 class AttemptStore:
     """Own attempt generations and fence stale physical owners."""
 
@@ -119,7 +129,9 @@ class AttemptStore:
         expected_version: int,
         owner_id: str,
         attempt_id: str | None = None,
+        starts: bool = True,
     ) -> tuple[AttemptRecord, ExecutionRecord]:
+        """Create the attempt of a start. ``starts=False``: it only records that the turn failed."""
         if not owner_id:
             raise AttemptConflict("invalid_lease", "owner_id is required")
         attempt_id = attempt_id or f"attempt_{uuid.uuid4().hex}"
@@ -143,7 +155,7 @@ class AttemptStore:
                 raise AttemptConflict(
                     "owner_exists", "execution already has a current attempt"
                 )
-            generation = self._next_generation(connection, execution_id)
+            generation = self._next_generation(connection, execution, starts=starts)
             now = self._clock()
             lease = dict(execution.owner_lease)
             if "process_owner" in lease:
@@ -451,9 +463,13 @@ class AttemptStore:
         ):
             raise AttemptConflict("stale_owner", "attempt no longer owns execution")
 
-    @staticmethod
-    def _next_generation(connection: TableHandle, execution_id: str) -> int:
-        attempts = connection.rows("attempts", execution_id=execution_id)
+    def _next_generation(self, connection: TableHandle, execution: ExecutionRecord, *, starts: bool = True) -> int:
+        """The number of a new attempt. No attempt starts on a branch that another turn holds."""
+        from .branch_holder import in_the_way
+
+        if starts and (other := in_the_way(self.executions, execution)) is not None:
+            raise BranchBusy(execution, other)
+        attempts = connection.rows("attempts", execution_id=execution.execution_id)
         return max((int(attempt["generation"]) for attempt in attempts), default=0) + 1
 
     @staticmethod

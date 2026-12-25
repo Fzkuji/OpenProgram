@@ -243,6 +243,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
     #: Run tables whose change can let a queued Job be claimed.
     _DISPATCH_TABLES = frozenset({
         "job_admissions", "job_finalizations", "execution_resource_intents",
+        "executions",  # a turn that ends gives its branch up
     })
 
     def _subscribe_to_changes(self) -> None:

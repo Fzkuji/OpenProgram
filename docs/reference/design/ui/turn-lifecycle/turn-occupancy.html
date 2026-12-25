@@ -79,6 +79,19 @@
 </table>
 <p><code translate="no">holder(session, branch)</code> is the one answer. A typed message, the run state, a research and a Goal ask it. Turns nobody typed (a notice, a sub-agent's result, a continuation after a limit, a pull request repair, a delivered message) also wait while a restart has still to decide whether a turn of the conversation goes on (<code translate="no">taken</code>).</p>
 
+<h3 id="no-start-on-a-held-branch">No attempt starts on a held branch</h3>
+<p>A turn starts when its attempt is created. The one function that numbers a new attempt (<code translate="no">AttemptStore._next_generation</code>, for a start and for a Continue) refuses it with <code translate="no">branch_busy</code> while another turn holds the branch, inside the transaction and before anything is written. What another process runs counts too.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">What is refused</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">An admitted turn, whoever started it</th><td><code translate="no">CanonicalAgentEntry.activate</code> waits: until a turn may have ended (<code translate="no">subscribe_idle</code>), and at most 2 s for what other processes end. The log names the execution that holds the branch. A turn stopped, paused or ended while it waits does not run, and a Worker that stops leaves it to the next one</td></tr>
+<tr><th scope="row">A queued Job</th><td>Keeps its place and takes no worker slot; the next Job is claimed (<code translate="no">claim_next</code>), so a helper of the turn that runs starts</td></tr>
+<tr><th scope="row">Continue, Step</th><td>Refused; the turn stays paused, and nothing of the command is kept</td></tr>
+<tr><th scope="row">The continuation after a restart</th><td>Stays open and is tried again at the next pass</td></tr>
+</tbody>
+</table>
+<p>Three starts pass: a turn that has the branch already (an answered question goes on); one started inside the turn that has it (a <code translate="no">/merge</code> waits for its own merge turn); an attempt that only records a failed start (<code translate="no">starts=False</code>).</p>
+
 <h2 id="turns-the-runtime-starts">Turns the runtime starts on its own</h2>
 <p>A turn nobody typed holds the same slot a typed one does, for as long as it runs: clients are told it runs (<code translate="no">running_task</code>, or <code translate="no">branch_running_task</code> on a branch that is not selected), Stop names it, and no other turn starts on its branch.</p>
 <table class="stack fixed">
@@ -86,7 +99,7 @@
 <tbody>
 <tr><th scope="row">Reminder wake, handed-over message</th><td>Reserves before admission (<code translate="no">owner_turn.start_owner_turn</code>); refused while a turn holds it</td></tr>
 <tr><th scope="row">Notice of a background command that ended</th><td>Reserves before admission without waiting (<code translate="no">process_notices.deliver</code>); a busy conversation gets it at the next sweep</td></tr>
-<tr><th scope="row">A Goal's next turn, its verification, a Goal started from the controls</th><td>Admitted first, from inside the turn before it, then waits on its own thread for the branch's slot and takes it (<code translate="no">run_slot.hold_admitted</code>, <code translate="no">ServerRunSlot.adopt</code>); not while another turn holds the branch</td></tr>
+<tr><th scope="row">A Goal's next turn, its verification, a Goal started from the controls</th><td>Admitted first, from inside the turn before it, then waits on its own thread for the branch's slot and takes it (<code translate="no">run_slot.hold_admitted</code>, <code translate="no">ServerRunSlot.adopt</code>)</td></tr>
 </tbody>
 </table>
 <ul>

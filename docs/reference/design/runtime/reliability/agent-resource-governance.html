@@ -131,7 +131,7 @@
 <h2 id="queue">Queue and live capacity</h2>
 <ul>
 <li>The dispatcher picks the lowest <code translate="no">admitted_seq</code> whose session has live capacity. An ineligible session is skipped, so its head cannot block others.</li>
-<li><code translate="no">queued</code> to <code translate="no">live</code> releases the queue slot and takes the live slot in one transaction.</li>
+<li><code translate="no">queued</code> to <code translate="no">live</code> releases the queue slot and takes the live slot in one transaction. A Job whose <a href="../../ui/turn-lifecycle/turn-occupancy.html#no-start-on-a-held-branch">branch is held</a> is passed over.</li>
 <li>Only the process holding the worker lock may claim. Run tables live in that process, and function subprocesses and scheduled runs forward <code translate="no">JobRunner</code> calls to it. Several execution workers would need a separate scheduling design.</li>
 </ul>
 

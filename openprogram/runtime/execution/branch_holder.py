@@ -5,7 +5,8 @@ gives the branch up. Both facts are read from what is stored: the request a
 turn was admitted with names its branch (:func:`branch_of`), and its row says
 whether it runs or waits (:func:`holds`). Every question about a branch's
 turn is answered by :func:`holder`, for every kind of turn: a new kind needs
-no entry in a list.
+no entry in a list. No attempt is created for a turn while another one is
+:func:`in_the_way` of it.
 
 A turn paused by the person, or cut off with no process left, holds nothing:
 the conversation goes on without it.
@@ -127,6 +128,8 @@ def place_of(store: Any, execution: ExecutionRecord) -> Holder | None:
 
 def holders(store: Any, session_id: str | None = None) -> list[Holder]:
     """Every turn that has a branch, those that hold it before those in line."""
+    if session_id is not None:
+        store.tables.ensure_session(session_id)  # with what other processes began
     places = (place_of(store, execution) for execution in store.list_nonterminal(session_id=session_id))
     return sorted((place for place in places if place is not None), key=lambda place: place.state == QUEUED)
 
@@ -136,6 +139,28 @@ def holder(store: Any, session_id: str, branch_id: str | None = None) -> Holder 
     selected = _selected(session_id)
     wanted = (branch_id or selected) if selected else selected
     return next((place for place in holders(store, session_id) if place.branch_id == wanted), None)
+
+
+def in_the_way(store: Any, execution: ExecutionRecord) -> ExecutionRecord | None:
+    """The turn that keeps ``execution`` from starting now: another one holds
+    the branch it writes on.
+
+    Nothing is in the way of a turn that has its branch already (an answered
+    question goes on), nor of one started inside the turn that has it (a
+    /merge starts a turn of its own and waits for it).
+    """
+    from .run_control import get_current_execution_id
+
+    if holds(execution):
+        return None
+    store.tables.ensure_session(execution.session_id)
+    own = {execution.execution_id, get_current_execution_id()}
+    others = [other for other in store.list_nonterminal(session_id=execution.session_id)
+              if other.execution_id not in own and holds(other)]
+    branch_id = branch_of(store, execution) if others else None
+    if branch_id is None:
+        return None
+    return next((other for other in others if branch_of(store, other) == branch_id), None)
 
 
 def taken(store: Any, session_id: str, branch_id: str | None = None) -> bool:
@@ -148,5 +173,5 @@ def taken(store: Any, session_id: str, branch_id: str | None = None) -> bool:
 
 __all__ = [
     "Holder", "QUEUED", "RUNNING", "WAITING", "WAITING_PAUSE_REASONS", "branch_of", "holder", "holders",
-    "holds", "place_of", "stored_request", "taken",
+    "holds", "in_the_way", "place_of", "stored_request", "taken",
 ]

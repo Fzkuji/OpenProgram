@@ -513,6 +513,7 @@ class ActivationOperations:
                 admission.execution_id,
                 expected_version=admission.status_version,
                 owner_id=f"agent-failure-{shared.uuid.uuid4().hex}",
+                starts=False,
             )
             active, running = service.attempts.activate(
                 attempt.attempt_id,

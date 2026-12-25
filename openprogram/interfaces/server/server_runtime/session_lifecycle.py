@@ -1623,19 +1623,15 @@ def _adopt_admitted_turn(session_id: str, owner: str, *, execution_id: str,
     The turn's own durable record is what ``_is_selected_run_active`` reads
     as "running", so the ordinary reservation would refuse the turn for
     itself, and never gets to drop a slot nothing holds any more; here only
-    another turn that holds the branch or another live holder of the slot
-    refuses it, and a dead one is dropped first (``_slot_is_stale``), as the
-    run guard drops it."""
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.branch_holder import QUEUED, holder
+    another live holder of the slot refuses it, and a dead one is dropped
+    first (``_slot_is_stale``), as the run guard drops it. A turn that holds
+    the branch without its slot (one that waits for an answer) keeps this one
+    waiting at its start (``CanonicalAgentEntry.activate``)."""
     from openprogram.state.store.session.files.session_lock import session_interprocess_lock
     stale: dict | None = None
     try:
         with session_interprocess_lock(session_id, timeout=admission_lock_wait()):
             if _operation_refusal(session_id) is not None:
-                return False
-            other = holder(default_store(), session_id, branch_id)
-            if other is not None and other.state != QUEUED and other.execution.execution_id != execution_id:
                 return False
             where = _slot_of_branch(session_id, branch_id)
             selected = _selected_branch(session_id) if where == SELECTED else None

@@ -79,6 +79,19 @@
 </table>
 <p><code translate="no">holder(session, branch)</code> 是唯一的回答。输入的消息、运行状态、研究和 Goal 都查询它。没人输入的轮次（通知、子代理的结果、达到限额后的继续、拉取请求的修复、投递的消息）在重启尚未决定对话中的轮次是否继续时也要等待（<code translate="no">taken</code>）。</p>
 
+<h3 id="no-start-on-a-held-branch">分支被占用时不创建尝试</h3>
+<p>一个轮次在它的尝试被创建时开始。为新尝试编号的只有一个函数（<code translate="no">AttemptStore._next_generation</code>，启动和“继续”都经过它）；另一轮次占用这条分支时，它在事务内、写入任何内容之前以 <code translate="no">branch_busy</code> 拒绝。其他进程里运行的轮次同样算数。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">被拒绝的是</th><th scope="col">之后</th></tr></thead>
+<tbody>
+<tr><th scope="row">已准入的轮次，不论由谁发起</th><td><code translate="no">CanonicalAgentEntry.activate</code> 等待：直到可能有轮次结束（<code translate="no">subscribe_idle</code>），对其他进程结束的轮次最多隔 2 秒查看一次。日志写明占用分支的执行。等待期间被停止、暂停或结束的轮次不运行；Worker 停止时把它留给下一个 Worker</td></tr>
+<tr><th scope="row">排队的 Job</th><td>保留位置，不占工作线程；调度器领取下一个 Job（<code translate="no">claim_next</code>），所以正在运行的轮次的子代理可以开始</td></tr>
+<tr><th scope="row">继续、单步</th><td>被拒绝；轮次保持暂停，命令不留下任何记录</td></tr>
+<tr><th scope="row">重启后的继续</th><td>保持未决，下一遍再试</td></tr>
+</tbody>
+</table>
+<p>三种启动不受此限：已经占用这条分支的轮次（问题得到回答后继续）；在占用它的轮次内部启动的轮次（<code translate="no">/merge</code> 等待它自己的合并轮次）；只用来记录启动失败的尝试（<code translate="no">starts=False</code>）。</p>
+
 <h2 id="turns-the-runtime-starts">运行时自己发起的轮次</h2>
 <p>没人输入的轮次在运行期间占着和输入的轮次一样的槽：客户端被告知它在跑（<code translate="no">running_task</code>，未选中分支上是 <code translate="no">branch_running_task</code>），停止键指向它，它的分支上不会再起别的轮次。</p>
 <table class="stack fixed">
@@ -86,7 +99,7 @@
 <tbody>
 <tr><th scope="row">提醒唤醒、移交过来的消息</th><td>准入前先占（<code translate="no">owner_turn.start_owner_turn</code>）；有轮次占着就拒绝</td></tr>
 <tr><th scope="row">后台命令结束的通知</th><td>准入前先占，不等待（<code translate="no">process_notices.deliver</code>）；对话忙就留到下一次扫描</td></tr>
-<tr><th scope="row">Goal 的下一轮、它的验证、从控件启动的 Goal</th><td>先准入（在上一轮内部），再在自己的线程上等这条分支的槽并占住（<code translate="no">run_slot.hold_admitted</code>、<code translate="no">ServerRunSlot.adopt</code>）；另一轮次占用分支时不开始</td></tr>
+<tr><th scope="row">Goal 的下一轮、它的验证、从控件启动的 Goal</th><td>先准入（在上一轮内部），再在自己的线程上等这条分支的槽并占住（<code translate="no">run_slot.hold_admitted</code>、<code translate="no">ServerRunSlot.adopt</code>）</td></tr>
 </tbody>
 </table>
 <ul>

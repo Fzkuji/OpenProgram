@@ -61,7 +61,7 @@ from openprogram.runtime.execution.admission_input.agent_input_budget import (
 
 
 
-from openprogram.runtime.execution.attempts import AttemptConflict
+from openprogram.runtime.execution.attempts import AttemptConflict, BranchBusy
 from openprogram.runtime.execution.driver import ActivationInput
 
 STOPPED_BEFORE_START = "Stopped before it started"
@@ -85,6 +85,8 @@ _log = logging.getLogger(__name__)
 
 # Seconds before each try to end a turn that did not start while its conversation stays locked.
 _HELD_LOCK_WAITS = (0.0, 2.0, 5.0, 15.0, 30.0)
+# How often a turn that waits for its branch looks for what other processes ended.
+_BRANCH_RESYNC_SECONDS = 2.0
 
 
 
@@ -457,13 +459,22 @@ class CanonicalAgentEntry:
     async def activate(self, admission: CanonicalAgentAdmission) -> CanonicalAgentActivation | None:
         """Start an admitted turn, give way to a pause or stop, or end it as failed.
 
+        While another turn holds the branch it writes on, it waits here.
+
         The one place where a start fails: an exception raised here says that
         the turn did not start, and its end is recorded, so no caller ends it.
-        ``None``: a pause or a stop won, see :meth:`_start`.
+        ``None``: a pause or a stop won, see :meth:`_start`, or the Worker is
+        stopping and leaves a turn that waited to the next one.
         """
         owner_id = f"agent-entry-{uuid.uuid4().hex}"
         try:
-            return await self._start(admission, owner_id)
+            while True:
+                try:
+                    return await self._start(admission, owner_id)
+                except BranchBusy as busy:
+                    _log.info("%s; it waits", busy)
+                if not await self._branch_given_up(admission):
+                    return None
         except Exception as exc:
             await self._end_unstarted(admission, owner_id, exc)
             raise
@@ -534,6 +545,33 @@ class CanonicalAgentEntry:
             handle=started[0] if started else None,
         )
 
+    async def _branch_given_up(self, admission: CanonicalAgentAdmission) -> bool:
+        """Wait until no other turn holds the branch of this one.
+
+        ``False``: the turn was stopped, paused or ended meanwhile, or the
+        Worker is stopping.
+        """
+        from openprogram.runtime.conversation.run_control import is_worker_stopping
+        from openprogram.runtime.conversation.run_control.idle import subscribe_idle
+        from openprogram.runtime.execution.branch_holder import in_the_way
+
+        wake = threading.Event()
+
+        def look() -> bool | None:
+            execution = self.store.get_execution(admission.execution_id)
+            if is_worker_stopping() or execution is None or execution.status_version != admission.status_version:
+                return False
+            return True if in_the_way(self.store, execution) is None else None
+
+        unsubscribe = subscribe_idle(wake.set)
+        try:
+            while (free := await asyncio.to_thread(look)) is None:
+                await asyncio.to_thread(wake.wait, _BRANCH_RESYNC_SECONDS)
+                wake.clear()
+            return free
+        finally:
+            unsubscribe()
+
     async def _end_unstarted(self, admission: CanonicalAgentAdmission, owner_id: str, cause: Exception) -> None:
         """End a turn that did not start, waiting out a held conversation lock.
 
@@ -574,7 +612,7 @@ class CanonicalAgentEntry:
             if stopping or execution.status_version != admission.status_version:
                 return
             _attempt, execution = self.control.attempts.lease(
-                admission.execution_id, expected_version=admission.status_version, owner_id=owner_id)
+                admission.execution_id, expected_version=admission.status_version, owner_id=owner_id, starts=False)
         elif execution.owner_lease.get("owner_id") != owner_id:
             return
         owner = {"attempt_id": execution.current_attempt_id, "generation": execution.owner_lease["generation"]}

@@ -215,24 +215,3 @@ def test_a_function_run_has_the_branch_that_holds_its_call(chat):
     assert branch_holder.holder(chat.store, chat.sid) is None
 
 
-def test_a_continuation_waits_while_a_turn_without_a_slot_runs(chat):
-    """A sub-agent's result turn takes no run slot; a Goal's next turn still does not start beside it."""
-    from openprogram.runtime.conversation.run_control import run_slot
-
-    running = _run(chat, _admit(chat, source="job_followup"))
-    queued = _admit(chat)
-
-    def start(polls: int) -> bool:
-        left = iter([True] * polls)
-        return run_slot.hold_admitted(
-            chat.sid, "next", execution_id=queued.execution_id, status_version=1, branch_id=None,
-            runner=SimpleNamespace(), still_wanted=lambda: next(left, False), poll_s=0)
-
-    assert start(2) is False
-    chat.control.finish_attempt(
-        attempt_id=running.current_attempt_id, generation=running.owner_lease["generation"],
-        expected_execution_version=running.status_version, target=ExecutionStatus.COMPLETED, outcome="completed")
-    try:
-        assert start(1) is True
-    finally:
-        run_slot.finish(chat.sid, "next", execution_id=queued.execution_id)
