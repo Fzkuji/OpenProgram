@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
-import { useTranslation } from "@/lib/i18n";
+import { translateText, useTranslation } from "@/lib/i18n";
 import { fileExtension } from "@/lib/documents/file-formats";
 import {
   formatJsonPath,
@@ -18,6 +18,8 @@ import previewStyles from "./preview.module.css";
 type ParsedStructured =
   | { ok: true; kind: "json" | "jsonl"; value: unknown }
   | { ok: false; kind: "json" | "jsonl" | "yaml"; error?: string };
+
+const messageOf = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
 function parseStructured(source: string, ext: string): ParsedStructured {
   if (ext === "jsonl" || ext === "ndjson") {
@@ -32,7 +34,7 @@ function parseStructured(source: string, ext: string): ParsedStructured {
         return {
           ok: false,
           kind: "jsonl",
-          error: `Line ${i + 1}: ${failure instanceof Error ? failure.message : String(failure)}`,
+          error: translateText(`Line ${i + 1}: ${messageOf(failure)}`, `第 ${i + 1} 行：${messageOf(failure)}`),
         };
       }
     }
@@ -45,7 +47,7 @@ function parseStructured(source: string, ext: string): ParsedStructured {
       return {
         ok: false,
         kind: "json",
-        error: failure instanceof Error ? failure.message : String(failure),
+        error: messageOf(failure),
       };
     }
   }

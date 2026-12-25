@@ -4,7 +4,7 @@
 // built exclusively from OpenProgram's Radix-Nova UI kit primitives.
 
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import {
   ArchiveRestore,
   Bug,
@@ -56,8 +56,9 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { MENU_TAG } from "@/components/ui/menu/menu-styles";
-import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
-import { activityTs, displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
+import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers";
+import type { MarkedState } from "@/components/sidebar/sessions/state-dot";
+import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
@@ -72,6 +73,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { openReportProblem } from "@/lib/support/report-problem";
 import { pullRequestsOpener } from "@/components/chat/top-bar/chips/git-chip-registry";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { navigate } from "@/lib/nav/navigate";
 import { toggleHidePersonal, toggleSimpleView } from "@/lib/interface-view/save";
 import { useHidePersonal, useSimpleView } from "@/lib/interface-view/store";
@@ -82,7 +84,6 @@ import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { projectFinder } from "@/lib/projects/project-groups";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { openNewChat, openNewPrivateChat, openSession } from "@/lib/tabs/navigation/open-session";
@@ -139,7 +140,7 @@ function cleanPreviewText(raw: string | null | undefined): string {
   return raw ? stripPreviewMarkdown(decodeHtmlEntities(raw)) : "";
 }
 
-const INDICATOR_DOT_CLASS: Record<ActivityState, string> = {
+const INDICATOR_DOT_CLASS: Record<MarkedState, string> = {
   working: "indicator-dot sm --ok pulse-opacity",
   needs_input: "indicator-dot sm --warn",
   failed: "indicator-dot sm --err",
@@ -198,7 +199,7 @@ export function CommandPalette() {
 }
 
 export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const { resolved } = useKeybindings();
   const newChatKeys = useShortcutCaps("app.newChat");
   const newPrivateChatKeys = useShortcutCaps("app.newPrivateChat");
@@ -218,8 +219,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
 
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const chatCounts = useSessionStore((s) => s.counts?.projects);
-  const runningTasks = useSessionStore((s) => s.runningTasks);
-  const appActive = useAppActivity((s) => s.bySession);
+  const running = useRunningConversations();
   const functions = useFunctions((s) => s.functions);
 
   const handleOpenChange = (next: boolean) => {
@@ -545,13 +545,6 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const sessionSelected = selectedValue.startsWith("session:");
   const projectSelected = selectedValue.startsWith("project:");
 
-  const statusLabel = (tone: ActivityState | null): string | null => {
-    if (tone === "working") return text("Running", "运行中");
-    if (tone === "needs_input") return text("Needs input", "待输入");
-    if (tone === "failed") return text("Failed", "失败");
-    return null;
-  };
-
   const visibleProjectLabel = (project?: string): string | undefined =>
     project && project !== defaultProject?.name ? project : undefined;
 
@@ -639,9 +632,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             >
               {sessions.map((conv) => {
                 const title = displayTitle(conv) || text("Untitled", "未命名");
-                const running = Boolean(runningTasks[conv.id] || appActive[conv.id]);
-                const tone = activityState(conv as LegacyConv, running);
-                const statusWord = statusLabel(tone);
+                const state = conversationState(conv, running.has(conv.id));
                 const projectLabel = visibleProjectLabel(conv.project);
                 const harnessLabel = agentName(conv.harness);
                 const revealMsgId =
@@ -698,11 +689,11 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                       })()}
                     </span>
                     <CommandShortcut className="inline-flex shrink-0 items-center gap-1.5 tracking-normal">
-                      {tone ? (
-                        <span className={INDICATOR_DOT_CLASS[tone]} aria-hidden="true" />
+                      {state !== "idle" ? (
+                        <span className={INDICATOR_DOT_CLASS[state]} aria-hidden="true" />
                       ) : null}
                       <span>
-                        {statusWord ?? formatRelativeTime(activityTs(conv), locale)}
+                        {state === "idle" || state === "unread" ? agoText(text, activityTs(conv)) : stateWords(state, text)}
                       </span>
                     </CommandShortcut>
                   </CommandItem>
@@ -754,7 +745,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                       })()}
                     </span>
                     <CommandShortcut className="shrink-0 tracking-normal">
-                      {formatRelativeTime(ts, locale)}
+                      {agoText(text, ts)}
                     </CommandShortcut>
                   </CommandItem>
                 );

@@ -11,8 +11,8 @@ const { botCitations, botFailure, botReplyFiles, botReplyText, botShows, botTime
 test("a report opens with the time and says why it came", () => {
   const text = (english) => english;
   const report = (fields) => ({ id: "r", role: "assistant", rowKind: "assistant", content: "x", reportId: "1", reportTitle: "Stock", ...fields });
-  const clock = breakLabel(1000, new Date(1000 * 1000), "en");
-  const line = (fields) => botTimeLine(report(fields), 1000, new Date(1000 * 1000), "en", text);
+  const clock = breakLabel(1000, new Date(1000 * 1000), text);
+  const line = (fields) => botTimeLine(report(fields), 1000, new Date(1000 * 1000), text);
   assert.equal(line({ reportSource: "check_in", reportKind: "finding" }), `${clock} · Noticed while checking in`);
   assert.equal(line({ reportSource: "check_in", reportKind: "done" }), `${clock} · Finished in the background`);
   assert.equal(line({ reportSource: "check_in", reportKind: "approval" }), `${clock} · Asks for your decision`);
@@ -21,7 +21,7 @@ test("a report opens with the time and says why it came", () => {
   assert.equal(line({ reportKind: "finding" }), clock);
   // A report saved before these fields keeps the time alone.
   assert.equal(line({ reportTitle: undefined, reportKind: "approval" }), clock);
-  assert.equal(botTimeLine({ id: "r", role: "assistant", rowKind: "assistant", content: "x" }, 1000, new Date(1000 * 1000), "en", text), clock);
+  assert.equal(botTimeLine({ id: "r", role: "assistant", rowKind: "assistant", content: "x" }, 1000, new Date(1000 * 1000), text), clock);
 });
 
 test("a report breaks the time run even right after another row", () => {
@@ -182,8 +182,9 @@ test("the time comes back after a pause, measured over rows that are shown", () 
 test("today's time is a clock, older ones carry the day", () => {
   const now = new Date(2026, 10, 8, 20, 0);
   const at = (date) => date.getTime() / 1000;
-  assert.doesNotMatch(breakLabel(at(new Date(2026, 10, 8, 9, 5)), now, "en-GB"), /[A-Za-z]/);
-  assert.match(breakLabel(at(new Date(2026, 10, 3, 9, 5)), now, "en-GB"), /[A-Za-z]/);
+  const zh = (_english, chinese) => chinese;
+  assert.equal(breakLabel(at(new Date(2026, 10, 8, 9, 5)), now, zh), "09:05");
+  assert.equal(breakLabel(at(new Date(2026, 10, 3, 9, 5)), now, zh), "周二 09:05");
 });
 
 const { playsBotSwitch } = await import("../../components/chat/messages/list/use-bot-view-transition.ts");

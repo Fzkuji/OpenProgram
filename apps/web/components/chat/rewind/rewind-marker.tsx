@@ -51,7 +51,7 @@ export function RewindMarkers({ sessionId, marks }: { sessionId: string | null; 
         const gone = mark.available === false;
         const reason = cause ? disabledReason(cause, text) : null;
         const time = needsTime(mark, marks) && mark.at
-          ? ` · ${formatMessageTime(new Date(mark.at > 1e12 ? mark.at : mark.at * 1000))}`
+          ? ` · ${formatMessageTime(text, mark.at)}`
           : "";
         const action = markAction(mark, text);
         return (

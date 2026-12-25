@@ -14,6 +14,7 @@ import {
   writeSessionUiSnapshot,
 } from "@/lib/session-store/session-ui-snapshot";
 import { showsBranch } from "./shown-branch.ts";
+import { translateText } from "@/lib/i18n";
 
 export { clearSeededSandboxState, seedSandboxState };
 
@@ -120,7 +121,7 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     ).then((d) => {
       if (controller.signal.aborted) return;
       busy.current = false;
-      if (!apply(d)) setReason("Could not update Sandbox. Reconnect and retry.");
+      if (!apply(d)) setReason(translateText("Could not update Sandbox. Reconnect and retry.", "无法更新 Sandbox，请重新连接后重试。"));
     });
   }, [available, sandbox, sessionId, branchId, apply]);
 

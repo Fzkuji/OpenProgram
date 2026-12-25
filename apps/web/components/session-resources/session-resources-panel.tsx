@@ -35,6 +35,7 @@ import { revealExistingWebTab } from "@/lib/browser/web-tab/web-page-management"
 import { desktopBridge, retryRestoreWebTab } from "@/lib/desktop/desktop-bridge";
 import { useSessionResources } from "@/lib/chat/resources/use-session-resources";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { BackgroundTerminalView, loadXterm, TerminalResourceView } from "./terminal-resources";
 import { useManagedProcesses } from "@/lib/execution/use-managed-processes";
@@ -229,7 +230,6 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
       /* server unreachable */
     }
   };
-  const shotTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const statusName = (row: SessionResource) => {
     const pageRow = row.kind === "web" || row.source === "browser" || row.source === "web";
     if (pageRow && row.status === "restoring") return text("Restoring page…", "正在恢复网页…");
@@ -298,7 +298,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
             row.source === "process" ? text("Background terminal", "后台终端") : names[row.kind] || row.kind,
             operating ? text("Operating", "操作中") : statusName(row),
             row.agentName === "main" ? text("Main agent", "主 Agent") : row.agentName,
-            thumbnail && text(`Snapshot ${shotTime(thumbnail.at)}`, `快照 ${shotTime(thumbnail.at)}`),
+            thumbnail && text(`Snapshot ${dateText(text, thumbnail.at, "time")}`, `快照 ${dateText(text, thumbnail.at, "time")}`),
           ].filter(Boolean).join(" · ");
           return <div key={row.id} className={styles.row} data-resource-kind={row.kind}
             data-active={pref?.targetId === row.id && !pref.hidden}>

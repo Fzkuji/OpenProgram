@@ -8,9 +8,10 @@ import type { ActivityRun } from "@/lib/net/execution/activity-runs-client";
 import type { ActivityMark, RunListProps } from "../pages/activity-page-types";
 import { axisFor, barOf, tickOf, type ActivityAxis } from "../pages/activity-page-geometry";
 import { ActivityDayRow, ActivityDetail, ActivityInListReact, ActivityKeyValue, ActivityRow, ActivityShowMore, useActivityRowStore } from "../pages/activity-page-row";
-import { cleanRunTitle, clockTime, dayName, runOutcome, runStatusLine, runTitle } from "../pages/activity-run-wording";
+import { cleanRunTitle, clockTime, runOutcome, runStatusLine, runTitle } from "../pages/activity-run-wording";
 import { RunInsides } from "./run-insides";
 import { runRowId, useActivityRuns } from "./use-activity-runs";
+import { dayText } from "@/lib/i18n/format";
 
 const AUTO_OPEN = new Set(["failed", "check-failed", "waiting", "running"]);
 
@@ -81,7 +82,7 @@ export function RunList({ source, context, before, renderInside, onAxis, reportN
       if (run.is_report) return <ActivityDetail><ActivityKeyValue label={text("Report", "报告")} value={cleanRunTitle(run.reply, text)} /></ActivityDetail>;
       return <RunInsides rowId={rowId} run={run} events={events[rowId]} context={context} axis={axis} />;
     };
-    const day = start !== null ? dayName(start, text, now) : previousDay;
+    const day = start !== null ? dayText(text, start, now) : previousDay;
     let dayRow = null;
     if (day !== null && day !== previousDay) {
       previousDay = day;

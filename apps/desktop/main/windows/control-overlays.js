@@ -203,7 +203,7 @@ function createControlOverlays({
       if (payload.generation !== record.controlPayload?.generation) return;
       const items = Array.isArray(record.controlPayload.historyItems)
         ? record.controlPayload.historyItems
-        : [{ id: "empty", label: record.controlPayload.historyLabel || "Operation history", disabled: true }];
+        : [{ id: "empty", label: record.controlPayload.historyLabel, disabled: true }];
       const page = record.view.getBounds();
       void nativeContextMenus.popup(ctx.win, ctx.win.webContents, {
         requestId: `overlay-history:${record.id}:${Date.now()}`,

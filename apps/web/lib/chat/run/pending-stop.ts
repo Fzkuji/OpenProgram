@@ -1,12 +1,12 @@
 /** Join a Stop made during admission to the first matching execution.
  * A reply row is a display anchor. Only a request or an execution is a
  * command target. A repeated frame cannot issue a second command. */
+import { sayStopNotSent } from "@/lib/chat/run/stop-notices";
 import { executionStops, sendStops } from "@/lib/chat/run/stop-records";
 import type { ClearedTaskIdentity } from "@/lib/chat/decisions/running-task-clear";
 import { getPendingUserRequestId } from "@/lib/chat/send/pending-user-text";
 import { stopOverlay } from "@/lib/chat/transcript/model/apply-transcript-update";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
-import { showToast } from "@/lib/format-utils/toast";
 import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 import type { RunningTask } from "@/lib/session-store/types";
@@ -131,7 +131,7 @@ export function bindPendingStop(
   const version = task.status_version ?? 0;
   if (!stopped.commandId && !sendExecutionCancel(sendOnSocket, eid, version, commandId)) {
     if (hold?.intent === stopped) finishStopHold(sid);
-    showToast("Could not send the stop request. Reconnect and try again.", { tone: "error" });
+    sayStopNotSent();
     return "failed";
   }
   executionStops[commandId] = {

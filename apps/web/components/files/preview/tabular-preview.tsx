@@ -230,7 +230,7 @@ export function TabularPreview({
                         onClick={() => toggleSort(colIndex)}
                         className="flex w-full cursor-pointer items-center justify-between gap-1 border-0 bg-transparent p-0 text-left font-medium text-(--text-primary)"
                       >
-                        <span className="truncate">{label || `Col ${colIndex + 1}`}</span>
+                        <span className="truncate">{label || text(`Col ${colIndex + 1}`, `第 ${colIndex + 1} 列`)}</span>
                         {activeSort ? <span>{activeSort === "asc" ? "↑" : "↓"}</span> : null}
                       </button>
                     )}

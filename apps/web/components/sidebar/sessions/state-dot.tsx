@@ -3,16 +3,16 @@
 import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/lib/i18n";
 import type { ConvSummary } from "@/lib/session-store/types";
-import { activityState, type ActivityState } from "./activity";
-import type { LegacyConv } from "./helpers";
+import { conversationState, STATE_ORDER, stateWords, type ConversationState } from "@/lib/session-store/conversation-state";
 
-const COLOR: Record<Exclude<ActivityState, "working">, string> = {
+/** The states a mark is drawn for: an idle conversation or group has none. */
+export type MarkedState = Exclude<ConversationState, "idle">;
+
+export const STATE_COLOR: Record<Exclude<MarkedState, "working">, string> = {
   needs_input: "var(--status-needs-input)",
   failed: "var(--status-failed)",
   unread: "var(--status-unread)",
 };
-/** Which state speaks for a group that has several. */
-const RANK: readonly ActivityState[] = ["needs_input", "failed", "working", "unread"];
 
 export interface GroupCounts {
   running: number;
@@ -21,14 +21,14 @@ export interface GroupCounts {
 
 /** The state a group of chats shows in one mark. `marked` is the group's
  *  rows that have any (listView), so the cost does not grow with the group. */
-export function groupState(marked: readonly ConvSummary[], running: ReadonlySet<string>): ActivityState | undefined {
-  let best = RANK.length;
+export function groupState(marked: readonly ConvSummary[], running: ReadonlySet<string>): MarkedState | undefined {
+  let best = STATE_ORDER.length - 1;
   for (const row of marked) {
-    const state = activityState(row as LegacyConv, running.has(row.id));
-    if (state) best = Math.min(best, RANK.indexOf(state));
+    best = Math.min(best, STATE_ORDER.indexOf(conversationState(row, running.has(row.id))));
     if (best === 0) break;
   }
-  return RANK[best];
+  const state = STATE_ORDER[best];
+  return state === "idle" ? undefined : state;
 }
 
 /** How many chats in a group run and how many wait for the user, counted
@@ -37,7 +37,7 @@ export function groupCounts(marked: readonly ConvSummary[], running: ReadonlySet
   let working = 0;
   let attention = 0;
   for (const row of marked) {
-    const state = activityState(row as LegacyConv, running.has(row.id));
+    const state = conversationState(row, running.has(row.id));
     if (state === "working") working += 1;
     else if (state === "needs_input") attention += 1;
   }
@@ -48,13 +48,13 @@ export function groupCounts(marked: readonly ConvSummary[], running: ReadonlySet
 export const GROUP_FIGURES_CLASS = "flex shrink-0 items-center gap-[8px] text-fs-xs leading-[16px] text-text-muted";
 
 /** One state as a small mark: a turning ring while something runs, else a dot. */
-export function StateDot({ state, label, diameter = 8 }: { state: ActivityState; label?: string; diameter?: number }) {
+export function StateDot({ state, label, diameter = 8 }: { state: MarkedState; label?: string; diameter?: number }) {
   const named = label ? { role: "img", "aria-label": label, "data-tip": label } : { "aria-hidden": true };
   return state === "working" ? (
     <Spinner variant="ring" className="block shrink-0 text-[color:var(--status-working)]"
       style={{ width: diameter + 2, height: diameter + 2 }} {...named} />
   ) : (
-    <span className="block shrink-0 rounded-full" style={{ width: diameter, height: diameter, background: COLOR[state] }} {...named} />
+    <span className="block shrink-0 rounded-full" style={{ width: diameter, height: diameter, background: STATE_COLOR[state] }} {...named} />
   );
 }
 
@@ -65,13 +65,11 @@ export function GroupFigures({
   attention = 0,
   running = 0,
   state,
-  stateLabel,
   attrPrefix,
 }: {
   attention?: number;
   running?: number;
-  state?: ActivityState;
-  stateLabel?: string;
+  state?: MarkedState;
   attrPrefix?: "machine" | "project";
 }) {
   const { text } = useTranslation();
@@ -87,12 +85,12 @@ export function GroupFigures({
   ) : null;
   if (!attention && !running) {
     return state === "failed" || state === "unread"
-      ? <StateDot state={state} diameter={7} label={stateLabel} />
+      ? <StateDot state={state} diameter={7} label={stateWords(state, text)} />
       : null;
   }
   return (
     <>
-      {figure("attention", attention, text(`${attention} need you`, `${attention} 个需要处理`))}
+      {figure("attention", attention, text(`${attention} need you`, `${attention} 个需要你处理`))}
       {figure("running", running, text(`${running} running`, `${running} 个运行中`))}
     </>
   );

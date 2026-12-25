@@ -20,7 +20,7 @@ import logging
 import time
 from typing import Optional, TYPE_CHECKING
 
-from openprogram.models.providers.failures.failure_text import headline_fields
+from openprogram.state.messages.failure_text import headline_fields
 from openprogram.runtime.conversation.turn_runtime.completion import attach_close, deferred_close
 from openprogram.runtime.conversation.turn_runtime.types import TurnResult
 from openprogram.runtime.conversation.turn_runtime.finalize import finalize_error_turn
@@ -167,7 +167,7 @@ def handle_turn_error(
                   "data": {"type": "error", "session_id": req.session_id,
                            "msg_id": user_msg_id,
                            "content": err_text, "error_detail": err_text, "reason": _e_reason,
-                           **headline_fields(failure),
+                           **headline_fields({**failure, "error_detail": err_text}),
                            "retryable": _e_retryable,
                            "retry_after_s": _e_retry_after, "kind": _e_kind, "cause": _e_cause,
                            **structured_fields}})

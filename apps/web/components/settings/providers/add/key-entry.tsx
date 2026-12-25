@@ -94,7 +94,7 @@ export function CheckLine({
   switch (check.result) {
     case "works": {
       const parts = [
-        check.balance ? fmtAmount(check.balance.amount, check.balance.unit) : null,
+        check.balance ? fmtAmount(check.balance.amount, check.balance.unit, text) : null,
         check.model_count ? text(`${check.model_count} models`, `${check.model_count} 个模型`) : null,
       ].filter(Boolean);
       return row(<Badge variant="success"><CheckIcon aria-hidden="true" />{[text("Key works", "密钥可用"), ...parts].join(" · ")}</Badge>);

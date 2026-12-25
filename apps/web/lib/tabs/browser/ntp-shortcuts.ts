@@ -1,3 +1,4 @@
+// one language in this file: names of websites
 /**
  * New-tab-page shortcuts — the Chrome-style tile grid's data, a flat
  * `{url, label}[]` under one localStorage key. Same read/subscribe shape

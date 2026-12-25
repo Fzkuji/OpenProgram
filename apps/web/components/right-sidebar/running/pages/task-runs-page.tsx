@@ -19,21 +19,21 @@ import type { TaskRun, TaskRunFilter } from "@/lib/net/execution/task-runs-clien
 import type { ActivityPageProps, ActivityPanelContext } from "./activity-page-types";
 import { activityGoneFrame, ActivityPageFrame } from "./activity-page";
 import { ActivityActionRow, ActivityRow, ActivityShowMore } from "./activity-page-row";
-import { clockTime, dayName } from "./activity-run-wording";
+import { clockTime } from "./activity-run-wording";
 import { TaskDetails, taskLine } from "./scheduled-task-page";
 import { RosterRow } from "../agent-roster";
 import { StatusDot } from "../running-rows";
 import { cronWords, duration, LIVE, taskOutcomeTone, taskOutcomeWords } from "../running-format";
 import { TASK_NEXT_PAGE, useTaskRuns } from "../runs/use-task-runs";
 import styles from "./task-runs-page.module.css";
+import { dateText, daysSince, dayText } from "@/lib/i18n/format";
 
 const OPENS = new Set(["failed", "stopped", "interrupted", "unable"]);
 
 /** "Yesterday · Nov 15", "Nov 10". */
 function dayLabel(seconds: number, context: ActivityPanelContext): string {
-  const name = dayName(seconds, context.text, context.now);
-  const date = new Date(seconds * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
-  return name === date || !/^(Today|Yesterday|今天|昨天)$/.test(name) ? name : `${name} · ${date}`;
+  const name = dayText(context.text, seconds, context.now);
+  return daysSince(seconds, context.now) > 1 ? name : `${name} · ${dateText(context.text, seconds, "day")}`;
 }
 
 function helperStatus(status: ExecutionStatus): RosterStatus {
@@ -96,7 +96,7 @@ export function TaskRunsPage({ target, context }: ActivityPageProps<"task">) {
   const facts: ReactNode[] = [];
   if (task.cron) facts.push(<span key="when">{cronWords(task.cron, text)}</span>);
   facts.push(<b key="runs">{text(`${total} run${total === 1 ? "" : "s"}`, `${total} 次运行`)}</b>);
-  if (cost !== null) facts.push(<span key="cost">{fmtUsd(cost)}</span>);
+  if (cost !== null) facts.push(<span key="cost">{fmtUsd(cost, text)}</span>);
 
   return <ActivityPageFrame kind={null} title={null} backLabel={task.title} axis={null}>
     <div className={styles.kv}>{facts.flatMap((part, index) => index ? [<span key={`sep${index}`} aria-hidden="true">·</span>, part] : [part])}</div>

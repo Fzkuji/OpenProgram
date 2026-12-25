@@ -13,9 +13,9 @@ import { SignInWaiting } from "@/components/mcp/sign-in-waiting";
 import { Button } from "@/components/ui/button";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { refreshSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
@@ -209,7 +209,7 @@ export function ImportHistory({ undo, undoing }: { undo: Undo; undoing: string }
 }
 
 function RunRow({ run, undo, undoing }: { run: ImportRun; undo: Undo; undoing: string }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [open, setOpen] = useState(false);
   const drawer = useId();
   const kinds = new Map(IMPORT_KINDS.map(({ id, en, zh }) => [id, text(en, zh)]));
@@ -224,7 +224,7 @@ function RunRow({ run, undo, undoing }: { run: ImportRun; undo: Undo; undoing: s
           onClick={() => setOpen(!open)}
         >
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="shrink-0 text-text-primary">{formatRelativeTime(run.at, locale)}</span>
+            <span className="shrink-0 text-text-primary">{agoText(text, run.at)}</span>
             <span className="truncate text-fs-xs text-text-muted">
               {countedKinds(run.items.map((item) => item.kind), run.conversations, text)}
             </span>

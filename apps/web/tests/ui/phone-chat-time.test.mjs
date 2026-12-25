@@ -9,17 +9,20 @@ import { installLoader } from "../_support/load.mjs";
 installLoader();
 
 const { chatTime } = await import("../../lib/mobile/chat-time.ts");
+const { dateText } = await import("../../lib/i18n/format.ts");
+const en = (english) => english;
+const zh = (_english, chinese) => chinese;
 
 const now = new Date(2026, 11, 17, 15, 0); // Thursday 17 December 2026
 const at = (y, m, d) => new Date(y, m, d, 12, 0).getTime();
 
 test("each age gets its own unambiguous label", () => {
-  assert.match(chatTime(at(2026, 11, 17), "zh", now), /12:00/);
-  assert.equal(chatTime(at(2026, 11, 14), "zh", now), "周一");
-  assert.equal(chatTime(at(2026, 11, 13), "zh", now), "12月13日");
-  assert.equal(chatTime(at(2026, 10, 30), "zh", now), "11月30日");
-  assert.equal(chatTime(at(2025, 11, 30), "zh", now), "2025年12月30日");
-  assert.equal(chatTime(at(2026, 11, 13), "en", now), "Dec 13");
-  assert.equal(chatTime(at(2026, 10, 30), "en", now), "Nov 30");
-  assert.equal(chatTime(at(2025, 11, 30), "en", now), "Dec 30, 2025");
+  assert.match(chatTime(zh, at(2026, 11, 17), now), /12:00/);
+  assert.equal(chatTime(zh, at(2026, 11, 14), now), "周一");
+  assert.equal(chatTime(zh, at(2026, 11, 13), now), "12月13日");
+  assert.equal(chatTime(zh, at(2026, 10, 30), now), "11月30日");
+  assert.equal(chatTime(zh, at(2025, 11, 30), now), "2025年12月30日");
+  assert.equal(chatTime(en, at(2026, 11, 13), now), dateText(en, at(2026, 11, 13), "day"));
+  assert.equal(chatTime(en, at(2026, 10, 30), now), dateText(en, at(2026, 10, 30), "day"));
+  assert.equal(chatTime(en, at(2025, 11, 30), now), dateText(en, at(2025, 11, 30), "date"));
 });

@@ -2,6 +2,10 @@ import { useSessionStore, type ComposerSettings } from "@/lib/session-store";
 import { branchSettingsPatch, storedBranchSettings, storedControlsPatch } from "@/lib/session-store/branch-settings";
 import { showToast } from "@/lib/format-utils/toast";
 import { branchTarget } from "./branch-target.ts";
+import { translateText } from "@/lib/i18n";
+
+const sayNotSaved = (error: unknown) => showToast(translateText(
+  `Branch settings were not saved: ${String(error)}`, `分支设置未保存：${String(error)}`), { tone: "error" });
 
 /** Adopt the identity assigned by a legacy session's first settings write. */
 export function adoptBranchIdentity(sessionId: string, expected: string | null, returned: unknown): void {
@@ -119,7 +123,7 @@ export function persistBranchSettings(sessionId: string, patch: Partial<Composer
     } catch (error) {
       const shown = conflictBranch(error);
       if (shown === undefined) {
-        showToast(`Branch settings were not saved: ${String(error)}`, { tone: "error" });
+        sayNotSaved(error);
         return;
       }
       try {
@@ -133,7 +137,7 @@ export function persistBranchSettings(sessionId: string, patch: Partial<Composer
           ...patch,
         }, sessionId);
       } catch (retryError) {
-        showToast(`Branch settings were not saved: ${String(retryError)}`, { tone: "error" });
+        sayNotSaved(retryError);
       }
     }
   }).finally(() => { if (writes.get(sessionId) === next) writes.delete(sessionId); });

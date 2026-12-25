@@ -1058,6 +1058,7 @@ async function checkLoader() {
   for (const text of ["OpenProgram can't start right now", "Go back to a previous version", "Didn't start", "Use this version"]) {
     assert.ok(page.includes(text), text);
   }
+  assert.ok(html.indexOf("page.js") < html.indexOf("recovery-page.js"), "the language is known before the page's texts");
   for (const text of ["Pick a version to start with", "If none of these work", "Restore the built-in copy", "Copy path"]) {
     assert.ok(html.includes(text), text);
   }
@@ -1068,7 +1069,7 @@ async function checkLoader() {
   const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   const about = main.indexOf('{ role: "about", label:');
   const item = main.indexOf("goBackMenuItem()", about);
-  assert.ok(about > 0 && item > about && item - about < 120, "the item sits directly under About");
+  assert.ok(about > 0 && item > about && item - about < 160, "the item sits directly under About");
   assert.match(main, /!isMac && shellContext\?\.openRecovery \? \[\{ type: "separator" \}, goBackMenuItem\(\)\]/,
     "Windows and Linux have it too, with no application menu to put it in");
   assert.match(main, /\.\.\.\(shellContext\?\.openRecovery \? \[goBackMenuItem\(\)\] : \[\]\)/,

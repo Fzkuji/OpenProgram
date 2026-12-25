@@ -17,9 +17,10 @@ import { RailBadge, RailCount, RailItem } from "@/components/ui/secondary-rail";
 import { parseFrontmatter, renderMarkdown } from "./markdown/markdown";
 import { markOrigins, type TopicOrigins } from "./markdown/origin-marks";
 import { Badge } from "@/components/ui/badge";
-import { countTextLines, formatDate } from "./markdown/format";
+import { countTextLines } from "./markdown/format";
 import { DocIcon } from "./icons";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { ClockIcon, FileTextIcon } from "@/components/animated-icons";
 import { ManageEmptyState } from "@/components/ui/manage-page";
 import { cn } from "@/lib/utils";
@@ -54,7 +55,7 @@ export function TopicTreeFolder({ folder, depth, expanded, onToggle, selected, o
   forceOpen?: boolean;
   onSelect: (p: TopicPage) => void;
 }) {
-  const { locale } = useTranslation();
+  const { text } = useTranslation();
   const isRoot = !folder.path;
   const isExpanded = isRoot || expanded.has(folder.path) || Boolean(forceOpen);
   const inner = isRoot ? depth : depth + 1;
@@ -80,7 +81,7 @@ export function TopicTreeFolder({ folder, depth, expanded, onToggle, selected, o
           label={page.title || page.path.split("/").pop()}
           // Inside its own type's folder the badge would only repeat the folder name.
           badge={page.type && page.type !== folder.name ? <RailBadge>{page.type}</RailBadge> : undefined}
-          trailing={<RailCount>{formatDate(page.mtime, locale)}</RailCount>}
+          trailing={<RailCount>{agoText(text, page.mtime)}</RailCount>}
           active={selected?.path === page.path}
           onClick={() => onSelect(page)}
         />

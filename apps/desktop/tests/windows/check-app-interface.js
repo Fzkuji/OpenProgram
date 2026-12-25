@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { createAppLanguage } = require("../../main/app-language");
 const { createAppInterface, FILE_NAME } = require("../../main/app-interface");
 const { DEFAULT_ACCELERATORS } = require("../../main/keybindings");
 const { trayMenuTemplate } = require("../../main/worker/worker-tray");
@@ -76,13 +77,14 @@ function keepsAWishWhileThePageLoads() {
 }
 
 function speaksTheLanguageAndTheKeys() {
-  const view = createAppInterface({ filePath: path.join(scratch, "none.json"), pages: () => [], chinese: () => true });
+  const view = createAppInterface({ filePath: path.join(scratch, "none.json"), pages: () => [] });
   assert.deepEqual(view.menuItems().map((item) => item.label), ["Simple View", "Hide Personal Information"]);
-  assert.deepEqual(view.menuItems({ localized: true }).map((item) => item.label), ["简洁视图", "隐藏个人信息"]);
+  createAppLanguage({ filePath: "", systemLocale: "zh" });
+  assert.deepEqual(view.menuItems().map((item) => item.label), ["简洁视图", "隐藏个人信息"]);
   assert.deepEqual(view.menuItems({ accelerator: (id) => DEFAULT_ACCELERATORS[id] ?? undefined }).map((item) => item.accelerator),
     [undefined, "CmdOrCtrl+Shift+H"]);
-  const actions = { open() {}, stop() {}, interfaceItems: () => view.menuItems({ localized: true }) };
-  assert.deepEqual(trayMenuTemplate({ running: true }, actions, "win32", "zh").map((item) => item.label || item.type),
+  const actions = { open() {}, stop() {}, interfaceItems: () => view.menuItems() };
+  assert.deepEqual(trayMenuTemplate({ running: true }, actions, "win32").map((item) => item.label || item.type),
     ["后台：运行中", "separator", "打开 OpenProgram", "separator", "简洁视图", "隐藏个人信息", "separator", "停止后台"]);
 }
 

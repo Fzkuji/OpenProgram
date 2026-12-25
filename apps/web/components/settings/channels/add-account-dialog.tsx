@@ -19,16 +19,13 @@ interface Props {
   onAdded: () => void | Promise<void>;
 }
 
-const TOKEN_HINT: Record<string, string> = {
-  telegram: "Open Telegram, message @BotFather with /newbot, it will hand you a token.",
-  discord: "Discord Developer Portal → your Application → Bot → Reset Token.",
-  slack: "Your Slack app settings → OAuth & Permissions → Bot User OAuth Token (starts with xoxb-).",
-};
-
-const TOKEN_HINT_ZH: Record<string, string> = {
-  telegram: "打开 Telegram，向 @BotFather 发送 /newbot，它会返回 token。",
-  discord: "Discord Developer Portal → 你的 Application → Bot → Reset Token。",
-  slack: "你的 Slack app 设置 → OAuth & Permissions → Bot User OAuth Token（以 xoxb- 开头）。",
+const TOKEN_HINT: Record<string, [string, string]> = {
+  telegram: ["Open Telegram, message @BotFather with /newbot, it will hand you a token.",
+    "打开 Telegram，向 @BotFather 发送 /newbot，它会返回 token。"],
+  discord: ["Discord Developer Portal → your Application → Bot → Reset Token.",
+    "Discord Developer Portal → 你的 Application → Bot → Reset Token。"],
+  slack: ["Your Slack app settings → OAuth & Permissions → Bot User OAuth Token (starts with xoxb-).",
+    "你的 Slack app 设置 → OAuth & Permissions → Bot User OAuth Token（以 xoxb- 开头）。"],
 };
 
 export function AddAccountDialog({ onClose, onAdded }: Props) {
@@ -144,7 +141,7 @@ export function AddAccountDialog({ onClose, onAdded }: Props) {
                   autoComplete="off"
                 />
                 <span className={styles.formHint}>
-                  {text(TOKEN_HINT[channel] || "", TOKEN_HINT_ZH[channel] || "")}
+                  {TOKEN_HINT[channel] ? text(...TOKEN_HINT[channel]) : ""}
                 </span>
               </label>
             )}

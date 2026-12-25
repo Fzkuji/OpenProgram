@@ -11,6 +11,7 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
+import { dateText } from '../../../../../web/lib/i18n/format.ts';
 import { tr } from '../../../i18n.js';
 
 interface Backup { name: string; size: number; created_at: number; kind: string }
@@ -38,11 +39,7 @@ export function sizeText(bytes: number): string {
   return `${unit ? value.toFixed(1) : value} ${units[unit]}`;
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const whenText = (seconds: number): string => {
-  const at = new Date(seconds * 1000);
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
-};
+const whenText = (seconds: number): string => dateText(tr, seconds, 'full');
 
 export function runningText({ kind, phase, done = 0, total = 0 }: Running): string {
   const whose = kind === 'auto' ? tr('The automatic backup is being made', '正在创建自动备份') : tr('A backup is being made', '正在创建备份');

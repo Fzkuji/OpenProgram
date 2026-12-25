@@ -339,6 +339,7 @@ export function AgentsPage() {
   // management page does; the editor's list has a search of its own.
   const gridView = view === "grid" || !draft;
   return <div className={`main ${styles.agentsMain}`}><div className={`${managePageStyles.view} ${styles.agentView}`}>
+    {/* one language: the term */}
     <ManagePageHeader title="Agents" railToggle={view === "editor" ? <RailToggle railKey={AGENTS_RAIL} controls="agents-rail" label={{ collapse: text("Collapse Agent list", "收起 Agent 列表"), expand: text("Expand Agent list", "展开 Agent 列表") }} /> : undefined}
       toolbar={gridView && !loading && agents.length ? <SearchInput className={MANAGE_HEADER_SEARCH} aria-label={text("Search Agents", "搜索 Agents")} value={search} onChange={setSearch} placeholder={text("Find an Agent…", "查找 Agent…")} /> : undefined}
       actions={[{ label: text("New Agent", "新建 Agent"), onClick: () => openDialog("create"), icon: PlusIcon, disabled: busy || loading, primary: true }]} />

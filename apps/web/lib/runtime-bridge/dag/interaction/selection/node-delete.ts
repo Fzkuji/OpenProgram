@@ -173,7 +173,7 @@ function onFrame(type: string, d: Record<string, unknown>): void {
       showLast(sid, opId, Number(d.deleted) || 0);
       toastCopies(d.copies);
     } else {
-      const err = String(d.error || "unknown error");
+      const err = String(d.error || translateText("unknown error", "未知错误"));
       toastError(`Delete failed: ${err}`, `删除失败：${err}`);
     }
   } else if (type === "nodes_restored") {
@@ -184,7 +184,7 @@ function onFrame(type: string, d: Record<string, unknown>): void {
     if (i >= 0) stack.splice(i, 1);
     if (_last && _last.opId === opId) _last = null;
     if (!d.ok) {
-      const err = String(d.error || "unknown error");
+      const err = String(d.error || translateText("unknown error", "未知错误"));
       toastError(`Undo failed: ${err}`, `撤销失败：${err}`);
     }
   }

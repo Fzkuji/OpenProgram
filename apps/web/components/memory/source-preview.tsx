@@ -7,6 +7,7 @@ import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { cn } from "@/lib/utils";
 import { renderMarkdown } from "./markdown/markdown";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import styles from "./memory-page.module.css";
 import { useMemoryUrl } from "./data/api";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -14,20 +15,9 @@ import { errorDetailText } from "@/lib/net/error-text";
 type Turn = { message_id: string; role: string; speaker: string; at?: string | null; text: string; cited: boolean };
 type Cited = { turns?: Turn[]; error?: string; session_id?: string; message_id?: string };
 
-function formatTurnAt(at: string, locale: string): string {
-  const parsed = new Date(at);
-  if (Number.isNaN(parsed.getTime())) return at.slice(0, 16).replace("T", " ");
-  return parsed.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 /** A footnote cites a chat message (`/s/<session>#<message>`); every Memory view shows it here before leaving. */
 export function MemorySourcePreview({ children }: { children: React.ReactNode }) {
-  const { locale, text } = useTranslation();
+  const { text } = useTranslation();
   const api = useMemoryUrl();
   const [source, setSource] = useState<Cited | null>(null);
   const generation = useRef(0);
@@ -76,7 +66,7 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
               {source.turns.map(turn => <section key={turn.message_id} className={turn.cited ? styles.sourceTurnCited : styles.sourceTurn}>
                 <div className={styles.sourceTurnMeta}>
                   <span>{turn.speaker}</span>
-                  {turn.at && <time dateTime={turn.at}>{formatTurnAt(turn.at, locale)}</time>}
+                  {turn.at && <time dateTime={turn.at}>{dateText(text, turn.at, "dayTime") || turn.at.slice(0, 16).replace("T", " ")}</time>}
                 </div>
                 <div className={styles.markdown} dangerouslySetInnerHTML={{ __html: renderMarkdown(turn.text) }} />
               </section>)}

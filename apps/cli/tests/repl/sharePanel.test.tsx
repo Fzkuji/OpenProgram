@@ -80,7 +80,7 @@ it('changes how long a link opens and takes its password away', async () => {
     expect(screen(view)).toMatch(/How long\s+1 hour.*Password\s+none/s);
     for (const key of [KEYS.up, KEYS.enter]) await view.type(key);
     await vi.waitFor(() => expect(worker.of('PATCH /api/shares/one')[0]?.body).toEqual({ ways: ['lan'], hours: 1, password: '' }));
-    await vi.waitFor(() => expect(output(view)).toMatch(/It works until \d{4}-/));
+    await vi.waitFor(() => expect(output(view)).toMatch(/It works until .*(2099|2100)/));
   } finally { view.unmount(); }
 });
 

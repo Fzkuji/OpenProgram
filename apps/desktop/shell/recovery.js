@@ -149,7 +149,7 @@ async function stopWorker(root, platform = process.platform, {
     }
     if (await waitFor(gone, Math.max(0, waitMs - (Date.now() - started)), pollMs)) return;
   }
-  throw new Error("The background process did not stop, so nothing was changed.");
+  throw new store.ShownError("The background process did not stop, so nothing was changed.", "后台进程没有停止，因此未做任何更改。");
 }
 
 /** Forget the failures that would send the chosen version straight back. */
@@ -160,13 +160,14 @@ function clearFailures(root, id) {
 
 /** Point `current` at a retained version the way a person choosing one means it. */
 async function useVersion({ root, compat, id, shellVersion, platform }) {
-  if (!pointers.validId(id)) throw new Error("That isn't a version on this computer.");
+  if (!pointers.validId(id)) throw new store.ShownError("That isn't a version on this computer.", "这台电脑上没有这个版本。");
   const manifest = store.readManifest(root, id);
   if (!manifest || !store.usable(root, manifest, compat)) {
-    throw new Error("That version can't be started by this App.");
+    throw new store.ShownError("That version can't be started by this App.", "此 App 无法启动该版本。");
   }
   if (store.switchingInProgress(root)) {
-    throw new Error("OpenProgram is switching versions right now. Try again when that finishes.");
+    throw new store.ShownError("OpenProgram is switching versions right now. Try again when that finishes.",
+      "OpenProgram 正在切换版本，请在完成后重试。");
   }
   let pointer = null;
   try {
@@ -214,6 +215,8 @@ function createShellWindows({
   let setupValue = { percent: 0, error: null };
   let setupWork = null;
   let handlersReady = false;
+  const text = store.textFor(app);
+  const wordsOf = (error) => text(error.message, error.zh || error.message);
 
   const fromShellWindow = (event) => [recoveryWindow, setupWindow].some((win) =>
     win && !win.isDestroyed() && win.webContents === event.sender);
@@ -238,7 +241,7 @@ function createShellWindows({
       .then(() => onFinished())
       .catch((error) => {
         store.appendRecoveryLog(root, `first-run setup failed: ${error.message}`);
-        reportSetup({ error: error.message });
+        reportSetup({ error: wordsOf(error) });
       })
       .finally(() => { setupWork = null; });
     return setupWork;
@@ -269,7 +272,7 @@ function createShellWindows({
       try {
         await useVersion({ root, compat, id, shellVersion, platform });
       } catch (error) {
-        return { ok: false, message: error.message };
+        return { ok: false, message: wordsOf(error) };
       }
       setTimeout(restart, 150);
       return { ok: true };
@@ -282,10 +285,10 @@ function createShellWindows({
       try {
         const result = await restoreBuiltIn({ root, seedDirectory, platform });
         if (result.restored) setTimeout(restart, 150);
-        return { ok: result.restored, message: result.message };
+        return { ok: result.restored, message: text(...result.message) };
       } catch (error) {
         store.appendRecoveryLog(root, `restore failed: ${error.message}`);
-        return { ok: false, message: error.message };
+        return { ok: false, message: wordsOf(error) };
       }
     }));
     // The newest complete App, offered on the recovery page and downloaded
@@ -310,7 +313,7 @@ function createShellWindows({
         return { ok: true };
       } catch (error) {
         store.appendRecoveryLog(root, `downloading the latest App failed: ${error.message}`);
-        return { ok: false, message: error.message };
+        return { ok: false, message: wordsOf(error) };
       }
     }));
     ipcMain.handle("shell:setup-retry", guarded(() => {
@@ -335,7 +338,7 @@ function createShellWindows({
       },
     });
     void win.loadFile(path.join(__dirname, page), {
-      query: { ...query, theme: pageTheme(app.getPath("userData")) },
+      query: { ...query, theme: pageTheme(app.getPath("userData")), language: text("en", "zh") },
     });
     return win;
   }

@@ -156,7 +156,8 @@ def test_a_model_that_fails_leaves_the_others_and_is_asked_again(chat):
     first = _asked(h, "p/one", "p/two")
     columns = _ended(h, first)
     assert [c["status"] for c in columns] == ["done", "failed"]
-    assert "the key was refused" in columns[1]["error"]
+    assert (columns[1]["error"], columns[1]["error_zh"]) == (
+        "The sign-in was refused or has expired. Sign in again.", "登录被拒绝或已过期。请重新登录。")
     refused = _act(h, "compare_take", first, column=1)
     assert (refused["ok"], refused["code"]) == (False, "compare_no_reply")
 

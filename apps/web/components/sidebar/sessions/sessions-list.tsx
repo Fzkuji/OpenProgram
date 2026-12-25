@@ -37,11 +37,13 @@ import { afterNextPaint } from "@/lib/nav/after-paint";
 import { MINUTES, useNow } from "@/lib/clock/use-now";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
-import { conversationTotals, needsAttention } from "@/lib/session-store/conversation-views";
+import { conversationState, needsUser } from "@/lib/session-store/conversation-state";
+import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
 import { useTranslation } from "@/lib/i18n";
+import { lastDays } from "@/lib/i18n/format";
 import { pinnedProjectIds, useRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { wsFire } from "@/lib/net/ws/ws-request";
@@ -291,7 +293,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   } | null>(null);
 
   // By state the rows have a second line: project, computer and how long
-  // ago ("3m ago"), which counts on while it is shown.
+  // ago ("3 min ago"), which counts on while it is shown.
   const twoLines = view.groupBy === "state";
   const now = useNow(twoLines ? MINUTES : null);
 
@@ -583,13 +585,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
   // The date, state or single section of the other modes.
   const sections = useMemo(() => projectMode ? [] : listSections(list, {
-    groupBy: view.groupBy, sortDirection: view.sortDirection, today, locale,
+    groupBy: view.groupBy, sortDirection: view.sortDirection, today, text,
     labels: {
       pinned: t("sidebar.pinned"), recents: t("sidebar.recents"), today: t("sidebar.today"),
-      past7: t("sidebar.activity_7d"), working: t("sidebar.working"), completed: t("sidebar.completed"),
-      waiting: text("Waiting for you", "等你确认"), failed: t("sidebar.failed"),
+      past7: lastDays(text, 7), completed: t("sidebar.completed"),
     },
-  }), [projectMode, list, view.groupBy, view.sortDirection, today, locale, t, text]);
+  }), [projectMode, list, view.groupBy, view.sortDirection, today, t, text]);
 
   const byDate = !projectMode && view.groupBy === "none";
   const oldKey = (key: string | null | undefined) => byDate && key && isOldBucketKey(key) ? key : null;
@@ -733,12 +734,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       .reduce((sum, project) => sum + chatsOf({ project, groupKey: project.id }), 0));
   /** What goes on among the pinned things, as a computer's heading tells it of its own (use-machine-load.ts). */
   const pinnedLoad = (section: ProjectSection) => {
-    const marked = [list.groups.get(PINNED_CHATS), ...inOrder([section]).flatMap(({ members }) => members.map(({ groupKey }) => list.groups.get(groupKey)))]
-      .flatMap((group) => group?.marked ?? []);
-    return {
-      attention: marked.filter(needsAttention).length,
-      running: marked.filter((row) => running.has(row.id) && row.status !== "needs_input").length,
-    };
+    const states = [list.groups.get(PINNED_CHATS), ...inOrder([section]).flatMap(({ members }) => members.map(({ groupKey }) => list.groups.get(groupKey)))]
+      .flatMap((group) => group?.marked ?? []).map((row) => conversationState(row, running.has(row.id)));
+    return { attention: states.filter(needsUser).length, running: states.filter((state) => state === "working").length };
   };
 
   /** One section of project mode: the pinned things, a computer, one of the user's.

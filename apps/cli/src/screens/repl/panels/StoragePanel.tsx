@@ -9,9 +9,10 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { sizeText } from './BackupPanel.js';
-import { PanelNote, elapsedText, type PanelProps } from './panel.js';
+import { PanelNote, type PanelProps } from './panel.js';
 import { RecordingsList, type SendsRecording } from './RecordingsList.js';
 import { diskLine, type Disk } from '../useLowDisk.js';
+import { agoText, countText } from '../../../../../web/lib/i18n/format.ts';
 import { tr } from '../../../i18n.js';
 
 interface Category {
@@ -30,7 +31,7 @@ const FOLLOW_MS = 1000;
 const LISTED = 50;
 
 export function measuringText({ bytes = 0, files = 0 }: { bytes?: number; files?: number }): string {
-  return files ? tr(`Measuring: ${files.toLocaleString('en-US')} files, ${sizeText(bytes)}`, `正在统计：${files.toLocaleString('en-US')} 个文件，${sizeText(bytes)}`) : tr('Measuring…', '正在统计…');
+  return files ? tr(`Measuring: ${countText(tr, files)} files, ${sizeText(bytes)}`, `正在统计：${countText(tr, files)} 个文件，${sizeText(bytes)}`) : tr('Measuring…', '正在统计…');
 }
 
 export function clearedText(label: string, { freed, left }: { freed: number; left: number }): string {
@@ -180,7 +181,7 @@ export function StoragePanel({ say, close, sendRecording }: PanelProps & { sendR
       />
     );
   }
-  const age = elapsedText(data.measured_at, Date.now() / 1000);
+  const age = agoText(tr, data.measured_at);
   const items: PickerItem<Choice>[] = [
     ...data.categories.filter((one) => one.bytes > 0).map((one) => ({
       label: `${sizeText(one.bytes).padStart(9)}  ${labelOf(one)}`,
@@ -192,7 +193,7 @@ export function StoragePanel({ say, close, sendRecording }: PanelProps & { sendR
     ...(running
       ? [{ label: tr('Stop measuring', '停止统计'), description: measuringText(running), value: 'cancel' as const }]
       : [{ label: tr('Measure again', '重新统计'), description: data.failed ? failureText(data.failed) : [
-        tr(`measured ${age} ago`, `${age}前统计`),
+        tr(`measured ${age}`, `${age}统计`),
         data.unreadable ? tr(`${data.unreadable} folders could not be read`, `有 ${data.unreadable} 个文件夹无法读取`) : '',
       ].filter(Boolean).join(' · '), value: 'measure' as const }]),
   ];

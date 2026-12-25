@@ -1,7 +1,7 @@
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";
-import perf, { SHELL_FILES } from "./scripts/lint/plugin.mjs";
+import perf, { SHELL_FILES, words } from "./scripts/lint/plugin.mjs";
 
 const eslintConfig = defineConfig([
   ...nextVitals,
@@ -18,7 +18,6 @@ const eslintConfig = defineConfig([
       "react-hooks/refs": "error",
       "react-hooks/set-state-in-effect": "error",
       "react-hooks/preserve-manual-memoization": "error",
-      "perf/no-intl-in-render": "error",
       "perf/no-layout-read-in-layout-effect": "error",
       "perf/no-local-storage-write": "error",
       // Tests load a built file, or a second copy of a module, as `module`.
@@ -49,6 +48,13 @@ const eslintConfig = defineConfig([
     // Parts that stay mounted across routes do not follow the route.
     files: SHELL_FILES,
     rules: { "perf/no-shell-route-subscription": "error" },
+  },
+  {
+    // One module words dates, numbers and "ago" (docs/reference/design/ui/reader-language.html).
+    files: ["app/**", "components/**", "lib/**"],
+    ignores: ["lib/i18n/format.ts"],
+    plugins: { words },
+    rules: { "words/one-language": "error", "words/own-format": "error" },
   },
   {
     // The one module that writes localStorage.

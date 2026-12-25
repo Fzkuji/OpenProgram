@@ -5,6 +5,7 @@ import { join } from 'path';
 import React from 'react';
 import stripAnsi from 'strip-ansi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dateText } from '../../../web/lib/i18n/format.ts';
 import { handleDomainSlash } from '../../src/commands/domainCommands.js';
 import { contextBreakdownText, handleSlash, type SlashContext } from '../../src/commands/handler.js';
 import { SLASH_COMMANDS } from '../../src/commands/registry.js';
@@ -221,12 +222,13 @@ it('/scheduler events tells what started a task, in the language of the interfac
       { at: at - 90000, what: 'passed' as const, en: 'the sender is another', zh: '发件人不符', count: 1, title: 'Offer' },
     ],
   };
+  const time = (seconds: number) => dateText(tr, seconds, 'time');
   expect(eventStateText('t1', state, now).split('\n')).toEqual([
-    'Scheduled task t1: checked 11:59 · next 12:04 · 1 of 12 runs this hour · 2 waiting',
-    '  11:59  Started a run — Rent', '  5/31 11:00  Started nothing — Offer — the sender is another',
+    `Scheduled task t1: checked ${time(at - 60)} · next ${time(at + 240)} · 1 of 12 runs this hour · 2 waiting`,
+    `  ${time(at - 60)}  Started a run — Rent`, `  ${dateText(tr, at - 90000, 'dayTime')}  Started nothing — Offer — the sender is another`,
   ]);
   setLanguage('zh');
-  expect(eventStateText('t1', state, now)).toContain('未启动运行 — Offer — 发件人不符');
+  expect(eventStateText('t1', state, now)).toContain('5月31日 11:00  未启动运行 — Offer — 发件人不符');
 
   vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://worker.invalid');
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json(state));

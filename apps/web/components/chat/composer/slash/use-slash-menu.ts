@@ -243,7 +243,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
       .map<SlashCommand>((s) => ({
         name: "/" + s.name,
         source: "skill",
-        description: s.description || `Activate the ${s.name} skill`,
+        description: s.description || translateText(`Activate the ${s.name} skill`, `启用 Skill：${s.name}`),
         run(rest, { setInput }) {
           const trail = rest ? " " + rest : " ";
           setInput("/skill " + s.name + trail, true);
@@ -268,7 +268,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         name: c.name.startsWith("/") ? c.name : "/" + c.name,
         source: c.source,
         description:
-          c.description || `${c.source_label || c.source} command`,
+          c.description || translateText(`${c.source_label || c.source} command`, `来自 ${c.source_label || c.source} 的命令`),
         args: c.argument_hint || undefined,
         run(rest, { setInput, sessionId, sendCommand }) {
           const text = "/" + c.name + (rest ? " " + rest : "");
@@ -320,7 +320,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
     return pluginCommands.map<SlashCommand>((c) => ({
       name: c.name.startsWith("/") ? c.name : "/" + c.name,
       source: "plugin",
-      description: c.description || `Plugin command from ${c.plugin}`,
+      description: c.description || translateText(`Plugin command from ${c.plugin}`, `来自插件 ${c.plugin} 的命令`),
       run(rest, { setInput }) {
         const trail = rest ? " " + rest : " ";
         setInput((c.prompt || c.name) + trail, true);

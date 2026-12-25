@@ -272,7 +272,7 @@ export function BrowserImportDialog({
                       ? text("History", "历史")
                       : item === "bookmarks"
                         ? text("Bookmarks", "书签")
-                        : "Cookies"}
+                        : text("Cookies", "Cookie")}
                   </label>
                 ))}
                 {protectsCookies(browser?.id) && (

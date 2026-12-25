@@ -9,6 +9,7 @@ import { ChromeIcon } from "@/components/animated-icons";
 import { desktopBridge, type DesktopHistoryEntry } from "@/lib/desktop/desktop-bridge";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useTranslation } from "@/lib/i18n";
+import { dateText, dayText } from "@/lib/i18n/format";
 import { groupHistoryByLocalDate } from "@/lib/chat/history/history-groups";
 import styles from "../pages.module.css";
 import { PageFrame } from "./page-frame";
@@ -17,24 +18,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 const HISTORY_PAGE_SIZE = 250;
 
 const HISTORY_LIST_LIMIT = 5_000;
-
-function formatVisitedAt(value: number, locale: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString(locale, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function historyDateLabel(date: Date, locale: string, today: string, yesterday: string): string {
-  const current = new Date();
-  const startToday = new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime();
-  const startDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  if (startDate === startToday) return today;
-  if (startDate === startToday - 86_400_000) return yesterday;
-  return date.toLocaleDateString(locale, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-}
 
 function historyHost(url: string): string {
   try {
@@ -59,7 +42,7 @@ function HistoryFavicon({ url }: { url: string }) {
 }
 
 export function HistoryPage() {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const history = desktopBridge()?.history;
   const [entries, setEntries] = useState<DesktopHistoryEntry[] | null>(null);
   const [query, setQuery] = useState("");
@@ -117,7 +100,6 @@ export function HistoryPage() {
     );
   }
 
-  const dateLocale = locale === "zh" ? "zh-CN" : "en-US";
   const groups = groupHistoryByLocalDate(entries ?? []);
 
   async function handleClearAll() {
@@ -181,7 +163,7 @@ export function HistoryPage() {
         <div className="browsing-history-list">
           {groups.map((group) => (
             <section key={group.key} className="browsing-history-group">
-              <h2>{historyDateLabel(group.date, dateLocale, text("Today", "今天"), text("Yesterday", "昨天"))}</h2>
+              <h2>{dayText(text, group.date, undefined, "long")}</h2>
               {group.entries.map((entry) => {
                 const entryKey = `${entry.url}:${entry.visitedAt}`;
                 return (
@@ -198,7 +180,7 @@ export function HistoryPage() {
                       }}
                       aria-label={text("Select history entry", "选择历史记录")}
                     />
-                    <span className="browsing-history-time">{formatVisitedAt(entry.visitedAt, dateLocale)}</span>
+                    <span className="browsing-history-time">{dateText(text, entry.visitedAt, "time")}</span>
                     <HistoryFavicon url={entry.faviconUrl} />
                     <button
                       type="button"

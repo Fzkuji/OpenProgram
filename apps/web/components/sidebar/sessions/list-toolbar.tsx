@@ -7,6 +7,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useShortcutCaps } from "@/lib/keybindings/use-keybindings";
 import { DEFAULT_RECENTS_VIEW, setRecentsView, useRecentsView, type RecentsShow } from "@/lib/prefs/recents-view";
 import { useSessionStore } from "@/lib/session-store";
+import { stateWords } from "@/lib/session-store/conversation-state";
 import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { MovesOn } from "../moves";
 import { useWideList } from "../use-wide-list";
@@ -91,9 +92,9 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
               <span className="@max-[210px]:hidden">{total}</span>
             </button>
           )}
-          {chip("running", text("Running", "运行中"), running, "var(--status-working)")}
-          {chip("attention", text("Needs you", "需要处理"), attention, "var(--status-needs-input)")}
-          {chip("unread", text("Unread", "未读"), unread, "var(--status-unread)", keys)}
+          {chip("running", stateWords("working", text), running, "var(--status-working)")}
+          {chip("attention", text("Needs you", "需要你处理"), attention, "var(--status-needs-input)")}
+          {chip("unread", stateWords("unread", text), unread, "var(--status-unread)", keys)}
         </div>
       {wide ? <DensityToggle /> : null}
       {show === "unread" ? <span data-flip="unread-menu">{unreadMenu}</span> : null}

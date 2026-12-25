@@ -8,12 +8,16 @@ import { installLoader } from "../../_support/load.mjs";
 
 installLoader();
 const S = await import("../../../lib/models/provider-state.ts");
+const { untilText } = await import("../../../lib/i18n/format.ts");
 
 const en = (english) => english;
 const zh = (_english, chinese) => chinese;
 // 2026-11-14 10:00 local time.
 const NOW = new Date(2026, 10, 14, 10, 0).getTime() / 1000;
 const at = (h, m = 0, dayOffset = 0) => new Date(2026, 10, 14 + dayOffset, h, m).getTime() / 1000;
+
+/** 14:30 today, as this computer's English writes it. */
+const HALF_TWO = untilText(en, at(14, 30), NOW);
 
 const provider = (fields = {}) => ({
   id: "openai-codex", configured: true, state: "ready", until: null, fix: null,
@@ -30,7 +34,7 @@ test("a provider that needs action says so in one word, in its tone", () => {
   assert.deepEqual(S.stateWord(provider({ state: "invalid_key" }), en), { label: "Invalid key", tone: "danger" });
   assert.deepEqual(S.stateWord(provider({ state: "not_configured" }), zh), { label: "未配置", tone: "muted" });
   assert.deepEqual(S.stateWord(provider({ state: "rate_limited", until: at(14, 2) }), en, NOW),
-    { label: "Rate limited · 14:02", tone: "warning" });
+    { label: `Rate limited · ${untilText(en, at(14, 2), NOW)}`, tone: "warning" });
   assert.equal(S.stateWord(provider(), en), null);
   assert.equal(S.stateWord(provider({ state: "unknown" }), en), null);
   assert.equal(S.needsAction(provider({ state: "rate_limited" })), false);
@@ -47,14 +51,6 @@ test("the bar colour turns at 80 % and 95 % used, and when spent", () => {
   assert.equal(S.quotaTone(null), "normal");
 });
 
-test("reset times read as a clock today, a weekday this week, a date later", () => {
-  assert.equal(S.clockLabel(at(14, 30), en, NOW), "14:30");
-  const tomorrow = at(9, 5, 1);
-  assert.match(S.clockLabel(tomorrow, en, NOW), /^[A-Z][a-z]{2} 09:05$/);
-  assert.match(S.clockLabel(tomorrow, zh, NOW), /^周. 09:05$/);
-  assert.equal(S.clockLabel(at(9, 0, 20), en, NOW), "12/4");
-});
-
 test("the trigger is marked, in red, only when the provider cannot answer or its quota is nearly spent", () => {
   assert.equal(S.triggerMark(provider({ quota: quota(0.3) }), en, NOW), null);
   assert.equal(S.triggerMark(undefined, en), null);
@@ -64,7 +60,7 @@ test("the trigger is marked, in red, only when the provider cannot answer or its
   // A temporary rate limit is a word in the menu, not a mark on the trigger.
   assert.equal(S.triggerMark(provider({ state: "rate_limited", until: at(14, 2) }), en, NOW), null);
   const spent = S.triggerMark(provider({ attention: true, quota: quota(0.02, { warn: true }) }), en, NOW);
-  assert.deepEqual(spent, { tone: "danger", detail: "5h · 2% left · resets 14:30" });
+  assert.deepEqual(spent, { tone: "danger", detail: `5h · 2% left · resets ${HALF_TWO}` });
   assert.deepEqual(S.triggerMark(provider({ attention: true, state: "no_credit" }), en),
     { tone: "danger", detail: "No credit" });
   assert.deepEqual(S.triggerMark(provider({ attention: true, state: "not_configured" }), en),
@@ -84,12 +80,12 @@ test("a fix leads to the provider's page, to Add provider when nothing is saved,
 });
 
 test("balances read in their currency", () => {
-  assert.equal(S.balanceLabel({ amount: 18.42, unit: "usd" }), "$18.42");
-  assert.equal(S.balanceLabel({ amount: 0, unit: "CNY" }), "¥0.00");
-  assert.equal(S.balanceLabel({ amount: 1200, unit: "credits" }), "1,200 credits");
+  assert.equal(S.balanceLabel({ amount: 18.42, unit: "usd" }, en), "$18.42");
+  assert.equal(S.balanceLabel({ amount: 0, unit: "CNY" }, en), "¥0.00");
+  assert.equal(S.balanceLabel({ amount: 1200, unit: "credits" }, en), "1,200 credits");
   // A fractional amount is grouped too, as the Providers page writes it.
-  assert.equal(S.balanceLabel({ amount: 38991.8227175, unit: "credits" }), "38,991.82 credits");
-  assert.equal(S.balanceLabel({ amount: 1234.5, unit: "usd" }), "$1,234.50");
+  assert.equal(S.balanceLabel({ amount: 38991.8227175, unit: "credits" }, en), "38,991.82 credits");
+  assert.equal(S.balanceLabel({ amount: 1234.5, unit: "usd" }, en), "$1,234.50");
 });
 
 test("the submenu header lists windows worst first, then amounts", () => {
@@ -105,7 +101,7 @@ test("the submenu header lists windows worst first, then amounts", () => {
     limit("rpm", "Req/min", {}),
   ], en, NOW);
   assert.deepEqual(rows.map((r) => [r.label, r.pct, r.reset, r.value, r.tone]), [
-    ["5h", 8, "14:30", null, "warning"], ["Week", 71, null, null, "normal"], ["Balance", null, null, "$18.42", "normal"],
+    ["5h", 8, HALF_TWO, null, "warning"], ["Week", 71, null, null, "normal"], ["Balance", null, null, "$18.42", "normal"],
   ]);
   assert.equal(rows[0].left, 0.08);
   assert.equal(rows[2].left, null);
@@ -119,7 +115,7 @@ test("the header lists the ring's limit and the balance before the status read a
   });
   // No status read yet: the ring's limit and the balance, both stale.
   assert.deepEqual(S.headerRows([], picker, en, NOW).map((r) => [r.label, r.pct, r.reset, r.value, r.stale]), [
-    ["Weekly", 16, "Wed 02:22", null, true], ["Credits", null, null, "38,991.82 credits", true],
+    ["Weekly", 16, untilText(en, at(2, 22, 4), NOW), null, true], ["Credits", null, null, "38,991.82 credits", true],
   ]);
   // Once it arrives its rows win; the ring's limit is not listed twice.
   const limit = (key, label, fields) => ({
@@ -167,7 +163,7 @@ test("the spent-quota card names the provider, the limit and when it resets", ()
     other_limits: [{ label: "Week", left_fraction: 0.71, resets_at: null }],
   };
   assert.deepEqual(S.quotaCardText(cause, "OpenAI Codex", en, { now: NOW }),
-    { title: "OpenAI Codex 5h limit reached", detail: "Resets 14:30 · Week 71% left" });
+    { title: "OpenAI Codex 5h limit reached", detail: `Resets ${HALF_TWO} · Week 71% left` });
   assert.deepEqual(S.quotaCardText(cause, "OpenAI Codex", zh, { now: NOW }),
     { title: "OpenAI Codex 5h 额度已用完", detail: "14:30 重置 · Week 剩 71%" });
   const broke = { cause: "quota_exhausted", http_status: 402, provider: "kimi", limit: null, resets_at: null, other_limits: [] };

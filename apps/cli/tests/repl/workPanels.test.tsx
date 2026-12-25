@@ -29,7 +29,7 @@ describe('/running', () => {
       expect(screen(view)).toContain('2 running');
       await sendText('/running');
       await view.settle();
-      expect(screen(view)).toMatch(/npm test.*20s · 3 passed.*Search \(github\).*MCP · 1m.*Part of the running turn.*bash/);
+      expect(screen(view)).toMatch(/npm test.*20s · 3 passed.*Search \(github\).*MCP · 1m 0s.*Part of the running turn.*bash/);
       await view.type(KEYS.enter);
       await view.type(KEYS.enter);
       await view.settle();

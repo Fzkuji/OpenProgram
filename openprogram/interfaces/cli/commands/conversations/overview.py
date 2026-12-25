@@ -18,6 +18,7 @@ from openprogram.host.language import tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.terminal import ago, cells
+from openprogram.state.messages.conversation_state import NEEDS_USER, WORDS
 
 #: Seconds between two looks of ``--watch``. An unchanged list answers with its digest alone.
 WATCH_INTERVAL = 1.0
@@ -26,13 +27,10 @@ STORED_INTERVAL = 5.0
 #: The narrowest a project's column gets before there is one fewer.
 COLUMN_MIN = 44
 COLUMN_GAP = 3
+#: What a section by state or by date is called.
 _NAMES = {
-    "needs_input": "Waiting for you", "failed": "Failed", "working": "Running", "unread": "Unread", "idle": "Idle",
-    "today": "Today", "yesterday": "Yesterday", "week": "Past week", "earlier": "Earlier",
-}
-_NAMES_ZH = {
-    "needs_input": "等待你处理", "failed": "失败", "working": "正在运行", "unread": "未读", "idle": "空闲",
-    "today": "今天", "yesterday": "昨天", "week": "过去一周", "earlier": "更早",
+    **WORDS, "today": ("Today", "今天"), "yesterday": ("Yesterday", "昨天"),
+    "week": ("Past week", "过去一周"), "earlier": ("Earlier", "更早"),
 }
 
 
@@ -58,7 +56,7 @@ class Painter(terminal.Style):
         if where:
             place = self.fit(" · ".join(x for x in (row["project"], row.get("machine")) if x), max(0, min(30, width // 3)))
         title = self.fit(row["title"], width - 2 - 5 - (cells(place) + 2 if place else 0))
-        title = self.paint(title, "1" if row["state"] in ("needs_input", "failed") else "")
+        title = self.paint(title, "1" if row["state"] in NEEDS_USER else "")
         return f"{self.mark(row['state'])} {title}{'  ' + self.paint(place, '2') if place else ''}{self.paint(self.fit(last, 5, right=True), '2')}"
 
     def project(self, project: dict, width: int) -> list[str]:
@@ -112,7 +110,7 @@ class Painter(terminal.Style):
                     out += [f"{self.paint(name, '1;4')}  {self.paint(str(section['count']), '2')}  {note}".rstrip(), ""]
                 out += self.columns(list(enumerate(section["projects"])))
             else:
-                out.append(f"{self.paint(tr(_NAMES[section['key']], _NAMES_ZH[section['key']]), '1')}  {self.paint(str(section['count']), '2')}")
+                out.append(f"{self.paint(tr(*_NAMES[section['key']]), '1')}  {self.paint(str(section['count']), '2')}")
                 out += [self.row({**row, "machine": names.get(row["machine_id"])}, self.width, where=True) for row in section["rows"]]
                 hidden = section["count"] - len(section["rows"])
                 if hidden > 0:

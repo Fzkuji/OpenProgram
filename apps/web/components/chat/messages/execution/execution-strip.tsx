@@ -24,6 +24,7 @@ import { parseToolArgs, presentProviderSearch, presentTool, summarizeResult, typ
 import { parseSearchSources, searchQuery } from "@/lib/chat/transcript/web-sources";
 import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
+import { doingOf, doingWords } from "./doing";
 import { basename, capitalise, livePhrase, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { ShowAllDetails } from "@/components/interface-view/show-all-details";
@@ -40,6 +41,7 @@ import type { AssistantBlock, ChatMsg, DetailNode } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
 import type { TNode } from "./tree-types";
 import { useTranslation } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import { useMachineNames } from "@/lib/machines/store";
 import {
   useExecutionStreamStore,
@@ -611,7 +613,7 @@ export const FunctionStep = memo(function FunctionStep({
   const fullLines = block.full_output?.total_lines;
   const fullNote = block.full_output && fullResult === undefined
     ? (fullLines
-      ? text(`${fullLines.toLocaleString()} lines · full output saved`, `共 ${fullLines.toLocaleString()} 行，全文已保存`)
+      ? text(`${countText(text, fullLines)} lines · full output saved`, `共 ${countText(text, fullLines)} 行，全文已保存`)
       : text("Full output saved", "全文已保存"))
     : undefined;
   const detailStatus = loadingFull ? "running" : words.status;
@@ -958,22 +960,10 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const targetSessionId = attach.session_id || "";
   const targetHead = attach.head_id || "";
   const chatKey = targetSessionId ? subAgentChatKey(targetSessionId, subAgentKey(card)) : "";
-  const liveActivity = useSessionStore((state) => {
+  const doing = useSessionStore((state) => {
     if (!running || !chatKey) return "";
-    const order = state.messageOrder[chatKey];
-    if (!order || order.length === 0) return "";
-    const last = state.rowsByView[chatKey]?.[order[order.length - 1]];
-    if (!last) return "";
-    const blocks = last.blocks;
-    if (Array.isArray(blocks) && blocks.length > 0) {
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i];
-        if (b?.type === "tool" && b.tool) {
-          return presentTool(b.tool, typeof b.input === "string" ? b.input : undefined, text).title || b.tool;
-        }
-      }
-    }
-    return oneLineSummary(last.content || "", 64);
+    const reply = state.rowsByView[chatKey]?.[state.messageOrder[chatKey]?.at(-1) ?? ""];
+    return reply ? doingWords(doingOf(reply.blocks ?? [], { retry: reply.retryStatus }), text) : "";
   });
   const startedAtMs = subAgentStartedAtMs(card);
   const nowMs = useNow(running && startedAtMs !== null ? ELAPSED_CADENCE : null, startedAtMs ?? 0);
@@ -984,7 +974,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const statusNote: React.ReactNode = cancelling
     ? text("cancelling…", "正在取消")
     : running
-      ? <ShimmerText className="tl-agent-shimmer" text={liveActivity || text("running…", "运行中…")} />
+      ? <ShimmerText className="tl-agent-shimmer" text={doing || text("running…", "运行中…")} />
       : isCancelled
         ? text("cancelled", "已取消")
         : isError

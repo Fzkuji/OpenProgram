@@ -407,6 +407,7 @@ export function EditDialog({
                   id="mcp-cmd"
                   value={state.command}
                   onChange={(e) => setState({ ...state, command: e.target.value })}
+                  // one language: an example to type
                   placeholder="npx -y @drawio/mcp"
                   className="font-mono"
                 />
@@ -454,6 +455,7 @@ export function EditDialog({
                   id="mcp-headers"
                   value={state.headers}
                   onChange={(e) => setState({ ...state, headers: e.target.value })}
+                  // one language: an example to type
                   placeholder="X-Tenant: acme"
                   className="min-h-[60px] font-mono text-fs-base"
                 />
@@ -509,6 +511,7 @@ export function EditDialog({
                       id="mcp-oa-scope"
                       value={state.oauthScope}
                       onChange={(e) => setState({ ...state, oauthScope: e.target.value })}
+                      // one language: an example to type
                       placeholder="read write"
                       className="font-mono"
                     />

@@ -32,6 +32,8 @@ import "@/lib/net/ws/ws-events";
 import { useSessionStore } from "@/lib/session-store";
 import { NO_BRANCHES, branchKeys, branchParam, branchesAsked, type ExecutionBranch } from "./execution-branches";
 import { activityReadIsFresh, activityReadKey, lastActivityRead, activityReadStart, onRunMoves, openExecutionsKey, rememberActivityRead, type RunStep } from "./activity-reads";
+import { translateText } from "@/lib/i18n";
+import { sayStopRequested } from "@/lib/chat/run/stop-notices";
 
 export type ExecutionDebuggerController = {
   /** The listed executions, newest first: the ones still open and, in the
@@ -119,7 +121,7 @@ const retryDelay = (failures: number) => Math.min(RETRY_MAX_MS, 1000 * 2 ** fail
 function errorMessage(error: unknown): string {
   return error instanceof ExecutionApiError || error instanceof Error
     ? error.message
-    : "Execution request failed.";
+    : translateText("Execution request failed.", "执行请求失败。");
 }
 
 /** The record of one execution as the inspector last read it; an open run in
@@ -369,8 +371,9 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
   }, [snapshots, cursors]);
 
   const command = useCallback(async (commandValue: ExecutionCommand): Promise<CommandResult> => {
-    if (commandValue.action === "execution.pause") showToast("Pause requested. Waiting for the current operation to finish; use Stop to interrupt it.");
-    if (commandValue.action === "execution.cancel") showToast("Stop requested. Cancelling the current operation…");
+    if (commandValue.action === "execution.pause") showToast(translateText("Pause requested. Waiting for the current operation to finish; use Stop to interrupt it.",
+      "已请求暂停，正在等待当前操作完成；要立即中断请使用“停止”。"));
+    if (commandValue.action === "execution.cancel") sayStopRequested();
     try {
       const result = await postExecutionCommand(commandValue);
       const resultExecution = result.execution;

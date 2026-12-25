@@ -7,7 +7,7 @@
 <dl class="pairs">
 <dt>结束后</dt><dd>读取了 3 个文件，搜索了"tl-toggle"，修改了 execution-strip.tsx <code translate="no">+12 −4</code></dd>
 <dt>运行中</dt><dd>读取了 2 个文件，正在运行命令…</dd>
-<dt>等待</dt><dd>1 个步骤等待审批，1 个排队中</dd>
+<dt>等待</dt><dd>1 个步骤等待审批，1 个步骤排队中</dd>
 <dt>失败</dt><dd>修改了 app.tsx，运行了 2 条命令 · 1 个失败 <code translate="no">+3 −3</code></dd>
 </dl>
 
@@ -46,7 +46,7 @@
 <tr><th scope="row">名称</th><td>桶里恰好一个不同目标时才写目标名；电脑桶的目标不全是应用时，写出两个，或写第一个和总数。同一文件的重复调用只算一次。文件写 basename，搜索词加引号并截到 24 字符，抓取只写域名，命令从不写出。</td></tr>
 <tr><th scope="row">数字</th><td>英文一个用 "a"/"an"，更多用数字。中文始终用数字加量词（<code translate="no">1 条命令</code>、<code translate="no">3 个文件</code>、<code translate="no">2 次</code>）。</td></tr>
 <tr><th scope="row">失败</th><td>标签后跟柔和的红色“· N 个失败”。状态为 <code translate="no">failed</code> 的调用计入它的桶，但不计入徽标。被停止、被拒绝或未获允许的调用不算失败。</td></tr>
-<tr><th scope="row">未运行</th><td>只有正在运行或运行过的调用按种类命名。其余的按状态和原因各写一个短语，排在各种类之后：“1 个步骤等待审批”“1 个排队中”“1 个已拒绝”“1 个未获允许”“1 个未运行”，不写文件名和命令。等待回答的调用按进行中写：“正在提问…”。</td></tr>
+<tr><th scope="row">未运行</th><td>只有正在运行或运行过的调用按种类命名。其余的按状态和原因各写一个短语，排在各种类之后：“1 个步骤等待审批”“2 个步骤排队中”“1 个步骤已拒绝”“1 个步骤未获允许”“1 个步骤未运行”，不写文件名和命令。数字和名词由 <code translate="no">headingOf</code> 加在每种状态的文字前面。等待回答的调用按进行中写：“正在提问…”。</td></tr>
 <tr><th scope="row">运行中</th><td>进行中调用的桶移到行尾，用现在时加“…”，闪光保留。调用结束后回到第一次出现的位置，恢复过去时。</td></tr>
 <tr><th scope="row">宽度</th><td>单行 28px。标签 <code translate="no">min-width:0</code> 加 CSS 省略号；失败提示、徽标、箭头 <code translate="no">flex:none</code>。没有字符预算。</td></tr>
 <tr><th scope="row">悬停</th><td>没有提示：这是记录内容，展开就能看到每次调用</td></tr>

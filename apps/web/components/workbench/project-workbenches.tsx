@@ -7,8 +7,8 @@ import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { Input } from "@/components/ui/input";
 import { ManageEmptyState } from "@/components/ui/manage-page";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { createWorkbenchFile } from "@/lib/workbench/create-workbench";
@@ -25,7 +25,7 @@ type Listing = { owner: string; items: ProjectWorkbench[]; truncated: boolean; f
 /** History's Workbenches tab: every .canvas in the project, newest first,
  *  each drawn as a thumbnail of its cards. A click opens it. */
 export function ProjectWorkbenches({ projectId, query = "" }: { projectId: string; query?: string }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [listing, setListing] = useState<Listing | null>(null);
   const load = useCallback(() => {
     let live = true;
@@ -106,7 +106,7 @@ export function ProjectWorkbenches({ projectId, query = "" }: { projectId: strin
                 <small>
                   {[item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : text("Project root", "项目根目录"),
                     text(`${item.cards} card${item.cards === 1 ? "" : "s"}`, `${item.cards} 张卡片`),
-                    formatRelativeTime(item.mtime, locale === "zh" ? "zh" : "en")].join(" · ")}
+                    agoText(text, item.mtime)].join(" · ")}
                 </small>
               </span>
             </button>

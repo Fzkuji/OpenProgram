@@ -432,7 +432,7 @@ def _action_inspect(db, session_id: str) -> str:
             head = b.get("head_msg_id") or "?"
             bname = f" «{b['name']}»" if b.get("name") else ""
             lines.append(f"    - {sid}:{head}{bname}")
-    preview = _last_text(sid, head_id=row.get("head_id"))
+    preview = _last_text(sid, head_id=row.get("head_id"))[0]
     if preview:
         lines.append(f"  latest_message: “{preview}”")
     return "\n".join(lines)

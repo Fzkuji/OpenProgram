@@ -33,8 +33,8 @@ import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { cn } from "@/lib/utils";
 import { MachineIcon } from "@/components/machines/machine-icon";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { systemAccessQuery } from "@/lib/settings/system-page-queries";
@@ -340,8 +340,8 @@ export function MachinesSettings() {
               )}
               <div className="truncate text-fs-sm text-text-muted">
                 {text(
-                  `Opens this computer · used ${formatRelativeTime(device.last_used_at, lang)}`,
-                  `打开这台电脑 · ${formatRelativeTime(device.last_used_at, lang)}使用过`,
+                  `Opens this computer · used ${agoText(text, device.last_used_at)}`,
+                  `打开这台电脑 · ${agoText(text, device.last_used_at)}使用过`,
                 )}
               </div>
             </div>

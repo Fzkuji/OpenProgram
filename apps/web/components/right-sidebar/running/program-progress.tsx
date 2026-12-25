@@ -8,9 +8,9 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isEmptyOutput, missingBefore, omittedWords, type OutputBlock, type ProgramOutputText } from "@/lib/execution/program-output";
 import type { ProcessProgress } from "@/lib/net/execution/process-client";
+import { formatElapsed } from "@/lib/format-utils/elapsed";
+import { countText, type Text } from "@/lib/i18n/format";
 import styles from "./program-progress.module.css";
-
-type Text = (en: string, zh: string) => string;
 
 export type ProgressLook = {
   /** 0..1, or null when the amount is unknown. */
@@ -28,32 +28,12 @@ export type ProgressLook = {
 
 const BYTES = /^[kMGTP]?i?B$/;
 
-function amount(value: number, unit?: string | null): string {
-  if (unit && BYTES.test(unit) || value >= 100_000) {
-    return new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value);
-  }
-  return Number.isInteger(value) ? value.toLocaleString() : value.toFixed(1);
+function amount(value: number, unit: string | null, text: Text): string {
+  if (unit && BYTES.test(unit) || value >= 100_000) return countText(text, value, "compact");
+  return Number.isInteger(value) ? countText(text, value) : value.toFixed(1);
 }
 
-/** "45s", "1m 4s", "2h 5m": for figures in a narrow panel. */
-export function clock(value: number): string {
-  const s = Math.max(0, Math.round(value));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`;
-  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`;
-}
-
-export function seconds(value: number, text: Text): string {
-  const s = Math.max(0, Math.round(value));
-  if (s < 60) return text(`${s} s`, `${s} 秒`);
-  const m = Math.floor(s / 60), rest = s % 60;
-  if (m < 60) return rest ? text(`${m} min ${rest} s`, `${m} 分 ${rest} 秒`) : text(`${m} min`, `${m} 分钟`);
-  const h = Math.floor(m / 60);
-  return m % 60 ? text(`${h} h ${m % 60} min`, `${h} 小时 ${m % 60} 分`) : text(`${h} h`, `${h} 小时`);
-}
-
-export function progressLook(progress: ProcessProgress | null | undefined): ProgressLook | null {
+export function progressLook(progress: ProcessProgress | null | undefined, text: Text): ProgressLook | null {
   if (!progress) return null;
   const { current, total } = progress;
   const known = current != null && total != null && total > 0;
@@ -62,14 +42,14 @@ export function progressLook(progress: ProcessProgress | null | undefined): Prog
   const counted = progress.source === "bar" ? null : progress.label || null;
   let count: string | null = null;
   if (known && unit === "%") count = `${Math.round(current!)}%`;
-  else if (known) count = `${amount(current!, unit)} / ${amount(total!, unit)}${unit ? ` ${unit}` : ""}${counted ? ` ${counted}` : ""}`;
+  else if (known) count = `${amount(current!, unit, text)} / ${amount(total!, unit, text)}${unit ? ` ${unit}` : ""}${counted ? ` ${counted}` : ""}`;
   const per = unit && BYTES.test(unit) ? unit : null;
   return {
     fraction: known && progress.state !== "indeterminate" ? Math.min(1, current! / total!) : null,
     count,
     stage: progress.source === "bar" ? progress.label || null : null,
     rate: progress.rate ? `${progress.rate >= 10 ? Math.round(progress.rate) : progress.rate.toFixed(1)}${per ? ` ${per}` : ""}/s` : null,
-    eta: progress.eta != null && known && current! < total! ? clock(progress.eta) : null,
+    eta: progress.eta != null && known && current! < total! ? formatElapsed(progress.eta, text) : null,
     failed: progress.state === "error",
   };
 }

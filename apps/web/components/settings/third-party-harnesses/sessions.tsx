@@ -27,6 +27,7 @@ import { folderName } from "@/lib/files/prose-file-paths";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { harnessSessionUrl } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
+import { agoText, countText, type Text } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 
 export type Totals = {
@@ -85,18 +86,7 @@ function cost(value: number, unpriced: number): string {
   return fmtCost(value) + (unpriced > 0 ? "+" : "");
 }
 
-function useAgo() {
-  const { text } = useTranslation();
-  return (ts: number) => {
-    const s = Date.now() / 1000 - ts;
-    if (s < 60) return text("just now", "刚刚");
-    if (s < 3600) return text(`${Math.max(1, Math.round(s / 60))}m ago`, `${Math.max(1, Math.round(s / 60))} 分钟前`);
-    if (s < 86400) return text(`${Math.round(s / 3600)}h ago`, `${Math.round(s / 3600)} 小时前`);
-    return text(`${Math.round(s / 86400)}d ago`, `${Math.round(s / 86400)} 天前`);
-  };
-}
-
-function filesText(text: (en: string, zh: string) => string, files: number, size: number): string {
+function filesText(text: Text, files: number, size: number): string {
   return text(`${files} ${files === 1 ? "file" : "files"}`, `${files} 个文件`) + ` · ${formatBytes(size)}`;
 }
 
@@ -120,7 +110,6 @@ export function SessionList({
   label: (agent: string) => string;
 }) {
   const { text } = useTranslation();
-  const ago = useAgo();
   // A folder the person opened or folded; the rest follow the default (the newest open).
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [full, setFull] = useState<Set<string>>(new Set());
@@ -209,12 +198,12 @@ export function SessionList({
                       >
                         <div className={local.sessionTitle}>{s.title || text("Untitled session", "未命名会话")}</div>
                         <div className={local.sessionMeta}>
-                          {[s.branch, s.models.slice(0, 2).join(", "), clientName(s.client), ago(s.last_ts)].filter(Boolean).join(" · ")}
+                          {[s.branch, s.models.slice(0, 2).join(", "), clientName(s.client), agoText(text, s.last_ts)].filter(Boolean).join(" · ")}
                         </div>
                       </button>
                       <div className={`${local.sessionNum} max-[560px]:hidden`}>
                         {fmtNum(s.total_tokens)}
-                        <div className={local.sessionMeta}>{text(`${s.calls.toLocaleString()} calls`, `${s.calls.toLocaleString()} 次调用`)}</div>
+                        <div className={local.sessionMeta}>{text(`${countText(text, s.calls)} calls`, `${countText(text, s.calls)} 次调用`)}</div>
                       </div>
                       <div className={local.sessionNum}>{cost(s.cost, s.unpriced_calls)}</div>
                       <div className="flex items-center gap-[2px]">
@@ -286,7 +275,7 @@ function SessionDetail({ session: s }: { session: Session }) {
       {detail?.messages != null && (
         <>
           <dt>{text("Messages", "消息")}</dt>
-          <dd>{detail.messages.toLocaleString()}</dd>
+          <dd>{countText(text, detail.messages)}</dd>
         </>
       )}
     </dl>
@@ -303,7 +292,6 @@ export function TrashList({
   onRestore: (entry: Trashed) => void;
 }) {
   const { text } = useTranslation();
-  const ago = useAgo();
   if (trash.length === 0) return <div className={usage.muted}>{text("The trash is empty.", "回收站是空的。")}</div>;
   return (
     <div className={local.sessions}>
@@ -313,7 +301,7 @@ export function TrashList({
           <div className={local.sessionMain}>
             <div className={local.sessionTitle}>{t.title || text("Untitled session", "未命名会话")}</div>
             <div className={local.sessionMeta}>
-              {[folderName(t.cwd), label(t.agent), text(`deleted ${ago(t.deleted)}`, `${ago(t.deleted)}删除`), filesText(text, t.files, t.size)].filter(Boolean).join(" · ")}
+              {[folderName(t.cwd), label(t.agent), text(`deleted ${agoText(text, t.deleted)}`, `${agoText(text, t.deleted)}删除`), filesText(text, t.files, t.size)].filter(Boolean).join(" · ")}
             </div>
           </div>
           <Button variant="elevated" size="sm" onClick={() => onRestore(t)}>{text("Restore", "恢复")}</Button>

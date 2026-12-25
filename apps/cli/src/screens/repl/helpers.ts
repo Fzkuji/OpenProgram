@@ -1,11 +1,5 @@
 import type { AgentInfo } from './types.js';
 
-export const tsToDate = (ts?: number): string => {
-  if (!ts) return '';
-  const d = new Date(ts * 1000);
-  return d.toLocaleDateString();
-};
-
 /**
  * Generate a 10-char hex id for a freshly minted local conversation.
  * Mirrors the server's ``"local_" + uuid().hex[:10]`` shape from

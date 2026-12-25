@@ -1,3 +1,4 @@
+// one language in this file: its errors are read by an agent
 // Desktop bridge menu responsibilities.
 import { subscribeScreenshots } from "./bridge-screenshot";
 import { subscribeOpenPath } from "./bridge-open-path";

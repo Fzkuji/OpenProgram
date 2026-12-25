@@ -10,7 +10,7 @@ from openprogram.interfaces.server.transcript.rows import project_rows
 from openprogram.models.listing import auto_model
 from openprogram.models.providers.failures import errors
 from openprogram.models.providers.failures.errors import ErrorReason, LLMError, failure_cause, taxonomy_fields
-from openprogram.models.providers.failures.failure_text import headline, headline_fields
+from openprogram.state.messages.failure_text import headline, headline_fields, words_of
 from openprogram.models.providers.failures.limit_reset import reset_time
 from openprogram.runtime.harnesses import failure
 
@@ -129,6 +129,26 @@ def test_a_refusal_keeps_its_sentence_through_the_errors_that_wrap_it():
     assert failure_cause(wrapped) == pair
     # A failed reply raised again from its message keeps what it carried.
     assert failure_cause(LLMError(message="again", failure=pair)) == pair
+
+
+@pytest.mark.parametrize("path, field", [("/properties/args", "args"), ("/properties/a/items", "/properties/a/items")])
+def test_a_rejected_tool_definition_is_read_from_the_text_and_names_the_tool(path, field):
+    detail = (f"""[error] LLMError: Claude Code: API Error: 502 HTTP 400: {{"message": "Invalid schema for function 'Workflow': """
+              f"""At schema path {path}, schema must specify a type"}}""")
+    en, zh = headline("invalid", None, None, detail)
+    assert en == f"The model rejected the definition of Workflow’s {field} parameter before it could reply."
+    assert zh == f"模型未能开始回复，因为 Workflow 工具的参数 {field} 定义无效。"
+    # An old reply without the details has the error as its text.
+    assert words_of({"status": "error"}, detail) == words_of({"status": "failed", "error_detail": detail}, "") == (en, zh)
+
+
+def test_one_line_of_a_failed_reply_is_its_sentence_and_never_the_raw_text():
+    raw = "[error] LLMError: code: 401 - {'error': {'message': 'Incorrect API key'}}"
+    kept = {"error_reason": "auth", "error_cause": {"cause": "invalid_key"}, "error_detail": raw}
+    assert words_of({"status": "error", **kept}, raw) == words_of({"status": "failed", **kept}, raw) == headline(None, kept["error_cause"])
+    unsaid = words_of({"type": "error", "error_detail": raw}, raw)
+    assert unsaid == ("This reply could not be completed.", "本次回复未能完成。") == words_of({"status": "failed"}, None)
+    assert words_of({"status": "completed", **kept}, "Done.") == ("Done.", "Done.")
 
 
 def test_the_error_frame_and_the_row_read_again_say_the_same():

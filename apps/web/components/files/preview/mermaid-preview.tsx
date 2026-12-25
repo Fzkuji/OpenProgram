@@ -87,6 +87,7 @@ export function MermaidPreview({
             </span>
           )}
           <ToolbarSpacer />
+          {/* one language: a product's name */}
           <span className={previewStyles.meta}>Mermaid</span>
         </PreviewToolbar>
         <div className="min-h-0 flex-1 overflow-auto">{fallback}</div>

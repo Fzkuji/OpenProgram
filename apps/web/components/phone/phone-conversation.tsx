@@ -11,11 +11,12 @@
 import { useEffect, useRef } from "react";
 
 import { PeerSessionPane } from "@/components/chat/pane/peer-session-pane";
-import { activityState } from "@/components/sidebar/sessions/activity";
 import { displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { useTranslation } from "@/lib/i18n";
+import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 
@@ -46,8 +47,7 @@ export function PhoneConversation({ sessionId }: { sessionId: string | null }) {
     : s.tabs.find((t) => t.id === s.activeId && t.kind === "session"));
   const sid = sessionId ?? tab?.sessionId ?? null;
   const conv = useSessionStore((s) => sid ? s.conversations[sid] : undefined) as LegacyConv | undefined;
-  const running = useSessionStore((s) => !!(sid && s.runningTasks[sid]));
-  const state = conv ? activityState(conv, running) : running ? "working" : null;
+  const state = conversationState(conv ?? {}, useRunningConversations().has(sid ?? ""));
   const saved = !!conv && !tab?.draft;
   const root = useRef<HTMLDivElement>(null);
   useStepPage(sid);
@@ -66,13 +66,10 @@ export function PhoneConversation({ sessionId }: { sessionId: string | null }) {
   }, [sessionId, tab]);
 
   const title = (conv && displayTitle(conv)) || text("New chat", "新对话");
-  const status = state === "needs_input" ? text("Waiting for you", "等你确认")
-    : state === "working" ? text("Running", "运行中")
-    : state === "failed" ? text("Failed", "失败")
-    : null;
+  const status = state === "idle" || state === "unread" ? null : stateWords(state, text);
 
   return (
-    <Page pageContent={false} className="phone-conversation" data-state={state ?? undefined}>
+    <Page pageContent={false} className="phone-conversation" data-state={state}>
       <Navbar
         // The page under it: the conversation's project, as an iOS
         // navigation bar names the page Back returns to; a long name

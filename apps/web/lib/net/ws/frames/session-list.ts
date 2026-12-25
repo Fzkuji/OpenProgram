@@ -321,7 +321,7 @@ export const sessionListFrames: FrameHandlers = {
       }
       const err = typeof d?.error === "string" && d.error.trim()
         ? d.error
-        : "Failed to update channel binding.";
+        : translateText("Failed to update channel binding.", "无法更新频道绑定。");
       showToast(err, { tone: "error", sessionId: sid });
     }
   },

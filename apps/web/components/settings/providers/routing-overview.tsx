@@ -21,8 +21,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTranslation } from "@/lib/i18n";
+import { agoText, countText, untilText, type Text } from "@/lib/i18n/format";
 import { useChanged } from "@/lib/net/ws/changes";
-import { useNow, whenChanges } from "@/lib/clock/use-now";
+import { AGO, useNow } from "@/lib/clock/use-now";
 import { useSessionStore } from "@/lib/session-store";
 import { agentLogo, agentName, isHarnessProvider } from "@/lib/models/harnesses";
 import { openSession } from "@/lib/tabs/navigation/open-session";
@@ -224,7 +225,7 @@ export function RoutingOverview({
     for (const e of data.events) if (e.ts > 0) times.add(local(e.ts));
     return [...times];
   }, [data]);
-  const clock = useNow(AGO_CADENCE, agoAnchors) / 1000;
+  const clock = useNow(AGO, agoAnchors) / 1000;
   const shownNow = data ? data.now + Math.max(0, clock - (data.read_at ?? clock)) : 0;
 
   const labels = useMemo(() => new Map(providers.map((p) => [p.id, p.label])), [providers]);
@@ -309,9 +310,9 @@ export function RoutingOverview({
 
   const sessions = data?.sessions ?? [];
   const windowLabel = {
-    live: text("last 30 minutes", "近 30 分钟"),
-    day: text("last 24 hours", "近 24 小时"),
-    week: text("last 7 days", "近 7 天"),
+    live: text("last 30 minutes", "最近 30 分钟"),
+    day: text("last 24 hours", "最近 24 小时"),
+    week: text("last 7 days", "最近 7 天"),
   }[dataKey ?? windowKey];
 
   const pending = data !== null && dataKey !== windowKey;
@@ -420,7 +421,7 @@ export function RoutingOverview({
                         {lane.live ? (
                           <><span className={styles.pulse} aria-hidden />{text("Answering", "回答中")}</>
                         ) : (
-                          ago(shownNow, lane.updated_at, text)
+                          agoText(text, lane.updated_at, shownNow)
                         )}
                       </span>
                     </div>
@@ -479,7 +480,7 @@ export function RoutingOverview({
                       <span className={styles.modelName}>{m.model || text("Unknown model", "未知模型")}</span>
                       <span className={styles.modelState}>
                         {failure
-                          ? [reasonLabel(failure.reason, text), ago(shownNow, failure.ts, text)].filter(Boolean).join(" · ")
+                          ? [reasonLabel(failure.reason, text), agoText(text, failure.ts, shownNow)].filter(Boolean).join(" · ")
                           : m.live
                             ? text(`${m.live} answering`, `${m.live} 个在回答`)
                             : text(`${m.lanes} in use`, `${m.lanes} 处在用`)}
@@ -507,7 +508,7 @@ export function RoutingOverview({
                 <span className={styles.arrow}>→</span>
                 {`${providerDisplayName(e.to_provider)} ${e.to_model}`}
               </span>
-              <span className={styles.switchTime}>{ago(shownNow, e.ts, text)}</span>
+              <span className={styles.switchTime}>{agoText(text, e.ts, shownNow)}</span>
             </div>
           ))}
         </div>
@@ -517,12 +518,11 @@ export function RoutingOverview({
   );
 }
 
-type Text = (en: string, zh: string) => string;
-
 function Stat({ value, label, accent, warn }: { value: number; label: (n: number) => string; accent?: boolean; warn?: boolean }) {
+  const { text } = useTranslation();
   return (
     <span className={styles.stat + (accent && value > 0 ? " " + styles.statAccent : "") + (warn ? " " + styles.statWarn : "")}>
-      <span className={styles.statValue}>{value.toLocaleString()}</span>
+      <span className={styles.statValue}>{countText(text, value)}</span>
       <span className={styles.statLabel}>{label(value)}</span>
     </span>
   );
@@ -567,20 +567,6 @@ function reasonLabel(reason: string, text: Text): string {
   }
 }
 
-/** When `ago` of a time next reads differently. */
-const AGO_CADENCE = whenChanges(elapsed => ago(1 + elapsed / 1000, 1, en => en));
-
-export function ago(now: number, ts: number, text: Text): string {
-  if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(now)) return "";
-  const s = Math.max(0, Math.round(now - ts));
-  if (s < 60) return text("just now", "刚刚");
-  const m = Math.round(s / 60);
-  if (m < 60) return text(`${m} min ago`, `${m} 分钟前`);
-  const h = Math.round(m / 60);
-  if (h < 48) return text(`${h} h ago`, `${h} 小时前`);
-  return text(`${Math.round(h / 24)} d ago`, `${Math.round(h / 24)} 天前`);
-}
-
 function AccountChip({ accounts }: { accounts: Account[] }) {
   const { text } = useTranslation();
   if (accounts.length === 0) return null;
@@ -590,9 +576,8 @@ function AccountChip({ accounts }: { accounts: Account[] }) {
     return <Badge variant="destructive" dot>{text(broken.length === 1 ? "1 credential needs attention" : `${broken.length} credentials need attention`, `${broken.length} 个凭据需要处理`)}</Badge>;
   }
   if (waiting.length === accounts.length) {
-    const until = new Date(Math.min(...waiting.map((a) => a.until_ms)));
-    const hhmm = until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    return <Badge variant="warning" dot>{text(`All waiting · back at ${hhmm}`, `全部等待中 · ${hhmm} 恢复`)}</Badge>;
+    const until = untilText(text, Math.min(...waiting.map((a) => a.until_ms)));
+    return <Badge variant="warning" dot>{text(`All waiting · back at ${until}`, `全部等待中 · ${until} 恢复`)}</Badge>;
   }
   if (accounts.length > 1) {
     return <Badge variant="secondary">{text(`${accounts.length} credentials`, `${accounts.length} 个凭据`)}</Badge>;

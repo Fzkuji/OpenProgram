@@ -7,7 +7,7 @@
 <dl class="pairs">
 <dt>Settled</dt><dd>Read 3 files, searched for "tl-toggle", edited execution-strip.tsx <code translate="no">+12 −4</code></dd>
 <dt>Running</dt><dd>Read 2 files, running a command…</dd>
-<dt>Waiting</dt><dd>1 step waits for approval, 1 queued</dd>
+<dt>Waiting</dt><dd>1 step waits for approval, 1 step queued</dd>
 <dt>Failure</dt><dd>Edited app.tsx, ran 2 commands · 1 failed <code translate="no">+3 −3</code></dd>
 </dl>
 
@@ -46,7 +46,7 @@
 <tr><th scope="row">Names</th><td>A bucket names its target only with exactly one distinct target; a computer bucket whose targets are not all applications names two, or the first and how many more. Repeated calls on one file count once. Files show the basename, search patterns are quoted and cut to 24 characters, fetches show the host, commands are never named.</td></tr>
 <tr><th scope="row">Numbers</th><td>English: "a"/"an" for one, digits above. Chinese: always digits with a measure word.</td></tr>
 <tr><th scope="row">Failures</th><td>Muted red "· N failed" after the label. A call in the state <code translate="no">failed</code> counts in its bucket and adds nothing to the badge. Calls that were stopped, declined or refused are no failures.</td></tr>
-<tr><th scope="row">Not run</th><td>Only calls that run or ran are named by kind. The others are one phrase for each state and reason, after the kinds: “1 step waits for approval”, “1 queued”, “1 declined”, “1 not allowed”, “1 not run”. They name no file and no command. A call that waits for an answer reads as in progress: “Asking a question…”.</td></tr>
+<tr><th scope="row">Not run</th><td>Only calls that run or ran are named by kind. The others are one phrase for each state and reason, after the kinds: “1 step waits for approval”, “2 steps queued”, “1 step declined”, “1 step not allowed”, “1 step not run”. <code translate="no">headingOf</code> puts the number and the noun before the words of each state. They name no file and no command. A call that waits for an answer reads as in progress: “Asking a question…”.</td></tr>
 <tr><th scope="row">Running</th><td>The bucket of the call in progress moves to the end, in the present tense with "…"; the shimmer stays. When the call finishes it returns to past tense at its first position.</td></tr>
 <tr><th scope="row">Width</th><td>One 28px line. The label has <code translate="no">min-width:0</code> and a CSS ellipsis; failure note, badge and chevron are <code translate="no">flex:none</code>. No character budget.</td></tr>
 <tr><th scope="row">Hover</th><td>No tip: transcript content, and expanding shows every call</td></tr>

@@ -1,7 +1,10 @@
 "use strict";
-// The language of the App's native parts, the menu bar and the tray menu. The user
+// The language of the App's native parts: menus, dialogs, notices, wait pages. The user
 // chooses it in the page (Settings → General → Language), which tells it here;
 // it is kept in a file, so the next start has it before any page is loaded.
+// Every text of these parts is written where it is used, in both languages:
+// text("Close Tab", "关闭标签页"). tests/check-texts.js reports one that is not.
+// The shell reads the same file for its own pages (shell/store.js).
 
 const fs = require("fs");
 const path = require("path");
@@ -9,8 +12,13 @@ const path = require("path");
 const FILE_NAME = "app-language.json";
 const LANGUAGES = new Set(["en", "zh"]);
 
+let language = "en";
+
+/** One text in the App's language. */
+const text = (en, zh) => (language === "zh" ? zh : en);
+
 function createAppLanguage({ filePath, systemLocale = "" }) {
-  let language = /^zh/i.test(systemLocale) ? "zh" : "en";
+  language = /^zh/i.test(systemLocale) ? "zh" : "en";
   try {
     const stored = JSON.parse(fs.readFileSync(filePath, "utf8")).language;
     if (LANGUAGES.has(stored)) language = stored;
@@ -20,7 +28,6 @@ function createAppLanguage({ filePath, systemLocale = "" }) {
   const listeners = new Set();
   return {
     get: () => language,
-    chinese: () => language === "zh",
     set(next) {
       if (!LANGUAGES.has(next) || next === language) return false;
       language = next;
@@ -40,4 +47,4 @@ function createAppLanguage({ filePath, systemLocale = "" }) {
   };
 }
 
-module.exports = { FILE_NAME, createAppLanguage };
+module.exports = { FILE_NAME, createAppLanguage, text };

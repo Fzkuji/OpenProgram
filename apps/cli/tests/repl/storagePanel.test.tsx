@@ -118,7 +118,7 @@ it('lists the recorded tasks, sends one with the next message and deletes one', 
   };
   try {
     await open();
-    expect(screen(view)).toMatch(/2h 0m\s+for a routine · 4 steps.*not used yet.*shown in "Expenses" and 1 more/);
+    expect(screen(view)).toMatch(/2 h ago\s+for a routine · 4 steps.*not used yet.*shown in "Expenses" and 1 more/);
     for (const key of [KEYS.down, KEYS.enter, KEYS.down, KEYS.enter]) await view.type(key);
     expect(screen(view)).toContain('Delete for good, although 2 conversations show it (2.0 MB)?');
     for (const key of [KEYS.down, KEYS.enter]) await view.type(key);

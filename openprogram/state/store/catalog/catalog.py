@@ -39,7 +39,7 @@ _log = logging.getLogger(__name__)
 
 #: Raised when :func:`row_of` gives another row for the same record, or ``NAMED`` names other documents: every row is
 #: then made again.
-RULE = 6
+RULE = 7
 #: Instead of it in the row of a conversation that has no record yet: any row made from a record replaces it.
 _OLD = 0
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
@@ -217,7 +217,9 @@ def _runs_in(how_far: Any) -> bool:
 
 def _lines(record: Record, db: sqlite3.Connection, head: int | None) -> tuple[str, dict[str, str] | None]:
     """What a person asked last on the branch the conversation is on, which stands under the title, and the last
-    message or finished reply there, whoever wrote it: ``{"role": "user" or "assistant", "text": …}``."""
+    message or finished reply there, whoever wrote it: ``{"role": "user" or "assistant", "text": …}``, with
+    ``text_zh`` where a reader of Chinese has other words, as of a reply that failed."""
+    from openprogram.state.messages.failure_text import words_of
     from openprogram.state.store.session.session_store.preview import message_preview, reply_preview
 
     last: dict[str, str] | None = None
@@ -233,9 +235,14 @@ def _lines(record: Record, db: sqlite3.Connection, head: int | None) -> tuple[st
         if node is None or not is_drawn(node) or not by_person and node.ended is None:
             continue
         texts = [text for _idx, text in said(db, record.files, n)[0]]
-        words = plain(message_preview("".join(texts)) if by_person else reply_preview(texts))
+        if by_person:
+            words = words_zh = plain(message_preview("".join(texts)))
+        else:
+            words, words_zh = (plain(reply_preview([line])) for line in words_of(
+                {**node.attrs, "status": node.status}, reply_preview(texts)))
         if words and last is None:
-            last = {"role": "user" if by_person else "assistant", "text": words}
+            last = {"role": "user" if by_person else "assistant", "text": words,
+                    **({"text_zh": words_zh} if words_zh != words else {})}
         if words and by_person:
             return words, last
     return "", last

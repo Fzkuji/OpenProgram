@@ -14,14 +14,6 @@ import { HoverTip } from "@/components/ui/tooltip";
 import { renderMarkdown, useMarkdownReady } from "../../bubbles/markdown";
 import { formatMessageTime } from "@/lib/chat/transcript/message-time";
 
-function formatEventTime(timestamp?: number): string {
-  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) {
-    return "";
-  }
-  const value = new Date(timestamp > 1e12 ? timestamp : timestamp * 1000);
-  return formatMessageTime(value);
-}
-
 /** Split "Context compaction failed: <detail>" (or Chinese "：") into a
  *  short divider headline and an expandable detail payload so long API errors
  *  never break the centred hairline layout. */
@@ -44,7 +36,7 @@ export function SystemEventRow({ msg }: { msg: ChatMsg }) {
   const label = msg.kind === "unreadable"
     ? text("Part of this conversation could not be read", "这段对话有一部分无法读取")
     : msg.content || "";
-  const hm = formatEventTime(msg.timestamp);
+  const hm = formatMessageTime(text, msg.timestamp);
   const isError = msg.status === "error";
   const isCompactionError = isError && msg.kind === "compaction";
   const { headline, detail } = isCompactionError
@@ -114,7 +106,7 @@ export function CompactionCard({ msg }: { msg: ChatMsg }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const n = msg.summarisedCount;
-  const hm = formatEventTime(msg.timestamp);
+  const hm = formatMessageTime(text, msg.timestamp);
   const summaryText = msg.content || "";
   const title = typeof n === "number"
     ? text(`Compacted ${n} earlier messages`, `已压缩 ${n} 条更早的消息`)

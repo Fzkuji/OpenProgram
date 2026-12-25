@@ -9,8 +9,9 @@ import { type ToolTone } from "@/components/chat/messages/execution/tool-present
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import styles from "./running-panel.module.css";
+import type { Text } from "@/lib/i18n/format";
 
-export type Text = (en: string, zh: string) => string;
+export type { Text };
 
 export type Tone = "warn" | "run" | "ok" | "err" | "muted";
 

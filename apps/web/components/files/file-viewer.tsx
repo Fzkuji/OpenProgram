@@ -12,7 +12,7 @@ import { Download } from "lucide-react";
 import { describeFileFormat } from "@/lib/documents/file-formats";
 import { isTextBlob } from "@/lib/files/document/document-types";
 import { siblingPath } from "@/lib/model3d/model-formats";
-import { useTranslation } from "@/lib/i18n";
+import { translateText, useTranslation } from "@/lib/i18n";
 import { useChanged } from "@/lib/net/ws/changes";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
@@ -328,7 +328,7 @@ function TextViewer({
       );
       if (cancelled) return;
       if (!res || res.project_id !== projectId || res.error || res.path !== path) {
-        failed(res?.error ?? "no reply");
+        failed(res?.error ?? translateText("No reply from the worker.", "后端没有响应。"));
         return;
       }
       setData(res);

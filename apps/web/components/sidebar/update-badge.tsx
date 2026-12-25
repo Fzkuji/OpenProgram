@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/menu/menu-styles";
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
-import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-progress";
+import { describeUpdateProgress } from "@/lib/desktop/update-progress";
 import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { useTranslation } from "@/lib/i18n";
 
@@ -55,9 +55,7 @@ export function UpdateBadge() {
     : requiresRestart
       ? text("Restarting to update…", "正在重启以更新…")
       : text("Applying update…", "正在应用更新…");
-  const errorMessage = state?.status === "error"
-    ? formatUpdateError(state.error, state, text)
-    : null;
+  const errorMessage = state?.status === "error" ? state.error : null;
   const badgeText = progressView?.percent !== null && progressView !== null
     ? `${progressView.percent}%`
     : installing

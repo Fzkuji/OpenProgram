@@ -11,6 +11,8 @@
  * vocabulary: each takes the stored tree, returns a new one, and saves.
  */
 
+import { translateText } from "../../i18n/index.ts";
+
 /** Longest favicon a tab or bookmark keeps in storage. The desktop shell
  *  sends 32 px PNGs of a few KB; anything far larger is an unshrunk page icon
  *  that tab storage would rewrite on every commit, so it is left out and the
@@ -290,7 +292,7 @@ export function createFolder(title: string, parentId = BOOKMARKS_ROOT_ID): Bookm
   const folder: BookmarkFolder = {
     kind: "folder",
     id: newId("f"),
-    title: title.trim() || "New folder",
+    title: title.trim() || translateText("New folder", "新建文件夹"),
     children: [],
   };
   return saveTree(insertInto(root, parentId, folder, -1));
@@ -441,7 +443,7 @@ export function importBookmarkTree(
     const folderOccurrences = new Map<string, number>();
     for (const node of incoming) {
       if (node.kind === "folder") {
-        const title = node.title.trim() || "Folder";
+        const title = node.title.trim() || translateText("Folder", "文件夹");
         const occurrence = folderOccurrences.get(title) ?? 0;
         folderOccurrences.set(title, occurrence + 1);
         let folder = target.children.filter(

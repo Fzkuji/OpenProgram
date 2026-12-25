@@ -129,12 +129,12 @@ test("touch places the rows again whose state outside the table changed", () => 
 test("totals and the recent list follow the table and keep what did not change", () => {
   const table = filled(row("a", 1, { unread: true, group: "Work" }), row("b", 3, { archived: true, unread: true }), row("c", 2, { status: "needs_input" }));
   const first = conversationTotals(table);
-  assert.deepEqual([first.count, first.archived, first.needsInput, [...first.unread], first.groups], [3, 1, 1, ["a"], ["Work"]]);
+  assert.deepEqual([first.count, first.archived, [...first.attention], [...first.unread], first.groups], [3, 1, ["c"], ["a"], ["Work"]]);
   assert.deepEqual(recentConversations(table).map((r) => r.id), ["c", "a"]);
   writeConversations(table, [{ ...table.a, title: "renamed" }, { ...table.c, status: "", group: "Home" }]);
   const second = conversationTotals(table);
   assert.equal(second.unread, first.unread, "the same set while nobody's unread changed");
-  assert.deepEqual([second.needsInput, second.groups], [0, ["Home", "Work"]]);
+  assert.deepEqual([second.attention.size, second.groups], [0, ["Home", "Work"]]);
   writeConversations(table, [{ ...table.a, unread: false, group: "" }]);
   const third = conversationTotals(table);
   assert.deepEqual([third.unread.size, third.groups], [0, ["Home"]]);

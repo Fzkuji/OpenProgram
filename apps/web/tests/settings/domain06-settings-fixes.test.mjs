@@ -1,5 +1,4 @@
 // Focused unit tests for Domain 06 (Settings UI) fixes:
-// - SET-07: Routing overview `ago()` guards invalid / epoch-zero timestamps
 // - SET-10: Settings SecondaryRail search filters all 17 subpages by EN/ZH title & keywords
 // - SET-15: Token Usage zero-spend chart ticks render a single baseline tick (never 3× "<$0.01")
 // - SET-17: Keyboard shortcuts search matches English modifier/key aliases on macOS
@@ -13,7 +12,6 @@ installLoader({
   stubs: { "@/lib/i18n": STUBS.i18n },
 });
 
-const { ago } = await import("../../components/settings/providers/routing-overview.tsx");
 const { computeYAxisTicks } = await import("../../components/settings/token-usage/stacked-bar-chart.tsx");
 const { fmtCost } = await import("../../components/settings/token-usage/index.tsx");
 const { matchesShortcutQuery } = await import("../../components/settings/sections/keyboard-search.ts");
@@ -22,25 +20,6 @@ const { summary } = await import("../../components/settings/machines-settings.ts
 
 const enText = (en) => en;
 const zhText = (_en, zh) => zh;
-
-describe("SET-07: routing overview ago() timestamp guard", () => {
-  test("returns empty string for zero, negative, or non-finite timestamps (never 20809 d ago)", () => {
-    const now = 1_797_900_000;
-    assert.equal(ago(now, 0, enText), "");
-    assert.equal(ago(now, -5, enText), "");
-    assert.equal(ago(now, Number.NaN, enText), "");
-    assert.equal(ago(now, Number.POSITIVE_INFINITY, enText), "");
-    assert.equal(ago(Number.NaN, now - 10, enText), "");
-  });
-
-  test("formats valid recent and historical timestamps accurately", () => {
-    const now = 1_797_900_000;
-    assert.equal(ago(now, now - 15, enText), "just now");
-    assert.equal(ago(now, now - 300, enText), "5 min ago");
-    assert.equal(ago(now, now - 7_200, enText), "2 h ago");
-    assert.equal(ago(now, now - 3 * 86_400, enText), "3 d ago");
-  });
-});
 
 describe("SET-15 & SET-02: zero-spend stacked bar chart ticks & SVG font tokens", () => {
   test("all-zero spend produces a single $0.00 baseline tick instead of duplicate <$0.01 labels", () => {

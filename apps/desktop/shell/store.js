@@ -24,6 +24,27 @@ function runtimeRoot(env = process.env, home = os.homedir()) {
   return path.join(stateDirectory(env, home), "runtime");
 }
 
+/** Chooses between two texts by the App's language: the choice main/app-language.js keeps, else the system's. */
+function textFor(app) {
+  return (en, zh) => {
+    let language;
+    try {
+      ({ language } = JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "app-language.json"), "utf8")));
+    } catch {
+      language = app.getLocale?.();
+    }
+    return /^zh/i.test(language || "") ? zh : en;
+  };
+}
+
+/** An error a person reads, in English and Chinese. */
+class ShownError extends Error {
+  constructor(en, zh) {
+    super(en);
+    this.zh = zh;
+  }
+}
+
 function readDeveloper(root) {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(root, "developer.json"), "utf8"));
@@ -519,6 +540,7 @@ function writableDirectory(directory, fsImpl = fs) {
 module.exports = {
   RECOVERY_AFTER_MS,
   RECOVERY_ARGUMENT,
+  ShownError,
   appendRecoveryLog,
   chooseDesktop,
   chooseMode,
@@ -545,6 +567,7 @@ module.exports = {
   shellExecutable,
   stateDirectory,
   switchingInProgress,
+  textFor,
   usable,
   venvPython,
   withinCompat,

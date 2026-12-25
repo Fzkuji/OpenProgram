@@ -559,7 +559,7 @@ export function ProjectsPage({
   const storedLocation = selected
     ? selectedIsRemote
       ? `${projectMachineName(selected, machines)}: ${selected.path}`
-      : `OpenProgram data dir / projects / ${selected.id}`
+      : text(`OpenProgram data folder / projects / ${selected.id}`, `OpenProgram 数据目录 / projects / ${selected.id}`)
     : "";
 
   const view = (

@@ -2,8 +2,9 @@
  *  (openprogram/interfaces/server/routes/catalog/knowledge.py), and the words for their states. */
 import { jsonFetch } from "@/lib/net/fetch-client";
 import type { Place } from "@/lib/files/file-place";
+import { countText, type Text } from "@/lib/i18n/format";
 
-export type Text = (en: string, zh: string) => string;
+export type { Text };
 export type SourceKind = "file" | "folder" | "page" | "note";
 export type CollectionStatus = "empty" | "updating" | "interrupted" | "failed" | "attention" | "ready";
 
@@ -134,7 +135,7 @@ export function progressText(now: Progress, text: Text): string {
 }
 
 export const documentCount = (count: number, text: Text) =>
-  text(`${count.toLocaleString("en")} ${count === 1 ? "document" : "documents"}`, `${count.toLocaleString("en")} 个文档`);
+  text(`${countText(text, count)} ${count === 1 ? "document" : "documents"}`, `${countText(text, count)} 个文档`);
 
 /** Why something was not read, or not completely. */
 export const reasonText = ({ reason, reason_zh }: { reason: string; reason_zh: string }, text: Text) =>

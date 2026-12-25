@@ -77,7 +77,7 @@
 <tr><th scope="row">从手机发出的文件</th><td>Telegram 把它分段上传到 App 里的服务端，再发一条指明它的消息；服务端把内容随消息交给电脑。电脑回答每个文件存在哪里，从此 Telegram 就按这个位置认这个文件</td></tr>
 <tr><th scope="row">一条回复</th><td>智能体的机器人发来的消息。它的 Markdown 走 Telegram 转换器，换行与空行和电脑上的聊天一致。标题、列表、表格和代码是 Telegram 的富文本消息；连在一起的思考与工具调用，进行中是 Telegram 的思考行（带流光，工具因为等用户而没有返回时写“等待中”），完成后是一行可展开的条目：步骤是一份清单，每次工具调用可以单独展开</td></tr>
 <tr><th scope="row">展开后的过程</th><td>思考的语言和 App 的语言不同时，它上方有一个 Telegram 自己的按钮“翻译”，调用 <code translate="no">POST /api/chat/translate-thinking</code>（带缓存与演示模式回退），之后按钮变为“显示原文”。翻译不了时弹出提示说明原因。语言相同时没有按钮。工具收到的参数和返回的结果都先显示前 1,500 个字符；“显示更多”也是这种按钮，每次增加 16,000 个，结果里会话行没有的部分用 <code translate="no">get_full_tool_output</code> 从电脑读取</td></tr>
-<tr><th scope="row">失败的回复</th><td>末尾是警告符号和电脑保存的失败原因</td></tr>
+<tr><th scope="row">失败的回复</th><td>末尾是警告符号和电脑给出的失败说明，没有说明时是原文</td></tr>
 <tr><th scope="row">回复里的链接</th><td>网址按 Telegram 的方式打开；电脑上的路径打开<a href="#chat">那个文件</a></td></tr>
 <tr><th scope="row">正在写的回复</th><td>Telegram 的机器人草稿：文字原地变长，格式就是它成为消息后的格式，带 Telegram 的停止按钮，按下就取消电脑上的运行。停下的草稿留在原处（Telegram 的 keep-on-stop），直到电脑为它存下的那条消息接替这一行</td></tr>
 <tr><th scope="row">回复某一条消息</th><td>被回复的文字作为<a href="#chat">引用</a>放在新写的文字上方一起发出</td></tr>

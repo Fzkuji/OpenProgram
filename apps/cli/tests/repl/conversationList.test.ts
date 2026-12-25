@@ -14,15 +14,15 @@ const list = applyListFrame(applyListFrame(EMPTY_LIST, frame('sessions_list', ro
 describe('the /resume list', () => {
   it('groups by computer and project, with what needs the user first', () => {
     expect(conversationItems(list, NOW).map((item) => [item.section, item.label, item.description])).toEqual([
-      ['Needs you', 'Gamma', 'needs you · This computer › Web · 2h'],
-      ['This computer › Web', 'Alpha', '1m'],
-      ['Omen (not connected) › Runs', 'Beta', 'now'],
+      ['Needs you', 'Gamma', 'Waiting for you · This computer › Web · 2 h ago'],
+      ['This computer › Web', 'Alpha', '1 min ago'],
+      ['Omen (not connected) › Runs', 'Beta', 'just now'],
     ]);
   });
 
   it('follows runs, updates and deletions; a broadcast page is no list', () => {
     const running = applyListFrame(list, frame('running_task', { session_id: 'a' }));
-    expect(conversationItems(running, NOW)[1]!.mark!.word).toBe('running');
+    expect(conversationItems(running, NOW)[1]!.description).toBe('Running · 1 min ago');
     expect(applyListFrame(running, frame('running_task', { session_id: 'a' }))).toBe(running);
     expect(applyListFrame(running, frame('running_task_clear', { session_id: 'a' })).running.size).toBe(0);
     const renamed = applyListFrame(list, frame('session_updated', { id: 'a', title: 'New' }));

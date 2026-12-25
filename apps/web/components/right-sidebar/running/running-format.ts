@@ -4,13 +4,15 @@ import { processIsActive, type ActiveToolCall, type ManagedProcess } from "@/lib
 import { type ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 import { executionPending } from "@/lib/execution/activity-model";
 import { presentTool } from "@/components/chat/messages/execution/tool-presentation";
-import { shortTime } from "../debugger/debugger-presentation";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { type ConversationWork, type Routine, type RoutineRun, type TaskRunOutcome, type TaskRunSummary } from "@/lib/chat/conversation-work";
 import { outcomeLabel } from "@/components/agents/always-on-labels";
 import { eventWords } from "@/components/scheduler/event-task-model";
-import { seconds, type ProgressLook } from "./program-progress";
+import type { ProgressLook } from "./program-progress";
 import { whenChanges } from "@/lib/clock/use-now";
-import type { Text, Tone } from "./running-rows";
+import { formatElapsed } from "@/lib/format-utils/elapsed";
+import { dateText, daysSince, dayText, type Text } from "@/lib/i18n/format";
+import type { Tone } from "./running-rows";
 
 export const LIVE = ["queued", "running", "pausing", "cancelling"];
 
@@ -26,19 +28,9 @@ export function duration(seconds: number, text: Text): string {
   return rest ? text(`${h} h ${rest} min`, `${h} 小时 ${rest} 分`) : text(`${h} h`, `${h} 小时`);
 }
 
-function dayLabel(seconds: number, text: Text): string {
-  const day = new Date(seconds * 1000); day.setHours(0, 0, 0, 0);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const diff = Math.round((today.getTime() - day.getTime()) / 86400000);
-  if (diff === 0) return text("Today", "今天");
-  if (diff === 1) return text("Yesterday", "昨天");
-  return day.toLocaleDateString([], { month: "short", day: "numeric", ...(day.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
-}
-
 /** On a row: the time of day for today, the day before that. */
 export function when(seconds: number, text: Text): string {
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  return seconds * 1000 >= today.getTime() ? shortTime(seconds * 1000) : dayLabel(seconds, text);
+  return daysSince(seconds) > 0 ? dayText(text, seconds) : dateText(text, seconds, "time");
 }
 
 /** What kind of thing a call is, in the reader's words. */
@@ -58,7 +50,7 @@ export function executionTone(item: ExecutionSnapshot): Tone {
 
 export function executionState(item: ExecutionSnapshot, text: Text): string {
   if (item.reason_code === "wait_declined") return text("Declined", "已拒绝");
-  if (item.status === "paused" && item.reason_code === "wait_open") return text("Waiting for your answer", "等你回答");
+  if (item.status === "paused" && item.reason_code === "wait_open") return waitWords("answer", text);
   return text(...({
     queued: ["Waiting to start", "等待开始"], running: ["Running", "正在运行"], pausing: ["Pausing", "正在暂停"],
     paused: ["Paused", "已暂停"], cancelling: ["Stopping", "正在停止"],
@@ -136,7 +128,7 @@ export function programStatus(item: ManagedProcess, look: ProgressLook | null, n
     return `${programState(item, text)}${at}${item.exit_code != null ? ` · exit ${item.exit_code}` : ""}`;
   }
   // With a bar, how long it took sits at the bar's end.
-  const took = item.ended_at != null ? seconds(item.ended_at - item.started_at, text) : when(item.started_at, text);
+  const took = item.ended_at != null ? formatElapsed(item.ended_at - item.started_at, text) : when(item.started_at, text);
   return [programState(item, text), look?.count, look?.fraction == null ? took : null].filter(Boolean).join(" · ");
 }
 
@@ -148,8 +140,7 @@ export function programBarTone(item: ManagedProcess, look: ProgressLook | null):
 
 /** A routine's kind and when it runs, as the Tasks page names them. */
 export function routineRunLabel(run: RoutineRun, text: Text): string {
-  const at = new Date(run.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return `${at} ${text(...({
+  return `${dateText(text, run.at, "time")} ${text(...({
     quiet: ["Nothing new", "无新内容"], result: ["Sent you a message", "已发消息"], failed: ["Check failed", "检查失败"],
     skipped: ["Skipped: the previous run was still going", "已跳过：上一次运行还没结束"],
     missed: ["Missed: OpenProgram was not running", "错过：当时 OpenProgram 没有运行"],
@@ -177,7 +168,7 @@ export function routineSchedule(task: Routine, text: Text): string {
     once: ["One-time", "一次性"], recurring: ["Recurring", "周期"], monitor: ["Monitor", "监控"], event: ["Event", "事件"], webhook: ["Webhook", "Webhook"],
   }[task.type] as [string, string]));
   const when = task.type === "event" ? eventWords(task.event, text) : task.type === "webhook" ? text("when called", "被调用时")
-    : task.type === "once" ? (task.run_at ? new Date(task.run_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "")
+    : task.type === "once" ? dateText(text, task.run_at, "full")
       : task.cron || "";
   const watch = task.watch ? text(" · when its check changes", " · 检查结果变化时") : "";
   return [kind, when].filter(Boolean).join(" · ") + watch + (task.enabled === false ? text(" · Paused", " · 已暂停") : "");
@@ -241,7 +232,7 @@ export function taskOutcomeWords(outcome: TaskRunOutcome, text: Text): string {
 
 /** A time on a task's row: the clock within the last day, else the day. */
 export function recentTime(seconds: number, text: Text, now = Date.now() / 1000): string {
-  return now - seconds < 86400 ? shortTime(seconds * 1000) : when(seconds, text);
+  return now - seconds < 86400 ? dateText(text, seconds, "time") : when(seconds, text);
 }
 
 /** "178 runs · 9 didn't finish · last 23:00". */

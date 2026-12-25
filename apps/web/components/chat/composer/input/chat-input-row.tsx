@@ -17,6 +17,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { useState } from "react";
 import type React from "react";
 import { vimModeLabel, type VimMode } from "@/lib/vim/vim";
+import { useTranslation } from "@/lib/i18n";
 import { useVimSetting } from "@/lib/vim/vim-setting";
 
 import { FileMenu, type FileMatch } from "../attach/mention/file-menu";
@@ -35,7 +36,7 @@ interface ChatInputRowProps {
   onBlur: () => void;
   setCaretPos: (n: number) => void;
   /** Placeholder hint (e.g. "type to steer the running task…" while busy). */
-  placeholder?: string;
+  placeholder: string;
   /** A suggested next message shown in the empty field; Tab takes it. */
   suggestion?: string | null;
   /** DOM id for the textarea. Defaults to the singleton
@@ -83,6 +84,7 @@ export function ChatInputRow({
   fileMenuPos,
   pickFile,
 }: ChatInputRowProps) {
+  const { text } = useTranslation();
   const vim = useVimSetting();
   const [vimMode, setVimMode] = useState<VimMode>("insert");
   return (
@@ -96,7 +98,7 @@ export function ChatInputRow({
             </span>
           ) : (
             <span className={styles.chatPlaceholder} aria-hidden="true">
-              {placeholder || "create / run / edit or ask anything... (type / for commands)"}
+              {placeholder}
             </span>
           ))}
           <MarkdownEditor
@@ -104,7 +106,7 @@ export function ChatInputRow({
             id={inputId}
             autoFocus={autoFocus}
             historyKey={historyKey}
-            ariaLabel={suggestion ? `Suggested: ${suggestion}. Press Tab to use it.` : placeholder || "create / run / edit or ask anything... (type / for commands)"}
+            ariaLabel={suggestion ? text(`Suggested: ${suggestion}. Press Tab to use it.`, `建议：${suggestion}。按 Tab 采用。`) : placeholder}
             className={styles.chatInput}
             value={input}
             onChange={(next, caret) => {

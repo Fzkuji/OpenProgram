@@ -12,10 +12,10 @@ import { ProjectGroupHeader } from "./project-group-header";
 import { useListColumns } from "../use-wide-list";
 import { ListContext } from "./list-context";
 import { projectColumns } from "./project-columns";
-import type { ActivityState } from "./activity";
 import { ProjectSquares } from "./project-squares";
 import { drawRun, GAP, INITIAL_ROWS, useRun, type Metrics } from "./list-window";
 import { RowRun } from "./row-run";
+import type { MarkedState } from "./state-dot";
 import { standsFor, type UndrawnProject } from "./undrawn";
 
 /** A project's chats before "Show more", and how many more each press adds. */
@@ -96,7 +96,7 @@ export interface ProjectBodyProps {
   /** The folder it is in, when another project of this computer has its name. */
   parent?: string;
   /** The state that speaks for the project's chats. */
-  state?: ActivityState;
+  state?: MarkedState;
   /** Running and needs-you counts among the project's chats. */
   running?: number;
   attention?: number;

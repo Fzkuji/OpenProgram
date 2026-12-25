@@ -119,7 +119,7 @@ test("a card that failed or waits for approval says so on its closed row", async
       kind: "approval", prompt: "[helper] run it?", options: [], multi: false, allow_custom: false }] });
   });
   assert.equal(card(view).getAttribute("data-state"), "needs_approval");
-  assert.match(cardRow(view).textContent, /Needs approval/);
+  assert.match(cardRow(view).textContent, /Waits for approval/);
   // The badge is the Activity roster's: outlined, with the yellow dot.
   const badge = cardRow(view).querySelector("[data-slot=badge]");
   assert.equal(badge.getAttribute("data-variant"), "outline");

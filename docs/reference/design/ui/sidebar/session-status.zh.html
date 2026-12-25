@@ -1,18 +1,20 @@
 <title>侧栏会话状态</title>
-<meta name="description" content="侧栏会话行显示哪种标记，以及运行扫光何时出现。">
+<meta name="description" content="对话的状态、它的标记和文字，以及运行中的对话说自己在做什么。">
 <h1>侧栏会话状态</h1>
 
 <table class="stack">
 <thead><tr><th scope="col">优先级</th><th scope="col">状态</th><th scope="col">标记</th><th scope="col">背景</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>等待输入</td><td>琥珀色</td><td>无</td></tr>
+<tr><th scope="row">1</th><td>等待你处理</td><td>琥珀色</td><td>无</td></tr>
 <tr><th scope="row">2</th><td>运行中</td><td>旋转的进度圆环，置顶时也一样</td><td>仅选中行有扫光</td></tr>
-<tr><th scope="row">3</th><td>未读</td><td>本轮失败时显示红点，其余情况显示蓝点</td><td>无</td></tr>
+<tr><th scope="row">3</th><td>失败或未读，即结果还没有人看过</td><td>本轮失败时显示红点，其余情况显示蓝点</td><td>无</td></tr>
 <tr><th scope="row">4</th><td>空闲</td><td>灰点</td><td>无</td></tr>
 </tbody>
 </table>
-<p class="note">侧栏、命令面板和手机界面的状态都由 <code translate="no">activityState</code>（<code translate="no">activity.ts</code>）决定，<code translate="no">StatusMarker</code> 绘制。选中用 <code translate="no">aria-current="true"</code> 表示。CSS 在未选中行屏蔽运行和结束的伪元素。</p>
-<p class="note">列表上方的<a href="activity-view.zh.html">状态按钮</a>只显示一种状态的对话：运行中、需要处理（等待或失败）、未读。</p>
+<p>判定规则有两份：命令行用 <code translate="no">openprogram/state/messages/conversation_state.py</code>，网页、手机和终端界面用 <code translate="no">apps/web/lib/session-store/conversation-state.ts</code>，因为只有客户端知道自己的窗口里在运行什么。所有列表、按钮、数字和标题都从这里取。已归档的对话是空闲。</p>
+<p>有哪些状态、它们的中英文文字，以及一组对话由哪个状态代表的顺序（等待、失败、运行中、未读、空闲），只写在 Python 文件里，由 <code translate="no">scripts/generators/wire_types.py</code> 生成给各客户端。</p>
+<p class="note"><code translate="no">StatusMarker</code> 绘制。选中用 <code translate="no">aria-current="true"</code> 表示。CSS 在未选中行屏蔽运行和结束的伪元素。</p>
+<p class="note">列表上方的<a href="activity-view.zh.html">状态按钮</a>只显示一种状态的对话：运行中、需要你处理（等待或失败）、未读。</p>
 
 <h2 id="what-counts-as-running">什么算运行中</h2>
 <p>对话里只要有一轮占用着分支，这一行就是运行中，不管在哪条分支：选中分支的轮次（<code translate="no">runningTasks</code>），或别的分支上的轮次（<code translate="no">sessionsWithBranchRun</code>，数据在 <code translate="no">lib/chat/run/other-branch-runs.ts</code>）。输入框的停止键仍只管选中分支（<a href="../turn-lifecycle/turn-occupancy.zh.html">轮次占用</a>）。</p>
@@ -35,6 +37,23 @@
 <tr><th scope="row">测试</th><td><code translate="no">apps/web/tests/chat/run/running-sessions.test.mjs</code>、<code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code></td></tr>
 </tbody>
 </table>
+
+<h2 id="what-it-is-doing">运行中的对话在做什么</h2>
+<p>侧栏底部的详情在“运行中”旁边说明回复正在做什么。只有状态为运行中的对话才在做事：在等待的对话显示它的状态和它提出的问题。</p>
+<table class="stack">
+<thead><tr><th scope="col">第一个成立的</th><th scope="col">文字</th></tr></thead>
+<tbody>
+<tr><th scope="row">正在压缩上下文</th><td>正在压缩上下文</td></tr>
+<tr><th scope="row">回复在等下一次尝试</th><td>重试中（2/3）</td></tr>
+<tr><th scope="row">最后一个块是文字，前面有仍标为运行中的调用时也一样</th><td>正在写回复</td></tr>
+<tr><th scope="row">有调用在运行：取最新的</th><td>正在运行 npm test；正在修改 app.tsx，与<a href="../chat/tool-group-summary.zh.html">一组调用的标题</a>说法相同</td></tr>
+<tr><th scope="row">有调用在等待：取最新的</th><td>等待审批，与它自己那一行说法相同</td></tr>
+<tr><th scope="row">其余情况</th><td>正在思考</td></tr>
+</tbody>
+</table>
+<p><code translate="no">components/chat/messages/execution/doing.ts</code> 里的 <code translate="no">doingOf</code> 和 <code translate="no">doingWords</code> 根据服务端发来的<a href="../../runtime/session/conversation-record.zh.html#parts-of-a-message">每个调用的状态</a>作出判定并给出文字，供详情、<a href="../chat/sub-agent-row.zh.html">子代理的行</a>和<a href="../chat/activity-chart-messages.zh.html">工作图</a>使用。</p>
+<p>详情由 <code translate="no">get_session_glance</code> 提供：<code translate="no">now</code> 是选中分支的回复里还没结束的调用和最后一个块；这条回复不在生成时为 null，例如只有别的分支在运行，这时只显示“运行中”。</p>
+<p class="note">在自己的应用里回答的对话，应用报告的内容按一个这样的调用读取。</p>
 
 <h2 id="read-marks">什么时候算读过</h2>
 <p>把对话标为未读的事情（没人看着时一轮结束、常驻对话的报告、运行失败、用户自己标记）同时写下时刻 <code translate="no">unread_at</code>，用的是保存这个对话的电脑的时钟。</p>

@@ -305,7 +305,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
   const cost = live ? costOf(resource?.resource?.usage?.subtree?.cost_usd) : costOf(usage?.cost_usd);
   const facts = [
     seconds != null ? duration(seconds, text) : "",
-    cost != null ? fmtUsd(cost) : "",
+    cost != null ? fmtUsd(cost, text) : "",
   ].filter(Boolean).join(" · ");
   // The rest of what it used, and why it ended, on the row's hover tip.
   const tipDetail = [

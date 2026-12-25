@@ -10,6 +10,7 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, onWorkerChange, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
+import { dateText } from '../../../../../web/lib/i18n/format.ts';
 import { tr } from '../../../i18n.js';
 
 const ROUTE = '/api/own-computers';
@@ -156,7 +157,7 @@ export function ComputersPanel({ client, sessionId, say, close, moving = false }
   }));
   if (!moving) {
     items.push(...data.runs.filter((run) => !run.undone).slice(0, 5).map((run) => ({
-      label: new Date(run.at * 1000).toLocaleString(), section: tr('Last changes: choose one to undo it', '最近的改动：选择一项以撤销'), value: run,
+      label: dateText(tr, run.at, 'full'), section: tr('Last changes: choose one to undo it', '最近的改动：选择一项以撤销'), value: run,
       description: run.from_there ? tr(`changed here by ${run.name}: ${run.fetched}`, `由 ${run.name} 更新：${run.fetched} 项`)
         : tr(`${run.name}: ${run.sent} sent, ${run.fetched} received`, `${run.name}：发送 ${run.sent} 项，接收 ${run.fetched} 项`),
     })));

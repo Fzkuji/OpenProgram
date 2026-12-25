@@ -4,7 +4,8 @@ import { Picker } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { sizeText } from './BackupPanel.js';
-import { elapsedText, PanelNote, type PanelProps } from './panel.js';
+import { PanelNote, type PanelProps } from './panel.js';
+import { agoText } from '../../../../../web/lib/i18n/format.ts';
 import { tr } from '../../../i18n.js';
 
 interface Recording {
@@ -14,10 +15,6 @@ interface Recording {
 interface Recordings { rows: Recording[]; usable: boolean }
 export type SendsRecording = (recording: { id: string; steps: number }) => void;
 
-const ageOf = (one: Recording) => {
-  const seconds = Date.now() / 1000 - one.started_at;
-  return seconds < 86400 ? elapsedText(one.started_at, Date.now() / 1000) : tr(`${Math.floor(seconds / 86400)}d`, `${Math.floor(seconds / 86400)} 天`);
-};
 const stepsOf = (one: Recording) => tr(`${one.steps} ${one.steps === 1 ? 'step' : 'steps'}`, `${one.steps} 步`);
 const nameOf = (one: Recording) => `${one.purpose === 'routine' ? tr('for a routine', '用于 routine')
   : one.purpose === 'workflow' ? tr('for a workflow', '用于 workflow') : tr('as context', '作为上下文')} · ${stepsOf(one)}`;
@@ -91,7 +88,7 @@ export function RecordingsList({ say, close, back, send }: Pick<PanelProps, 'say
     <Picker
       key="recordings"
       title={title}
-      items={data.rows.map((one) => ({ label: `${ageOf(one).padStart(8)}  ${nameOf(one)}`, description: `${sizeText(one.bytes)} · ${shownIn(one)}`, value: one, keywords: one.id }))}
+      items={data.rows.map((one) => ({ label: `${agoText(tr, one.started_at).padStart(10)}  ${nameOf(one)}`, description: `${sizeText(one.bytes)} · ${shownIn(one)}`, value: one, keywords: one.id }))}
       labelShare={0.5}
       onSelect={({ value }) => setChosen(value)}
       onCancel={back}

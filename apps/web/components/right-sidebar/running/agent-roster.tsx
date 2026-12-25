@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { formatTokens } from "@/lib/chat/context-occupancy";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import type { RosterStatus } from "@/lib/execution/agent-roster";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { AgentGlyph, Status, type Text } from "./running-rows";
@@ -22,8 +23,8 @@ export type OutgoingOrRosterStatus = RosterStatus | "relaying";
 export function rosterBadgeWords(status: OutgoingOrRosterStatus, text: Text): string {
   switch (status) {
     case "running": return text("Running", "正在运行");
-    case "approval": return text("Needs approval", "等你授权");
-    case "input": return text("Needs input", "等你回答");
+    case "approval": return waitWords("approval", text);
+    case "input": return waitWords("answer", text);
     case "stalled": return text("Stalled", "无进展");
     case "failed": return text("Failed", "失败");
     case "waiting": return text("Waiting", "等待中");
@@ -86,10 +87,10 @@ export function RosterRow({ name, status, indent, cost = null, tip = "", outgoin
         <span className={`${styles.name} min-w-0 flex-initial`}>{outgoing ? <span className={styles.arrow} aria-hidden="true">→ </span> : null}{name}</span>
         {waitsOnReader(status) ? <span className="flex-none"><Status tone="warn">{rosterBadgeWords(status, text)}</Status></span> : <RosterBadge status={status} text={text} />}
       </span>
-      {cost !== null ? <span className={styles.cost}>{fmtUsd(cost)}</span> : null}
+      {cost !== null ? <span className={styles.cost}>{fmtUsd(cost, text)}</span> : null}
     </span>
   </Button>;
   // The cost is on the tip too, since a narrow panel drops it from the row.
-  const label = [cost !== null ? fmtUsd(cost) : "", tip].filter(Boolean).join(" · ");
+  const label = [cost !== null ? fmtUsd(cost, text) : "", tip].filter(Boolean).join(" · ");
   return label ? <HoverTip label={label} side="left">{row}</HoverTip> : row;
 }

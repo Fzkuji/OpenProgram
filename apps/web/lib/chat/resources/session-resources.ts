@@ -4,6 +4,7 @@ import { CancelledError } from "@tanstack/react-query";
 import { create } from "zustand";
 import { answerIsCurrent, getQueryClient } from "../../query-client.ts";
 import type { CenterTab } from "../../tabs/center-tabs-store";
+import { translateText } from "../../i18n/index.ts";
 
 export type BrowserControlState =
   | "active"
@@ -362,7 +363,7 @@ export function terminalResourceRows(resources: readonly TerminalResource[], ses
     id: `terminal:${row.terminal_id}`, sourceId: row.terminal_id, source: "terminal",
     terminalGeneration: row.generation,
     sessionId, conversationSessionId: sessionId, kind: "terminal",
-    title: row.preset === "claude" ? "Claude Code" : "Terminal",
+    title: row.preset === "claude" ? "Claude Code" : translateText("Terminal", "终端"), // one language: a product's name
     target: row.start_cwd, status: row.status,
     controlState: row.in_use ? "active" : "idle",
   }));

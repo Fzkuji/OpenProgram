@@ -89,15 +89,17 @@ test('a call that has not run is said by its state, never by what it would do', 
   const waits = run({ state: 'waiting', reason: 'approval' });
   const write = tool('write', { file_path: '/p/a.txt', content: 'x' }, { state: 'queued' });
   assert.deepEqual(said(waits), ['1 step waits for approval', 0, null]);
-  assert.deepEqual(said(waits, write), ['1 step waits for approval, 1 queued', 0, null]);
-  assert.equal(summarizeToolGroup([waits, write], { text: zh }).label, '1 个步骤等待审批，1 个排队中');
+  assert.deepEqual(said(waits, write), ['1 step waits for approval, 1 step queued', 0, null]);
+  assert.equal(summarizeToolGroup([waits, write], { text: zh }).label, '1 个步骤等待审批，1 个步骤排队中');
   assert.deepEqual(said(run(), waits, waits, run({ state: 'running' })), ['2 steps wait for approval, running a command…', 0, null]);
   assert.deepEqual(said(tool('ask_user_question', {}, { state: 'waiting', reason: 'answer' })), ['Asking a question…', 0, null]);
   // Declined and refused calls are no failures, and a declined write is not where a file begins.
   const declined = { is_error: true, state: 'not_run', reason: 'declined', note: 'use rg' };
   assert.deepEqual(said(run(declined), run({ state: 'not_run', reason: 'blocked' }), run({ state: 'not_run' })),
-    ['1 declined, 1 not allowed, 1 not run', 0, null]);
-  assert.deepEqual(said({ ...write, ...declined }, { ...write, state: 'done' }), ['Created a.txt, 1 declined', 0, 1]);
+    ['1 step declined, 1 step not allowed, 1 step not run', 0, null]);
+  assert.deepEqual(said({ ...write, ...declined }, { ...write, state: 'done' }), ['Created a.txt, 1 step declined', 0, 1]);
+  assert.equal(summarizeToolGroup([run(declined)], { text: zh }).label, '1 个步骤已拒绝');
+  assert.equal(summarizeToolGroup([write, write], { text: en }).label, '2 steps queued');
   assert.equal(callNote(declined, en), 'Declined: use rg');
   assert.equal(callNote(declined, zh), '已拒绝：use rg');
   assert.equal(callNote({ state: 'not_run', reason: 'a later reason' }, en), 'Not run');

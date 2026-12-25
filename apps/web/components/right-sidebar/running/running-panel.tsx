@@ -42,6 +42,7 @@ import { navigate } from "@/lib/nav/navigate";
 import { showToast } from "@/lib/format-utils/toast";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { costOf } from "@/lib/chat/transcript/agent-card";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
@@ -55,7 +56,8 @@ import { AgentAvatarById, useConversationAgentShape } from "@/components/agents/
 import { goalStatusLabel, outcomeLabel, reportKindTag } from "@/components/agents/always-on-labels";
 import { copyText } from "@/lib/clipboard";
 import { openPendingItem, pendingInOrder, usePendingInbox, type PendingItem } from "@/lib/agents/pending-inbox";
-import { clock, ProgressBar, progressLook } from "./program-progress";
+import { formatElapsed } from "@/lib/format-utils/elapsed";
+import { ProgressBar, progressLook } from "./program-progress";
 import styles from "./running-panel.module.css";
 import { ActivityPage } from "./pages/activity-page";
 import { usePageSlide } from "./use-page-slide";
@@ -288,13 +290,13 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
 
   // ---- rows ----------------------------------------------------------------
   function programRow(item: ManagedProcess): ReactNode {
-    const look = progressLook(item.progress);
+    const look = progressLook(item.progress, text);
     const active = programLive(item);
     // A running program always shows a bar (sweeping when the amount is
     // unknown); a finished one keeps its bar only if it reported progress.
     const bar = active || look?.fraction != null
       ? <span className="block m-[5px_0_2px]"><ProgressBar fraction={look?.fraction ?? null} tone={programBarTone(item, look)}
-        note={active ? look?.eta && text(`${look.eta} left`, `剩 ${look.eta}`) : item.ended_at != null ? clock(item.ended_at - item.started_at) : null} /></span>
+        note={active ? look?.eta && text(`${look.eta} left`, `剩 ${look.eta}`) : item.ended_at != null ? formatElapsed(item.ended_at - item.started_at, text) : null} /></span>
       : null;
     return <Row key={`program:${item.id}`} glyph={<Glyph name="code-square" tone="shell" large />} title={programTitle(item, text)}
       sub={commandLine(item)} status={programStatus(item, look, now, text)} tone={programTone(item)} extra={bar}
@@ -362,11 +364,11 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
         answerLabel: approval ? text("Review in chat", "去聊天里授权") : text("Answer in chat", "去聊天里回答"),
         question: decision.prompt || decision.questions?.[0]?.prompt || "",
         choices: decision.options?.length ? decision.options : decision.questions?.[0]?.options ?? [],
-        waitLabel: approval ? text("Waiting for approval", "等你授权") : text("Waiting for your answer", "等你回答"),
+        waitLabel: waitWords(approval ? "approval" : "answer", text),
         approval,
       };
     }
-    if (item.status === "paused" && item.reason_code === "wait_open") return { answerLabel: "", question: "", choices: [], waitLabel: text("Waiting for your answer", "等你回答") };
+    if (item.status === "paused" && item.reason_code === "wait_open") return { answerLabel: "", question: "", choices: [], waitLabel: waitWords("answer", text) };
     return null;
   };
   const context: ActivityPanelContext = {
@@ -426,7 +428,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
       return {
         tip: [
           agent.name, status !== "idle" ? rosterBadgeWords(status, text) : "",
-          cost !== null ? fmtUsd(cost) : "", usageTip(facts, text),
+          cost !== null ? fmtUsd(cost, text) : "", usageTip(facts, text),
         ].filter(Boolean).join(" · "),
         waiting: agent.key ? Math.max(agents.waitsUnder(agent.key), rosterNeedsReader(status) ? 1 : 0) : 0,
         onOpen: agent.key
@@ -450,7 +452,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
       tip: [
         scope.name, scope.head && scope.active ? text("Current", "当前") : "",
         waiting > 0 ? text(`${waiting} waiting for you`, `${waiting} 项等你处理`) : "",
-        cost !== null ? text(`sub-agents ${fmtUsd(cost)}`, `子代理 ${fmtUsd(cost)}`) : "",
+        cost !== null ? text(`sub-agents ${fmtUsd(cost, text)}`, `子代理 ${fmtUsd(cost, text)}`) : "",
         files !== null ? text(`${files} ${files === 1 ? "file" : "files"} in worktree`, `worktree 中 ${files} 个文件`) : "",
       ].filter(Boolean).join(" · "),
       waiting,

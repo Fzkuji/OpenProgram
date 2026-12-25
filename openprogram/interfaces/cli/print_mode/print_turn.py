@@ -464,7 +464,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         raise PrintTurnError("the run ended without a result")
     run.result = result
     if getattr(result, "failed", False):
-        from openprogram.models.providers.failures.failure_text import headline
+        from openprogram.state.messages.failure_text import headline
         # A failed turn's result carries no tool calls, whatever ran before
         # the failure, so the count is unknown rather than zero.
         run.ended = ENDED_FAILED
@@ -473,7 +473,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         run.error_retryable = getattr(result, "error_retryable", None)
         run.error_kind = getattr(result, "error_kind", None)
         run.error_headline = headline(run.error_reason, getattr(result, "error_cause", None),
-                                      getattr(result, "error_retry_after_s", None))
+                                      getattr(result, "error_retry_after_s", None), run.error)
         return run
     run.tool_calls = len(getattr(result, "tool_calls", None) or [])
     if getattr(result, "stopped", False):

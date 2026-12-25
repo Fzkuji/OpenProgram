@@ -5,17 +5,18 @@ import { processIsActive, stopProcess, type ManagedProcess } from "@/lib/net/exe
 import { absRawFileUrl } from "@/lib/files/files-shared";
 import { openWebPreview, reachesPreviews } from "@/lib/execution/web-preview";
 import { pushPath } from "@/lib/nav/shallow-nav";
-import { updatedTime } from "../../debugger/debugger-presentation";
 import type { ActivityPageProps, ActivityPanelContext, ActivityTone } from "./activity-page-types";
 import { AppWindow, CircleX, LogIn } from "lucide-react";
 import { activityGoneFrame, ActivityPageFrame } from "./activity-page";
 import { barOf, programAxis, tickOf } from "./activity-page-geometry";
 import { ActivityActionRow, ActivityDayRow, ActivityDetail, ActivityInListReact, ActivityKeyValue, ActivityNote, ActivityRow } from "./activity-page-row";
-import { clockTime, dayName, durationWords } from "./activity-run-wording";
-import { clock, ProgramOutput, ProgressBar, progressLook, type ProgressLook } from "../program-progress";
+import { formatElapsed } from "@/lib/format-utils/elapsed";
+import { clockTime } from "./activity-run-wording";
+import { ProgramOutput, ProgressBar, progressLook, type ProgressLook } from "../program-progress";
 import { Glyph } from "../running-rows";
 import { commandLine, programBarTone, programLastLine, programName, programState, programStatus, programTitle, programTone, waitsForServer } from "../running-format";
 import styles from "./activity-page.module.css";
+import { dateText, dayText } from "@/lib/i18n/format";
 
 const failedProgram = (item: ManagedProcess) => item.status === "failed" || (item.exit_code != null && item.exit_code !== 0);
 
@@ -29,7 +30,7 @@ function headStatus(item: ManagedProcess, look: ProgressLook | null, context: Ac
   return {
     label: [
       clean ? "" : programState(item, text), clockTime(item.started_at),
-      item.ended_at != null ? durationWords(item.ended_at - item.started_at, text) : "",
+      item.ended_at != null ? formatElapsed(item.ended_at - item.started_at, text) : "",
       item.exit_code != null ? text(`exit code ${item.exit_code}`, `退出码 ${item.exit_code}`) : "",
     ].filter(Boolean).join(" · "),
     tone: failed ? "err" : "muted",
@@ -45,7 +46,7 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
     ? activityGoneFrame(text)
     : <ActivityPageFrame kind={<Glyph name="code-square" tone="shell" large />} title={text("Program", "程序")} axis={null}>{null}</ActivityPageFrame>;
 
-  const look = progressLook(item.progress);
+  const look = progressLook(item.progress, text);
   const active = processIsActive(item) && item.status !== "unknown";
   const end = item.ended_at ?? now;
   const seconds = Math.max(1, end - item.started_at);
@@ -53,15 +54,15 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
   const head = headStatus(item, look, context, active);
   const bar = active || look?.fraction != null
     ? <span className="block m-[5px_0_2px]"><ProgressBar fraction={look?.fraction ?? null} tone={programBarTone(item, look)} noteClassName={styles.barNote}
-      note={active ? look?.eta && text(`${look.eta} left`, `剩 ${look.eta}`) : item.ended_at != null ? clock(item.ended_at - item.started_at) : null} /></span>
+      note={active ? look?.eta && text(`${look.eta} left`, `剩 ${look.eta}`) : item.ended_at != null ? formatElapsed(item.ended_at - item.started_at, text) : null} /></span>
     : null;
   const pendingKey = `program:${item.id}`;
   const stop = () => void context.act(async () => { await stopProcess(item.id, context.sessionId); processes.refresh(); },
     text("Could not stop the program. Its status will update automatically; try again once it is available.", "未能停止程序，状态将自动更新，恢复后可重试。"), pendingKey);
   const time = clockTime(item.started_at, true);
   const figures: [string, string][] = active
-    ? [[text("Elapsed", "已用时间"), clock(now - item.started_at)], [text("Speed", "速度"), look?.rate ?? "—"], [text("Left", "剩余"), look?.eta ?? "—"]]
-    : [[text("Took", "用时"), clock(end - item.started_at)], [text("Ended", "结束"), updatedTime(end)], [text("Exit code", "退出码"), item.exit_code != null ? String(item.exit_code) : "—"]];
+    ? [[text("Elapsed", "已用时间"), formatElapsed(now - item.started_at, text)], [text("Speed", "速度"), look?.rate ?? "—"], [text("Left", "剩余"), look?.eta ?? "—"]]
+    : [[text("Took", "用时"), formatElapsed(end - item.started_at, text)], [text("Ended", "结束"), dateText(text, end, "dayTime")], [text("Exit code", "退出码"), item.exit_code != null ? String(item.exit_code) : "—"]];
   const progressWords = look?.count ?? (active ? text("Working…", "运行中…") : programState(item, text));
   const showsProgress = active || look !== null;
   return <ActivityPageFrame kind={<Glyph name="code-square" tone="shell" large />} title={programTitle(item, text)} status={head.label} tone={head.tone} headExtra={bar} axis={axis}>
@@ -73,7 +74,7 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
     {processIsActive(item) ? <ActivityActionRow icon={CircleX} label={text("Stop program", "停止程序")} note={text("Stops only this program", "只停止这个程序")}
       disabled={processes.stale || item.can_stop === false} busy={context.pendingKey === pendingKey} onClick={stop} /> : null}
     <ActivityInListReact.Provider value={true}>
-      <ActivityDayRow name={dayName(item.started_at, text, now)} axis={axis} />
+      <ActivityDayRow name={dayText(text, item.started_at, now)} axis={axis} />
       {showsProgress ? <ActivityRow id="progress" status={`${text("Progress", "进度")}: ${[look?.stage, progressWords, look?.fraction != null ? `${Math.floor(look.fraction * 100)}%` : ""].filter(Boolean).join(" · ")}`}>
         {() => <ActivityDetail>
           {figures.map(([label, value]) => <ActivityKeyValue key={label} label={label} value={value} />)}

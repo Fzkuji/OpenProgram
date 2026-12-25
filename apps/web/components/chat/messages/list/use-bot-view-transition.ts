@@ -119,9 +119,9 @@ export function useBotViewTransition(
   const markerRef = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(target);
   const queryClient = useQueryClient();
-  const { locale, text } = useTranslation();
+  const { text } = useTranslation();
   const timeLine = (id: string, at: number) =>
-    botTimeLine(selectViewRows(sessionId)(useSessionStore.getState())[id], at, new Date(), locale, text);
+    botTimeLine(selectViewRows(sessionId)(useSessionStore.getState())[id], at, new Date(), text);
   const readAgentsLoaded = () => queryClient.getQueryData(AGENTS_KEY) !== undefined;
   const readConversationKnown = (sid: string | null) =>
     Boolean(sid && useSessionStore.getState().conversations?.[sid]);

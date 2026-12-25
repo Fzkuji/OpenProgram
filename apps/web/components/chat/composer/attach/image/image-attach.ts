@@ -12,6 +12,7 @@
  */
 
 import type { ChatAttachment } from "../../submit/send-chat-message";
+import { translateText } from "@/lib/i18n";
 
 /** The largest file that can be attached. The Worker keeps it whole and scales
  *  what the model gets (``providers/shared/image_scaling.py``). */
@@ -153,20 +154,18 @@ export async function readImageFile(
 ): Promise<PendingImage> {
   const mime = file.type === "image/jpg" ? "image/jpeg" : file.type || "application/octet-stream";
   if (!ACCEPTED_IMAGE_MIME.has(mime)) {
-    throw new Error(`unsupported image type: ${mime}`);
+    throw new Error(translateText(`unsupported image type: ${mime}`, `不支持的图片类型：${mime}`));
   }
   if (file.size > MAX_IMAGE_BYTES) {
-    throw new Error(
-      `image too large: ${(file.size / 1024 / 1024).toFixed(1)}MB ` +
-      `(max ${MAX_IMAGE_BYTES / 1024 / 1024}MB)`,
-    );
+    const size = (file.size / 1024 / 1024).toFixed(1), most = MAX_IMAGE_BYTES / 1024 / 1024;
+    throw new Error(translateText(`image too large: ${size}MB (max ${most}MB)`, `图片过大：${size}MB（上限 ${most}MB）`));
   }
   const data = await readAsBase64(file);
   let probe: ImageBitmap;
   try {
     probe = await createImageBitmap(file);
   } catch {
-    throw new Error("image decode failed");
+    throw new Error(translateText("image decode failed", "无法解码图片"));
   }
   probe.close();
   let previewUrl: string;

@@ -13,7 +13,7 @@ await build({
   absWorkingDir: web, entryPoints: ['components/programs/programs-page.tsx'], outfile: join(temp,'page.mjs'),
   bundle: true, packages: 'external', format: 'esm', platform: 'node', jsx: 'automatic',
   loader: { '.css': 'empty' }, plugins: [{ name: 'services', setup(b) {
-    b.onResolve({ filter: /(?:net\/fetch-client|net\/applications$|lib\/i18n|abilities\/functions-store|net\/application-list|use-application-launcher|center-tabs-store|^next\/navigation$|^next\/link$|pierre-file-tree$)/ }, a => ({ path: a.path, namespace: 'mock' }));
+    b.onResolve({ filter: /(?:net\/fetch-client|net\/applications$|lib\/i18n$|abilities\/functions-store|net\/application-list|use-application-launcher|center-tabs-store|^next\/navigation$|^next\/link$|pierre-file-tree$)/ }, a => ({ path: a.path, namespace: 'mock' }));
     b.onLoad({ filter: /.*/, namespace: 'mock' }, a => ({ resolveDir: web, contents:
       a.path.includes('fetch-client') ? 'export const jsonFetch = (...args) => globalThis.programFetch(...args);'
       : a.path.endsWith('net/applications') ? 'export const applicationRequest = async (...args) => { (globalThis.applicationCalls??=[]).push(args); return {}; };'

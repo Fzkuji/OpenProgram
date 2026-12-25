@@ -18,7 +18,6 @@ import { SimpleSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { openInBrowser } from "@/lib/desktop/open-in-browser";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { describeProblem } from "@/lib/git/github-problems";
 import { changesPage, hostWords } from "@/lib/git/hosts";
 import { checksLabel, fixChecksPrompt } from "@/lib/git/pr-checks";
@@ -27,6 +26,7 @@ import {
   type LineComment, type MergeMethod, type PullRequest, type PullRequestComment, type PullRequestRepair, type ReviewThread,
 } from "@/lib/git/pull-requests";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 
 import { keptEdits, useKeptLines, useKeptText } from "./kept-text";
 import { ProblemCard } from "./problem-card";
@@ -50,14 +50,14 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
 }
 
 function Written({ row }: { row: PullRequestComment }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const review = row.review === "APPROVED" ? <Badge variant="success">{text("approved", "已批准")}</Badge>
     : row.review === "CHANGES_REQUESTED" ? <Badge variant="warning">{text("changes requested", "要求修改")}</Badge> : null;
   return (
     <div className="grid gap-[2px]">
       <div className="flex items-center gap-[6px] text-fs-xs text-text-muted">
         <span className="font-medium text-text-primary">{row.author || text("deleted account", "已删除的账号")}</span>
-        {row.at ? <span>{formatRelativeTime(Date.parse(row.at) / 1000, locale)}</span> : null}
+        {row.at ? <span>{agoText(text, row.at)}</span> : null}
         {review}
       </div>
       {row.body ? <Prose source={row.body} /> : null}
@@ -264,7 +264,7 @@ export function PullRequestDetail({ pull, repair, sessionId, folder, reading, as
   onDraft: (prompt: string) => void;
   onOpenSession: (sessionId: string) => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const repairLabel = useId();
   const { isGitLab, service, one, mark, zh, gap } = hostWords(pull.host);
   const [busy, setBusy] = useState<"merge" | "repair" | "ready" | "update" | "state" | null>(null);
@@ -325,7 +325,6 @@ export function PullRequestDetail({ pull, repair, sessionId, folder, reading, as
     setBusy(null);
   }
 
-  const ago = (seconds: number) => formatRelativeTime(seconds, locale);
   const repairBlocked = repair?.on ? null : pull.fork
     ? text("It comes from a fork, whose branch cannot be repaired from here.", "它来自 fork，无法从这里修复它的分支。")
     : !sessionId
@@ -409,7 +408,7 @@ export function PullRequestDetail({ pull, repair, sessionId, folder, reading, as
             />
             <div className="min-w-0">
               <div id={repairLabel}>{text("Repair failed checks automatically", "自动修复未通过的检查")}</div>
-              <div className="text-fs-xs text-text-muted" aria-live="polite">{repairBlocked ?? (repair ? repairNote(repair, sessionId, ago, text) : "")}</div>
+              <div className="text-fs-xs text-text-muted" aria-live="polite">{repairBlocked ?? (repair ? repairNote(repair, sessionId, text) : "")}</div>
               {repair?.problem ? (
                 <div className="text-fs-xs text-destructive">
                   {text(`The checks could not be read: ${describeProblem(repair.problem, text).title}. It tries again every minute.`,

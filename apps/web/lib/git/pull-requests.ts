@@ -4,6 +4,7 @@
 // openprogram/operations/pull_request_repair.py), and the words made of it.
 // Plain TypeScript so tests load it.
 import type { Refusal } from "./github-problems";
+import { agoText } from "../i18n/format.ts";
 import { capital, hostWords, type GitHost } from "./hosts.ts";
 import type { PrChecks } from "./pr-checks";
 
@@ -337,7 +338,7 @@ export function mergeState(pull: PullRequest, text: Text): MergeState {
 
 /** One line about the automatic repair: where it runs, how often it tried,
  *  what it waits for, or why it ended. */
-export function repairNote(repair: PullRequestRepair, here: string | null, ago: (seconds: number) => string, text: Text): string {
+export function repairNote(repair: PullRequestRepair, here: string | null, text: Text): string {
   const tried = text(`${repair.attempts} of ${repair.max_attempts} attempts`, `已尝试 ${repair.attempts}/${repair.max_attempts} 次`);
   if (!repair.on) {
     switch (repair.ended) {
@@ -355,7 +356,7 @@ export function repairNote(repair: PullRequestRepair, here: string | null, ago: 
       : text("On in another conversation", "已在另一个对话中开启");
   const now = repair.waiting === "checks" ? text("waiting for the other checks to end", "正在等待其他检查结束")
     : repair.waiting === "conversation" ? text("waiting for the conversation to be idle", "正在等待对话空闲")
-      : repair.checked_at ? text(`checks read ${ago(repair.checked_at)}`, `检查读取于 ${ago(repair.checked_at)}`)
+      : repair.checked_at ? text(`checks read ${agoText(text, repair.checked_at)}`, `检查读取于 ${agoText(text, repair.checked_at)}`)
         : text("reads the checks about once a minute", "大约每分钟读取一次检查");
   return [where, tried, now].join(" · ");
 }

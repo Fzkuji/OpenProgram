@@ -11,20 +11,13 @@
 
 const fs = require("fs");
 const path = require("path");
+const { text } = require("./app-language");
 
 const FILE_NAME = "app-interface.json";
 const NAMES = Object.freeze(["simple", "hidePersonal"]);
 
-const TEXTS = {
-  en: { simple: "Simple View", hidePersonal: "Hide Personal Information" },
-  zh: { simple: "简洁视图", hidePersonal: "隐藏个人信息" },
-};
-
-/**
- * `pages()` gives the web contents of the App's windows, the one in front
- * first; `chinese()` tells the language of the menus.
- */
-function createAppInterface({ filePath, pages, chinese = () => false }) {
+/** `pages()` gives the web contents of the App's windows, the one in front first. */
+function createAppInterface({ filePath, pages }) {
   let state = { simple: false, hidePersonal: false };
   try {
     const stored = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -80,11 +73,13 @@ function createAppInterface({ filePath, pages, chinese = () => false }) {
       wanted[name] = next[name];
       put(next);
     },
-    /** The two check boxes; `localized` has them in the App's language. */
-    menuItems({ accelerator = () => undefined, localized = false } = {}) {
-      const texts = localized && chinese() ? TEXTS.zh : TEXTS.en;
-      return [["simple", "app.simpleView"], ["hidePersonal", "app.hidePersonal"]].map(([name, action]) => ({
-        label: texts[name],
+    /** The two check boxes. */
+    menuItems({ accelerator = () => undefined } = {}) {
+      return [
+        ["simple", "app.simpleView", text("Simple View", "简洁视图")],
+        ["hidePersonal", "app.hidePersonal", text("Hide Personal Information", "隐藏个人信息")],
+      ].map(([name, action, label]) => ({
+        label,
         type: "checkbox",
         checked: state[name],
         accelerator: accelerator(action),

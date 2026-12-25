@@ -10,6 +10,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { askWorker } from './controlRequests.js';
 import { cancelSignIn, connectServer, serverLine, serverText, signInAgain, type McpServer } from './mcpConnect.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
+import { countText } from '../../../web/lib/i18n/format.ts';
 import { LANGUAGES, tr, type LanguageSetting } from '../i18n.js';
 import { chooseLanguage } from '../utils/languageSetting.js';
 
@@ -1132,7 +1133,7 @@ export function contextBreakdownText(d: Record<string, any>): string {
   ];
   const used = n('total_used') || rows.reduce((sum, [, tokens]) => sum + tokens, 0);
   const window = n('window') || n('context_window');
-  const fmt = (tokens: number) => tokens.toLocaleString('en-US');
+  const fmt = (tokens: number) => countText(tr, tokens);
   const share = (tokens: number) => (window ? ` ${((tokens / window) * 100).toFixed(1)}%` : '');
   const miniBar = (tokens: number) => {
     if (!window) return '';

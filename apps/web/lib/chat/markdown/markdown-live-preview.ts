@@ -8,6 +8,7 @@
 import { Language, defineLanguageFacet, ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { GFM, parser as baseParser } from "@lezer/markdown";
+import { translateText } from "../../i18n/index.ts";
 
 const facet = defineLanguageFacet({});
 export const composerMarkdown = new Language(facet, baseParser.configure(GFM), [], "markdown");
@@ -37,7 +38,7 @@ export function inlineChips(text: string): PreviewChip[] {
     const lines = Number(m[2]);
     chips.push({
       from: m.index, to: m.index + m[0].length, kind: "paste", pasteId: Number(m[1]),
-      label: `Pasted · ${lines} ${lines === 1 ? "line" : "lines"}`,
+      label: translateText(`Pasted · ${lines} ${lines === 1 ? "line" : "lines"}`, `已粘贴 · ${lines} 行`),
     });
   }
   for (const m of text.matchAll(FILE_MENTION)) {

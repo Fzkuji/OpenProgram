@@ -5,8 +5,7 @@ import type {
 } from "@/lib/agents/always-on";
 import type { WakeCost, WakeHealth } from "@/lib/chat/conversation-work";
 import { channelName } from "@/lib/chat/transcript/channel-speaker";
-
-type Text = (en: string, zh: string) => string;
+import { agoText, type Text } from "../../lib/i18n/format.ts";
 
 export function outcomeLabel(outcome: AlwaysOnWakeOutcome, text: Text): string {
   switch (outcome) {
@@ -31,16 +30,6 @@ export function outcomeLabel(outcome: AlwaysOnWakeOutcome, text: Text): string {
 const OVERDUE_AFTER_SECONDS = 600;
 const FAILING_IN_A_ROW = 3;
 
-function ago(seconds: number, text: Text): string {
-  const minutes = Math.round(Math.max(0, seconds) / 60);
-  if (minutes < 1) return text("just now", "刚刚");
-  if (minutes < 60) return text(`${minutes} min ago`, `${minutes} 分钟前`);
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return text(`${hours} h ago`, `${hours} 小时前`);
-  const days = Math.round(hours / 24);
-  return text(`${days} days ago`, `${days} 天前`);
-}
-
 /** The one-line answer to "is this Agent alive?", from the wake log. A wake
  *  long past due means nothing is firing, whatever the log last said. */
 export function aliveLabel(
@@ -49,7 +38,7 @@ export function aliveLabel(
 ): string {
   if (running) return text("Yes: working now", "是：正在工作");
   if (typeof nextWakeAt === "number" && now - nextWakeAt > OVERDUE_AFTER_SECONDS) {
-    const due = ago(now - nextWakeAt, text);
+    const due = agoText(text, nextWakeAt, now);
     return text(`Looks stopped: a wake was due ${due} and has not happened`, `看起来停了：本该在${due}唤醒，但没有发生`);
   }
   if (!health) return text("No wake yet", "还没有唤醒过");
@@ -60,8 +49,8 @@ export function aliveLabel(
     ? text(`${health.failed_today} failed`, `${health.failed_today} 次失败`)
     : text("none failed", "没有失败");
   return text(
-    `Yes: last woke ${ago(now - health.last_at, text)} · ${health.wakes_today} in 24 hours, ${failed}`,
-    `是：上次唤醒在${ago(now - health.last_at, text)} · 24 小时内 ${health.wakes_today} 次，${failed}`,
+    `Yes: last woke ${agoText(text, health.last_at, now)} · ${health.wakes_today} in 24 hours, ${failed}`,
+    `是：上次唤醒在${agoText(text, health.last_at, now)} · 24 小时内 ${health.wakes_today} 次，${failed}`,
   );
 }
 

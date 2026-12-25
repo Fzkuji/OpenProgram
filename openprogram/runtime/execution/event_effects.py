@@ -750,7 +750,7 @@ class EndingProjection:
         source = self.store.get_execution_input(execution.execution_id)
         if self._chat_request(execution) is None or source is None:
             return
-        from openprogram.models.providers.failures.failure_text import headline_fields
+        from openprogram.state.messages.failure_text import headline_fields
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.events import emit_ws_frame
 

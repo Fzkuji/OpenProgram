@@ -1,3 +1,4 @@
+// one language in this file: each language names itself
 /** The languages "Translate" of the toolbar for selected text offers, by the English name the model is told. */
 export const SELECTION_LANGUAGES: readonly { value: string; label: string }[] = [
   { value: "English", label: "English" },

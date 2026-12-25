@@ -7,6 +7,7 @@ import { computeFileColumnLayout, pierreTreeIcons as icons, pierreTreeCSS as css
 import { folderSizeLabel, formatFileBytes, peekFolderSize, useFolderSize } from "../file-management";
 import { createDecorationRedraw, showsBox } from "./decoration-redraw";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { FileColumnsHeader, fileKind } from "../tree/file-tree-columns";
 import { carriesFiles } from "../tree/file-tree-drop";
 import { attachOverlayScrollbar } from "@/lib/runtime-bridge/dom/scrollbar";
@@ -87,9 +88,8 @@ export function addedEntries(previous: readonly PierreTreeEntry[], next: readonl
 /** Pierre owns rows, focus and virtualization; the application owns filesystem state. */
 export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function PierreFileTree(props, ref) {
   const { text: translate, locale } = useTranslation();
-  const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }), [locale]);
-  const labels = useRef({ translate, dateFormat });
-  labels.current = { translate, dateFormat };
+  const words = useRef(translate);
+  words.current = translate;
   const header = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -178,9 +178,8 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       }
       const text = entry.type === "file" ? formatFileBytes(entry.size) : size?.text ?? "";
       const part = { text: `${latest.current.matches?.has(entry.path) ? "• " : ""}${text}`, color: entry.type === "dir" && size?.scanning ? "var(--op-size-scanning, var(--text-secondary))" : undefined };
-      const date = entry.mtime == null ? null : new Date(entry.mtime * 1000);
-      const modified = date && Number.isFinite(date.getTime()) ? labels.current.dateFormat.format(date) : "";
-      const kind = fileKind(entry.path, entry.type, labels.current.translate);
+      const modified = dateText(words.current, entry.mtime, "full");
+      const kind = fileKind(entry.path, entry.type, words.current);
       return { text: [text, modified, kind].join(" · "), title: [text, modified, kind].filter(Boolean).join(" · "), parts: [part, { text: modified }, { text: kind }] };
     },
   });

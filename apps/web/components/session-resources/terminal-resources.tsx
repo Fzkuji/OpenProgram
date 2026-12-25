@@ -254,6 +254,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
   }, [api, resource.terminal_id, resource.generation, retry]);
   return <section className={styles.viewer}
     aria-label={text("Terminal resource", "终端资源")}>
+    {/* one language: a product's name */}
     <header><TerminalSquare size={16} /><strong>{resource.preset === "claude" ? "Claude Code" : text("Terminal", "终端")}</strong>
       <span>{formatTerminalResourceStatus(resource.status, text)} · PID {resource.pid ?? "—"}</span>
       <Button type="button" variant="ghost" size="icon-sm" onClick={onHide} aria-label={text("Hide terminal view", "隐藏终端视图")}><X size={16} /></Button>

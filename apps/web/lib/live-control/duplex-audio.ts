@@ -8,6 +8,7 @@
  */
 import { chosenMicrophone } from "../voice/microphone-choice.ts";
 import { dictating } from "../voice/microphone-use.ts";
+import { translateText } from "../i18n/index.ts";
 
 export const WORKLET_URL = "/audio/pcm-capture.worklet.js";
 const WORKLET_PROCESSOR_NAME = "pcm-capture-processor";
@@ -316,7 +317,7 @@ export class DuplexAudio {
     } catch (err) {
       const cb = this.onDeviceError;
       this.stop();
-      cb?.(errorMessage(err, "Audio input device disconnected and could not be reopened."));
+      cb?.(errorMessage(err, translateText("Audio input device disconnected and could not be reopened.", "音频输入设备已断开，且无法重新打开。")));
     } finally {
       this.reopening = false;
     }
@@ -707,7 +708,7 @@ export class DuplexVoiceController {
       ws.onerror = () => {
         if (!this._active) return;
         this.stop();
-        args.onError?.("Realtime voice connection error.");
+        args.onError?.(translateText("Realtime voice connection error.", "实时语音连接出错。"));
         args.onClose?.();
       };
       ws.onclose = () => {

@@ -425,6 +425,7 @@ export const Sidebar = memo(function Sidebar() {
           className="rail-open-only rail-wordmark"
         >
           <span className="text-fs-lg font-bold tracking-[-0.01em] whitespace-nowrap" data-flip="wordmark">
+            {/* one language: a product's name */}
             <span style={{ color: "var(--text-bright)" }}>Open</span>
             <span
               style={{
@@ -434,6 +435,7 @@ export const Sidebar = memo(function Sidebar() {
                 WebkitTextFillColor: "transparent",
               }}
             >
+              {/* one language: a product's name */}
               Program
             </span>
           </span>

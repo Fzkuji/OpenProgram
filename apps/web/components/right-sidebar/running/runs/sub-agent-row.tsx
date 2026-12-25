@@ -11,7 +11,8 @@ import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import type { ActivityMark, ActivityPanelContext } from "../pages/activity-page-types";
 import { barOf, tickOf, type ActivityAxis } from "../pages/activity-page-geometry";
 import { ActivityActionRow, ActivityDetail, ActivityKeyValue, ActivityRow } from "../pages/activity-page-row";
-import { cleanRunTitle, clockTime, durationWords } from "../pages/activity-run-wording";
+import { formatElapsed } from "@/lib/format-utils/elapsed";
+import { cleanRunTitle, clockTime } from "../pages/activity-run-wording";
 import { ExecutionActionRows, ExecutionTechnicalRow, useExecutionControls } from "./execution-controls";
 import { AgentGlyph } from "../running-rows";
 import { useRunInspection } from "./use-run-inspection";
@@ -45,9 +46,9 @@ export function SubAgentRow({ id, event, events, context, axis, runStart, indent
   const span = event.ended_at !== null ? event.ended_at - event.at : null;
   const status = event.never_started ? { label: text("Failed · never started", "失败 · 没有启动"), tone: "err" as const }
     : wait ? { label: wait.waitLabel, tone: "warn" as const }
-      : live ? { label: `${text("Running", "正在运行")} · ${durationWords(now - event.at, text)}`, tone: "run" as const }
-        : event.failed ? { label: span !== null ? `${text("Failed", "失败")} · ${durationWords(span, text)}` : text("Failed", "失败"), tone: "err" as const }
-          : { label: span !== null ? durationWords(span, text) : clockTime(event.at, true), tone: "muted" as const };
+      : live ? { label: `${text("Running", "正在运行")} · ${formatElapsed(now - event.at, text)}`, tone: "run" as const }
+        : event.failed ? { label: span !== null ? `${text("Failed", "失败")} · ${formatElapsed(span, text)}` : text("Failed", "失败"), tone: "err" as const }
+          : { label: span !== null ? formatElapsed(span, text) : clockTime(event.at, true), tone: "muted" as const };
   const mark: ActivityMark = event.never_started
     ? { kind: "tick", ...tickOf(start, axis), tone: "err" }
     : { kind: "bar", ...barOf(start, event.ended_at !== null ? event.ended_at - runStart : null, axis), tone: status.tone };
@@ -75,7 +76,7 @@ export function SubAgentRow({ id, event, events, context, axis, runStart, indent
       </ActivityRow> : null}
       {event.children.map((child, index) => <SubAgentRow key={child.job_id ?? index} id={`${id}:child:${child.job_id ?? index}`} event={child} events={events} context={context} axis={axis} runStart={runStart} indent={inner} />)}
       {wait ? <>
-        {wait.question ? <ActivityRow id={`${id}:waiting`} title={wait.question} status={text("Waiting for your answer", "等你回答")} tone="warn" indent={inner} /> : null}
+        {wait.question ? <ActivityRow id={`${id}:waiting`} title={wait.question} status={wait.waitLabel} tone="warn" indent={inner} /> : null}
         {wait.answerLabel ? <ActivityActionRow icon={MessageSquareText} label={wait.answerLabel} note={text("Goes to its card in the chat", "转到聊天里的卡片")} indent={inner} onClick={() => context.answerInChat(snapshot!)} /> : null}
       </> : null}
       {event.conversation && event.job_id ? <ActivityActionRow icon={MessageSquareText} label={text("Open its conversation", "打开它的对话")} note={text("Replaces the chat in the middle", "替换中间的聊天")} indent={inner} onClick={() => (context.openAgentConversation as (jobId: string, headId?: string | null, targetSessionId?: string | null) => void)(event.job_id!, event.conversation!.head_id, event.conversation!.session_id)} /> : null}
