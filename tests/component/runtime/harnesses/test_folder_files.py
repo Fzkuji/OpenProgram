@@ -9,7 +9,7 @@ import pytest
 
 from openprogram.models.gateway.artifacts import comments
 from openprogram.models.providers.failures.errors import LLMError, failure_cause
-from openprogram.models.providers.failures.failure_text import headline
+from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.harnesses import folder_files
 from openprogram.runtime.harnesses.acp import history
 from openprogram.state import paths

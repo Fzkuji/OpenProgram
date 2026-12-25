@@ -6,7 +6,7 @@ Wire format::
     out: {"type": "session_glance", "data": {"session_id", "request_id", "action",
           "turns": <messages the user sent>,
           "prompt": "<the latest of them>",
-          "reply": "<the end of the latest answer, as plain text>",
+          "reply": "<the end of the latest answer, as plain text, or why it failed>",
           "started_at", "completed_at",
           "tool": {"name", "input"} | null,      # the call that runs now
           "steps": {"title", "done", "total", "current"} | null,
@@ -21,6 +21,7 @@ import json
 import re
 
 from openprogram.host import runtime_facts
+from openprogram.host.language import tr
 
 from .load import _session_io
 
@@ -139,6 +140,8 @@ def _question(session_id: str, *, execution_id: str | None = None) -> str:
 
 def session_glance(db, session_id: str) -> dict:
     """The card's facts about one conversation."""
+    from openprogram.state.messages.failure_text import words_of
+
     ids = db.get_branch_ids(session_id)
     on_branch = set(ids)
     prompt, reply = _latest(db, session_id, ids)
@@ -150,7 +153,7 @@ def session_glance(db, session_id: str) -> dict:
     return {
         "turns": sum(node.is_user() for node in db.graph(session_id).messages() if node.id in on_branch),
         "prompt": _prompt(str((prompt or {}).get("content") or "")),
-        "reply": _end_of(_plain(str((reply or {}).get("content") or "")), REPLY_CHARS),
+        "reply": _end_of(_plain(tr(*words_of(reply or {}, str((reply or {}).get("content") or "")))), REPLY_CHARS),
         "started_at": (reply or {}).get("started_at"),
         "completed_at": (reply or {}).get("completed_at"),
         "tool": {"name": str(running.get("function") or ""), "input": _tool_input(running)} if running else None,

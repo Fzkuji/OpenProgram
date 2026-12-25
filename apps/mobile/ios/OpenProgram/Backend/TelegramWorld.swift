@@ -267,7 +267,7 @@ final class TelegramWorld {
             let isOut: Bool
 
             init?(_ item: [String: Any]?) {
-                guard let item, let text = item["text"] as? String, !text.isEmpty else {
+                guard let item, let text = (AppLanguage.isChinese ? item["text_zh"] as? String : nil) ?? item["text"] as? String, !text.isEmpty else {
                     return nil
                 }
                 self.text = text
@@ -2348,9 +2348,10 @@ final class TelegramWorld {
             return item
         }
         var text = written.text
-        // The computer keeps why a reply failed beside what it says.
+        // The computer says why a reply failed beside what it says; where it has no sentence for it, the error is shown.
         if row.role == "assistant", row.fields["status"] as? String == "error", let detail = row.fields["errorDetail"] as? String, !detail.isEmpty {
-            let failure = Self.failure(detail)
+            let said = row.fields[AppLanguage.isChinese ? "errorHeadlineZh" : "errorHeadline"] as? String
+            let failure = Self.failure(said ?? detail)
             text = text.isEmpty ? failure : text + "\n\n" + failure
             if shown.contains(where: { $0["type"] as? String == "text" }) {
                 shown.append(["type": "text", "text": failure])
@@ -3673,7 +3674,7 @@ final class TelegramWorld {
             guard !self.hasInFlightSend(for: chat), data["code"] as? String != "run_active" else {
                 return
             }
-            let detail = ((data["content"] as? String) ?? (data["error"] as? String) ?? (data["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = ((data[AppLanguage.isChinese ? "error_headline_zh" : "error_headline"] as? String) ?? (data["content"] as? String) ?? (data["error"] as? String) ?? (data["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !detail.isEmpty, chat.total != nil else {
                 return
             }

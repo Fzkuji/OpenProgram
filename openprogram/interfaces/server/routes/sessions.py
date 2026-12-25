@@ -19,6 +19,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host.language import tr
+
 _log = logging.getLogger(__name__)
 
 _OPENPROGRAM = "openprogram"
@@ -414,7 +416,7 @@ def list_branches_summary(
                 turn_count = user_turns or len(chain)
             except Exception:  # noqa: BLE001
                 turn_count = 0
-            preview = _last_text(sid, head_id=head)
+            preview = tr(*_last_text(sid, head_id=head))
         is_active = bool(item.get("active")) if "active" in item else bool(head and head == active_head)
         enriched_branches.append({
             **item,

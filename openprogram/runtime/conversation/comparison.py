@@ -335,6 +335,7 @@ def state(db: Any, session_id: str, message_id: str, *, texts: bool = False,
     ``started_at``, ``finished_at``, ``tokens``, ``cost_usd`` (None while no
     price is known), ``included`` for a plan's model, ``selected`` for the
     column the conversation shows now, and with ``texts`` the reply so far.
+    A ``failed`` one says why in ``error`` and ``error_zh``.
     ``taken`` is the place of the column taken over. A column about to start
     is ``running``; without ``starting_too`` it is what it was before. Reads
     only the messages and runs of these columns.
@@ -399,6 +400,8 @@ def _starting_column(entry: dict) -> dict[str, Any]:
 
 def _column_state(db: Any, session_id: str, session: dict, entry: dict, rows: dict, answers: dict,
                   texts: bool) -> dict[str, Any]:
+    from openprogram.state.messages.failure_text import words_of
+
     msg_id = entry.get("msg_id")
     message = rows.get(msg_id) if msg_id else None
     said: dict[str, Any] = {**_described(entry), "msg_id": msg_id,
@@ -438,7 +441,7 @@ def _column_state(db: Any, session_id: str, session: dict, entry: dict, rows: di
     elif status is not None or reply is not None:
         said["status"] = _EXECUTION_STATUS.get(status, "done")
     if said["status"] == "failed":
-        said["error"] = _failure(reply, record)
+        said["error"], said["error_zh"] = words_of({**(reply or {}), "status": "failed"}, "")
         if (reply or {}).get("error_reason"):
             said["error_reason"] = reply["error_reason"]
     if texts and reply is not None and said["status"] != "failed":
@@ -457,11 +460,6 @@ def _goes_on(record: Any) -> bool:
 
     return (record.status.value == "paused" and record.reason_code in WAITING_PAUSE_REASONS
             or undecided(default_store(), record))
-
-
-def _failure(reply: Optional[dict], record: Any) -> str:
-    detail = (reply or {}).get("error_detail") or getattr(record, "failure_text", None) or ""
-    return str(detail).removeprefix("[error] ").strip() or "The model gave no answer."
 
 
 def _usage(execution_ids: list[str]) -> dict[str, Any]:

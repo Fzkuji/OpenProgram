@@ -67,7 +67,7 @@ import { CitationSources } from "./web-sources";
 import { isProviderSearch } from "@/lib/chat/transcript/web-sources";
 import { blockIds, ownedChildren, spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isLive, isSettled, isStopped } from "@/lib/chat/transcript/model/row-status";
-import { toolSchemaError, toolSchemaErrorCopy } from "@/lib/chat/transcript/tool-schema-error";
+import { isRawToolSchemaError } from "@/lib/chat/transcript/tool-schema-error";
 import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { useRowSessionId } from "../list/transcript-view-scope";
@@ -145,11 +145,8 @@ function LegacyRuntimeTrace({ children: calls, sessionId }: { children: ChatMsg[
 }
 
 /** What happened to a failed reply, in one sentence: the Worker's
- *  (`failures/failure_text.py`), except for a tool definition the model
- *  rejected, whose raw text is not shown either. */
+ *  (`openprogram/state/messages/failure_text.py`). */
 export function errorHeadline(msg: ChatMsg, text: (en: string, zh: string) => string): string {
-  const schemaError = toolSchemaError(msg.errorDetail, msg.content);
-  if (schemaError) return toolSchemaErrorCopy(schemaError, text);
   return msg.errorHeadline
     ? text(msg.errorHeadline, msg.errorHeadlineZh || msg.errorHeadline)
     : text("This reply could not be completed.", "本次回复未能完成。");
@@ -311,8 +308,6 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // clickable.
   const { attachments: outboundFiles, text: contentText } =
     useMemo(() => parseAttachments(msg.content), [msg.content]);
-  const isRawSchemaErrorText = (value: string | undefined) => !!value
-    && !!toolSchemaError(undefined, value);
   const hasContent = !!contentText;
 
   // 流式期间 chat-stream.ts 按事件到达顺序增量构建 msg.blocks（思考被
@@ -437,7 +432,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                   return <div key={blockKeys[i]} className="tb-say"><SteeringInput block={b} sessionId={bubbleSessionId} viewKey={bubbleView} /></div>;
                 }
                 if (b.type !== "text") return stepNode(stepOf(item));
-                if (msg.status === "error" && isRawSchemaErrorText(b.text)) return null;
+                if (msg.status === "error" && isRawToolSchemaError(b.text)) return null;
                 return (
                   <div key={blockKeys[i]} className="tb-say">
                     {textNode(b, i)}
@@ -463,7 +458,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                   return;
                 }
                 if (part.kind === "text") {
-                  if (msg.status === "error" && isRawSchemaErrorText(part.b.text)) return;
+                  if (msg.status === "error" && isRawToolSchemaError(part.b.text)) return;
                   rendered.push(textNode(part.b, part.i, blockKeys[part.i]));
                   if (part.b.citations?.length) {
                     rendered.push(<CitationSources key={`cite:${blockKeys[part.i]}`} citations={part.b.citations} />);
@@ -511,7 +506,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 pushFiles(part.key, part.items);
               });
               if (!hasTextBlock && hasContent && (msg.status !== "error" || !!msg.errorDetail)
-                  && !(msg.status === "error" && isRawSchemaErrorText(contentText))) {
+                  && !(msg.status === "error" && isRawToolSchemaError(contentText))) {
                 rendered.push(
                   <MarkdownText key="legacy_content" text={contentText} streaming={streaming} />,
                 );
@@ -553,7 +548,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               {runtimeChildren.length > 0
                 ? <LegacyRuntimeTrace sessionId={bubbleSessionId}>{runtimeChildren}</LegacyRuntimeTrace> : null}
               {hasContent && (msg.status !== "error" || !!msg.errorDetail)
-                && !(msg.status === "error" && isRawSchemaErrorText(contentText))
+                && !(msg.status === "error" && isRawToolSchemaError(contentText))
                 ? <MarkdownText text={contentText} streaming={streaming} /> : null}
               {streaming && !hasContent && !waitingApproval && !verdict && !msg.retryStatus
                 && msg.rowKind === "assistant" && runtimeChildren.length === 0

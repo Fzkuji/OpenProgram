@@ -14,7 +14,8 @@ export const runRowId = (run: ActivityRun) => run.execution_id ?? run.id;
 export type ActivityRunOutcome = "running" | "waiting" | "paused" | "completed" | "nothing-new" | "check-failed" | "skipped" | "missed" | "failed" | "cancelled" | "interrupted" | "unknown";
 
 /** How a run ended. A completed execution still reads its reply: a check
- *  that could not check finishes normally and says so in a tag. */
+ *  that could not check finishes normally and says so in a tag, and a reply
+ *  that failed may stand in an execution that completed. */
 export function runOutcome(run: ActivityRun, waiting: boolean): ActivityRunOutcome {
   if (waiting) return "waiting";
   switch (run.execution_status) {
@@ -31,14 +32,13 @@ export function runOutcome(run: ActivityRun, waiting: boolean): ActivityRunOutco
   if (run.task_outcome === "result") return "completed";
   const reply = run.reply.trim();
   if (/^\[could not check\]/i.test(reply)) return "check-failed";
-  if (/^\[error\]/i.test(reply)) return "failed";
+  if (run.message_status === "failed" || run.message_status === "error") return "failed";
   // With no end saved, what the message says about stopping outranks its tag.
   if (run.message_status === "paused" && run.ended_at === null) return "paused";
   if (/^\[nothing new\]$/i.test(reply)) return "nothing-new";
   if (run.execution_status === "completed") return "completed";
   switch (run.message_status) {
     case "paused": return "paused";
-    case "failed": case "error": return "failed";
     case "cancelled": return "cancelled";
     case "interrupted": return "interrupted";
     case "completed": case "success": case "done": return "completed";
@@ -66,7 +66,7 @@ export function decodeEntityText(value: string): string {
 export function cleanRunTitle(value: string | null | undefined, text: Translate): string {
   const cleaned = decodeEntityText(String(value ?? "")).trim()
     .replace(/^\[nothing new\]$/i, text("Nothing new", "无新内容"))
-    .replace(/^\[(could not check|error)\]\s*/i, "")
+    .replace(/^\[could not check\]\s*/i, "")
     .replace(/\*\*/g, "");
   return cleaned || text("No reply saved", "没有保存回复");
 }

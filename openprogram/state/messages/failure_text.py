@@ -1,11 +1,12 @@
 """What a person reads of a failed reply: one sentence, in English and Chinese.
 
 The only place that words a failure. It reads the values a failed reply keeps
-(``errors.py``) when its row is read and when its error frame is
-sent; the sentence is not stored.
+(``models/providers/failures/errors.py``) when its row is read and when its
+error frame is sent; the sentence is not stored.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Optional
 
 #: By cause, else by reason. An ``invalid`` or ``unknown`` failure has none: its own text is the best there is.
@@ -28,10 +29,23 @@ _SAID: dict[str, tuple[str, str]] = {
     "timeout": ("The request timed out. Try again.", "请求超时，请重试。"),
     "rate_limit": ("Rate limited. Try again shortly.", "请求过于频繁，请稍后重试。"),
 }
+#: What :func:`headline` reads of a stored reply, in its order.
+_KEPT = ("error_reason", "error_cause", "error_retry_after_s", "error_detail")
+_UNSAID = ("This reply could not be completed.", "本次回复未能完成。")
+
+#: A provider names the tool and the place in its schema only in the text of its refusal.
+_REJECTED_TOOL = re.compile(
+    r"""Invalid schema for function\s+['"]([^'"]+)['"].*?At schema path\s+(?:/properties/(?=[^/,.;]+,))?([^,.;]+),""",
+    re.IGNORECASE | re.DOTALL)
 
 
-def headline(reason: Optional[str], cause: Any = None, retry_after_s: Any = None) -> Optional[tuple[str, str]]:
-    """What happened, in English and Chinese; None where only the failure's own text says it."""
+def headline(reason: Optional[str], cause: Any = None, retry_after_s: Any = None,
+             detail: Any = None) -> Optional[tuple[str, str]]:
+    """What happened, in English and Chinese; None where only the failure's own text (``detail``) says it."""
+    if rejected := _REJECTED_TOOL.search(str(detail or "")):
+        tool, field = rejected.groups()
+        return (f"The model rejected the definition of {tool}’s {field} parameter before it could reply.",
+                f"模型未能开始回复，因为 {tool} 工具的参数 {field} 定义无效。")
     cause = cause if isinstance(cause, dict) else {}
     if cause.get("message"):
         return cause["message"], cause.get("message_zh") or cause["message"]
@@ -45,8 +59,20 @@ def headline(reason: Optional[str], cause: Any = None, retry_after_s: Any = None
 
 def headline_fields(reply: Mapping[str, Any]) -> dict[str, str]:
     """:func:`headline` of what a stored reply keeps, as an error frame carries it."""
-    said = headline(reply.get("error_reason"), reply.get("error_cause"), reply.get("error_retry_after_s"))
+    said = headline(*map(reply.get, _KEPT))
     return {"error_headline": said[0], "error_headline_zh": said[1]} if said else {}
 
 
-__all__ = ["headline", "headline_fields"]
+def words_of(reply: Mapping[str, Any], text: Any) -> tuple[Any, Any]:
+    """What one line shows of a reply, for a reader of English and of Chinese: its ``text``, or why it failed.
+
+    ``reply`` is a message row, or the attributes of a node with its ``status``.
+    The text of a failed reply is the raw error, which is shown only as its details.
+    """
+    if reply.get("status") not in ("error", "failed") and reply.get("type") != "error":
+        return text, text
+    kept = {**reply, "error_detail": reply.get("error_detail") or text}
+    return headline(*map(kept.get, _KEPT)) or _UNSAID
+
+
+__all__ = ["headline", "headline_fields", "words_of"]

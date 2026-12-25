@@ -1,6 +1,7 @@
 """The hover card's facts: words out of markdown, the end of an answer, the call that runs now."""
 import json
 
+from openprogram.host.language import speaking
 from openprogram.interfaces.server.websocket_actions.session import glance
 from tests.support.conversations import HeldStore
 
@@ -48,6 +49,15 @@ def test_latest_prompt_answer_and_running_call(monkeypatch):
 
 def test_a_table_reads_as_its_cells():
     assert glance._plain("| a | b |\n|---|---|\n| 1 |  |\n\nend") == "a · b\n1\nend"
+
+
+def test_a_failed_reply_says_its_sentence_in_the_language_of_the_reader(monkeypatch):
+    raw = "[error] LLMError: code: 401 - {'error': {'message': 'Incorrect API key'}}"
+    rows = [{"id": "1", "role": "user", "content": "hi"},
+            {"id": "2", "role": "assistant", "status": "error", "content": raw, "error_detail": raw, "error_reason": "auth"}]
+    assert read(monkeypatch, rows)["reply"] == "The sign-in was refused or has expired. Sign in again."
+    with speaking("zh"):
+        assert read(monkeypatch, rows)["reply"] == "登录被拒绝或已过期。请重新登录。"
 
 
 def test_an_unanswered_prompt_and_an_empty_conversation(monkeypatch):

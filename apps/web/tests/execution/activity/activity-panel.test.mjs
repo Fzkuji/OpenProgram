@@ -421,7 +421,7 @@ test("the newest run opens by itself only when it failed, waits or runs, and a c
     await openMain(host, click);
     assert.deepEqual(expanded(host), []);
   });
-  listRuns([activityRun("bad", now - 300, { reply: "[error] boom" }), activityRun("older", now - 900)]);
+  listRuns([activityRun("bad", now - 300, { reply: "boom", message_status: "error" }), activityRun("older", now - 900)]);
   globalThis.runEvents = { bad: [asked(now - 300)] };
   await mounted(finishedTurn, async (host, click) => {
     await openMain(host, click);

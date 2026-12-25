@@ -85,9 +85,10 @@ test('historical tool-schema errors render recovery copy while keeping diagnosti
   const legacyDetail = `[error] LLMError: Claude Code: API Error: 502 HTTP 400: {"message":"Invalid schema for function 'Workflow': At schema path /properties/path, schema must specify a type", "type":"invalid_request_error", "param":"tools[16].parameters", "code":"invalid_function_parameters"}`;
   globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
 
+  const said = { errorHeadline: 'The model rejected the definition of Workflow’s path parameter before it could reply.' };
   for (const msg of [
-    { id:'current', role:'assistant', rowKind:'assistant', status:'error', content:upstream, errorDetail:upstream, blocks:[{type:'text',text:upstream}] },
-    { id:'legacy', role:'assistant', rowKind:'assistant', status:'error', content:legacyDetail, errorDetail:legacyDetail },
+    { id:'current', role:'assistant', rowKind:'assistant', status:'error', content:upstream, errorDetail:upstream, ...said, blocks:[{type:'text',text:upstream}] },
+    { id:'legacy', role:'assistant', rowKind:'assistant', status:'error', content:legacyDetail, errorDetail:legacyDetail, ...said },
   ]) {
     const html = renderToStaticMarkup(createElement(AssistantBubble,{msg,sessionIdOverride:'s1'}));
     const detailsAt = html.indexOf('class="turn-error-details"');

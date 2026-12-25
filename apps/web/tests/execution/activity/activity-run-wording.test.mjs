@@ -26,7 +26,8 @@ test("waiting beats everything, then the task record, then tags, then the messag
   assert.equal(runOutcome(run({ task_outcome: "failed" }), false), "check-failed");
   assert.equal(runOutcome(run({ task_outcome: "quiet", reply: "text" }), false), "nothing-new");
   assert.equal(runOutcome(run({ task_outcome: "skipped" }), false), "skipped");
-  assert.equal(runOutcome(run({ reply: "[error] boom" }), false), "failed");
+  assert.equal(runOutcome(run({ message_status: "error" }), false), "failed");
+  assert.equal(runOutcome(run({ execution_status: "completed", message_status: "error" }), false), "failed");
   assert.equal(runOutcome(run({ message_status: "paused", ended_at: null }), false), "paused");
   assert.equal(runOutcome(run({ message_status: "running", ended_at: null }), false), "unknown");
 });
@@ -44,7 +45,6 @@ test("a message that paused with no end says so, whatever its tag says", () => {
   assert.equal(runOutcome(run(paused), false), "paused");
   assert.equal(status(paused).label, "Paused · no end saved");
   assert.equal(runOutcome(run({ ...paused, reply: "[could not check] gone" }), false), "check-failed");
-  assert.equal(runOutcome(run({ ...paused, reply: "[error] boom" }), false), "failed");
   assert.equal(runOutcome(run({ reply: "[nothing new]", message_status: "completed" }), false), "nothing-new");
 });
 
@@ -81,7 +81,6 @@ test("clock times", () => {
 test("stored tags leave the title; an empty reply is never called nothing new", () => {
   assert.equal(cleanRunTitle("[nothing new]", text), "Nothing new");
   assert.equal(cleanRunTitle("[could not check] page **gone**", text), "page gone");
-  assert.equal(cleanRunTitle("[error] boom", text), "boom");
   assert.equal(cleanRunTitle("", text), "No reply saved");
 });
 

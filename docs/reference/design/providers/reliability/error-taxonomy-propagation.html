@@ -2,7 +2,7 @@
 <meta name="description" content="How a failure is classified, worded once by the Worker and shown by every client.">
 <h1>Error reasons up to the UI</h1>
 <p>Flattened to a string, a rate limit, a rejected key and an overlong conversation look alike and offer nothing to do. Scope: the main chat-turn streaming error. Retry and compact-failure strings stay plain.</p>
-<p>A failure is decided where it is known; after that only values are read. The Worker words it, every client shows that sentence. To add one, see <a href="#new-failure">Where a new failure is written</a>.</p>
+<p>A failure is decided where it is known; after that only values are read. The Worker words it, and every client and every one-line preview shows that sentence. To add one, see <a href="#new-failure">Where a new failure is written</a>.</p>
 
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">reason</code></th><th scope="col">Enum</th><th scope="col">Retryable</th><th scope="col">Chat headline</th></tr></thead>
@@ -23,16 +23,26 @@
 <p class="note">A memory policy error is <code translate="no">unknown</code> and not retryable; <code translate="no">error_kind: memory_unavailable</code> names it, so the reason stays inside the set.</p>
 
 <h2 id="headline">The sentence</h2>
-<p><code translate="no">headline()</code> in <code translate="no">models/providers/failures/failure_text.py</code> gives one sentence in English and Chinese. The first of these that has one decides:</p>
+<p><code translate="no">headline()</code> in <code translate="no">state/messages/failure_text.py</code> gives one sentence in English and Chinese. The first of these that has one decides:</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Value</th><th scope="col">Says</th></tr></thead>
 <tbody>
+<tr><th scope="row"><code translate="no">error_detail</code></th><td>Which tool and which parameter, when the model rejected the definition of a tool: a provider names them only in this text</td></tr>
 <tr><th scope="row"><code translate="no">error_cause.message</code>, <code translate="no">message_zh</code></th><td>The sentence of a refusal of OpenProgram itself</td></tr>
 <tr><th scope="row"><code translate="no">error_cause.cause</code></th><td>Which limit or refusal it was: <code translate="no">quota_exhausted</code>, <code translate="no">invalid_key</code>, <code translate="no">not_available</code>, <code translate="no">unreachable</code></td></tr>
 <tr><th scope="row"><code translate="no">error_reason</code></th><td>The table above</td></tr>
 </tbody>
 </table>
 <p>It is made when a row is read and when the error frame is sent, and is not stored, so an old reply gets it too. A client that has none shows "This reply could not be completed." The raw text stays below as the details.</p>
+
+<h3 id="one-line">In one line</h3>
+<p><code translate="no">words_of(row, text)</code> in the same file gives what one line shows of a reply, in English and Chinese: its text, or for a failed reply the sentence, else "This reply could not be completed." The raw text never stands in for a reply. It is asked by:</p>
+<ul>
+<li>the detail of a conversation in the sidebar (<code translate="no">get_session_glance</code>)</li>
+<li><code translate="no">last</code> of a row of the conversation list, with <code translate="no">text_zh</code> where the Chinese differs</li>
+<li>the last text of a branch, the reply of a run in Activity, and the <code translate="no">error</code> and <code translate="no">error_zh</code> of a compared model</li>
+</ul>
+<p>A reader that answers one request takes the language of its client. One whose answer goes to several clients sends both. Texts for a model and stored values are English.</p>
 
 <h2 id="new-failure">Where a new failure is written</h2>
 <p>In one place, chosen by who knows what happened. No client changes, and neither the retry, the fallback nor the choice of a credential gets a rule of its own.</p>
@@ -43,7 +53,7 @@
 <tr><th scope="row">A provider's refusal is read wrongly, or is <code translate="no">unknown</code></th><td>One rule in <code translate="no">_RULES</code> of <code translate="no">failures/errors.py</code>: the entry, the statuses its words count for, the words. One line in <code translate="no">test_read_failure.py</code>. A status whose meaning does not depend on words goes into <code translate="no">_STATUSES</code></td></tr>
 <tr><th scope="row">An outside agent sends a value for it</th><td>The engine of that agent gives the reason to <code translate="no">agent_failed</code> in <code translate="no">runtime/harnesses/failure.py</code>. Without a value the words of the agent are read by the same rules as a provider's</td></tr>
 <tr><th scope="row">An outside agent cannot run</th><td>A sentence in <code translate="no">runtime/harnesses/failure.py</code>, used by every agent: not installed, not started, stopped, signed out</td></tr>
-<tr><th scope="row">A reason or a cause needs a better sentence</th><td><code translate="no">_SAID</code> in <code translate="no">failures/failure_text.py</code></td></tr>
+<tr><th scope="row">A reason or a cause needs a better sentence</th><td><code translate="no">_SAID</code> in <code translate="no">state/messages/failure_text.py</code></td></tr>
 <tr><th scope="row">A file action or a message is refused</th><td>Not a failed reply: see <a href="../../ui/reader-language.html#how-it-travels">How it travels</a></td></tr>
 </tbody>
 </table>
@@ -64,7 +74,8 @@
 <tr><th scope="row"><code translate="no">runtime/agent/loop/driver.py</code></th><td>Agent boundary; sets <code translate="no">error_reason</code>, <code translate="no">error_retryable</code>, <code translate="no">error_retry_after_s</code> on the message. A refusal the provider states outright (no credit or quota, a rejected or expired sign-in, a plan or region it does not serve) is logged as one warning line with the provider and the reason; any other failure keeps its traceback on stderr</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/turn_runtime/error_path.py</code></th><td>Chat turn; classifies, stores <code translate="no">error_metadata</code>, fills <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/transcript/rows.py</code></th><td>Projects the fields from a stored message, with <code translate="no">errorHeadline</code> and <code translate="no">errorHeadlineZh</code></td></tr>
-<tr><th scope="row">Web, terminal</th><td>Draw the row: the sentence, the raw text below. The web page words one failure itself, a tool definition the model rejected, because it also hides that raw text</td></tr>
+<tr><th scope="row">Phone App</th><td>Draws the sentence, and the raw text only where there is none</td></tr>
+<tr><th scope="row">Web, terminal</th><td>Draw the row: the sentence, the raw text below. The web page hides the raw text of a rejected tool definition where it stands in the reply as well</td></tr>
 <tr><th scope="row">Chat channels, <code translate="no">openprogram -p</code> in a terminal</th><td>Say the sentence in the language of the person</td></tr>
 </tbody>
 </table>
@@ -78,6 +89,5 @@
 
 <h2 id="implementation-status">Implementation status</h2>
 <ul>
-<li>The phone App shows the raw text of a failed reply. Its rows and frames bring the sentence, and <code translate="no">TelegramWorld.swift</code> does not read it yet.</li>
 <li>Some refusals of OpenProgram carry no <code translate="no">zh</code>: a provider without a key, a tenant's credential policy, and requirements that an outside agent cannot enforce. They show the sentence of their cause or reason, or the general line, with the English text below.</li>
 </ul>

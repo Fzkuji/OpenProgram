@@ -32,7 +32,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 from openprogram.host.language import current, tr
 from openprogram.host.language import said as _said
-from openprogram.models.providers.failures.failure_text import headline
+from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
 from openprogram.state.messages.call_state import WORDS, state_of_call
 from openprogram.runtime.agent_registry import manager as _agents
@@ -1026,7 +1026,7 @@ def _run_turn_core(
             streamer.close()
         if ambient:
             return None
-        told = headline(*(getattr(result, name, None) for name in ("error_reason", "error_cause", "error_retry_after_s")))
+        told = headline(*(getattr(result, name, None) for name in ("error_reason", "error_cause", "error_retry_after_s", "error")))
         err_text = tr("[error] ", "[错误] ") + (
             tr(*told) if told else str(getattr(result, "error", "") or tr("the agent run failed", "Agent 运行失败")))
         from openprogram.interfaces.channels.inbound import _limits
