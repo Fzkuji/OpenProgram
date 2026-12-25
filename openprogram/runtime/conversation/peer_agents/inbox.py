@@ -16,10 +16,17 @@ was successfully submitted. A crash between the two may re-deliver a
 message (acceptable); the reverse order could silently lose one (not
 acceptable).
 
+A message that cannot be handed over does not stay: :func:`_give_back` ends
+its Job as failed with a reason (``agent_result.NOT_DELIVERED``), which tells
+its sender, and the later messages go on. A branch that is no longer there and
+a refusal that a wait does not change give it back at once. Any other failure
+is tried again after a growing pause, with the numbers of a result notice
+(``notices.next_try``, ``notices.ADMIT_ATTEMPTS``). The tries are counted on
+the entry, so a restart goes on where it was.
+
 Limits (mirroring Claude Code cross-session messaging):
   * at most ``MAX_PENDING`` (50) entries per target session — a full
-    inbox drops the oldest entry and leaves a system notice in the
-    dropped message's sender session;
+    inbox gives back the oldest entry;
   * an identical message from the same sender session within
     ``DEDUP_WINDOW_SECS`` (60s) of a still-queued copy is rejected as a
     duplicate.
@@ -185,6 +192,7 @@ def enqueue(
     path = _inbox_path(target_session_id)
     if path is None:
         raise ValueError(f"target session {target_session_id!r} not found")
+    branch_id = _branch_holding(target_session_id, target_head_id)
     with _session_lock(target_session_id):
         entries = _load(path)
         now = time.time()
@@ -208,6 +216,8 @@ def enqueue(
             "chain_messages": int(chain_messages),
             "chain_generations": int(chain_generations),
             "target_head_id": target_head_id,
+            # The branch's own record, which stays when its last message is deleted.
+            **({"target_branch_id": branch_id} if branch_id else {}),
             "job_id": job_id,
             "tracked_job": bool(job_id) if tracked_job is None else tracked_job,
             "enqueued_at": now,
@@ -231,22 +241,12 @@ def enqueue(
             from openprogram.runtime.jobs.notices import announce_due
             announce_due()
     if dropped is not None:
-        preview = str(dropped.get("message") or "").replace("\n", " ")[:200]
-        _notify_sender(dropped, (
-            f"[send_message] your queued message to session "
-            f"{target_session_id} was dropped: the target's inbox is "
-            f"full ({MAX_PENDING} pending). Dropped message: {preview}"
-        ))
-        tid = dropped.get("job_id")
-        if tid:
-            try:
-                from openprogram.runtime.jobs import get_runner
-                get_runner().cancel_execution(str(tid), reason="dropped: target inbox full")
-            except Exception:
-                _log.warning(
-                    "tracked job %s not cancelled after inbox overflow in session %s",
-                    tid, target_session_id, exc_info=True,
-                )
+        try:
+            _give_back(target_session_id, dropped, "delivery.inbox_full")
+        except Exception:
+            # Its Job is still held with the entry on it: recovery queues it again.
+            _log.warning("message dropped from the full inbox of session %s not given back",
+                         target_session_id, exc_info=True)
     return "queued"
 
 
@@ -352,8 +352,11 @@ def drain(session_id: str) -> int:
     → notice back to the sender). Returns the number handed over.
 
     Messages for one branch go in the order they were sent: one that has to
-    wait keeps the later ones back too.
+    wait keeps the later ones back too. One that is given back does not.
     """
+    from openprogram.host.runtime_facts import worker_stopping
+    if worker_stopping():
+        return 0  # the next Worker hands them over
     with _drain_lock(session_id):
         path = _inbox_path(session_id)
         if path is None or not path.exists():
@@ -376,25 +379,82 @@ def drain(session_id: str) -> int:
             if tid and _job_is_terminal(session_id, str(tid)):
                 _remove(session_id, entry.get("id"))
                 continue
-            tip = _target_tip(session_id, entry)
-            if tip in waiting or not _ready(session_id, entry, tip):
-                waiting.add(tip)
-                continue
-            # A steer the turn took at a tool boundary needs no fallback.
-            if not _steer_taken(entry):
-                with _session_lock(session_id):
-                    if not any(e.get("id") == entry.get("id") for e in _load(path)):
-                        continue  # withdrawn meanwhile
-                try:
-                    _deliver(session_id, entry, tip)
-                except Exception:
-                    _log.warning("message to session %s not handed over yet", session_id, exc_info=True)
+            tip = entry.get("target_head_id")
+            try:
+                tip = _target_tip(session_id, entry)
+                paused = float(entry.get("not_before") or 0) > time.time()
+                gone = _gone(session_id, tip)
+                if paused or not gone and (tip in waiting or not _ready(session_id, entry, tip)):
+                    waiting.add(tip)
+                    if paused:
+                        retry_soon()
+                    continue
+                # A steer the turn took at a tool boundary needs no fallback.
+                if not _steer_taken(entry):
+                    with _session_lock(session_id):
+                        if not any(e.get("id") == entry.get("id") for e in _load(path)):
+                            continue  # withdrawn meanwhile
+                    if gone:
+                        _give_back(session_id, entry, "delivery.branch_deleted")
+                    else:
+                        _deliver(session_id, entry, tip)
+                        delivered += 1
+            except Exception as exc:
+                _log.warning("message to session %s not handed over", session_id, exc_info=True)
+                if not _failed(session_id, entry, exc):
                     waiting.add(tip)
                     retry_soon()
                     continue
-                delivered += 1
             _remove(session_id, entry.get("id"))
         return delivered
+
+
+def _failed(session_id: str, entry: dict[str, Any], exc: Exception) -> bool:
+    """Whether the entry was given back after ``exc``; otherwise it waits for its next try."""
+    from openprogram.runtime.jobs.notices import ADMIT_ATTEMPTS
+    from openprogram.runtime.jobs.resource_governance import AdmissionRejected
+    reason = None
+    if isinstance(exc, AdmissionRejected) and not exc.decision.retryable:
+        reason = "delivery.refused"
+    elif int(entry.get("attempts") or 0) + 1 >= ADMIT_ATTEMPTS:
+        reason = "delivery.not_started"
+    if reason:
+        try:
+            _give_back(session_id, entry, reason, detail=f"{type(exc).__name__}: {exc}")
+            return True
+        except Exception:
+            _log.warning("message to session %s not given back yet", session_id, exc_info=True)
+    _pause(session_id, entry)
+    return False
+
+
+def _pause(session_id: str, entry: dict[str, Any]) -> None:
+    """Count a failed try on the entry and set when the next one is due."""
+    from openprogram.runtime.jobs.notices import next_try
+    path = _inbox_path(session_id)
+    if path is None:
+        return
+    attempts = int(entry.get("attempts") or 0) + 1
+    with _session_lock(session_id):
+        entries = _load(path)
+        for stored in entries:
+            if stored.get("id") == entry.get("id"):
+                stored.update(attempts=attempts, not_before=next_try(attempts))
+        _write(path, entries)
+
+
+def _give_back(session_id: str, entry: dict[str, Any], reason_code: str, *, detail: str = "") -> None:
+    """Tell the sender that the message was not delivered, and why: its Job
+    ends as failed, which reaches whoever waits for it. An entry without a Job
+    (the fallback of a steer) leaves a notice in the sender's conversation."""
+    from openprogram.runtime.jobs import get_runner
+    from openprogram.runtime.jobs.agent_result import not_delivered
+    job_id = entry.get("job_id")
+    if job_id and get_runner().give_back(str(job_id), reason_code, detail=detail) is not None:
+        return
+    said, _zh = not_delivered(str(entry.get("label") or session_id), reason_code)
+    _notify_sender(entry, f"[send_message] {' '.join(filter(None, (said, detail)))}\n"
+                          f"The message:\n{entry.get('message') or ''}")
 
 
 def _steer_taken(entry: dict[str, Any]) -> bool:
@@ -434,9 +494,8 @@ def _branch_taken(session_id: str, head_id: Optional[str]) -> bool:
     """Whether a turn has the branch that ends at ``head_id``, or a Job runs
     on it. A branch with no record counts for the selected one, as in the
     request of the turn that is sent there."""
-    from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import branch_holder, default_store
-    branch_id = default_db().branch_holding(session_id, head_id) if head_id else None
+    branch_id = _branch_holding(session_id, head_id)
     return branch_holder.taken(default_store(), session_id, branch_id) or branch_busy(session_id, head_id)
 
 
@@ -452,16 +511,48 @@ def _branch_tip(session_id: str, head_id: Optional[str]) -> Optional[str]:
     return tip if status == "ok" and isinstance(tip, str) else head_id
 
 
+def _branch_holding(session_id: str, head_id: Optional[str]) -> Optional[str]:
+    from openprogram.runtime.context.session_database import default_db
+    return default_db().branch_holding(session_id, head_id) if head_id else None
+
+
+def _in_place(session_id: str, message_id: str) -> bool:
+    """Whether the message is in the conversation: not deleted, and not withdrawn by a rewind."""
+    from openprogram.runtime.context.session_database import default_db
+    db = default_db()
+    return db.message_exists(session_id, message_id) and message_id not in db.withdrawn(session_id)
+
+
+def _gone(session_id: str, tip: Optional[str]) -> bool:
+    """Whether the branch that ended at ``tip`` is no longer there. The reply
+    a running Job has yet to write is one that comes."""
+    if not tip or _in_place(session_id, tip):
+        return False
+    from openprogram.runtime.context.session_database import default_db
+    return default_db().message_was_written(session_id, [tip]) or not branch_busy(session_id, tip)
+
+
 def _target_tip(session_id: str, entry: dict[str, Any]) -> Optional[str]:
     """Where the entry goes on: the CURRENT tip of the branch it was addressed
     to. The turn that made the target busy has advanced it, and the message
-    logically follows that turn, whichever branch is selected meanwhile. Only
-    an entry with no recorded branch goes to the session head."""
-    if entry.get("target_head_id"):
-        return _branch_tip(session_id, entry["target_head_id"])
+    logically follows that turn, whichever branch is selected meanwhile. When
+    the message it named was deleted or withdrawn, the branch's record says
+    where the branch ends now. Only an entry with no recorded branch goes to
+    the session head."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.addressing import _session_meta
-    return (_session_meta(default_db(), session_id) or {}).get("head_id")
+    head = entry.get("target_head_id")
+    if head and _in_place(session_id, head):
+        return _branch_tip(session_id, head)
+    meta = _session_meta(default_db(), session_id) or {}
+    if not head:
+        return meta.get("head_id")
+    record = (meta.get("branch_refs") or {}).get(entry.get("target_branch_id"))
+    if record and record.get("status") != "aborted":
+        end = record.get("head_id")
+        if not end or _in_place(session_id, end):
+            return end or None
+    return head
 
 
 def _ready(session_id: str, entry: dict[str, Any], tip: Optional[str]) -> bool:

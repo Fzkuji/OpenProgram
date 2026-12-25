@@ -130,11 +130,15 @@ export function recordingLabel(steps: number): string {
 export const withoutSteps = (text: string): string =>
   text.replace(RECORDING_BLOCK, (_block, facts: string) => recordingLabel(Number(/\bsteps="(\d+)"/.exec(facts)?.[1] ?? 0)));
 
+/** The notice of a message that was given back says why in the person's language. */
+const inOwnWords = (text: string, notice: ChatMsg['notice']): string => (notice ?? []).reduce(
+  (shown, { line, message, message_zh }) => message ? shown.replace(line, () => tr(message, message_zh || message)) : shown, text);
+
 /** A row as the terminal draws it; null when it has nothing to show. */
 function turnOf(row: ChatMsg, watched: Watched | undefined, typed: string | undefined, streaming: boolean): Turn | null {
   if (watched?.hidden) return null;
   const said = typed ?? (row.content || textOf(row.blocks ?? []));
-  const text = row.role === 'user' ? withoutSteps(said) : said;
+  const text = row.role === 'user' ? inOwnWords(withoutSteps(said), row.notice) : said;
   if (row.role !== 'assistant') return text ? { id: row.id, role: row.role === 'user' ? 'user' : 'system', text } : null;
   const blocks = watched ? replyBlocks(row, watched) : [];
   const failure = failureOf(row);

@@ -36,6 +36,15 @@ test('a report row opens on its task, a reply row on the whole reply', () => {
   assert.equal(noticeDetail(content, items, 1), 'Settings page done.\n\nChat page left.');
 });
 
+test('a message that was given back says why in both languages and opens on its text', () => {
+  const line = 'The message to "web" was not delivered: the branch it was sent to is no longer there. (job m1)';
+  const returned = ['A message you sent was not delivered.', '', line, 'It was not read and waits no longer.',
+    'The message:', 'Check the page.', '', 'Then the tests.', '', "Carry on with the user's request from here: send it again."].join('\n');
+  const [item] = readNotice([{ kind: 'returned', name: 'web', failed: true, address: 'p2:?', line, message: 'Not delivered.', message_zh: '没有送达。' }]);
+  assert.deepEqual([item.message, item.message_zh], ['Not delivered.', '没有送达。']);
+  assert.equal(noticeDetail(returned, [item], 0), 'Check the page.\n\nThen the tests.');
+});
+
 test('a delivered message names its sender', () => {
   const r = readReceipt('[message from p1:a1 (main conversation)] Your final reply in this turn is returned to the sender automatically when the turn ends; answer there, not with send_message.\n\nhow far along?');
   assert.deepEqual(r, { kind: 'message', address: 'p1:a1', from: 'main conversation', body: 'how far along?' });

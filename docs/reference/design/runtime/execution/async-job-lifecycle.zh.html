@@ -104,6 +104,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">send_message</code>：已准入，未入队</th><td>inbox 条目作为 <code translate="no">deferred_inbox</code> 随 Job 一起在准入时保存</td><td><code translate="no">inbox.enqueue</code> 每个 <code translate="no">job_id</code> 只留一条</td><td>补回丢失的条目；还在的条目保持原样</td></tr>
 <tr><th scope="row">inbox 排空：已发布，条目未删除</th><td>准入行记录 Job 已离开延迟状态</td><td>再次投递已发布的 Job 直接返回它的 id</td><td>排空时删掉残留条目；Job 只运行一次</td></tr>
+<tr><th scope="row">消息已<a href="../collaboration/agent-collaboration.zh.html#given-back">退回</a>：Job 已结束，条目未删除</th><td>已结束的 Job</td><td>Job 已结束的条目不再投递</td><td>排空时删掉残留条目；只告知发送方一次</td></tr>
 <tr><th scope="row">spawn 已 held 准入，attach 卡或发布未完成</th><td><code translate="no">Job.submitter</code> 记下提交它的进程；<code translate="no">attach_pointer_id</code> 记下卡片</td><td>卡片节点不存在时才写</td><td>提交方进程不在后，补写缺失的卡片并发布 Job</td></tr>
 <tr><th scope="row">已写终态，通知未入队</th><td>终态写入把 <code translate="no">notice_pending</code> 设为写入它的进程</td><td><code translate="no">notices.queue</code> 每个 Job 只留一条</td><td>重放写入方已不在的标记，然后清除</td></tr>
 <tr><th scope="row">等待方已死的同步 spawn</th><td><code translate="no">Job.submitter</code> 就是等待方</td><td>同上</td><td>结束的 Job 用通知告诉父 agent，回复直接写在通知里，因为它的卡片不进上下文</td></tr>

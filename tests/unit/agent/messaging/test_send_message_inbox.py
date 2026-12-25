@@ -127,6 +127,82 @@ def test_drain_leaves_entry_on_failed_delivery(two_sessions, busy_target, monkey
     assert inbox.pending_count("t1") == 1
 
 
+def _returned(store, session_id="t1"):
+    """The Jobs given back, with the notice their sender gets."""
+    from openprogram.runtime.jobs import notices
+    from openprogram.runtime.jobs.store import list_jobs, load_job
+    jobs = [job for job in list_jobs(session_id) if job.status.value == "errored"]
+    pending = [entry["job_id"] for entry in notices._load(notices._path("p1"))[0]]
+    assert sorted(pending) == sorted(job.id for job in jobs)
+    return [load_job(session_id, job.id) for job in jobs]
+
+
+def test_a_message_to_a_deleted_branch_is_given_back_at_once(two_sessions, busy_target, monkeypatch):
+    """Its sender learns why, in both languages, and gets the text; a message
+    for another branch waits on and is delivered."""
+    from openprogram.runtime.jobs import notices
+    calls = _capture_async(monkeypatch)
+    s = two_sessions
+    _send_message_impl("audit the config", to="t1:b1")
+    s.append_message("t1", {"id": "b9", "role": "assistant", "content": "another version",
+                            "timestamp": 0, "predecessor": "u2"})
+    s.set_head("t1", "b9")
+    _send_message_impl("and the tests", to="t1:b9")
+    s.delete_branch_tail("t1", "b1")
+
+    assert inbox.drain("t1") == 0 and calls == []
+    (job,) = _returned(s)
+    assert job.reason_code == "delivery.branch_deleted" and inbox.pending_count("t1") == 1
+    (item,) = notices.notice_items([job])
+    assert item["kind"] == "returned" and item["failed"]
+    assert "no longer there" in item["message"] and "目标分支已不存在" in item["message_zh"]
+    text = notices.notice_text([job])
+    assert text.startswith("A message you sent was not delivered.") and "The message:\naudit the config" in text
+    assert "Error:" not in text
+
+    busy_target.clear()
+    assert inbox.drain("t1") == 1 and calls[0]["branch_from"] == "b9"
+
+
+def test_a_message_follows_its_branch_when_the_last_message_is_deleted(two_sessions, busy_target, monkeypatch):
+    calls = _capture_async(monkeypatch)
+    _send_message_impl("hello t1", to="t1:b1")
+    two_sessions.delete_nodes("t1", ["b1"])
+    busy_target.clear()
+    assert inbox.drain("t1") == 1
+    assert calls[0]["branch_from"] == "u2"
+
+
+def test_a_hand_over_that_never_succeeds_ends_and_the_next_message_goes_on(two_sessions, busy_target, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.runtime.jobs import notices
+    clock = SimpleNamespace(now=1000.0)
+    for module in (inbox, notices):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock.now))
+    _send_message_impl("first", to="t1:b1")
+    _send_message_impl("second", to="t1:b1")
+    tried: list[tuple[float, str]] = []
+
+    def start(**kw):
+        tried.append((clock.now, kw["subject"]))
+        if kw["subject"] == "first":
+            raise OSError("database is locked")
+
+    monkeypatch.setattr("openprogram.runtime.conversation.peer_agents.sub_agent_run.run_agent_turn_async", start)
+    busy_target.clear()
+    for _ in range(400):
+        inbox.drain("t1")
+        clock.now += 1
+    # The later message kept its place, and a restart goes on from the tries on the entry.
+    assert [subject for _, subject in tried] == ["first"] * notices.ADMIT_ATTEMPTS + ["second"]
+    pauses = [later - now for (now, _), (later, _) in zip(tried, tried[1:])]
+    assert pauses == [2, 4, 8, 16, 32, 60, 60, 0]
+    (job,) = _returned(two_sessions)
+    assert job.reason_code == "delivery.not_started" and "database is locked" in job.error
+    assert "Error: OSError: database is locked" in notices.notice_text([job])
+    assert inbox.pending_count("t1") == 0
+
+
 def test_queued_delivery_inherits_both_chain_counts(two_sessions, busy_target, monkeypatch):
     """A queued hop spends a message like a direct one, and creates no
     agent, so the generation count crosses the queue unchanged."""
