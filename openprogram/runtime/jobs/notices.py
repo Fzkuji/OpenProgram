@@ -41,6 +41,7 @@ import time
 from typing import Any, Optional
 
 from openprogram.host._platform import background_passes
+from openprogram.runtime.jobs.agent_result import NOT_DELIVERED, agent_name, clip_reply, not_delivered
 from openprogram.runtime.jobs.types import Job, JobStatus
 from openprogram.state.store.session.reading.parts import attach_of
 from openprogram.state.store.session.reading.text_clip import shorten
@@ -53,8 +54,8 @@ RETRY_SECONDS = 2.0
 _retry = threading.Event()
 #: Signalled when a notice or a queued message becomes due.
 NOTICES_TOPIC = "agent_notices"
-#: How often a notice turn that cannot be admitted is tried, and the longest
-#: wait between two tries.
+#: How often a turn nobody typed that cannot be admitted is tried, a notice's or
+#: a queued message's (``inbox.drain``), and the longest wait between two tries.
 ADMIT_ATTEMPTS = 8
 _ADMIT_WAIT_MAX_SECONDS = 60.0
 _REPLY_CHARS = 20_000
@@ -192,6 +193,11 @@ def hold(passing_on: Job, *, waits_on: Job) -> bool:
     return True
 
 
+def next_try(attempts: int) -> float:
+    """When a turn that failed to start ``attempts`` times is tried again."""
+    return time.time() + min(2.0 ** attempts, _ADMIT_WAIT_MAX_SECONDS)
+
+
 def _entry_ids(entry: dict[str, Any]) -> set[str]:
     return {str(entry[key]) for key in ("id", "job_id") if entry.get(key)}
 
@@ -283,8 +289,7 @@ def _return_batches(session_id: str, path) -> bool:
             told = told + sorted({i for e in given_up for i in _entry_ids(e)} - set(told))
             for entry in untold:
                 if not _entry_ids(entry) & set(told):
-                    wait = min(2.0 ** int(entry.get("attempts") or 0), _ADMIT_WAIT_MAX_SECONDS)
-                    entries.append({**entry, "not_before": time.time() + wait})
+                    entries.append({**entry, "not_before": next_try(int(entry.get("attempts") or 0))})
             _write(path, entries, told, in_flight=[b for b in _in_flight(path) if b["id"] != batch["id"]])
         if given_up:
             answered(session_id, [j.id for j in jobs])
@@ -751,6 +756,8 @@ def _kind(job: Job) -> str:
         return "idle"
     if _stalled(job):
         return "stalled"
+    if job.reason_code in NOT_DELIVERED:
+        return "returned"
     # A spawn's attach pointer puts its report in context; a delivery to
     # an existing branch has no pointer, so its reply travels inline. So does
     # a waited-on spawn's: its card stays out of context, kept for the tool
@@ -808,6 +815,8 @@ def _first_line(job: Job) -> str:
         return (f"Agent \"{label}\" has had no activity for "
                 f"{job.notice_stalled_minutes} minutes and is marked stalled; it is "  # type: ignore[attr-defined]
                 f"still running (job {job.id}).")
+    if _kind(job) == "returned":
+        return f"{not_delivered(agent_name(job), job.reason_code or '')[0]} (job {job.id})"
     if stopped_by_user(job):
         return f"Background agent \"{label}\" was stopped by the user (job {job.id})."
     if stopped_by_limit(job):
@@ -825,10 +834,11 @@ def _first_line(job: Job) -> str:
 
 def notice_items(jobs: list[Job]) -> list[dict[str, Any]]:
     """What the notice says, per job, for the chat to draw one row each:
-    ``kind`` (report / reply / idle / stalled), the agent or branch ``name``
+    ``kind`` (report / reply / idle / stalled / returned), the agent or branch ``name``
     (empty when it has none), whether it ``failed``, its ``status`` and
     ``reason``, its ``address``, and the ``line`` that starts its part of
-    the notice text."""
+    the notice text. A message that was not delivered has its sentence in
+    ``message`` and ``message_zh``."""
     from openprogram.runtime.jobs.agent_result import status_of
     items: list[dict[str, Any]] = []
     for job in jobs:
@@ -842,6 +852,8 @@ def notice_items(jobs: list[Job]) -> list[dict[str, Any]]:
             "address": _address(job),
             "line": _first_line(job),
         })
+        if items[-1]["kind"] == "returned":
+            items[-1]["message"], items[-1]["message_zh"] = not_delivered(agent_name(job), job.reason_code or "")
     return items
 
 
@@ -849,7 +861,10 @@ def notice_text(jobs: list[Job]) -> str:
     """The automated notice for one or more finished jobs."""
     from openprogram.runtime.jobs.agent_result import render
     many = len(jobs) > 1
-    if all(j.source == "idle_watch" for j in jobs):
+    returned = all(_kind(j) == "returned" for j in jobs)
+    if returned:
+        head = "Messages you sent were not delivered." if many else "A message you sent was not delivered."
+    elif all(j.source == "idle_watch" for j in jobs):
         head = "Agents you are watching are idle." if many else "An agent you are watching is idle."
     elif all(_stalled(j) for j in jobs):
         head = ("Agents you started have stalled." if many
@@ -865,6 +880,13 @@ def notice_text(jobs: list[Job]) -> str:
         kind, address = _kind(job), _address(job)
         lines.append("")
         lines.append(_first_line(job))
+        if kind == "returned":
+            lines.append("It was not read and waits no longer. When the reason no longer holds, send it again with send_message.")
+            if detail := (job.error or "").removeprefix(not_delivered(agent_name(job), job.reason_code or "")[0]).strip():
+                lines.append(f"Error: {detail}")
+            lines.append("The message:")
+            lines.append(clip_reply(str((job.deferred_inbox or {}).get("message") or job.prompt), job.id))
+            continue
         if kind == "idle":
             lines.append("Its latest reply:")
             lines.append(shorten(job.result_text, _REPLY_CHARS + 1, fold_whitespace=False) or "(no text)")
@@ -897,6 +919,9 @@ def notice_text(jobs: list[Job]) -> str:
             lines.append(f"To continue with it, use send_message(to=\"{address}\").")
     lines.append("")
     lines.append(
+        "Carry on with the user's request from here: send it again, reach the agent another way, or tell the user "
+        "that it was not delivered."
+        if returned else
         "Carry on with the user's request from here: tell the user what "
         + ("they" if many else "it")
         + " found in your own words, or decide the next step. If you have "

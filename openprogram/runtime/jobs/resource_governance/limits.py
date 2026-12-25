@@ -98,6 +98,10 @@ _RESOURCE_REASON_CODES = (
     "error.runtime_registration",
     "error.job_missing",
     "error.canonical_unavailable",
+    "delivery.branch_deleted",
+    "delivery.refused",
+    "delivery.not_started",
+    "delivery.inbox_full",
     "completed",
 )
 

@@ -547,7 +547,8 @@ def _cmd_session_send(args, parser) -> int:
         terminal.say("done", tr(f"Sent to {_title(where)}. It goes on.", f"已发送到“{_title(where)}”，运行会继续。"),
                      hint=f"openprogram sessions watch {resp['execution_id']}")
     elif resp.get("failed") or resp.get("timed_out"):
-        print(f"[{resp['status']}] execution_id={resp['execution_id']} {resp.get('error') or ''}".rstrip())
+        error = resp.get("error") or ""
+        print(f"[{resp['status']}] execution_id={resp['execution_id']} {tr(error, resp.get('error_zh') or error)}".rstrip())
     elif resp.get("reply"):
         print(resp["reply"])
     elif resp.get("output"):

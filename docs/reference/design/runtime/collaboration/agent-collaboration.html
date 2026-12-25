@@ -203,9 +203,9 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <table class="stack fixed">
 <thead><tr><th scope="col">Stage</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Queue</th><td>Every terminal path runs <code translate="no">JobRunner._update_attach_card</code>: patches the card with status, usage and worktree changes (<code translate="no">attach.files</code>), applies <code translate="no">archive_when_done</code>, and queues an <code translate="no">agent_notice</code> item (<code translate="no">report</code>, <code translate="no">reply</code>, <code translate="no">idle</code>, <code translate="no">stalled</code>) with <code translate="no">status</code> and <code translate="no">reason</code> in the caller's <code translate="no">notices.json</code>.</td></tr>
+<tr><th scope="row">Queue</th><td>Every terminal path runs <code translate="no">JobRunner._update_attach_card</code>: patches the card with status, usage and worktree changes (<code translate="no">attach.files</code>), applies <code translate="no">archive_when_done</code>, and queues an <code translate="no">agent_notice</code> item (<code translate="no">report</code>, <code translate="no">reply</code>, <code translate="no">idle</code>, <code translate="no">stalled</code>, <code translate="no">returned</code>) with <code translate="no">status</code> and <code translate="no">reason</code> in the caller's <code translate="no">notices.json</code>.</td></tr>
 <tr><th scope="row">Deliver and relays</th><td><code translate="no">run_job_notices</code> checks <code translate="no">parent_job_id</code> in <code translate="no">deliver_session_of(job)</code> before dispatching one <code translate="no">source="job_followup"</code> turn, and <code translate="no">_dispatch_followup</code> re-binds <code translate="no">chain_ancestors</code> (excluding <code translate="no">deliver_session</code> itself when receiving its own reply). Inline reads (<code translate="no">wait_for_reply=True</code>, <code translate="no">read_conversation</code>) mark <code translate="no">notices.answered</code> immediately; <code translate="no">agent(run_in_background=True)</code> calls <code translate="no">hold_for_relay</code>.</td></tr>
-<tr><th scope="row">Failure</th><td>Reported the same way; the notice says to retry narrower with <code translate="no">send_message</code> or tell the user. Nothing is resubmitted automatically.</td></tr>
+<tr><th scope="row">Failure</th><td>Reported the same way; the notice says to retry narrower with <code translate="no">send_message</code> or tell the user. Nothing is resubmitted automatically. A message that was <a href="#given-back">given back</a> has the kind <code translate="no">returned</code>, with its whole text and the reason in English and Chinese (<code translate="no">message</code>, <code translate="no">message_zh</code>).</td></tr>
 </tbody>
 </table>
 <p class="note">The chat reads a stored row's header and draws it as the one-line row other agent traffic gets, when the conversation it names exists.</p>
@@ -219,7 +219,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 </details>
 
 <h2 id="busy-targets">Busy targets</h2>
-<p>Cross-session messages queue in strict FIFO order unless steered into an exact steerable target; none forks a stray sibling branch or gets lost.</p>
+<p>Cross-session messages queue in strict FIFO order unless steered into an exact steerable target; none forks a stray sibling branch or gets lost: a message runs, or its sender is told why it did not.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
@@ -228,12 +228,30 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row">Queued in</th><td>Every message, for an idle target too: <code translate="no">&lt;session-repo&gt;/inbox.json</code> and <code translate="no">Job.deferred_inbox</code>, recreated at most once across a crash</td></tr>
 <tr><th scope="row">One after the other</th><td><code translate="no">inbox.drain(session_id)</code> runs right after a message was queued, at turn end and in the Worker's sweep, and hands over each message whose branch is free. A handed-over Job is next in line on its branch (<code translate="no">branch_holder.holder</code>), so the next message for that branch waits and then follows the reply to the one before it (<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>). A message that has to wait keeps the later ones for its branch back, and none for another branch.</td></tr>
 <tr><th scope="row">At the hand-over</th><td><code translate="no">should_advance_head</code> is asked again, because the user may have selected another branch meanwhile; the entry is removed once its Job is handed over (<a href="../execution/async-job-lifecycle.html#handoffs">hand-offs across a crash</a>).</td></tr>
-<tr><th scope="row">Full, duplicate</th><td>At <code translate="no">MAX_PENDING</code> (50), evicting the oldest entry calls <code translate="no">cancel_execution</code> on its pre-admitted Job (preventing <code translate="no">_recover_deferred_inboxes</code> re-insertion) and notifies its sender; identical text from the same sender within 60 s is refused and cancelled</td></tr>
+<tr><th scope="row">Last message deleted or rewound</th><td>The entry keeps the id of the branch record (<code translate="no">target_branch_id</code>) and goes on where that record ends now</td></tr>
+<tr><th scope="row">Full, duplicate</th><td>At <code translate="no">MAX_PENDING</code> (50) the oldest entry is given back; identical text from the same sender within 60 s is refused and cancelled</td></tr>
 <tr><th scope="row">Automatic and <code translate="no">steer=True</code> mid-turn steer</th><td>A running helper the sending turn started is steered automatically; otherwise <code translate="no">steer=True</code> calls <code translate="no">active_steerable_execution(run_session, tip)</code>, matching only a running Job on <code translate="no">tip</code> or a non-job foreground execution on <code translate="no">run_session</code>'s active branch with <code translate="no">head_id == tip</code> (<code translate="no">run_session != caller_session</code>), never falling back to unrelated branches. Unmatched steers queue in <code translate="no">inbox.json</code>; matched steers write a steer receipt and support inline <code translate="no">wait_for_reply=True</code>.</td></tr>
 <tr><th scope="row">External harness targets</th><td><code translate="no">external_harness_header</code> writes the full <code translate="no">sender_session_id</code> (<code translate="no">[From OpenProgram session "Name" (sid) — ...]</code>); <code translate="no">target_uses_harness</code> respects native <code translate="no">provider_override</code> switches; <code translate="no">resolve_branch_harness_model</code> runs on any non-empty <code translate="no">tip</code>; <code translate="no">app_sync</code> tracks <code translate="no">own_turns</code> so external sync appends onto cross-session turns</td></tr>
 <tr><th scope="row">"Add instruction" on a helper</th><td>A helper's own turn takes steers, so the person's instruction reaches sub-agents too</td></tr>
 </tbody>
 </table>
+
+<h3 id="given-back">When a message is given back</h3>
+<table class="stack fixed">
+<thead><tr><th scope="col">At the hand-over</th><th scope="col">Then</th></tr></thead>
+<tbody>
+<tr><th scope="row">The branch is taken, or the Worker is stopping</th><td>The message waits; no try is counted</td></tr>
+<tr><th scope="row">The branch is no longer there</th><td>Given back at once (<code translate="no">delivery.branch_deleted</code>)</td></tr>
+<tr><th scope="row">A resource limit refuses it and a wait does not change that</th><td>Given back at once (<code translate="no">delivery.refused</code>)</td></tr>
+<tr><th scope="row">Any other failure, such as a locked database</th><td>Tried again after 2, 4, 8, 16, 32, 60 and 60 seconds, as a result notice is (<code translate="no">notices.next_try</code>). The eighth failure gives it back (<code translate="no">delivery.not_started</code>). The tries are stored on the entry, so a restart does not begin again</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Given back means that the message's Job ends as failed with that reason (<code translate="no">JobRunner.give_back</code>). The sender learns it as it learns any end: a conversation by a notice, <code translate="no">openprogram sessions send</code> and the MCP bridge by the Job they wait for. <code translate="no">agent_result.NOT_DELIVERED</code> is the only place that words the reasons.</li>
+<li>The Job ends before the entry is removed; the next drain removes an entry that a crash left behind. The later messages of the branch go on in the same pass.</li>
+<li>To send it again, the sender sends the text again. Nothing has to be withdrawn, because nothing waits any more.</li>
+<li>A missing model, a refused sign-in or a missing file is found by the run, after the hand-over. It ends that Job and never holds the queue.</li>
+</ul>
 
 <h2 id="limits">Limits</h2>
 <table class="stack">

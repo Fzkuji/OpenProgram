@@ -1237,6 +1237,8 @@ def _cross_send_sync(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         "reason": stop_reason or None,
         "failed": failed,
         "error": job.error if failed else None,
+        **({"error_zh": agent_result.not_delivered(agent_result.agent_name(job), job.reason_code)[1]}
+           if job.reason_code in agent_result.NOT_DELIVERED else {}),
         "head_id": job.head_id or target_tip or None,
         "output": rendered,
         "reply": None if failed else (job.result_text or rendered),
