@@ -20,6 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.terminal import is_terminal, node_tool_cmd
 from openprogram.host._platform.environment import (
     tui_child_requires_direct_stdio_inheritance,
@@ -132,8 +133,9 @@ def _resolve_cli_entry() -> Path:
         if packaged[0].is_file():
             return packaged[0]
         raise FileNotFoundError(
-            f"This install's terminal UI is missing: {packaged[0]}. "
-            "Reinstall the complete OpenProgram release."
+            tr(f"This install's terminal UI is missing: {packaged[0]}. "
+               "Reinstall the complete OpenProgram release.",
+               f"此安装缺少终端界面：{packaged[0]}。请重新安装完整的 OpenProgram 发行版。")
         )
 
     import openprogram
@@ -151,17 +153,20 @@ def _resolve_cli_entry() -> Path:
         if bundled.is_file():
             return bundled
         raise FileNotFoundError(
-            f"Ink TUI source missing: no {cli_dir} directory. "
-            "Source checkouts prepare it with `uv sync`; packaged runtimes "
-            "fall back to the built-in Rich terminal UI."
+            tr(f"Ink TUI source missing: no {cli_dir} directory. "
+               "Source checkouts prepare it with `uv sync`; packaged runtimes "
+               "fall back to the built-in Rich terminal UI.",
+               f"缺少终端界面的源码：没有文件夹 {cli_dir}。源码检出用 `uv sync` 准备它；"
+               "打包的运行时改用内置的纯文本聊天。")
         )
 
     _build_ink_bundle(cli_dir, candidate)
 
     if not candidate.exists():
         raise FileNotFoundError(
-            f"Build completed but {candidate} still missing. "
-            "Inspect the npm output above and re-run."
+            tr(f"Build completed but {candidate} still missing. "
+               "Inspect the npm output above and re-run.",
+               f"构建已完成，但仍没有 {candidate}。请查看上面的 npm 输出，然后重试。")
         )
     return candidate
 
@@ -184,8 +189,9 @@ def _refresh_ink_bundle(cli_dir: Path) -> None:
         cwd=str(cli_dir.parents[1]), capture_output=True, text=True, errors="replace",
     )
     if done.returncode != 0:
-        _tty_write("openprogram: the terminal UI's source changed but did not build; "
-                   f"starting the previous build.\n{done.stderr.strip()[-800:]}\n")
+        _tty_write(tr("openprogram: the terminal UI's source changed but did not build; starting the previous build.",
+                      "openprogram: 终端界面的源码已改动，但构建失败；将启动上一次的构建。")
+                   + f"\n{done.stderr.strip()[-800:]}\n")
 
 
 def _build_ink_bundle(cli_dir: Path, expected_bundle: Path) -> None:
@@ -201,9 +207,11 @@ def _build_ink_bundle(cli_dir: Path, expected_bundle: Path) -> None:
     npm = shutil.which("npm")
     if npm is None:
         raise RuntimeError(
-            "npm not found in PATH. Install Node.js 20+ (https://nodejs.org/) "
-            "to build the TUI. Alternatively use ``openprogram web`` "
-            "for the browser UI."
+            tr("npm not found in PATH. Install Node.js 20+ (https://nodejs.org/) "
+               "to build the TUI. Alternatively use ``openprogram web`` "
+               "for the browser UI.",
+               "PATH 中没有 npm。请安装 Node.js 20 或更新版本（https://nodejs.org/）来构建终端界面，"
+               "或用 ``openprogram web`` 打开网页界面。")
         )
 
     # Stream to the saved-original tty if the TUI dup2 already happened,
@@ -216,8 +224,10 @@ def _build_ink_bundle(cli_dir: Path, expected_bundle: Path) -> None:
 
     repo_root = cli_dir.parents[1]
     _tty_write(
-        "openprogram: building Ink TUI (apps/cli/dist/ missing)…\n"
-        "  → verifying npm workspace deps\n"
+        tr("openprogram: building Ink TUI (apps/cli/dist/ missing)…\n"
+           "  → verifying npm workspace deps\n",
+           "openprogram: 正在构建终端界面（没有 apps/cli/dist/）…\n"
+           "  → 正在检查 npm 工作区依赖\n")
     )
     rc = subprocess.run(
         node_tool_cmd([npm, "install", "--no-audit", "--no-fund", "--loglevel=error"]),
@@ -227,9 +237,10 @@ def _build_ink_bundle(cli_dir: Path, expected_bundle: Path) -> None:
     ).returncode
     if rc != 0:
         raise RuntimeError(
-            f"npm install failed (exit {rc}). Fix the error above and "
-            "retry — the next ``openprogram`` will resume from where "
-            "this left off."
+            tr(f"npm install failed (exit {rc}). Fix the error above and "
+               "retry — the next ``openprogram`` will resume from where "
+               "this left off.",
+               f"npm install 失败（退出码 {rc}）。请解决上面的错误后重试，下次运行 ``openprogram`` 会从中断处继续。")
         )
 
     _tty_write("  → npm run build\n")
@@ -241,12 +252,13 @@ def _build_ink_bundle(cli_dir: Path, expected_bundle: Path) -> None:
     ).returncode
     if rc != 0:
         raise RuntimeError(
-            f"npm run build failed (exit {rc}). Fix the error above and "
-            "retry."
+            tr(f"npm run build failed (exit {rc}). Fix the error above and "
+               "retry.",
+               f"npm run build 失败（退出码 {rc}）。请解决上面的错误后重试。")
         )
 
     if expected_bundle.exists():
-        _tty_write("  → built.\n\n")
+        _tty_write(tr("  → built.\n\n", "  → 构建完成。\n\n"))
 
 
 def _resolve_node() -> str:
@@ -255,13 +267,15 @@ def _resolve_node() -> str:
         if packaged[1].is_file():
             return str(packaged[1])
         raise RuntimeError(
-            f"This install's Node.js runtime is missing: {packaged[1]}. "
-            "Reinstall the complete OpenProgram release."
+            tr(f"This install's Node.js runtime is missing: {packaged[1]}. "
+               "Reinstall the complete OpenProgram release.",
+               f"此安装缺少 Node.js 运行时：{packaged[1]}。请重新安装完整的 OpenProgram 发行版。")
         )
     node = shutil.which("node")
     if not node:
         raise RuntimeError(
-            "node binary not found in PATH. Install Node.js (>=22.12) to use the TUI."
+            tr("node binary not found in PATH. Install Node.js (>=22.12) to use the TUI.",
+               "PATH 中没有 node。请安装 Node.js（22.12 或更新版本）来使用终端界面。")
         )
     return node
 
@@ -364,13 +378,19 @@ def _print_no_worker_hint() -> None:
     stdio redirect.
     """
     _tty_write(
-        "openprogram: the background service isn't running and couldn't be\n"
-        "started automatically (the port may be in use).\n"
-        "\n"
-        "  openprogram status                 # check what's holding the port\n"
-        "  openprogram worker install         # install as a login service\n"
-        "\n"
-        "Then re-run `openprogram`.\n"
+        tr("openprogram: the background service isn't running and couldn't be\n"
+           "started automatically (the port may be in use).\n"
+           "\n"
+           "  openprogram status                 # check what's holding the port\n"
+           "  openprogram worker install         # install as a login service\n"
+           "\n"
+           "Then re-run `openprogram`.\n",
+           "openprogram: 后台服务没有运行，也无法自动启动（端口可能已被占用）。\n"
+           "\n"
+           "  openprogram status                 # 查看什么占用了端口\n"
+           "  openprogram worker install         # 安装为登录时启动的服务\n"
+           "\n"
+           "然后重新运行 `openprogram`。\n")
     )
 
 
@@ -410,12 +430,16 @@ def _resolve_worker_port(*, autostart: bool) -> int | None:
         # ``--web`` instance whose lock file we couldn't detect for
         # some reason. Surface a more actionable error.
         _tty_write(
-            "openprogram: couldn't start a worker (likely port in use).\n"
-            "If you have ``openprogram web`` running in another terminal,\n"
-            "that webui is what the TUI should connect to — but its port\n"
-            "wasn't detected. Stop it and either rerun `openprogram` (TUI\n"
-            "will auto-start a managed worker) or run\n"
-            "``openprogram worker start`` first.\n"
+            tr("openprogram: couldn't start a worker (likely port in use).\n"
+               "If you have ``openprogram web`` running in another terminal,\n"
+               "that webui is what the TUI should connect to — but its port\n"
+               "wasn't detected. Stop it and either rerun `openprogram` (TUI\n"
+               "will auto-start a managed worker) or run\n"
+               "``openprogram worker start`` first.\n",
+               "openprogram: 无法启动 worker（端口可能已被占用）。\n"
+               "如果另一个终端正在运行 ``openprogram web``，终端界面应当连接到它，\n"
+               "但没有检测到它的端口。请停止它，然后重新运行 `openprogram`\n"
+               "（会自动启动 worker），或先运行 ``openprogram worker start``。\n")
         )
         return None
     # Windows receives a longer Defender cold-scan allowance through the
@@ -485,14 +509,18 @@ def _run_ink_child(
         endpoint = resolve_backend_endpoint()
     except OwnerAuthError as exc:
         _tty_write(
-            f"openprogram: cannot verify the Web server on port {port}: {exc}\n"
-            "  Try `openprogram status`, or stop it and start again.\n"
+            tr(f"openprogram: cannot verify the Web server on port {port}: {exc}\n"
+               "  Try `openprogram status`, or stop it and start again.\n",
+               f"openprogram: 无法验证端口 {port} 上的 Web 服务器：{exc}\n"
+               "  请运行 `openprogram status` 查看，或停止它后重新启动。\n")
         )
         raise SystemExit(2) from exc
     if endpoint.port != port:
         _tty_write(
-            f"openprogram: the verified Web server is on port {endpoint.port}, "
-            f"not {port}.\n  Try `openprogram status`.\n"
+            tr(f"openprogram: the verified Web server is on port {endpoint.port}, "
+               f"not {port}.\n  Try `openprogram status`.\n",
+               f"openprogram: 已验证的 Web 服务器在端口 {endpoint.port}，不在 {port}。\n"
+               "  请运行 `openprogram status` 查看。\n")
         )
         raise SystemExit(2)
 
@@ -543,22 +571,30 @@ def _run_ink_child(
         user_interrupted=user_interrupted,
     ):
         _tty_write(
-            "\n"
-            f"openprogram: Ink TUI exited rc={rc} before its first frame "
-            f"(after {elapsed:.2f}s).\n"
-            "  The terminal could not complete raw input and renderer setup\n"
-            "  (for example a revoked SSH PTY or Windows Git Bash / MinTTY).\n"
-            "  Falling back to the Rich REPL (text-only chat).\n"
-            "  Use the browser UI instead with: openprogram web\n"
-            "\n"
+            tr("\n"
+               f"openprogram: Ink TUI exited rc={rc} before its first frame "
+               f"(after {elapsed:.2f}s).\n"
+               "  The terminal could not complete raw input and renderer setup\n"
+               "  (for example a revoked SSH PTY or Windows Git Bash / MinTTY).\n"
+               "  Falling back to the Rich REPL (text-only chat).\n"
+               "  Use the browser UI instead with: openprogram web\n"
+               "\n",
+               "\n"
+               f"openprogram: 终端界面在显示第一个画面之前退出（退出码 {rc}，{elapsed:.2f} 秒后）。\n"
+               "  此终端无法完成原始输入和渲染的初始化\n"
+               "  （例如已断开的 SSH PTY，或 Windows 上的 Git Bash / MinTTY）。\n"
+               "  将改用纯文本聊天。\n"
+               "  也可以打开网页界面：openprogram web\n"
+               "\n")
         )
         # Global saved descriptors belong to the application module and remain open;
         # launcher-owned descriptors are closed by run_ink_tui's finally.
         _restore_tty_stdio(tty_out, tty_err)
         raise RuntimeError(
-            f"Ink TUI exited before its first frame (rc={rc}, "
-            f"after {elapsed:.2f}s). "
-            "Falling back to the Rich REPL."
+            tr(f"Ink TUI exited before its first frame (rc={rc}, "
+               f"after {elapsed:.2f}s). "
+               "Falling back to the Rich REPL.",
+               f"终端界面在显示第一个画面之前退出（退出码 {rc}，{elapsed:.2f} 秒后）")
         )
     return rc
 
@@ -580,8 +616,9 @@ def run_ink_tui(
     """
     if not _has_interactive_tui_stdio():
         raise RuntimeError(
-            "the Ink TUI requires terminal stdin and stdout; "
-            "falling back to the Rich REPL for piped or redirected input"
+            tr("the Ink TUI requires terminal stdin and stdout; "
+               "falling back to the Rich REPL for piped or redirected input",
+               "终端界面需要标准输入和标准输出都是终端；输入来自管道或重定向时使用纯文本聊天")
         )
 
     # Resolve the Node binary + the built Ink bundle. Both errors are
@@ -605,11 +642,14 @@ def run_ink_tui(
         # Either way, the inner error string already explains it; just
         # add the bail-out options.
         _tty_write(
-            f"openprogram: {e}\n\n"
-            "Alternatives that don't need the TUI:\n\n"
-            "  openprogram web               # browser UI\n"
-            "  openprogram --print \"...\"     # one-shot prompt\n"
-            "  openprogram --print \"hi\"      # one-shot prompt\n"
+            f"openprogram: {e}\n\n" +
+            tr("Alternatives that don't need the TUI:\n\n"
+               "  openprogram web               # browser UI\n"
+               "  openprogram --print \"...\"     # one-shot prompt\n"
+               "  openprogram --print \"hi\"      # one-shot prompt\n",
+               "不需要终端界面的方式：\n\n"
+               "  openprogram web               # 网页界面\n"
+               "  openprogram --print \"...\"     # 单次提问\n")
         )
         raise RuntimeError(str(e)) from e
 
@@ -622,11 +662,11 @@ def run_ink_tui(
     _port, _pid, _source = find_running_webui()
     started_here = autostart and _source == "none"
     if started_here:
-        _tty_write("openprogram: starting worker…\n")
+        _tty_write(tr("openprogram: starting worker…\n", "openprogram: 正在启动 worker…\n"))
     port = _resolve_worker_port(autostart=autostart)
     if port is None:
         _print_no_worker_hint()
-        raise RuntimeError("the background service is unavailable")
+        raise RuntimeError(tr("the background service is unavailable", "后台服务不可用"))
 
     # application.main already did the post-parse dup2 for the TUI path and
     # stashed the

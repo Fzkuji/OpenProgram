@@ -18,6 +18,8 @@ import logging
 import os
 import sys
 
+from openprogram.host._platform.language import said, tr
+
 
 # Re-exports — every external caller imports through ``openprogram.interfaces.cli.chat``.
 # Resolved lazily via ``__getattr__`` so headless ``--print`` calls never import
@@ -103,12 +105,16 @@ def _tell(run, line: str) -> None:
 
 
 def _failed(run, message: str) -> None:
-    """Say on stderr why the run failed."""
+    """Say on stderr why the run failed.
+
+    ``message`` is in the reader's language; ``run.error`` stays English, for
+    the usage file, the transcript and the JSON record."""
     progress = getattr(run, "progress", None)
     if progress is not None:
         progress.failed(message)
     else:
-        print(message if message.startswith("[error]") else f"[error] {message}", file=sys.stderr)
+        label = "[error]"
+        print(tr(label, "[错误]") + (message.removeprefix(label) if message.startswith(label) else f" {message}"), file=sys.stderr)
         from openprogram.interfaces.cli.print_mode import print_turn
 
         limit = print_turn.limit_line(run) if run is not None else ""
@@ -122,7 +128,7 @@ def _cancelled(run, message: str = "") -> None:
     if progress is not None:
         progress.stopped(message)
     else:
-        print(f"[cancelled] {message}".rstrip(), file=sys.stderr)
+        print(f"{tr('[cancelled]', '[已取消]')} {message}".rstrip(), file=sys.stderr)
 
 
 def _version_warning(server: dict, run=None) -> None:
@@ -133,7 +139,8 @@ def _version_warning(server: dict, run=None) -> None:
     if mine and isinstance(theirs, str) and theirs != mine and not getattr(
             _version_warning, "said", False):
         _version_warning.said = True
-        _tell(run, f"[warning] the Worker runs openprogram {theirs}, this command is {mine}")
+        _tell(run, tr(f"[warning] the Worker runs openprogram {theirs}, this command is {mine}",
+                      f"[警告] Worker 运行的是 openprogram {theirs}，此命令是 {mine}"))
 
 
 def _busy(run, exc) -> bool:
@@ -143,11 +150,12 @@ def _busy(run, exc) -> bool:
     if run is not None:
         run.error_kind = "branch_busy"
         if getattr(run, "progress", None) is not None:
-            run.progress.refuse_start("Not sent: this conversation is still running.",
+            run.progress.refuse_start(tr("Not sent: this conversation is still running.", "没有发送：这个对话仍在运行。"),
                                       f"openprogram sessions watch {run.session_id}")
             return True
-    print("[error] the branch is running another turn; pass --at with a message "
-          "to start another branch, or wait for it", file=sys.stderr)
+    print(tr("[error] the branch is running another turn; pass --at with a message "
+             "to start another branch, or wait for it",
+             "[错误] 此分支正在运行另一轮；用 --at 指定一条消息来开始另一个分支，或等它结束"), file=sys.stderr)
     return True
 
 
@@ -214,7 +222,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
         # Another of the provider's credentials took over: one line on
         # stderr (a stream carries it as a ``credential_switch`` event).
         from openprogram.interfaces.cli.print_mode.print_events import credential_switch_line
-        print(f"[notice] {credential_switch_line(switch)}", file=sys.stderr)
+        print(f"{tr('[notice]', '[提示]')} {credential_switch_line(switch)}", file=sys.stderr)
 
     def _on_ack(ack: dict) -> None:
         # The mode the Worker admitted the turn with: ``--permission-mode``,
@@ -224,7 +232,7 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
 
     def _on_worker_status(state: str, reason_code: str | None, detail: dict) -> None:
         if progress is not None and state == "restarted":
-            progress.note("OpenProgram restarted; the run goes on")
+            progress.note(tr("OpenProgram restarted; the run goes on", "OpenProgram 已重新启动，运行会继续"))
         if stream is None or run is None:
             return
         if state in ("waiting", "paused"):
@@ -266,16 +274,18 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             # Said plainly: the stop was asked for, but the turn may go on.
             message = (f"{stop.detail}; the turn may still be running on the "
                        "worker, and the Web UI shows it")
+            message_zh = f"{stop.detail}；这一轮可能仍在 Worker 上运行，可以在网页界面查看"
             if run is not None:
                 if run.client_request_id:
                     run.error_kind = "execution_unconfirmed" if run.execution_id else "admission_unknown"
                     run.error_reason, run.error_retryable = "transport", False
                     message += f" (session {session_id}, request {run.client_request_id})"
+                    message_zh += f"（对话 {session_id}，请求 {run.client_request_id}）"
                 run.error = message
-            _cancelled(run, message)
+            _cancelled(run, tr(message, message_zh))
         elif stop.status == "completed":
-            _cancelled(run, "the turn had already finished on the worker; "
-                            "the Web UI shows its reply")
+            _cancelled(run, tr("the turn had already finished on the worker; the Web UI shows its reply",
+                               "这一轮在 Worker 上已经结束，可以在网页界面查看回复"))
         else:
             _cancelled(run)
         sys.exit(_print_turn.print_stop.stopped_exit_code(_print_turn.stop_signal()))
@@ -309,15 +319,17 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             "validation_failed", "incomplete", "missing_submission", "mixed_submission",
         }):
             raise structured_output_error(exc) from exc
-        _failed(run, str(exc))
+        _failed(run, said(exc))
         sys.exit(1)
     if (model or effort or permission_mode) and turn.worker_capabilities and (
             "turn_overrides" not in turn.worker_capabilities):
-        _tell(run, "[warning] the Worker is older than this command and ran the turn with "
-                   "the conversation's own model, effort and permission mode")
+        _tell(run, tr("[warning] the Worker is older than this command and ran the turn with "
+                      "the conversation's own model, effort and permission mode",
+                      "[警告] Worker 比此命令旧，这一轮使用了对话自己的模型、思考强度和权限模式"))
     if no_web and turn.worker_capabilities and "no_web" not in turn.worker_capabilities:
-        _tell(run, "[warning] the Worker is older than this command and ran the turn with "
-                   "its web tools; use --standalone for a turn without them")
+        _tell(run, tr("[warning] the Worker is older than this command and ran the turn with "
+                      "its web tools; use --standalone for a turn without them",
+                      "[警告] Worker 比此命令旧，这一轮仍带有网页工具；用 --standalone 可以不带网页工具运行"))
     if run is not None:
         run.ended = _print_turn.ENDED_COMPLETED
         run.tool_calls = turn.tool_calls
@@ -388,7 +400,7 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
 
     run.local_command = "compact"
     if run.progress is not None:
-        run.progress.live.show("Compacting the conversation")
+        run.progress.live.show(tr("Compacting the conversation", "正在压缩对话"))
     if endpoint is not None:
         from openprogram.interfaces.cli.print_mode.worker_turn import WorkerTurnError, compact_via_worker
         try:
@@ -396,7 +408,7 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
         except KeyboardInterrupt:
             _print_turn.hold_signals()
             run.ended = _print_turn.ENDED_CANCELLED
-            _cancelled(run, "the compaction may still be running on the worker")
+            _cancelled(run, tr("the compaction may still be running on the worker", "压缩可能仍在 Worker 上进行"))
             sys.exit(_print_turn.print_stop.stopped_exit_code(_print_turn.stop_signal()))
         except WorkerTurnError as exc:
             run.ended, run.error = _print_turn.ENDED_FAILED, str(exc)
@@ -404,8 +416,9 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
                 run.error_reason, run.error_retryable, run.error_kind = exc.reason, exc.retryable, exc.kind
             if _busy(run, exc):
                 sys.exit(1)
-            _failed(run, str(exc))
+            _failed(run, said(exc))
             sys.exit(1)
+        shown = text
     else:
         if agent_id is None:
             from openprogram.runtime.agent_registry.builtin_agents import ensure_default_agent
@@ -430,7 +443,7 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
 
         if run.reply_deadline.expired():
             run.timed_out("Timed out before starting local compaction.")
-            _failed(run, run.error)
+            _failed(run, tr(run.error, "已超时，本机压缩没有开始。"))
             sys.exit(1)
         threading.Thread(target=_work, daemon=True, name="openprogram-print-compact").start()
         try:
@@ -440,7 +453,7 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
                     run.left_running = not _print_turn.print_stop.StopClock(noted).wait_for(done)
                 run.timed_out("Timed out waiting for local compaction." + (
                     " Its outcome is unknown." if run.left_running else ""))
-                _failed(run, run.error)
+                _failed(run, tr(run.error, "等待本机压缩超时。" + ("结果未知。" if run.left_running else "")))
                 sys.exit(1)
         except KeyboardInterrupt:
             stop.set()
@@ -452,15 +465,21 @@ def _compact(run, session_id: str, args: dict, *, endpoint=None, agent_id: str |
         if "error" in box:
             exc = box["error"]
             run.ended, run.error = _print_turn.ENDED_FAILED, f"compact failed: {exc}"
-            _failed(run, run.error)
+            _failed(run, tr(run.error, f"压缩失败：{said(exc)}"))
             sys.exit(1)
         value = box.get("value") or {}
         covered = value.get("covered_count") if isinstance(value, dict) else None
-        text = frames[-1] if frames and not covered else (
-            f"Compacted {covered} turns into a summary." if covered else "Compacted.")
+        if frames and not covered:
+            shown = text = frames[-1]
+        elif covered:
+            text = f"Compacted {covered} turns into a summary."
+            shown = tr(text, f"已将 {covered} 轮压缩为摘要。")
+        else:
+            text = "Compacted."
+            shown = tr(text, "已压缩。")
     run.ended = _print_turn.ENDED_COMPLETED
     run.reply = text
-    _say(run, text)
+    _say(run, shown)
 
 
 def _print_oneshot_in_process(session_id: str, text: str, *, response_format=None,
@@ -503,7 +522,7 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
         if outcome.invoke is not None:
             run.ended, run.error = _print_turn.ENDED_FAILED, (
                 f"/{outcome.command} runs on the App's Worker; start the App, or run it there")
-            _failed(run, run.error)
+            _failed(run, tr(run.error, f"/{outcome.command} 在 App 的 Worker 上运行；请启动 App，或在 App 中运行它"))
             sys.exit(1)
         if outcome.send_text:
             text = outcome.send_text
@@ -521,9 +540,12 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
             run.progress.no_model()
             sys.exit(1)
         print(
-            "[error] No model is configured. Run `openprogram setup`, or connect a "
-            "provider with `openprogram providers login <provider> --api-key-stdin` "
-            "and pass `--model <provider>/<model>`.",
+            tr("[error] No model is configured. Run `openprogram setup`, or connect a "
+               "provider with `openprogram providers login <provider> --api-key-stdin` "
+               "and pass `--model <provider>/<model>`.",
+               "[错误] 还没有设置模型。请运行 `openprogram setup`，或用 "
+               "`openprogram providers login <provider> --api-key-stdin` 连接服务商，"
+               "并传入 `--model <provider>/<model>`。"),
             file=sys.stderr,
         )
         sys.exit(1)
@@ -577,7 +599,7 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
         sys.exit(_print_turn.print_stop.stopped_exit_code(_print_turn.stop_signal()))
     except _print_turn.PrintTurnError as exc:
         run.error = str(exc)
-        _failed(run, str(exc))
+        _failed(run, said(exc))
         sys.exit(1)
     if run.ended == _print_turn.ENDED_CANCELLED:
         _cancelled(run)
@@ -603,7 +625,7 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
                 run.error or "", code=code,
                 issues=getattr(result, "structured_output_issues", None),
             ))
-        _failed(run, run.error or "the turn failed")
+        _failed(run, run.error or tr("the turn failed", "这一轮失败了"))
         sys.exit(1)
     if response_format is None:
         _say(run, run.reply)
@@ -671,9 +693,9 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
             except PrintSessionError as exc:
                 run.error = str(exc)
                 if run.progress is not None:
-                    run.progress.refuse_start(f"{exc}.", "openprogram sessions list")
+                    run.progress.refuse_start(said(exc) + tr(".", "。"), "openprogram sessions list")
                 else:
-                    print(f"[error] {exc}", file=sys.stderr)
+                    print(tr("[error] ", "[错误] ") + said(exc), file=sys.stderr)
                 sys.exit(1)
             session_id = run.session_id = target.session_id
             if run.progress is not None:
@@ -687,11 +709,13 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                     run.error = str(exc)
                     run.error_kind = exc.kind
                     if run.progress is not None:
-                        run.progress.refuse_start(f"{exc}.", f"openprogram providers status {provider}")
+                        run.progress.refuse_start(said(exc) + tr(".", "。"), f"openprogram providers status {provider}")
                         sys.exit(1)
                     print(
-                        f"[error] {exc}. Check the provider's credential "
-                        f"(`openprogram providers status {provider}`) and the model id.",
+                        tr(f"[error] {exc}. Check the provider's credential "
+                           f"(`openprogram providers status {provider}`) and the model id.",
+                           f"[错误] {said(exc)}。请检查服务商的凭据"
+                           f"（`openprogram providers status {provider}`）和模型 ID。"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -708,15 +732,15 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                 run.ended = _print_turn.ENDED_FAILED
                 run.error_kind = "worker_unverified"
                 run.error = "Could not verify this profile's Worker. No turn was submitted."
-                _failed(run, run.error)
+                _failed(run, tr(run.error, "无法验证此 profile 的 Worker，没有提交任何内容。"))
                 sys.exit(1)
             if run.reply_deadline.expired():
                 run.timed_out("Timed out before sending the request.")
-                _failed(run, run.error)
+                _failed(run, tr(run.error, "已超时，请求没有发送。"))
                 sys.exit(1)
             if endpoint is not None and target.branch_from:
-                _tell(run, "[note] a new branch from a message runs in this process "
-                           "(--standalone)")
+                _tell(run, tr("[note] a new branch from a message runs in this process (--standalone)",
+                              "[说明] 从一条消息开始的新分支在当前进程中运行（--standalone）"))
                 endpoint = None
             compact = None
             if text.lstrip().startswith("/"):
@@ -803,7 +827,7 @@ def _finish_output(run, stream, *, usage_file: str | None,
             events = print_events.run_events(run)
         except Exception as exc:  # noqa: BLE001 - the reply is already out
             _log.warning("events of run %s unreadable", run.execution_id, exc_info=True)
-            _tell(run, f"[warning] the run's events could not be read: {exc}")
+            _tell(run, tr(f"[warning] the run's events could not be read: {exc}", f"[警告] 无法读取这次运行的事件：{exc}"))
     run.permission_denials = print_events.permission_denials(events)
     if run.progress is not None:
         run.progress.denials(events)
@@ -816,13 +840,13 @@ def _finish_output(run, stream, *, usage_file: str | None,
         try:
             _print_turn.write_usage_file(usage_file, run)
         except Exception as exc:  # noqa: BLE001 - the reply is already out
-            print(f"[warning] usage file not written: {exc}", file=sys.stderr)
+            print(tr(f"[warning] usage file not written: {exc}", f"[警告] 没有写入用量文件：{exc}"), file=sys.stderr)
     if transcript_file:
         try:
             _print_turn.write_transcript_file(transcript_file, run,
                                               events if run.execution_id else None)
         except Exception as exc:  # noqa: BLE001 - the reply is already out
-            print(f"[warning] transcript file not written: {exc}", file=sys.stderr)
+            print(tr(f"[warning] transcript file not written: {exc}", f"[警告] 没有写入运行记录文件：{exc}"), file=sys.stderr)
     if run.output_format == "text":
         return
     try:
@@ -917,9 +941,11 @@ def run_cli_chat(oneshot: str | None = None,
                         pass
             from rich.console import Console
             console = Console()
+            reason = f"{type(e).__name__}: {e}"
             console.print(
-                f"[yellow]TUI failed to start ({type(e).__name__}: {e}); "
-                + ("a private chat needs it.[/]" if private else "falling back to REPL.[/]")
+                tr(f"[yellow]TUI failed to start ({reason}); ", f"[yellow]终端界面未能启动（{reason}）；")
+                + (tr("a private chat needs it.[/]", "私密对话需要它。[/]") if private
+                   else tr("falling back to REPL.[/]", "改用纯文本聊天。[/]"))
             )
             if private:
                 # The plain chat writes its conversation to disk.
@@ -932,7 +958,7 @@ def run_cli_chat(oneshot: str | None = None,
     # Provider detection probes 5+ providers (CLI binaries + API hosts)
     # on cold cache; that takes several seconds. Tell the user something
     # is happening so the TUI launch doesn't look frozen.
-    with console.status("Detecting providers…", spinner="dots"):
+    with console.status(tr("Detecting providers…", "正在检测服务商…"), spinner="dots"):
         provider, rt = _repl_attr("_get_chat_runtime")()
     if rt is None:
         if not _repl_attr("_prompt_first_run_setup")(console):
@@ -946,7 +972,7 @@ def run_cli_chat(oneshot: str | None = None,
     agent = ensure_default_agent()
 
     if resume:
-        console.print("[dim]↪ Resuming previous session.[/]")
+        console.print(tr("[dim]↪ Resuming previous session.[/]", "[dim]↪ 继续之前的对话。[/]"))
 
     # Show the channels worker status without asking the user to start
     # anything: the primary thing this REPL does is chat. Channels are
@@ -957,8 +983,9 @@ def run_cli_chat(oneshot: str | None = None,
         pid = current_worker_pid()
         if pid:
             console.print(
-                f"[dim]↪ channels worker running (PID {pid})  "
-                f"— bindings active (attach/detach in the Web UI)[/]"
+                tr(f"[dim]↪ channels worker running (PID {pid})  "
+                   f"— bindings active (attach/detach in the Web UI)[/]",
+                   f"[dim]↪ 渠道 worker 正在运行（PID {pid}），绑定有效（在网页界面中绑定或解除）[/]")
             )
     except Exception:
         # Informational banner only.
@@ -979,7 +1006,7 @@ def run_cli_chat(oneshot: str | None = None,
         try:
             user_input = console.input("\n[bold bright_blue]❯[/] ").strip()
         except (EOFError, KeyboardInterrupt):
-            console.print("\n[dim]Goodbye.[/]")
+            console.print(tr("\n[dim]Goodbye.[/]", "\n[dim]再见。[/]"))
             return
         if not user_input:
             continue

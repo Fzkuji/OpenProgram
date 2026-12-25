@@ -54,6 +54,7 @@ from pathlib import Path
 
 from openprogram.host._platform.environment import ensure_utf8_stdio as _ensure_utf8_stdio
 from openprogram.host._platform.environment import tui_child_requires_direct_stdio_inheritance
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli.parser import build_parser
 
 _log = logging.getLogger(__name__)
@@ -211,7 +212,8 @@ def _run_editor(draft) -> str | None:
         editor = _editor_command()
         subprocess.call(executable_cmd([*editor, str(draft)]))
     except (OSError, ValueError) as exc:
-        return f"{exc}. Set EDITOR to the command of your editor, for example: code --wait"
+        return tr(f"{exc}. Set EDITOR to the command of your editor, for example: code --wait",
+                  f"{exc}。请把 EDITOR 设为你的编辑器命令，例如：code --wait")
     return None
 
 
@@ -226,7 +228,8 @@ def _editing_ended() -> bool:
     if not is_tty(sys.stdin):
         return False
     try:
-        input("The file is unchanged. If it is still open in your editor, save it there. Then press Enter: ")
+        input(tr("The file is unchanged. If it is still open in your editor, save it there. Then press Enter: ",
+                 "文件没有改动。如果它仍在编辑器中打开，请先在那里保存，然后按回车："))
     except EOFError:
         return False
     return True
@@ -258,16 +261,16 @@ def _memory_edit(root, path: str) -> int:
     name = path if path.endswith(".md") else path + ".md"
     target = resolve_within(root, name)
     if target is None:
-        print(f"{path!r} is outside the memory workspace.")
+        print(tr(f"{path!r} is outside the memory workspace.", f"{path!r} 不在记忆空间内。"))
         return 1
     relative = target.relative_to(Path(root).resolve()).as_posix()
     try:
         validate_writable_path(relative)
     except TransactionError as exc:
-        print(f"Cannot edit {relative}: {exc.message}")
+        print(tr(f"Cannot edit {relative}: {exc.message}", f"不能编辑 {relative}：{exc.message}"))
         return 1
     if not target.is_file():
-        print(f"No memory file at {relative!r}.")
+        print(tr(f"No memory file at {relative!r}.", f"没有记忆文件 {relative!r}。"))
         return 1
 
     before = target.read_text(encoding="utf-8")
@@ -277,8 +280,9 @@ def _memory_edit(root, path: str) -> int:
     failure = _run_editor(draft)
     if failure is not None:
         shutil.rmtree(scratch, ignore_errors=True)
-        print(f"The editor could not be started: {failure}")
+        print(tr(f"The editor could not be started: {failure}", f"无法启动编辑器：{failure}"))
         return 1
+    kept = tr(f"{relative} is unchanged; your edit is kept at {draft}", f"{relative} 没有改动；你的修改保留在 {draft}")
     ended = True
     try:
         edited = draft.read_text(encoding="utf-8-sig")
@@ -286,15 +290,17 @@ def _memory_edit(root, path: str) -> int:
             ended = _editing_ended()
             edited = draft.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
-        print(f"Rejected: the edited file is not UTF-8 text.\n{relative} is unchanged; your edit is kept at {draft}")
+        print(tr("Rejected: the edited file is not UTF-8 text.", "未接受：编辑后的文件不是 UTF-8 文本。") + f"\n{kept}")
         return 1
     if edited == before:
-        print(f"{relative} unchanged.")
+        print(tr(f"{relative} unchanged.", f"{relative} 没有改动。"))
         if ended:
             shutil.rmtree(scratch, ignore_errors=True)
         else:
-            print(f"The draft is kept at {draft}, in case your editor still has it open. "
-                  "What you save there is not read again; set EDITOR to a command that waits, for example: code --wait")
+            print(tr(f"The draft is kept at {draft}, in case your editor still has it open. "
+                     "What you save there is not read again; set EDITOR to a command that waits, for example: code --wait",
+                     f"草稿保留在 {draft}，以防编辑器仍打开着它。"
+                     "之后在那里保存的内容不会再读取；请把 EDITOR 设为会等待的命令，例如：code --wait"))
         return 0
 
     ok, message = staged_edit(
@@ -303,13 +309,13 @@ def _memory_edit(root, path: str) -> int:
         commit_message=f"memory: edit {relative}",
     )
     if not ok:
-        print(f"Rejected: {message}")
-        print(f"{relative} is unchanged; your edit is kept at {draft}")
+        print(tr(f"Rejected: {message}", f"未接受：{message}"))
+        print(kept)
         return 1
     shutil.rmtree(scratch, ignore_errors=True)
-    print(f"{relative} validated and derived views rebuilt")
+    print(tr(f"{relative} validated and derived views rebuilt", f"{relative} 已通过验证，派生视图已重建"))
     if message:
-        print(f"Warning: {message}")
+        print(tr(f"Warning: {message}", f"警告：{message}"))
     return 0
 
 
@@ -377,8 +383,6 @@ def _choose_surface() -> str:
 
     if not (is_tty(sys.stdin) and is_tty(sys.stdout)):
         return "tui"
-    from openprogram.host._platform.language import tr
-
     try:
         import questionary
         ans = questionary.select(
@@ -444,7 +448,7 @@ def _parse_arguments():
         try:
             provider, model_id = parse_model(args.print_model)
         except ValueError as exc:
-            parser.error(str(exc))
+            parser.error(said(exc))
         args.print_model = f"{provider}/{model_id}"
     return parser, args
 
@@ -640,7 +644,7 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
         args.print_prompt = resolve_prompt(args.print_prompt,
                                            schema_from_stdin=schema_path == "-")
     except PromptInputError as exc:
-        parser.error(str(exc))
+        parser.error(said(exc))
     if not args.resume and not getattr(args, "no_project_binding", False):
         from openprogram.interfaces.cli.commands.conversations.project_folder import notice
 
@@ -690,21 +694,12 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
             )
         except StructuredOutputError as exc:
             if isinstance(exc, StructuredOutputSchemaError):
-                print(
-                    f"{exc.code}: Structured output request is invalid",
-                    file=sys.stderr,
-                )
+                print(tr(f"{exc.code}: Structured output request is invalid", f"{exc.code}：结构化输出的请求无效"), file=sys.stderr)
                 raise SystemExit(2) from None
             if isinstance(exc, StructuredOutputUnsupportedError):
-                print(
-                    f"{exc.code}: Structured output is unsupported",
-                    file=sys.stderr,
-                )
+                print(tr(f"{exc.code}: Structured output is unsupported", f"{exc.code}：不支持结构化输出"), file=sys.stderr)
                 raise SystemExit(3) from None
-            print(
-                f"{exc.code}: Structured output generation failed",
-                file=sys.stderr,
-            )
+            print(tr(f"{exc.code}: Structured output generation failed", f"{exc.code}：没有生成结构化输出"), file=sys.stderr)
             raise SystemExit(4) from None
     else:
         _cmd("_cmd_cli_chat")(
@@ -754,7 +749,7 @@ def _run_interactive_chat(args, tui_enabled) -> None:
             from openprogram.interfaces.cli.setup_sections import wizard as _sw
             _sw.run_full_setup()
         except KeyboardInterrupt:
-            print("\nSetup cancelled. Run `openprogram setup` any time.")
+            print(tr("\nSetup cancelled. Run `openprogram setup` any time.", "\n设置已取消。随时可以运行 `openprogram setup`。"))
             return
     # Bare `openprogram` (no surface given) → let the user pick terminal vs web.
     # The explicit `openprogram tui` / `openprogram chat` (here) and
@@ -983,8 +978,8 @@ def _dispatch_sessions_command(args) -> None:
             from openprogram.interfaces.server import persistence as _persist
             owner = _persist.resolve_agent_for_conv(args.session_id)
             if owner is None:
-                print(f"[error] no session {args.session_id!r} found "
-                      f"under any agent.")
+                print(tr(f"[error] no session {args.session_id!r} found under any agent.",
+                         f"[错误] 所有 Agent 下都没有对话 {args.session_id!r}。"))
                 sys.exit(1)
             # Also auto-start the persistent worker since the user has
             # now explicitly asked for external routing.
@@ -994,14 +989,14 @@ def _dispatch_sessions_command(args) -> None:
                 peer_kind=args.peer_kind, peer_id=args.peer,
                 agent_id=owner, session_id=args.session_id,
             )
-            print(f"Attached {args.channel}:{args.account}:"
-                  f"{args.peer_kind}:{args.peer} → agent={owner}, "
-                  f"session={args.session_id}")
+            peer = f"{args.channel}:{args.account}:{args.peer_kind}:{args.peer}"
+            print(tr(f"Attached {peer} → agent={owner}, session={args.session_id}",
+                     f"已绑定 {peer} → Agent {owner}，对话 {args.session_id}"))
             if replaced is not None:
-                print(f"  (replaced previous binding "
-                      f"→ session {replaced.get('session_id')})")
+                print(tr(f"  (replaced previous binding → session {replaced.get('session_id')})",
+                         f"  （替换了原来的绑定 → 对话 {replaced.get('session_id')}）"))
             if current_worker_pid() is None:
-                print("Starting openprogram worker in the background...")
+                print(tr("Starting openprogram worker in the background...", "正在后台启动 openprogram worker..."))
                 spawn_detached()
         elif verb == "detach":
             from openprogram.runtime.agent_registry import session_aliases as _a
@@ -1010,10 +1005,9 @@ def _dispatch_sessions_command(args) -> None:
                 peer_kind=args.peer_kind, peer_id=args.peer,
             )
             if removed:
-                print(f"Detached {args.channel}:{args.account}:"
-                      f"{args.peer_kind}:{args.peer}")
+                print(tr("Detached ", "已解除绑定 ") + f"{args.channel}:{args.account}:{args.peer_kind}:{args.peer}")
             else:
-                print("No matching alias.")
+                print(tr("No matching alias.", "没有匹配的绑定。"))
         elif verb == "export":
             _cmd("_cmd_sessions_export")(args.session_id, args.export_format,
                                          args.output)
@@ -1024,12 +1018,13 @@ def _dispatch_sessions_command(args) -> None:
             from openprogram.runtime.agent_registry import session_aliases as _a
             rows = _a.list_all()
             if not rows:
-                print("No session aliases. "
-                      "Inbound channel messages fall back to "
-                      "binding → session_scope routing.")
+                print(tr("No session aliases. "
+                         "Inbound channel messages fall back to "
+                         "binding → session_scope routing.",
+                         "没有对话绑定。渠道收到的消息按 binding → session_scope 路由。"))
                 return
-            print(f"{'channel':10} {'account':12} {'peer':28} "
-                  f"{'agent':12} session")
+            print(_columns((tr("channel", "渠道"), 10), (tr("account", "账号"), 12), (tr("peer", "对端"), 28), ("agent", 12),
+                          (tr("session", "对话"), 0)))
             for r in rows:
                 peer = r["peer"]
                 peer_str = f"{peer['kind']}:{peer['id']}"
@@ -1175,10 +1170,15 @@ def _dispatch_execution_command(args) -> None:
         _need_subcommand(args._cmd_parser)
 
 
+def _columns(*columns: tuple[str, int]) -> str:
+    """One line of a table, each text padded to its width in terminal cells."""
+    from openprogram.interfaces.cli.terminal import cells
+
+    return " ".join(name + " " * (width - cells(name)) for name, width in columns)
+
+
 def _dispatch_settings_command(args) -> None:
     """Run the web, ports and config commands."""
-    from openprogram.host._platform.language import tr
-
     if args.command == "web":
         if getattr(args, "web_verb", None) == "auth-url":
             from openprogram.interfaces.cli.commands.background_processes.web import _cmd_web_auth_url
@@ -1222,8 +1222,10 @@ def _dispatch_settings_command(args) -> None:
         return
 
     if args.command == "config":
+        from openprogram.interfaces.cli.terminal import fit
         from openprogram.state.settings import get_settings
         verb = getattr(args, "config_verb", None)
+        is_set = tr("(set)", "（已设置）")
         rows = get_settings()
         by_key = {r["key"]: r for r in rows}
 
@@ -1232,10 +1234,10 @@ def _dispatch_settings_command(args) -> None:
             for r in rows:
                 if r["group"] != group:
                     group = r["group"]
-                    print(f"\n{group}")
-                val = "(set)" if r.get("set") else r.get("value")
+                    print("\n" + tr(group, r.get("group_zh") or group))
+                val = fit(is_set, 10, right=True) if r.get("set") else f"{str(r.get('value')):>10}"
                 tag = tr("  · next start", "  · 下次启动后生效") if r["apply"] == "next_start" else ""
-                print(f"  {r['key']:24} {str(val):>10}{tag}")
+                print(f"  {r['key']:24} {val}{tag}")
             print(tr("\nChange with:  openprogram config set <key> <value>", "\n更改：  openprogram config set <设置> <值>"))
             return
 
@@ -1244,7 +1246,7 @@ def _dispatch_settings_command(args) -> None:
             if r is None:
                 print(tr(f"unknown setting: {args.key}  (see `openprogram config list`)", f"没有设置 {args.key}（见 `openprogram config list`）"))
                 sys.exit(1)
-            print("(set)" if r.get("set") else r.get("value"))
+            print(is_set if r.get("set") else r.get("value"))
             return
 
         if verb == "set":
@@ -1263,7 +1265,7 @@ def _dispatch_memory_command(args) -> None:
         from openprogram.state.memory import DISABLED_MESSAGE, is_enabled
 
         if not is_enabled():
-            print(DISABLED_MESSAGE)
+            print(tr(DISABLED_MESSAGE, "记忆已停用（memory.backend=none）"))
             sys.exit(1)
         verb = getattr(args, "memory_verb", None)
         from openprogram.state.memory import store as _mstore
@@ -1271,7 +1273,7 @@ def _dispatch_memory_command(args) -> None:
         if verb == "status":
             root = _mstore.ensure()
             import json as _json
-            print(f"memory root:     {root}")
+            print(tr(f"memory root:     {root}", f"记忆目录：       {root}"))
             # The local terminal is the owner's own surface, so the path
             # belongs here — unlike the tool result a model can quote.
             print(_json.dumps(
@@ -1285,7 +1287,7 @@ def _dispatch_memory_command(args) -> None:
             found = _inspect.search(root, q, top_k=8)
             results = found.get("results", [])
             if not results:
-                print(f"No memories matched {q!r}.")
+                print(tr(f"No memories matched {q!r}.", f"没有与 {q!r} 匹配的记忆。"))
                 sys.exit(0)
             for hit in results:
                 block = hit.get("event_id")
@@ -1299,7 +1301,7 @@ def _dispatch_memory_command(args) -> None:
             try:
                 found = _inspect.read_file(root, args.path)
             except Exception as exc:  # noqa: BLE001
-                print(f"Cannot read {args.path!r}: {exc}")
+                print(tr(f"Cannot read {args.path!r}: {exc}", f"无法读取 {args.path!r}：{said(exc)}"))
                 sys.exit(1)
             print(found.get("content", ""))
             sys.exit(0)
@@ -1333,7 +1335,7 @@ def _dispatch_memory_command(args) -> None:
                     model=getattr(args, "model", None),
                 )
             except (OSError, ValueError) as exc:
-                print(f"Cannot regroup: {exc}")
+                print(tr(f"Cannot regroup: {exc}", f"无法重新归类：{said(exc)}"))
                 sys.exit(1)
             print(_json.dumps(report, indent=2, ensure_ascii=False))
             sys.exit(0)
@@ -1345,7 +1347,7 @@ def _dispatch_memory_command(args) -> None:
             )
             with _tar.open(out, "w:gz") as t:
                 t.add(str(_mstore.root()), arcname="memory")
-            print(f"exported to {out}")
+            print(tr(f"exported to {out}", f"已导出到 {out}"))
             sys.exit(0)
         _need_subcommand(args._cmd_parser)
 
@@ -1405,15 +1407,16 @@ def _dispatch_integration_command(args) -> None:
             from openprogram.interfaces.channels import list_status
             rows = list_status()
             if not rows:
-                print("No channel accounts configured. "
-                      "Run `openprogram channels accounts add <channel>`.")
+                print(tr("No channel accounts configured. "
+                         "Run `openprogram channels accounts add <channel>`.",
+                         "还没有配置渠道账号。用 `openprogram channels accounts add <渠道>` 添加。"))
                 return
-            print(f"{'channel':10} {'account':14} {'enabled':8} "
-                  f"{'configured':12} {'impl':6}")
+            print(_columns((tr("channel", "渠道"), 10), (tr("account", "账号"), 14), (tr("enabled", "已启用"), 8),
+                          (tr("configured", "已配置"), 12), (tr("impl", "已实现"), 6)))
             for r in rows:
-                print(f"{r['platform']:10} {r['account_id']:14} "
-                      f"{str(r['enabled']):8} {str(r['configured']):12} "
-                      f"{str(r['implemented']):6}")
+                yes_no = ((tr(str(r[name]), "是" if r[name] else "否"), width)
+                          for name, width in (("enabled", 8), ("configured", 12), ("implemented", 6)))
+                print(_columns((r["platform"], 10), (r["account_id"], 14), *yes_no))
             return
         if verb == "setup":
             from openprogram.interfaces.cli.commands.background_processes import channels_setup as _ch_setup
@@ -1545,11 +1548,16 @@ def _dispatch_setup_command(args) -> None:
             args.json = False
             rc = _providers_dispatch(args)
             print(
-                "\nMore commands:\n"
-                "  openprogram providers setup     # interactive first-time wizard\n"
-                "  openprogram providers doctor    # diagnose credentials\n"
-                "  openprogram providers aliases   # show short-name table\n"
-                "  openprogram providers login <prov>   # connect a provider\n"
+                tr("\nMore commands:\n"
+                   "  openprogram providers setup     # interactive first-time wizard\n"
+                   "  openprogram providers doctor    # diagnose credentials\n"
+                   "  openprogram providers aliases   # show short-name table\n"
+                   "  openprogram providers login <prov>   # connect a provider\n",
+                   "\n更多命令：\n"
+                   "  openprogram providers setup     # 首次设置向导\n"
+                   "  openprogram providers doctor    # 诊断凭据\n"
+                   "  openprogram providers aliases   # 显示短名称表\n"
+                   "  openprogram providers login <prov>   # 连接服务商\n")
             )
             sys.exit(rc)
         sys.exit(_providers_dispatch(args))
@@ -1592,7 +1600,7 @@ def _dispatch_transcript_command(args) -> None:
         with print_turn.state_directory(args.state):
             records = print_turn.transcript_from_state(args.session)
     except print_turn.PrintTurnError as exc:
-        print(f"[error] {exc}", file=sys.stderr)
+        print(tr("[error] ", "[错误] ") + said(exc), file=sys.stderr)
         sys.exit(1)
     print_turn.write_transcript_records(args.output, records)
 
@@ -1772,6 +1780,20 @@ _COMMAND_DISPATCH = {
 }
 
 
+#: ``agy.START_USAGE`` in Chinese.
+_AGY_USAGE_ZH = """openprogram agy run [参数…]   启动 agy；它的模型属于 OpenProgram 时，通过 OpenProgram 运行
+
+启动 PATH 中的 agy，并带上 GEMINI_API_KEY、GOOGLE_GEMINI_BASE_URL、
+--settings <OpenProgram 的设置文件> 和 --model <它的模型>（你自己给出 --model 时不带）；
+其余参数都交给 agy。使用其他模型或 remote-control 时，按原样启动。
+OpenProgram 写入 shell 配置文件的函数 agy 运行的就是这条命令。
+
+openprogram agy env           启动 agy 时使用的变量和模型，每行一个 NAME=value；
+                              不通过 OpenProgram 运行时不输出。
+                              加 --escaped 时，% 和非 ASCII 字符写成 %XX
+"""
+
+
 def _agent_passthrough(argv: list[str]) -> int | None:
     """``openprogram [--profile X] agy|dim run|env …`` and ``fast-tools …``:
     what the shell functions agy and dima and agy's fast-tools plugin run. Every argument
@@ -1784,14 +1806,19 @@ def _agent_passthrough(argv: list[str]) -> int | None:
         profile, rest = rest[0].partition("=")[2], rest[1:]
     if not rest or rest[0] not in ("agy", "dim", "fast-tools"):
         return None
-    if rest[0] == "agy" and (len(rest) < 2 or rest[1] not in ("run", "env")):
-        from openprogram.models.gateway.agents import agy
-        print(agy.START_USAGE, end="", file=sys.stderr)
-        return 2
-    if rest[0] == "dim" and (len(rest) < 2 or rest[1] not in ("run", "env")):
-        print("openprogram dim run [args…]   start dima, on OpenProgram while Dim's daemon can't take its model\n"
-              "openprogram dim env           the variables it starts dima with, a NAME=value a line\n",
-              end="", file=sys.stderr)
+    if rest[0] != "fast-tools" and (len(rest) < 2 or rest[1] not in ("run", "env")):
+        from openprogram.interfaces.cli import language as cli_language
+
+        cli_language.begin(rest, profile=profile)
+        if rest[0] == "agy":
+            from openprogram.models.gateway.agents import agy
+            usage = tr(agy.START_USAGE, _AGY_USAGE_ZH)
+        else:
+            usage = tr("openprogram dim run [args…]   start dima, on OpenProgram while Dim's daemon can't take its model\n"
+                       "openprogram dim env           the variables it starts dima with, a NAME=value a line\n",
+                       "openprogram dim run [参数…]   启动 dima；Dim 的守护进程无法使用所选模型时，通过 OpenProgram 运行\n"
+                       "openprogram dim env           启动 dima 时使用的变量，每行一个 NAME=value\n")
+        print(usage, end="", file=sys.stderr)
         return 2
     if profile:
         from openprogram.state.paths import set_active_profile
@@ -1857,7 +1884,10 @@ def main():
             from openprogram.interfaces.cli.commands._output import emit_error
             from openprogram.interfaces.server.server_runtime.old_conversations import explanation
 
-            sys.exit(emit_error(explanation(error)["message"], as_json=bool(getattr(args, "json", False))))
+            problem = explanation(error)
+            message = tr(problem["message"], "这个对话正在转换为新格式，请稍后重试。" if problem["retryable"]
+                         else "这个对话无法转换为新格式，已原样保留。" + f"（{error.reason[:120]}）")
+            sys.exit(emit_error(message, as_json=bool(getattr(args, "json", False))))
 
 
 # ---------------------------------------------------------------------------

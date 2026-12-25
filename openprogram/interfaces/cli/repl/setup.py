@@ -2,6 +2,8 @@
 from __future__ import annotations
 import logging
 
+from openprogram.host._platform.language import tr
+
 _log = logging.getLogger(__name__)
 
 
@@ -92,26 +94,29 @@ def _prompt_first_run_setup(console) -> bool:
 
     console.print()
     console.print(
-        "[yellow]OpenProgram isn't configured yet.[/] "
-        "The setup will connect a provider, pick your default "
-        "model, and let you customize tools + agent defaults."
+        tr("[yellow]OpenProgram isn't configured yet.[/] "
+           "The setup will connect a provider, pick your default "
+           "model, and let you customize tools + agent defaults.",
+           "[yellow]OpenProgram 还没有设置。[/]"
+           "设置过程会连接服务商、选择默认模型，并可以调整工具和 Agent 的默认值。")
     )
     console.print()
 
     if not is_tty(_sys.stdin):
         console.print(
-            "[dim]Non-interactive stdin detected. Run "
-            "`openprogram setup` manually, then re-run.[/]"
+            tr("[dim]Non-interactive stdin detected. Run "
+               "`openprogram setup` manually, then re-run.[/]",
+               "[dim]标准输入不是终端，无法回答提问。请手动运行 `openprogram setup`，然后重试。[/]")
         )
         return False
 
     try:
-        reply = input("Run setup now? [Y/n] ").strip().lower()
+        reply = input(tr("Run setup now? [Y/n] ", "现在开始设置吗？[Y/n] ")).strip().lower()
     except (EOFError, KeyboardInterrupt):
         reply = "n"
     if reply not in ("", "y", "yes"):
         console.print(
-            "[dim]Skipped. Run `openprogram setup` when ready.[/]"
+            tr("[dim]Skipped. Run `openprogram setup` when ready.[/]", "[dim]已跳过。准备好后运行 `openprogram setup`。[/]")
         )
         return False
 
@@ -120,8 +125,9 @@ def _prompt_first_run_setup(console) -> bool:
     _, rt = _get_chat_runtime()
     if rt is None:
         console.print(
-            f"[red]Setup finished (exit {rc}) but no provider was detected. "
-            "Check `openprogram providers list` for status.[/]"
+            tr(f"[red]Setup finished (exit {rc}) but no provider was detected. "
+               "Check `openprogram providers list` for status.[/]",
+               f"[red]设置已结束（退出码 {rc}），但没有检测到服务商。用 `openprogram providers list` 查看状态。[/]")
         )
         return False
     console.print()

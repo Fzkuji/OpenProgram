@@ -46,6 +46,7 @@
 <li>三者使用同一个查找程序 <code translate="no">apps/web/scripts/lint/texts.mjs</code>。中文是下一个参数或列表元素、条件的另一个分支，或同一对象的 <code translate="no">zh</code> 时，视为写在该文字旁边。</li>
 <li>网页和桌面 App 只在文字确定会显示给人时报告：元素的文字、标签、标题、提示、占位文字、说明、消息或错误，以及显示文字的调用的参数。终端界面对每个句子都报告，例外列在它的测试中。</li>
 <li>在所有语言中都相同的文字，在同一行或上一行用注释写明原因：<code translate="no">// one language: a product's name</code>。整个文件都是这类文字时，写一次 <code translate="no">// one language in this file: names of browsers</code>。</li>
+<li>命令行的提问用键区分选项（<code translate="no">setup_sections/prompts.py</code> 的 <code translate="no">_choose_key</code>），因为返回的选项文字随语言而不同。</li>
 </ul>
 
 <h2 id="terms">一个事物一个中文词</h2>
@@ -100,4 +101,4 @@
 </table>
 
 <h2>实现状态</h2>
-<p>已按上述设计实现。客户端代码中抛出的错误不在检查范围内，其中一些会以英文显示。只有英文的部分：日志、给模型的文字、JSON、纯文本聊天、<code translate="no">openprogram setup</code>，以及<a href="../../../interfaces/cli.zh.html#language">命令行页面</a>没有列出的命令的回答。</p>
+<p>已按上述设计实现。客户端代码中抛出的错误不在检查范围内，其中一些会以英文显示。<a href="../../../interfaces/cli.zh.html#language">命令行</a>的所有回答都有两种语言，包括 <code translate="no">openprogram setup</code> 和纯文本聊天。只有英文的部分：日志、给模型的文字和 JSON。</p>
