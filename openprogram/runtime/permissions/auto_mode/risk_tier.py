@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from openprogram.runtime.permissions import command_acts
+from openprogram.runtime.permissions import command_acts, tool_profiles
 from openprogram.runtime.security.taint import TaintSummary
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
@@ -130,6 +130,13 @@ def assess_tool_risk(
             fast_allow=False,
         )
 
+    later = tool_profiles.later_call(tool_name, args_dict)
+    if later is not None:
+        # The danger of the call it amounts to is its own; that such a call is harmless says nothing.
+        rated = assess_tool_risk(*later, taint=taint)
+        if rated.tier in ("high", "critical"):
+            return rated
+
     sends = bool(getattr(agent_tool, "_sends_on_behalf", False))
     annotations = _mcp_annotations(agent_tool)
     readonly_hint = _annotation_flag(annotations, "readOnlyHint") is True
@@ -144,7 +151,11 @@ def assess_tool_risk(
             fast_allow=False,
         )
 
-    if destructive_hint or sends or any(word in name for word in _DELETE_WORDS):
+    found = tool_profiles.profile(tool_name)
+    danger = found.danger(args_dict) if found is not None and found.danger is not None else None
+    if danger or destructive_hint or sends or any(word in name for word in _DELETE_WORDS):
+        if danger:
+            reasons.append(danger)
         if destructive_hint:
             reasons.append("MCP tool marked destructiveHint")
         if sends:

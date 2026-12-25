@@ -4,8 +4,10 @@ Design: docs/reference/design/runtime/security/permission-decision.html
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 import fnmatch
+from itertools import chain
+import os
 from typing import Any
 
 from openprogram.runtime.permissions import found_addresses, identity, refusal, site_rules, tool_profiles
@@ -198,6 +200,71 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
     return None, None
 
 
+#: A call as the rules read it: the tool, its arguments and the shell of its command (see :func:`match_rule`).
+Judged = tuple[str, dict, str | None]
+
+
+def _amounts_to(name: str, args: dict) -> tuple[list[Judged], Iterator[Judged]]:
+    """The calls that ``name`` with ``args`` amounts to: itself with the call it types or
+    sets up, and ``read``, ``edit`` or ``write`` of each file those name."""
+    from openprogram.runtime.permissions.file_safety import written_targets
+    from openprogram.runtime.permissions.rule import files_named, is_command
+
+    calls: list[Judged] = [(name, args, None)]
+    if (later := tool_profiles.later_call(name, args)) is not None:
+        # Whatever program holds the terminal reads what is typed: on Windows it can be any shell.
+        calls.append((*later, "windows" if os.name == "nt" and is_command(*later) else None))
+
+    def files() -> Iterator[Judged]:
+        seen = set()
+        for tool, given, shell in calls:
+            named = [("write", path) for path in written_targets(tool, given)]
+            for use, path in dict.fromkeys(chain(named, files_named(given, shell) if is_command(tool, given) else ())):
+                for judged in ("edit", "write") if use == "write" else ("read",):
+                    if (judged, path) not in seen:
+                        seen.add((judged, path))
+                        yield judged, {"file_path": path}, None
+
+    return calls, files()
+
+
+def rule_for_call(rules, name: str, args: dict, *, session_id: str | None = None) -> tuple[str | None, str | None]:
+    """The owner's rule that decides a call, as :func:`match_rule` gives it.
+
+    An allow rule is read for the call's own name. A deny or ask rule also holds
+    when it names a call this one amounts to, and of the files it touches when it
+    names files: a rule about a whole tool (``write``) is about that tool alone. A
+    word of a reading command may be no file, so a deny rule for ``read`` asks there.
+    """
+    if rules is None or not isinstance(args, dict):
+        return match_rule(rules, name, args, session_id=session_id)
+    from openprogram.runtime.permissions.modes import PermissionRules
+    from openprogram.runtime.permissions.rule import parse_rule
+
+    found = match_rule(rules, name, args, session_id=session_id)
+    calls, files = _amounts_to(name, args)
+    on_files = PermissionRules(**{behavior: [
+        raw for raw in getattr(rules, behavior) if (named := parse_rule(raw)).pattern is not None
+        and any(_tool_name_matches(named.tool_name, tool) for tool in ("read", "edit", "write"))
+    ] for behavior in ("deny", "ask")})
+    for held, judged in ((rules, calls[1:]), (on_files, files if on_files.deny or on_files.ask else ())):
+        for tool, given, shell in judged:
+            if found[0] == "deny":
+                return found
+            verdict, rule = match_rule(held, tool, given, shell=shell, session_id=session_id)
+            if verdict == "deny" and tool == "read":
+                verdict = "ask"
+            if verdict == "deny" or verdict == "ask" and found[0] != "ask":
+                found = verdict, rule
+    return found
+
+
+def judged_names(name: str, args: dict) -> set[str]:
+    """The tools whose rules can decide a call: its own, that of the call it runs, and those it amounts to."""
+    calls, files = _amounts_to(name, args)
+    return {*tool_profiles.call_names(name, args), *(tool for tool, _, _ in chain(calls, files))}
+
+
 def explain_rules(rules, tool_name: str, args: dict) -> dict:
     """Dry-run rule evaluation: return matching rules and the winning decision."""
     from openprogram.runtime.permissions.modes import PermissionRules
@@ -211,28 +278,15 @@ def explain_rules(rules, tool_name: str, args: dict) -> dict:
             continue
         for raw in getattr(rules, decision):
             single = PermissionRules(**{decision: [raw]})
-            if match_rule(single, tool_name, args)[0] == decision:
+            if rule_for_call(single, tool_name, args)[0] is not None:
                 matches.append({"decision": decision, "rule": raw})
-    winning, _rule = match_rule(rules, tool_name, args)
+    winning, _rule = rule_for_call(rules, tool_name, args)
     return {
         "scope": "permission_rules",
         "tool": tool_name,
         "decision": winning or "unmatched",
         "matches": matches,
     }
-
-
-def _rule_on_a_file_read(rules, name: str, args: dict, session_id: str | None) -> str | None:
-    """The deny or ask rule for ``read`` that names a file a reading command opens."""
-    from openprogram.runtime.permissions.rule import files_read, is_command
-    if not isinstance(args, dict) or not is_command(name, args) \
-            or all(behavior == "allow" for behavior, _raw in rules_for_tool(rules, "read")):
-        return None
-    for path in files_read(args):
-        verdict, raw = match_rule(rules, "read", {"file_path": path}, session_id=session_id)
-        if verdict in ("deny", "ask"):
-            return raw
-    return None
 
 
 def _files_are_remote() -> bool:
@@ -705,15 +759,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     from openprogram.runtime.permissions.rule import rule_origin
     from openprogram.runtime import program_host
     _rules = getattr(req, "permission_rules", None)
-    verdict, rule = match_rule(_rules, name, args, session_id=_req_sid)
-    _later = tool_profiles.later_call(name, args) if verdict != "deny" else None
-    if _later is not None:
-        # What it sets up runs with nobody asked: a rule against that tool holds now.
-        _its_verdict, _its_rule = match_rule(_rules, *_later, session_id=_req_sid)
-        if _its_verdict == "deny" or _its_verdict == "ask" and verdict != "ask":
-            verdict, rule = _its_verdict, _its_rule
-    if verdict not in ("deny", "ask") and (_read_rule := _rule_on_a_file_read(_rules, name, args, _req_sid)):
-        verdict, rule = "ask", _read_rule
+    verdict, rule = rule_for_call(_rules, name, args, session_id=_req_sid)
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # Plan's read-only promise outranks the owner's ask and allow rules. The

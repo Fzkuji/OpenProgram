@@ -145,11 +145,14 @@ def destructive_delete(name: str, args: dict | None) -> bool:
         return any(change.kind == "delete" for change in changes or ())
     if name == "worktree_discard":
         return True
+    later = tool_profiles.later_call(name, args)
+    if later is not None:
+        return destructive_delete(*later)
     if name not in RISKY_TOOLS:
         return False
     from openprogram.runtime.permissions import command_acts
     return bool(_DELETE_IN_CODE.search(str(args.get("code") or ""))) or any(
-        isinstance(args.get(key), str) and command_acts.deletes(args[key]) for key in ("command", "cmd", "chars"))
+        isinstance(args.get(key), str) and command_acts.deletes(args[key]) for key in ("command", "cmd"))
 
 
 def page_script(name: str, args: dict | None) -> bool:

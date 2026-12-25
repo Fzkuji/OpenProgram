@@ -409,13 +409,17 @@ def _spellings(text: str, shells: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(spelled.casefold() for spelled in found if spelled))
 
 
+def _shells(shell: str | None) -> tuple[str, ...]:
+    return command_text.SHELLS if shell == "windows" else (shell,) if shell else _own_shells()
+
+
 def holds_for(pattern: str, args: dict, shell: str | None = None) -> bool | None:
     """Whether a deny or ask rule holds for a command call: for its text, or for a command it may run.
 
     ``None`` when the text hides what runs and the rule names a delete, a move or a copy, which it may be.
     """
     text = str(args.get("command") or "").strip()
-    shells = command_text.SHELLS if shell == "windows" else (shell,) if shell else _own_shells()
+    shells = _shells(shell)
     spelled = _spellings(text, shells)
     named = _RULE_PROGRAM.match(pattern)
     program = named and (named["quoted"] or named["path"] or named["word"]) or ""
@@ -473,9 +477,10 @@ def command_only_reads(args: dict) -> bool:
     return bool(commands) and all(map(_reads(args), commands))
 
 
-def files_read(args: dict) -> Iterator[str]:
-    """The files the reading commands of a call's text name."""
-    return command_acts.files_read(_commands(args) or (), str(args.get("workdir") or ""))
+def files_named(args: dict, shell: str | None = None) -> Iterator[tuple[str, str]]:
+    """The files a call's command text may touch, each after ``"read"`` or ``"write"``."""
+    found = command_text.every_command(str(args.get("command") or "").strip(), _shells(shell))
+    return command_acts.files_named(found, str(args.get("workdir") or ""))
 
 
 def allowed_by(allow: Iterable[str], args: dict, shell: str | None = None) -> list[str]:

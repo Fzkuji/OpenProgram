@@ -205,7 +205,9 @@ class MayRun:
     fed: tuple[MayRun, ...] = ()
     #: The texts it reads as its input: here-documents, here-strings.
     given: list[str] = field(default_factory=list)
-    #: Why something here could not be read; such an entry has no words.
+    #: The files its output is redirected to.
+    writes: tuple[str, ...] = ()
+    #: Why something here could not be read; such an entry has no words, nor has a redirection without a command.
     unread: str = ""
 
     @property
@@ -276,15 +278,18 @@ class _Reader:
         text, shell = self.text, self.shell
         words: list[Word] = []
         given: list[str] = []
+        writes: list[str] = []
         feeding, first, begin = fed, at, len(self.found)
         groups: list[int] = []  # Where the commands of each open parenthesis begin.
         cases = 0
         target = ""
 
         def end(sign: str) -> None:
-            nonlocal words, given, feeding, begin, cases, target
+            nonlocal words, given, writes, feeding, begin, cases, target
+            if writes and not words:
+                self.found.append(MayRun(shell, (), writes=tuple(writes)))
             if words:
-                self.found.append(MayRun(shell, tuple(words), self.source[first:at].strip(), feeding, given))
+                self.found.append(MayRun(shell, tuple(words), self.source[first:at].strip(), feeding, given, tuple(writes)))
                 starts = next((word.text for word in words if word.text not in _KEYWORDS), "")
                 cases += (starts == "case") - (starts == "esac")
                 if words[0].text in ("}", "done", "fi", "esac"):
@@ -293,7 +298,7 @@ class _Reader:
                 feeding = (*feeding, *self.found[max(begin, len(self.found) - 16):])[-16:]
             elif words or sign not in ("\n", "\r", "("):
                 feeding = fed
-            words, given, target, begin = [], [], "", len(self.found)
+            words, given, writes, target, begin = [], [], [], "", len(self.found)
 
         while at < len(text):
             if found := _BLANKS[shell].match(text, at) or _COMMENT[shell].match(text, at):
@@ -335,6 +340,9 @@ class _Reader:
                     self.awaited.append((word, target.endswith("-"), given))
                 elif not target:
                     words.append(word)
+                elif ">" in target and word.text.lower() not in _NOWHERE.values() and not (
+                        target.endswith("&") and re.fullmatch(r"\d*-?", word.text)):
+                    writes.append(word.text)
                 target = ""
         end("")
         return at
@@ -689,7 +697,7 @@ def _after_condition(words: tuple[Word, ...]) -> tuple[Word, ...]:
 
 @lru_cache(maxsize=32)
 def every_command(text: str, shells: tuple[str, ...]) -> tuple[MayRun, ...]:
-    """Every command ``text`` may run in one of ``shells``."""
+    """Every command ``text`` may run in one of ``shells``, in the order of the text."""
     found: list[MayRun] = []
     held: dict[tuple[str, str], None] = {}  # The texts that variables hold.
     queue = [(text, shell) for shell in shells]
@@ -702,7 +710,7 @@ def every_command(text: str, shells: tuple[str, ...]) -> tuple[MayRun, ...]:
             break
         reader = _Reader(script, shell)
         reader.commands()
-        pending = [(command, 0) for command in reader.found]
+        pending = [(command, 0) for command in reversed(reader.found)]
         while pending:
             command, layer = pending.pop()
             found.append(command)
@@ -710,7 +718,7 @@ def every_command(text: str, shells: tuple[str, ...]) -> tuple[MayRun, ...]:
                 found.append(MayRun(shell, (), unread=_TOO_DEEP))
             elif command.words:
                 inner, scripts = _behind(command)
-                pending += [(item, layer + 1) for item in inner]
+                pending += [(item, layer + 1) for item in reversed(inner)]
                 queue += [item for item in dict.fromkeys(scripts) if item not in seen and item[0].strip()]
                 seen.update(scripts)
                 word = command.words[0]

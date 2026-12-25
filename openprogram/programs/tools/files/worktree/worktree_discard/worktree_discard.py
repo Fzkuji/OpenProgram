@@ -6,6 +6,7 @@ from openprogram.programs.tools.files.worktree.shared import (
     _current_session_id,
     clear_binding_if_no_active,
 )
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.state.worktree.manager import WorktreeError, get_manager
 
 
@@ -49,3 +50,8 @@ def worktree_discard(
     clear_binding_if_no_active(mgr, sid)
 
     return f"[worktree_discard] id={wt.id} status={wt.status.value}"
+
+
+tool_profiles.register("worktree_discard", tool_profiles.ToolProfile(
+    danger=lambda _args: "deletes a worktree and its branch without merging",
+))

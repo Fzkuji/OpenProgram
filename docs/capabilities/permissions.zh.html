@@ -22,7 +22,7 @@
 <tr><th scope="row">读到可疑网页或文件内容后的 Auto</th><td>使用模型审查时，抓取网页或只是抓取的命令会带着那段内容交给审查模型判断；按规则判定时抓取会问你。往外发送东西的命令（请求体、文件、远程 shell）和代你发出的消息会问你。</td></tr>
 <tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。把密钥发出去仍然会被拒绝。</td></tr>
 <tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>Auto：读取、普通命令和编辑直接运行；破坏性或有风险的命令（sudo、递归删除、强制推送）问你。绕过权限：不询问。agent 工作途中改的模式从它的下一次请求起生效，切到绕过权限会收回正在等待的卡片。</td></tr>
-<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、丢弃 Git 里全部未提交的改动、<code translate="no">terraform destroy</code> 或 <code translate="no">DROP DATABASE</code>、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项）、对工作目录外的文件或受保护文件（<code translate="no">.env</code>、<code translate="no">.git</code>、shell 启动文件）的改动、破坏性的外部服务工具会问你。补丁或文档翻译写入的每个文件都按此判断。</td></tr>
+<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、丢弃 Git 里全部未提交的改动、<code translate="no">terraform destroy</code> 或 <code translate="no">DROP DATABASE</code>、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项）、对工作目录外的文件或受保护文件（<code translate="no">.env</code>、<code translate="no">.git</code>、shell 启动文件）的改动、破坏性的外部服务工具、安装启用或卸载插件、丢弃工作树、<code translate="no">framework</code> 的删除操作会问你。补丁或文档翻译写入的每个文件、键入终端的命令都按此判断。</td></tr>
 <tr><th scope="row">带模型审查的 Auto</th><td>上表展示的是把 <code translate="no">tools.auto_mode_review</code> 设为 <code translate="no">model</code> 的情况：规则定不下来的调用交给模型审查，审查无法进行时拒绝该调用。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>
@@ -106,13 +106,13 @@
 <ul>
 <li>收到匹配当前项目的服务端确认后才清空输入。失败或未确认时保留输入并显示状态。成功后同步到该项目其他打开的视图。</li>
 <li>经认证的交互式 owner 会话在下一次操作时读取最新规则，包括运行中的修改。已获准的操作保留授权；审批等待仍需答复；已接纳的子 Agent 保留原策略。</li>
-<li>删除规则影响后续授权，不改变已执行的操作。</li>
 <li>Windows 路径用正斜杠可避免转义歧义，如 <code translate="no">read(C:/Users/me/project/**)</code>。盘符路径里的普通反斜杠会保留。规则语法用 <code translate="no">\\</code>、<code translate="no">\(</code>、<code translate="no">\)</code> 转义自身字符。JSON 配置还要遵守 JSON 的反斜杠转义。</li>
 <li>同一个文件不管怎么写，路径规则都能匹配：正反斜杠、短文件名、指向该文件夹的链接。拒绝和询问规则不分大小写，也能匹配从工作目录出发的相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成 <code translate="no">//server/share/**</code>，或者粘贴时全程用反斜杠。</li>
 <li>命令的允许规则按一行里的每条命令分别检查：<code translate="no">npm test &amp;&amp; git push</code> 的两条命令都有规则覆盖时才直接运行。只读取的命令不需要规则。<code translate="no">bash(git:*)</code> 这样的规则不覆盖把输出写入文件的命令。</li>
 <li>含有命令替换、here-document、循环或其他不会拆开的语法的一行，以及 PowerShell 里含 <code translate="no">{</code>、<code translate="no">}</code> 或 <code translate="no">,</code> 的一行，只按原文精确匹配允许规则，也就是<strong>始终允许</strong>保存的那条。拒绝和询问规则照常读取。</li>
 <li>保存的规则里，<code translate="no">[*]</code>、<code translate="no">[?]</code> 和 <code translate="no">[[]</code> 表示字符 <code translate="no">*</code>、<code translate="no">?</code> 和 <code translate="no">[</code> 本身。</li>
-<li><code translate="no">read</code> 的拒绝或询问规则写到了读取命令的某个文件时，该命令会询问：拒绝 <code translate="no">read(**/.env)</code> 时，<code translate="no">cat .env</code> 在任何模式下都询问。</li>
+<li><code translate="no">edit</code> 或 <code translate="no">write</code> 的拒绝或询问规则写明了文件时，对写入该文件的每个工具都有效：拒绝 <code translate="no">edit(**/.env)</code> 时，<code translate="no">apply_patch</code> 和 <code translate="no">echo x &gt; .env</code> 也会被拒绝。拒绝 <code translate="no">read(**/.env)</code> 时，<code translate="no">cat .env</code> 在任何模式下都询问。</li>
+<li>命令的拒绝和询问规则，也对 Agent 键入终端的文本有效。</li>
 <li>其他 Agent 的 <code translate="no">PowerShell</code> 或 <code translate="no">cmd</code> 工具发出的命令按该 shell 的语法读取，OpenProgram 自己的命令在 Git Bash 里运行时也一样。拒绝规则 <code translate="no">bash(rm -rf *)</code> 因此也适用于 <code translate="no">Remove-Item -Recurse -Force</code> 和 <code translate="no">rd /s /q</code>，前面有 <code translate="no">if exist x</code>、<code translate="no">call</code> 或 <code translate="no">for … do</code> 时也一样。</li>
 <li>存在针对 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则时，用变量给出程序名的 <code translate="no">cmd</code> 命令（如 <code translate="no">%x% /s y</code>）会先询问。</li>
 <li>在 Windows 上，写给 <code translate="no">git</code> 的拒绝或询问规则也适用于 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、该程序的完整路径，以及 <code translate="no">cmd /c</code> 或 <code translate="no">powershell -Command</code> 里的命令。允许规则只匹配命令原文。</li>

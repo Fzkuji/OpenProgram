@@ -172,7 +172,7 @@
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">write_stdin</code>, empty or <code translate="no">"\x03"</code></th><td>No decision (<code translate="no">SESSION_POLL</code>); <code translate="no">bash</code> already approved the command</td></tr>
-<tr><th scope="row"><code translate="no">write_stdin</code>, other input</th><td>Follows the mode, as <code translate="no">bash</code>. Counts as a risky tool in Auto, MCP and delegated constraints and dangerous allow rules.</td></tr>
+<tr><th scope="row"><code translate="no">write_stdin</code>, other input</th><td>Follows the mode, as <code translate="no">bash</code>. Deny and ask rules and the danger rating read the text <a href="../security/permission-decision.html#amounts-to">as a <code translate="no">bash</code> command</a>. Counts as a risky tool in Auto, MCP and delegated constraints and dangerous allow rules.</td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code> <code translate="no">input</code>, <code translate="no">interrupt</code>, <code translate="no">close</code></th><td>Follows the mode on any tab. The card (<code translate="no">TerminalApproval</code>) names the tab, its directory, whether a command is running, unfinished human input and the exact input with control characters spelled out.</td></tr>
 </tbody>
 </table>

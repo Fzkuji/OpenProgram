@@ -12,7 +12,7 @@ from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals import approval
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 from openprogram.runtime.permissions.modes import PermissionRules
-from openprogram.runtime.permissions.policy import kept_rules, match_rule, permission_decision
+from openprogram.runtime.permissions.policy import kept_rules, match_rule, permission_decision, rule_for_call
 
 
 @pytest.fixture(autouse=True)
@@ -155,3 +155,26 @@ def test_a_command_that_reads_a_protected_file_asks(project):
             found = permission_decision(_tool([]), _turn(rules, mode), {"command": command})
             assert (found.outcome, found.code, found.rule) == ("ask", "RULE_ASK", "read(**/.env)"), (command, mode)
     assert permission_decision(_tool([]), _turn(rules), {"command": "cat a.py && npm test"}).outcome == "allow"
+
+
+PATCH = "*** Begin Patch\n*** Update File: .env\n@@\n-a\n+b\n*** End Patch\n"
+
+
+@pytest.mark.parametrize("rule", ["edit(**/.env)", "write(**/.env)"])
+@pytest.mark.parametrize("tool,call", [
+    ("edit", {"file_path": ".env"}), ("write", {"file_path": "sub/.env"}), ("apply_patch", {"patch": PATCH}),
+    *(("bash", {"command": text}) for text in (
+        "> .env", "cd sub && echo x >> .env", "echo $(date) > ~/.env", "sh -c 'ls 2>.env'")),
+    ("write_stdin", {"session_id": "a", "chars": "echo x > .env\n"}),
+])
+def test_a_rule_for_a_written_file_holds_for_every_tool_that_writes_it(rule, tool, call):
+    assert rule_for_call(PermissionRules(deny=[rule]), tool, call) == ("deny", rule)
+    if not rule.startswith(f"{tool}("):
+        allow = PermissionRules(allow=[rule.partition("(")[0], rule])
+        assert rule_for_call(allow, tool, call) == (None, None), "an allow rule covers its own tool"
+
+
+def test_a_rule_for_a_whole_tool_or_another_file_leaves_other_calls_alone():
+    for call in ({"command": "echo x > a"}, {"command": "ls 2>/dev/null >&2"}, {"command": "echo '> .env'"}):
+        assert rule_for_call(PermissionRules(deny=["edit", "write", "edit(**/.env)"]), "bash", call) == (None, None)
+    assert rule_for_call(PermissionRules(deny=["write"]), "edit", {"file_path": "a"}) == (None, None)

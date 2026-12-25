@@ -63,7 +63,7 @@ def only_reads(command: Command) -> bool:
     return False
 
 
-def _opens_files(command: Command) -> bool:
+def _opens_files(command: Command | MayRun) -> bool:
     return command.name in _OPEN or command.name in _OPTIONS or (
         command.shell == "powershell" and command.name in _POWERSHELL_OPEN)
 
@@ -95,25 +95,29 @@ def _working_directory() -> str:
     return current_worktree_path() or os.getcwd()
 
 
-def files_read(commands: Iterable[Command], folder: str = "") -> Iterator[str]:
-    """The files the reading commands of a text name, found from ``folder`` and what ``cd`` changes it to."""
-    base = os.path.join(_working_directory(), drive_path(folder))
+def files_named(commands: Iterable[MayRun], folder: str = "") -> Iterator[tuple[str, str]]:
+    """The files the commands of a text may touch, each after ``"read"`` (a word of a reading program) or
+    ``"write"`` (what output is redirected to). A name is looked up in ``folder`` and in the last ones ``cd`` leads to."""
+    folders = [os.path.normpath(os.path.join(_working_directory(), drive_path(folder)))]
     for command in commands:
-        words = command.argv[command.start + 1:]
+        words = command.words[1:]
         if command.name == "cd" and words:
-            base = os.path.join(base, drive_path(words[-1]))
-        if not _opens_files(command):
-            continue
-        for word, exact in zip(words, command.literal[command.start + 1:]):
+            entered = os.path.normpath(os.path.join(folders[-1], drive_path(words[-1].text)))
+            folders = [*(folder for folder in folders if folder != entered), entered][-4:]
+        for word in command.writes:
+            word = drive_path(os.path.expanduser(word))
+            yield from (("write", os.path.join(base, word)) for base in folders)
+        for word, _, quoted in words if _opens_files(command) else ():
             before = _BEFORE_A_FILE.match(word)
             if before and not word.startswith(("//", "\\\\"), before.end()):
                 word = word[before.end():]
             elif word.startswith("-"):
                 continue
             word = drive_path(os.path.expanduser(word))
-            for name in () if exact else glob.glob(word, root_dir=base):
-                yield os.path.join(base, name)
-            yield os.path.join(base, word)
+            for base in folders:
+                for name in () if quoted or not re.search(r"[*?\[]", word) else glob.glob(word, root_dir=base):
+                    yield "read", os.path.join(base, name)
+                yield "read", os.path.join(base, word)
 
 
 def name_kept(command: Command) -> str | None:
@@ -314,7 +318,9 @@ def _named_items(fed: tuple[MayRun, ...]) -> list[str]:
     items: list[str] = []
     for command in fed:
         texts = [word.text for word in command.words]
-        if not texts or any(map(_SELECTS_ITEMS.fullmatch, texts)) or not (
+        if not texts:
+            continue
+        if any(map(_SELECTS_ITEMS.fullmatch, texts)) or not (
                 command.name in _NAMES_ITEMS or command.words[0].quoted or is_whole_tree(texts[0])):
             return []
         items += texts
@@ -410,4 +416,4 @@ def deletes(text: str) -> bool:
     return any(act.deletes for act in _acts(text))
 
 
-__all__ = ["deletes", "files_read", "is_whole_tree", "may_be", "name_kept", "only_reads", "posix_words", "rate", "stays_inside"]
+__all__ = ["deletes", "files_named", "is_whole_tree", "may_be", "name_kept", "only_reads", "posix_words", "rate", "stays_inside"]

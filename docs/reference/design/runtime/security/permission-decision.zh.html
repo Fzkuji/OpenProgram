@@ -15,7 +15,7 @@
 <tbody>
 <tr><th scope="row">1. 身份（<code translate="no">identity.py</code>，<code translate="no">decide</code>）。对 Owner 自己的轮次永不触发：能力（<code translate="no">decide_tool_authority</code>）、范围、非 Owner 发起的工作中的页面脚本；常驻检查读危险路径；交接链、自动 Goal 轮次或由事件启动的运行，以及它们启动的子 Agent、嵌套程序和通知轮次中的页面脚本和破坏性删除</th><td>deny：<code translate="no">AUTHORITY_*</code>、<code translate="no">IDENTITY_SCOPE</code>、<code translate="no">IDENTITY_PAGE_SCRIPT</code>、<code translate="no">IDENTITY_CHECK_IN_READ</code>、<code translate="no">IDENTITY_OUTSIDE_TEXT</code></td></tr>
 <tr><th scope="row">2. 写入目标在只读<a href="../session/directory-references.zh.html">目录引用</a>里（<code translate="no">file_safety.read_only_reference_refusal</code>），任何模式</th><td>deny：<code translate="no">READ_ONLY_REFERENCE</code></td></tr>
-<tr><th scope="row">3. Owner 的 deny 规则</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
+<tr><th scope="row">3. Owner 的 deny 规则，对调用等同的调用也有效（<a href="#amounts-to">见下</a>）</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
 <tr><th scope="row">4. 选中 Plan，且工具标记 <code translate="no">unsafe_in</code> plan</th><td>deny：<code translate="no">PLAN_MODE_DENY</code>，保存的 <code translate="no">bash(git:*)</code> 也破不了 Plan 的只读承诺</td></tr>
 <tr><th scope="row">5. Owner 的 ask 规则；对网页工具，还包括网站的 ask 规则，以及打开 <code translate="no">computer_use.ask_on_sensitive_pages</code> 且没有 allow 规则写到该网站时的登录页、付款页</th><td>ask：<code translate="no">RULE_ASK</code>，网站或页面为 <code translate="no">SITE_ASK</code></td></tr>
 <tr><th scope="row">6. 设置了 <code translate="no">hold_outbound</code> 的 Agent 调用发送工具</th><td>ask：<code translate="no">RULE_OUTBOUND_HOLD</code>，隐式 ask 规则；见<a href="outbound-hold.zh.html">外发暂扣</a></td></tr>
@@ -40,6 +40,15 @@
 <li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 通用提供全局规则与规则沙盘测试；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
 </ul>
 <p>模式和规则在每次操作时重新读取（提供调用、审查、开始执行、给模型的说明），所以任何进程做的改动都决定下一次操作。一次读取只取一次对话的字段：模式和规则属于同一时刻（<code translate="no">state.one_reading</code>）。</p>
+<p id="amounts-to">拒绝和询问规则，也对等同于它所写调用的调用有效，危险评级同样如此。允许规则和模式只按调用自己的名字判断（<code translate="no">policy.rule_for_call</code>）：</p>
+<ul>
+<li><strong>键入的命令</strong>：<code translate="no">write_stdin</code> 的文本，以及 <code translate="no">terminal_use</code> 的 <code translate="no">input</code> 文本，等同于以该文本调用 <code translate="no">bash</code>（<code translate="no">ToolProfile.later_call</code>）。它从不算作只读取，因为文本交给一个已在运行的程序。没有文本的按键（例如 Ctrl-C）不是命令。每次输入单独读取，分几次键入的命令不会拼接起来。</li>
+<li><strong>以后进行的调用</strong>：带服务事件的 <code translate="no">scheduler</code> 等同于对该服务的调用。</li>
+<li><strong>调用写入的文件</strong>：<code translate="no">edit</code>、<code translate="no">write</code>、<code translate="no">apply_patch</code>、<code translate="no">translate_document</code> 写入的每个文件，以及命令把输出重定向到的每个文件，等同于对它的一次 <code translate="no">edit</code> 和一次 <code translate="no">write</code>。</li>
+<li><strong>命令读取的文件</strong>：读取程序的每个词等同于对该文件的一次 <code translate="no">read</code>。这个词也可能是搜索模式而不是文件，所以 <code translate="no">read</code> 的拒绝规则在这里以 <code translate="no">RULE_ASK</code> 询问。</li>
+<li><strong>只有写明文件的规则</strong>才对其他工具的文件有效：<code translate="no">edit(**/.env)</code> 也会阻止 <code translate="no">> .env</code>，而 <code translate="no">deny write</code> 不影响 <code translate="no">edit</code>。</li>
+<li><strong>自述的危险</strong>（<code translate="no">ToolProfile.danger</code>）：<code translate="no">plugin</code>（<code translate="no">install</code>、<code translate="no">enable</code>、<code translate="no">uninstall</code>）、<code translate="no">worktree_discard</code> 和 <code translate="no">framework</code> 的 <code translate="no">DELETE</code> 操作自己说明危险，Auto 评为 high。</li>
+</ul>
 <p id="written-files">文件工具按一次调用写入的文件判断：</p>
 <ul>
 <li><strong>哪些文件</strong>（<code translate="no">file_safety.written_targets</code>）：<code translate="no">edit</code> 和 <code translate="no">write</code> 的路径参数，<code translate="no">apply_patch</code> 和 <code translate="no">translate_document</code> 的工具 profile 列出的文件，包括被删除的文件和移动的两端。</li>
@@ -56,7 +65,6 @@
 <li><strong>同意保存为什么规则</strong>（<code translate="no">policy.kept_rules</code>）：仍会询问的每条命令一条规则。全是字面量的命令按单词保存，其他的按原文保存，从管道读取的按整条管道保存，少数程序（<code translate="no">mkdir</code>、<code translate="no">git commit</code>、<code translate="no">npm test</code> 等）按名称保存。通配字符写成 <code translate="no">[*]</code>，所以保存的规则只匹配这一段文本。</li>
 <li><strong>卡片</strong>写明这些规则，等待记录保存它们，最后写入的正是它们。</li>
 <li><strong>只能允许一次</strong>：评为 critical 的调用、替用户发送的消息，以及在 allow 规则之前就要求询问的调用（ask 规则、策略、防火墙），因为保存的规则回答不了它们。</li>
-<li><strong>命令读取的文件</strong>：<code translate="no">read</code> 的 <code translate="no">deny</code> 或 <code translate="no">ask</code> 规则写到了读取命令打开的文件时，以 <code translate="no">RULE_ASK</code> 询问。</li>
 </ul>
 <p id="may-run">判断 deny 和 ask 规则、危险评级和删除限制时，按同一段文本可能运行的内容读取。这种读取可以多找，不能漏掉：</p>
 <ul>
