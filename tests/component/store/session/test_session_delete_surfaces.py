@@ -97,12 +97,9 @@ def client(store, monkeypatch: pytest.MonkeyPatch, as_owner):
 
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.routes import chat as chat_routes
-    import openprogram.interfaces.server.websocket_actions.session.lifecycle as lifecycle
 
     monkeypatch.setattr(_s, "_sessions", {}, raising=False)
     monkeypatch.setattr(_s, "_stop_session_work", lambda sid, *, reason: [])
-    monkeypatch.setattr(lifecycle, "_close_browser_tabs", lambda sid: None)
-    monkeypatch.setattr(lifecycle, "_remove_conversation_instances", lambda *sids: None)
 
     app = FastAPI()
     chat_routes.register(app)

@@ -21,7 +21,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
     ),
     "session": (
         "add_permission_rule", "apply_permission_preset", "archive_stale_sessions",
-        "batch_delete_sessions", "batch_update_sessions", "clear_sessions", "close_view",
+        "batch_delete_sessions", "batch_update_sessions", "close_view",
         "computer_use_apps", "delete_session", "follow_up_answer", "get_full_tool_output",
         "get_run_state", "get_running_sessions", "get_security_posture", "get_session_glance",
         "list_permission_presets", "list_permission_rules", "list_security_audit_events", "list_sessions", "load_session",

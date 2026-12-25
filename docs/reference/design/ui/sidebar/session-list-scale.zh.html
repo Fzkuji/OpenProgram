@@ -26,6 +26,7 @@
 <tbody>
 <tr><th scope="row">服务端</th><td>一个线程，即 <code translate="no">websocket_actions/session/listing.py</code> 里的 <code translate="no">ListSender</code>，发送列表的行和删除，<a href="../../integrations/remote-openprogram.zh.html#decisions">已连接的其他计算机</a>的也由它发送，其他代码都不发。它把 0.1 秒内的变化合在一起，由每一行在<a href="../../runtime/session/conversation-catalog.zh.html">目录</a>中的行和它自己的项目生成这一行，整行发出。</td></tr>
 <tr><th scope="row">它从哪里得知</th><td>存储在每次写入后发出 <code translate="no">session_rows</code> 信号，目录的变更日志给出任何进程改变或删除的对话。带 id 的信号用于日志无法给出的情况：本进程开始或结束运行这个对话，它开始或不再等待用户，一次改动被拒绝而客户端可能已经显示了它，或者已连接的其他计算机上某个对话的行变了。</td></tr>
+<tr><th scope="row">一次删除</th><td>它告知客户端，并让属于这个对话的其他内容<a href="../../runtime/session/operations.zh.html#clean-up">一起清理</a>。</td></tr>
 <tr><th scope="row">它何时查看</th><td>每次收到信号时；没有信号时每 300 秒一次。本进程的写入都会发出信号。其他进程的变化，在本进程下一次收到信号、列出列表或<a href="../../runtime/session/storage-consistency.zh.html#registry-sweep">对账</a>时看到。一次查看失败后，下一次从变更日志的同一位置开始，不会漏掉变化。</td></tr>
 <tr><th scope="row">它不发什么</th><td>在这里运行的回合，每一步只改变这一行的时间和最后一句话；它们随回合结束一起发出。私密对话和仍在从其他计算机传入的对话不在任何列表里，所以只告知它们的删除。</td></tr>
 <tr><th scope="row">一行</th><td>和列表里的行一样。目录记着对话从哪个代理导入（<code translate="no">origin</code>），也包含其他进程建立的对话。</td></tr>

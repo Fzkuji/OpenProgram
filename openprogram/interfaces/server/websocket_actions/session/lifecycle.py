@@ -1,4 +1,4 @@
-"""Session lifecycle actions: delete, rename, flags, clear, mark read, next-prompt prediction."""
+"""Session lifecycle actions: delete, rename, flags, mark read, next-prompt prediction."""
 from __future__ import annotations
 
 import logging
@@ -17,32 +17,10 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 from openprogram.state.store.session.read_marks import read_by, valid_time
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
+from .deletion import _close_browser_tabs, delete_sessions
 from .listing import handle_list_sessions
 
 _log = logging.getLogger(__name__)
-
-
-def _close_browser_tabs(session_id: str) -> None:
-    from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
-    close_conversation_tabs_soon(session_id)
-    # The servers of its web previews end with it, like the pages that show them.
-    from openprogram.host.web_preview import stop_conversation
-    stop_conversation(session_id)
-
-
-def _remove_conversation_instances(*session_ids: str) -> None:
-    """The conversations' own machine instances (a Docker container) go with them, found by label: also
-    when a conversation was never loaded since the worker started. One thread takes them one after
-    another, so clearing many conversations does not start a removal per conversation at once."""
-    import threading
-    from openprogram.host.machines import remove_instances
-
-    def run() -> None:
-        for session_id in session_ids:
-            remove_instances(conversation=session_id)
-
-    if session_ids:
-        threading.Thread(target=run, name="remove-instances", daemon=True).start()
 
 
 # A client whose connection ended before the answer cannot tell whether a
@@ -99,87 +77,10 @@ async def handle_private_chats_open(ws, cmd: dict):
     private_chats.set_open(ws, cmd.get("session_ids"))
 
 
-async def end_pull_request_repairs(*session_ids: str) -> None:
-    """The automatic repair of a pull request ends with the conversation it runs in."""
-    def end() -> None:
-        from openprogram.operations.pull_request_repair import end_for_sessions
-
-        end_for_sessions(session_ids)
-
-    try:
-        await run_for_conversation(session_ids[0], end)
-    except Exception:
-        _log.warning("pull request repairs of deleted sessions not ended", exc_info=True)
-
-
-async def end_shared_links(*session_ids: str) -> None:
-    """The links that show the deleted conversations end with them."""
-    def listener():
-        from openprogram.state.paths import get_state_dir
-
-        if not (get_state_dir() / "shares" / "shares.json").is_file():
-            return None
-        from openprogram.interfaces.server import share_listener
-        return share_listener
-
-    share_listener = await asyncio.to_thread(listener)
-    if share_listener is not None:
-        await share_listener.conversations_deleted(*session_ids)
-
-
 async def delete_session_now(session_id: str) -> None:
-    """Delete a conversation in this Worker, for every surface that deletes.
-
-    The Worker's own store deletes it, and the list's sender tells every client.
-    Raises when the store refuses; the conversation's work is stopped first
-    either way.
-    """
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
-
-    def private_traces() -> tuple[list[str], list[private_chats.EngineSession]] | None:
-        """What a private conversation leaves beside its own folder; None for any other."""
-        if not private_chats.is_private(session_id):
-            return None
-        return private_chats.started_from(session_id), private_chats.engine_sessions(session_id)
-
-    with _s._deleting_sessions(session_id):
-        # A running turn, its approval prompts and its queued messages go with
-        # the session; otherwise the turn keeps writing into a deleted repo and
-        # its questions stay open in other tabs. Cancelling waits on the
-        # execution owner, so it runs off the event loop.
-        await run_for_conversation(session_id,
-            _s._stop_session_work, session_id, reason="the target session was deleted",
-        )
-        with _s._sessions_lock:
-            conv = _s._sessions.pop(session_id, None)
-        if conv:
-            if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-                conv["runtime"].close()
-            _s._cleanup_session_resources(session_id, conv)
-        # Read once its turn has ended: until then the turn can add to them.
-        private = await run_for_conversation(session_id, private_traces)
-        await run_for_conversation(session_id, default_db().delete_session, session_id)
-    # The store has committed. Independent cleanup and notifications cannot
-    # turn a successful delete into a failure, even if the requester left.
-    try:
-        from openprogram.runtime.agent_registry import session_aliases as _sa
-        _sa.detach_session(session_id)
-    except Exception:
-        _log.warning("channel aliases not cleared for deleted session %s", session_id, exc_info=True)
-    for cleanup in (_close_browser_tabs, _remove_conversation_instances):
-        try:
-            cleanup(session_id)
-        except Exception:
-            _log.warning("cleanup failed for deleted session %s", session_id, exc_info=True)
-    await end_pull_request_repairs(session_id)
-    await end_shared_links(session_id)
-    if private is not None:
-        started, sessions = private
-        threading.Thread(target=private_chats.forget_traces, args=(session_id, sessions),
-                         name="private-chat-traces", daemon=True).start()
-        for child in started:
-            await delete_session_now(child)
+    """Delete one conversation; raises the error when it is still there."""
+    if error := (await delete_sessions([session_id]))[session_id]:
+        raise error
 
 
 _rename_tasks: set[asyncio.Task] = set()
@@ -551,78 +452,6 @@ async def handle_update_session_flags(ws, cmd: dict):
             await run_for_conversation(session_id, archive_changed, session_id, fields["archived"])
             await run_for_conversation(session_id, schedule_sync, session_id, fields["archived"])
         await reply("ok", **fields)
-
-
-async def handle_clear_sessions(ws, cmd: dict):
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
-
-    db = default_db()
-
-    # 真相来源是 SessionStore（git repos）。"清空全部" = 把 SessionStore 里
-    # 枚举到的每个 session 都 delete_session(sid) 掉，外加任何还在内存但已
-    # 不在磁盘的。一律按 session_id 直接 destroy git repo，不碰 agent_id ——
-    # 旧逻辑「按 agent_id 删 / 查不到就扫文件系统」会漏掉没有 agent_id 的
-    # 空壳会话（forced-tool-call 建的），删了刷新又出现。这里收口到真相来源，
-    # 一次删干净。
-    ids: set[str] = set()
-    try:
-        for row in db.list_sessions(limit=10**9, include_archived=True):
-            sid = row.get("id")
-            if sid:
-                ids.add(sid)
-        # 旧格式中没有列出的会话（旧索引里没有它们）也要删除，否则转换后会重新出现。
-        ids.update(row.id for row in db.catalog.old())
-    except Exception as e:
-        _s._log(f"[clear_sessions] list: {e}")
-
-    with _s._sessions_lock:
-        ids.update(_s._sessions)
-    deleted: list[str] = []
-    with _s._deleting_sessions(*ids):
-        # 先停掉每个会话里还在跑的 turn、待答的审批和排队消息，再删仓库；
-        # 否则 turn 会继续写已删除的会话。取消要等执行方确认，放到线程里。
-        def _stop_all() -> None:
-            for cid in ids:
-                _s._stop_session_work(cid, reason="the target session was deleted")
-
-        await asyncio.to_thread(_stop_all)
-
-        # 内存里活着的会话：先关 runtime，再纳入待删集合（覆盖磁盘没枚举到的）。
-        with _s._sessions_lock:
-            for sid, conv in _s._sessions.items():
-                ids.add(sid)
-                if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-                    try:
-                        conv["runtime"].close()
-                    except Exception:
-                        # Sessions are deleted below regardless; a failed close
-                        # only leaks the runtime.
-                        _log.debug(
-                            "closing runtime of session %s failed", sid, exc_info=True)
-            _s._sessions.clear()
-
-        for cid in ids:
-            _s._follow_up_queues.pop(cid, None)
-            with _s._running_tasks_lock:
-                _s._running_tasks.pop(cid, None)
-            try:
-                # Deleted under the conversation's lock: in its lane.
-                await run_for_conversation(cid, db.delete_session, cid)
-                try:
-                    from openprogram.runtime.agent_registry import session_aliases as _sa
-                    _sa.detach_session(cid)
-                except Exception:
-                    _log.warning("channel aliases not cleared for cleared session %s", cid, exc_info=True)
-                _close_browser_tabs(cid)
-                deleted.append(cid)
-            except Exception as e:
-                _s._log(f"[clear_sessions] delete {cid}: {e}")
-    _remove_conversation_instances(*deleted)
-    await end_shared_links(*deleted)
-
-    # 删完回发一次真实列表（应为空），让发起方立刻看到清空结果，不靠刷新。
-    await handle_list_sessions(ws, {})
 
 
 async def handle_set_window_hidden(ws, cmd: dict):

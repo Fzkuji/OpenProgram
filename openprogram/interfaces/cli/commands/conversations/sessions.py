@@ -831,7 +831,11 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
     if endpoint is not None:
         _session_http(endpoint, "POST", "/api/sessions/delete", {"session_id": session_id}, target=session_id)
     else:
-        default_db().delete_session(session_id)
+        if (default_db().listed_session(session_id) or {}).get("private"):
+            from openprogram.interfaces.cli.print_mode import print_private
+            print_private.delete_here(session_id)
+        else:
+            default_db().delete_session(session_id)
         try:
             from openprogram.runtime.agent_registry import session_aliases as _sa
             _sa.detach_session(session_id)

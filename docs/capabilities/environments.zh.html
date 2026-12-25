@@ -61,7 +61,7 @@
 <tr><th scope="row">SSH 主机</th><td>POSIX shell、<code translate="no">find</code>、<code translate="no">grep</code>。安装了 <code translate="no">rg</code> 时用它，否则在仓库里用 Git 搜索，两者都遵循 <code translate="no">.gitignore</code></td></tr>
 <tr><th scope="row">WSL 发行版</th><td>用 <code translate="no">wsl --install</code> 安装并设置好用户；命令以它的默认用户在登录 Shell 里运行，因此能找到 profile 加到 PATH 上的程序。需要 <code translate="no">find</code>、<code translate="no">grep</code>；git 标签需要 <code translate="no">git</code>；安装了 <code translate="no">rg</code> 时使用。检查连接不会启动已停止的发行版，第一条命令才会启动它。</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> 在 PATH 上，daemon 正在运行</td></tr>
-<tr><th scope="row">Docker 容器</th><td>每个会话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。会话文件夹变化时重建。会话被删除时（单独删除或全部清除）连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>
+<tr><th scope="row">Docker 容器</th><td>每个会话一个，名为 <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>。第一条命令启动，后续复用，安装的包保留。Docker 重启、<code translate="no">docker stop</code> 或手动删除之后，下一条命令会重新启动它。会话文件夹变化时重建。会话被删除时连同其中的文件移除，机器被删除或关闭时也移除。共用同一个 Docker 的另一套 OpenProgram 安装保留自己的容器。</td></tr>
 </tbody>
 </table>
 <h2 id="agents">在那台机器上运行第三方 agent</h2>

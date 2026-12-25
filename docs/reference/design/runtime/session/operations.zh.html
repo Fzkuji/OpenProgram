@@ -21,6 +21,10 @@
 <p class="note">行在记录之后写入。被杀的进程没有写的行，由下一次<a href="storage-consistency.zh.html#registry-sweep">对账</a>生成。不论由谁写入，行、删除和计数都由<a href="../../ui/sidebar/session-list-scale.zh.html#change">一个发送线程</a>告知每个窗口；对请求的回答由它的 WebSocket handler 发出。</p>
 <p class="note">归档不删除、不移动、不追加，<code translate="no">updated_at</code> 不变，取消归档后回到原位（<a href="storage-consistency.zh.html">存储一致性</a>）；<code translate="no">get_messages</code> 继续可用。</p>
 <p>通过 WebSocket 删除单个会话时，带请求 ID 的命令会收到 <code translate="no">session_delete_result</code>。其中的 <code translate="no">data</code> 回传动作、会话 ID 和请求 ID，状态为 <code translate="no">deleted</code> 或 <code translate="no">failed</code>。结果以存储操作为准。删除成功后，即使清理浏览器标签或发送广播失败，删除结果也不变。权限拒绝按<a href="../../ui/turn-lifecycle/websocket-command-lifecycle.zh.html#data-flow">命令错误协议</a>返回。</p>
+<p>所有删除请求，不论删除一个还是多个对话，都使用 <code translate="no">websocket_actions/session/deletion.py</code> 里的 <code translate="no">delete_sessions()</code>。它对每个对话依次拒绝新的工作、停止正在进行的工作、关闭运行时并删除，返回每个对话的错误；一个出错不影响其他对话。</p>
+<p>私密对话的<a href="private-chat.zh.html">痕迹</a>随它一起移除。这些痕迹只在它的记录中有名字，因此在删除之前读取。</p>
+<p id="clean-up"><code translate="no">after_deletion()</code> 清理属于已删除对话的其他内容：渠道别名、浏览器标签页、网页预览、机器实例、拉取请求的自动修复、分享链接，以及 Worker 内存中保存的内容。<a href="../../ui/sidebar/session-list-scale.zh.html#change">列表的发送者</a>在单独的线程上，为目录变更日志给出的每次删除调用它，因此不论由谁删除都会清理。</p>
+<p>只有带删除标记的对话才算：对话的文件夹暂时找不到时，它的行也会消失，这时所有内容都保留。机器实例按对话逐个移除。</p>
 <p>发出删除请求或请求被拒时，Web 客户端保留标签页、列表项和草稿。连接中断或 20 秒内未获确认时，客户端提示删除结果未知，不会自动重发。</p>
 <p>收到匹配的成功回执或 Worker 对该会话的删除广播后，客户端关闭标签页，清除该会话的草稿正文、输入设置和待绑定项目。即使列表刷新已移除该会话的摘要，确认后仍会按会话 ID 清理草稿。</p>
 <p>用户已切换到其他会话时，焦点留在新会话。空白且未发送的草稿直接在本地关闭，首条消息等待确认的草稿会保留。</p>
@@ -32,7 +36,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">dispatcher.process_user_turn</code>、channel handler</th><td>为未知 session 创建，随即 <code translate="no">append_message</code>：不出现空壳</td></tr>
 <tr><th scope="row"><code translate="no">session_context</code></th><td>CLI 或 harness 以未知 id 进入时创建。写消息前退出留下空对话，直到被删除。</td></tr>
-<tr><th scope="row"><code translate="no">include_archived=True</code></th><td>两者都返回。遍历全部的流程传入：记忆扫描、运行状态修复、“clear all”、channel 绑定查找、Agent 寻址。</td></tr>
+<tr><th scope="row"><code translate="no">include_archived=True</code></th><td>两者都返回。遍历全部的流程传入：记忆扫描、运行状态修复、channel 绑定查找、Agent 寻址。</td></tr>
 <tr><th scope="row"><code translate="no">archived=True</code></th><td>只返回归档的</td></tr>
 <tr><th scope="row">侧栏数据</th><td>每一行都发：客户端切换活动、归档、全部视图不需往返</td></tr>
 <tr><th scope="row">归档，WebSocket</th><td><code translate="no">{"action": "update_session_flags", "session_id": ..., "archived": true}</code></td></tr>

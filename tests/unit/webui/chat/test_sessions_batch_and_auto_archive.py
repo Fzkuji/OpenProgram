@@ -55,7 +55,6 @@ def _patch_server(monkeypatch, db: _FakeDB):
     monkeypatch.setattr(_s, "_cleanup_session_resources", lambda *_a, **_kw: None)
     monkeypatch.setattr(_s, "_log", lambda *_a, **_kw: None)
     monkeypatch.setattr(batch, "_close_browser_tabs", lambda _sid: None)
-    monkeypatch.setattr(batch, "_remove_conversation_instances", lambda *_ids: None)
 
     sync_calls: list[tuple[str, bool]] = []
     goal_calls: list[tuple[str, bool]] = []

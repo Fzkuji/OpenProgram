@@ -228,7 +228,7 @@ class UsageTracker:
             self._branches.pop(session_id, None)
 
     def reset(self, session_id: str) -> None:
-        """Wipe everything for this session (used by /reset, clear_sessions)."""
+        """Wipe everything for this session (used by /reset)."""
         with self._lock:
             self._cache.pop(session_id, None)
             self._projection.pop(session_id, None)

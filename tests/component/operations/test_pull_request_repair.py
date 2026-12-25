@@ -129,12 +129,8 @@ def test_a_conversation_deleted_by_another_process_ends_it(world, read) -> None:
 
 
 def test_deleting_a_conversation_in_the_worker_ends_its_repair(world) -> None:
-    import asyncio
-
-    from openprogram.interfaces.server.websocket_actions.session.lifecycle import end_pull_request_repairs
-
     repair.switch("/repo", 7, on=True, session_id="chat")
-    asyncio.run(end_pull_request_repairs("other", "chat"))
+    assert repair.end_for_sessions(["other", "chat"]) == 1
     assert world.store.list_pr_bindings(status="active") == []
 
 

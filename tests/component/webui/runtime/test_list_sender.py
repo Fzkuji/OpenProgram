@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import uuid
 
@@ -11,7 +12,7 @@ import pytest
 from openprogram.interfaces.server import server
 from openprogram.interfaces.server.remote_machines import links
 from openprogram.interfaces.server.server_runtime import waiting
-from openprogram.interfaces.server.websocket_actions.session import batch, lifecycle, listing
+from openprogram.interfaces.server.websocket_actions.session import batch, deletion, lifecycle, listing
 from openprogram.runtime.context import session_database
 from openprogram.state.store.catalog.catalog import Catalog
 from openprogram.state.store.record.database import StoreError
@@ -39,6 +40,7 @@ def world(tmp_path, monkeypatch):
         (others if frame["type"] in ("session_counts", "projects_changed") else frames).append(frame)
 
     monkeypatch.setattr(server, "_broadcast", broadcast)
+    monkeypatch.setattr(listing, "after_deletion", lambda _ids: None)
     sender = listing.ListSender()
     sender.tell()
 
@@ -138,6 +140,67 @@ def test_a_deletion_is_told_also_of_one_that_no_list_had(world):
     for session_id in ("chat", "empty", "never-stored"):
         world.delete_session(session_id)
         assert world.told() == [("gone", session_id)]
+
+
+@pytest.mark.parametrize("way", ["one", "several", "the store", "another process"])
+def test_everything_of_a_deleted_conversation_goes_whoever_deleted_it(world, monkeypatch, way):
+    from openprogram.host import machines, web_preview
+    from openprogram.operations import pull_request_repair
+    from openprogram.programs.applications.browser import tabs
+    from openprogram.runtime.agent_registry import session_aliases
+
+    monkeypatch.setattr(listing, "after_deletion", deletion.after_deletion)
+    monkeypatch.setattr(server, "_stop_session_work", lambda sid, **_: [])
+    closed, gone = [], {}
+    runtime = type("Runtime", (), {"close": lambda self: closed.append("chat")})()
+    monkeypatch.setattr(server, "_sessions", {"chat": {"runtime": runtime}, "kept": {}})
+
+    def busy(_ids):
+        raise OSError("busy")
+
+    def note(name):
+        return lambda *ids, **named: gone.setdefault(name, []).extend([*ids, *named.values()])
+
+    monkeypatch.setattr(deletion, "_end_shared_links", busy)       # stops none of the others
+    monkeypatch.setattr(pull_request_repair, "end_for_sessions", lambda ids: note("repairs")(*ids))
+    monkeypatch.setattr(tabs, "close_conversation_tabs_soon", note("tabs"))
+    monkeypatch.setattr(web_preview, "stop_conversation", note("previews"))
+    monkeypatch.setattr(machines, "remove_instances", note("instances"))
+    for id in ("chat", "kept"):
+        world.create_session(id, "main", title=id)
+        session_aliases.attach(channel="wechat", account_id="a", peer_kind="direct", peer_id=id, agent_id="main", session_id=id)
+    world.told()
+    if way == "one":
+        asyncio.run(lifecycle.delete_session_now("chat"))
+    elif way == "several":
+        asyncio.run(deletion.delete_sessions(["chat", "never-stored"]))
+    elif way == "the store":
+        world.delete_session("chat")
+    else:
+        other = SessionStore(world.root_path)
+        other.delete_session("chat")
+        other.close()
+    assert ("gone", "chat") in world.told()
+    for thread in threading.enumerate():
+        if thread.name == "after-deletion":
+            thread.join(10)
+    assert gone == dict.fromkeys(("repairs", "tabs", "previews", "instances"), ["chat"])
+    assert closed == ["chat"] and list(server._sessions) == ["kept"]
+    assert [row["session_id"] for row in session_aliases.list_all()] == ["kept"]
+
+
+def test_one_that_is_not_there_now_but_was_not_deleted_keeps_what_belongs_to_it(world, monkeypatch):
+    """The row of a conversation goes too while its folder is not found, and comes back with it."""
+    from openprogram.host import machines
+    from openprogram.runtime.agent_registry import session_aliases
+
+    removed: list[str] = []
+    monkeypatch.setattr(machines, "remove_instances", lambda *, conversation: removed.append(conversation))
+    world.create_session("chat", "main", title="chat")
+    session_aliases.attach(channel="wechat", account_id="a", peer_kind="direct", peer_id="p", agent_id="main", session_id="chat")
+    world.catalog.forget("chat")
+    deletion.after_deletion(world.catalog.changes(0).gone)
+    assert removed == [] and [row["session_id"] for row in session_aliases.list_all()] == ["chat"]
 
 
 def test_a_look_that_failed_is_told_by_the_next_one(world, monkeypatch):

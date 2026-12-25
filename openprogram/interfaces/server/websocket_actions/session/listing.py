@@ -13,6 +13,8 @@ from openprogram.host._platform import changes
 from openprogram.state.store.catalog.catalog import Changed
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC, first_list_served
 
+from .deletion import after_deletion
+
 _log = logging.getLogger(__name__)
 
 #: Signalled when the clients are told to read the projects again (``project._projects_changed``).
@@ -213,7 +215,8 @@ _RESYNC_SECONDS = 300.0
 
 
 class ListSender:
-    """Tells every client what changed in the list; nobody else sends one of its rows or deletions.
+    """Tells every client what changed in the list; nobody else sends one of its rows or deletions. What else belongs
+    to a deleted conversation goes with it (``after_deletion``).
 
     The store signals ``session_rows`` after each write, and the change log of the catalog then names what any
     process changed. A signal with an id is for what the log cannot name: whether this process runs the
@@ -299,6 +302,8 @@ class ListSender:
             _s._broadcast(json.dumps({"type": "session_updated", "data": row, **machine}, default=str))
         for session_id in gone:
             _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
+        if changed.gone:
+            threading.Thread(target=after_deletion, args=(changed.gone,), name="after-deletion", daemon=True).start()
         if counts != self._counts:
             _s._broadcast(json.dumps({"type": "session_counts", "data": counts}))
         self._running = {id: row for id, row in self._running.items() if id not in looked_at} | running
