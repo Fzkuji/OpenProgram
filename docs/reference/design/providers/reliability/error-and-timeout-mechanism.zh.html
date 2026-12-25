@@ -130,6 +130,8 @@
 
 <h2 id="classification">分类</h2>
 <p><code translate="no">failures/errors.py</code> 的 <code translate="no">read_failure</code> 是唯一比对供应商文字的代码。它给每次失败一个条目，条目包含原因、同一请求能否重发，以及具体是哪种限制或拒绝。<code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>、<code translate="no">failure_cause</code>、<code translate="no">failover_category</code>、<code translate="no">is_overflow_error</code>、凭据选择（<code translate="no">credential_failover.classify</code>）、流重试、agent 重试和 exec 都读取这个条目。</p>
+<p>新的说法是这里的一条规则：<a href="error-taxonomy-propagation.zh.html#new-failure">新的失败写在哪里</a>。</p>
+<p class="note">另有两处读取文字，但都不判定失败的回复是什么：续期登录时判断令牌是否已失效（<code translate="no">models/auth/credential_provider.py</code>），以及网关把一种公开格式转换为另一种。</p>
 <table class="stack">
 <thead><tr><th scope="col">条目</th><th scope="col">含义</th><th scope="col">原因</th><th scope="col">可重试</th></tr></thead>
 <tbody>

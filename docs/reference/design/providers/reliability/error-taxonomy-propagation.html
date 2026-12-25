@@ -2,7 +2,7 @@
 <meta name="description" content="How a failure is classified, worded once by the Worker and shown by every client.">
 <h1>Error reasons up to the UI</h1>
 <p>Flattened to a string, a rate limit, a rejected key and an overlong conversation look alike and offer nothing to do. Scope: the main chat-turn streaming error. Retry and compact-failure strings stay plain.</p>
-<p>A failure is decided where it is known; after that only values are read. The Worker words it, every client shows that sentence.</p>
+<p>A failure is decided where it is known; after that only values are read. The Worker words it, every client shows that sentence. To add one, see <a href="#new-failure">Where a new failure is written</a>.</p>
 
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">reason</code></th><th scope="col">Enum</th><th scope="col">Retryable</th><th scope="col">Chat headline</th></tr></thead>
@@ -34,16 +34,27 @@
 </table>
 <p>It is made when a row is read and when the error frame is sent, and is not stored, so an old reply gets it too. A client that has none shows "This reply could not be completed." The raw text stays below as the details.</p>
 
-<h2 id="new-failure">A new failure</h2>
-<p>Raise it with its message in English and <code translate="no">zh</code> beside it: <code translate="no">LLMError(message=…, zh=…, reason=…)</code>. <code translate="no">failure_cause</code> finds the first <code translate="no">zh</code> and the first <code translate="no">failure</code> record in the chain of causes, so an error that wraps it loses neither. The outside agents share their sentences in <code translate="no">runtime/harnesses/failure.py</code>; <code translate="no">signed_out</code> takes the command from <code translate="no">harnesses/machine.py</code> for every agent and machine.</p>
-<p>A new wording of a provider is one rule in <code translate="no">_RULES</code> of <code translate="no">failures/errors.py</code> and one line in <code translate="no">test_read_failure.py</code>. No other code compares it. See <a href="error-and-timeout-mechanism.html#classification">Classification</a>.</p>
-<p>A turn that an outside agent ended gets its error from <code translate="no">agent_failed</code> in the same file as the sentences. A value the agent sends decides: Codex's <code translate="no">codexErrorInfo</code>, ACP's code for a missing sign-in (<code translate="no">AUTH_REQUIRED</code>). Without one its words are read by <code translate="no">read_failure</code>, like a provider's.</p>
+<h2 id="new-failure">Where a new failure is written</h2>
+<p>In one place, chosen by who knows what happened. No client changes, and neither the retry, the fallback nor the choice of a credential gets a rule of its own.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">What is new</th><th scope="col">Written in</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenProgram itself refuses</th><td>Where it is raised: <code translate="no">LLMError(message=…, zh=…, reason=…)</code>, or another exception that has <code translate="no">zh</code>. The message is English, <code translate="no">zh</code> is the same sentence in Chinese</td></tr>
+<tr><th scope="row">A provider's refusal is read wrongly, or is <code translate="no">unknown</code></th><td>One rule in <code translate="no">_RULES</code> of <code translate="no">failures/errors.py</code>: the entry, the statuses its words count for, the words. One line in <code translate="no">test_read_failure.py</code>. A status whose meaning does not depend on words goes into <code translate="no">_STATUSES</code></td></tr>
+<tr><th scope="row">An outside agent sends a value for it</th><td>The engine of that agent gives the reason to <code translate="no">agent_failed</code> in <code translate="no">runtime/harnesses/failure.py</code>. Without a value the words of the agent are read by the same rules as a provider's</td></tr>
+<tr><th scope="row">An outside agent cannot run</th><td>A sentence in <code translate="no">runtime/harnesses/failure.py</code>, used by every agent: not installed, not started, stopped, signed out</td></tr>
+<tr><th scope="row">A reason or a cause needs a better sentence</th><td><code translate="no">_SAID</code> in <code translate="no">failures/failure_text.py</code></td></tr>
+<tr><th scope="row">A file action or a message is refused</th><td>Not a failed reply: see <a href="../../ui/reader-language.html#how-it-travels">How it travels</a></td></tr>
+</tbody>
+</table>
+<p><code translate="no">failure_cause</code> finds the first <code translate="no">zh</code> and the first <code translate="no">failure</code> record in the chain of causes, so an error that wraps it loses neither. A refusal of OpenProgram itself is never read by words. See <a href="error-and-timeout-mechanism.html#classification">Classification</a> for the entries and the order of the rules.</p>
+<p>The values of an agent are Codex's <code translate="no">codexErrorInfo</code> and ACP's code for a missing sign-in (<code translate="no">AUTH_REQUIRED</code>). <code translate="no">signed_out</code> takes the command from <code translate="no">harnesses/machine.py</code> for every agent and machine.</p>
 <p>A spent plan of an agent is <code translate="no">rate_limit</code>, not <code translate="no">authz</code>, with the cause <code translate="no">quota_exhausted</code>, so the conversation goes on once the plan resets. The reset is the one Claude Code or Codex reports, else the one in the sentence.</p>
 
 <h2 id="event-shape">Event</h2>
 <pre translate="no"><code>{"type": "error", "content": "&lt;text&gt;", "error_detail": "&lt;text&gt;", "reason": "&lt;reason&gt;",
  "error_headline": "&lt;sentence&gt;", "error_headline_zh": "&lt;sentence&gt;",
- "retryable": true, "retry_after_s": 30.0}</code></pre>
+ "retryable": true, "retry_after_s": 30.0, "kind": "&lt;error_kind&gt;", "cause": {"cause": "&lt;cause&gt;", …}}</code></pre>
 
 <h2 id="where-classified">Where it happens</h2>
 <table class="stack fixed">
@@ -64,3 +75,9 @@
 <p>A rejected key gives <code translate="no">auth</code>, fatal. A 429 gives <code translate="no">rate_limit</code>, retryable, with the hint. An oversized context gives <code translate="no">context</code>, fatal. Unit tests cover the mapping and that the Agent boundary keeps an <code translate="no">LLMError</code>'s reason.</p>
 <p>End to end needs a repeatable failure on the model the frontend selected, since it sends its own choice: an expired key for <code translate="no">auth</code>, or an OpenRouter <code translate="no">:free</code> model that returns 503 for <code translate="no">provider</code>.</p>
 </details>
+
+<h2 id="implementation-status">Implementation status</h2>
+<ul>
+<li>The phone App shows the raw text of a failed reply. Its rows and frames bring the sentence, and <code translate="no">TelegramWorld.swift</code> does not read it yet.</li>
+<li>Some refusals of OpenProgram carry no <code translate="no">zh</code>: a provider without a key, a tenant's credential policy, and requirements that an outside agent cannot enforce. They show the sentence of their cause or reason, or the general line, with the English text below.</li>
+</ul>

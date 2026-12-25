@@ -559,7 +559,7 @@ def _folder_files_out(folder: str, agent: str) -> list[str]:
     from openprogram.state.store.project import folder_trust
     provider = {"claude": "claude-code"}.get(agent, agent) + "-harness"
     if why := folder_trust.refused_elsewhere(folder, provider, AGENT_NAMES.get(agent, agent)):
-        raise RuntimeError(why)
+        raise RuntimeError(why["message"])
     if agent not in ("claude", "codex") or not folder_trust.asked_about(folder):
         return []
     found = folder_trust.review(folder, provider)

@@ -2,6 +2,7 @@
 <meta name="description" content="When each layer of one model call retries, gives up, or reports a permanent error.">
 <h1>Retry decisions for model calls</h1>
 <p>Errors take shape in two places, and both become a message with <code translate="no">stop_reason="error"</code> and an <code translate="no">error_message</code> that may be empty: an exception caught in <code translate="no">runtime/agent/loop/driver.py</code>, or an <code translate="no">error</code> event from the provider stream.</p>
+<p>None of the layers below has a list of its own. Whether a new failure is retried is stated where the failure is written: <code translate="no">retryable</code> on the exception, or the entry its rule names. See <a href="error-taxonomy-propagation.html#new-failure">Where a new failure is written</a>.</p>
 
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col"><code translate="no">AgentSession</code></th><th scope="col"><code translate="no">Runtime.exec</code></th></tr></thead>

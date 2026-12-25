@@ -2,6 +2,7 @@
 <meta name="description" content="一次模型调用的每一层何时重试、放弃或报告永久错误。">
 <h1>模型调用的重试决策</h1>
 <p>错误在两处成形，都变成 <code translate="no">stop_reason="error"</code>、<code translate="no">error_message</code> 可能为空的消息：<code translate="no">runtime/agent/loop/driver.py</code> 捕获的异常，或提供商流发出的 <code translate="no">error</code> 事件。</p>
+<p>下面各层都没有自己的列表。新的失败是否重试，写在失败所在的位置：异常上的 <code translate="no">retryable</code>，或规则指定的条目。见<a href="error-taxonomy-propagation.zh.html#new-failure">新的失败写在哪里</a>。</p>
 
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col"><code translate="no">AgentSession</code></th><th scope="col"><code translate="no">Runtime.exec</code></th></tr></thead>

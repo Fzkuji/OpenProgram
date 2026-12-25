@@ -130,6 +130,8 @@
 
 <h2 id="classification">Classification</h2>
 <p><code translate="no">read_failure</code> in <code translate="no">failures/errors.py</code> is the only code that compares the words of a provider. It gives a failure one entry, and the entry holds the reason, whether the same request may be sent again, and the cause. <code translate="no">classify_error</code>, <code translate="no">taxonomy_fields</code>, <code translate="no">failure_cause</code>, <code translate="no">failover_category</code>, <code translate="no">is_overflow_error</code>, the credential selection (<code translate="no">credential_failover.classify</code>), the stream retry, the agent retry and exec read the entry.</p>
+<p>A new wording is one rule here: <a href="error-taxonomy-propagation.html#new-failure">Where a new failure is written</a>.</p>
+<p class="note">Two others read words, and neither decides what a failed reply was: the renewal of a sign-in asks whether its token is dead (<code translate="no">models/auth/credential_provider.py</code>), and the gateway translates one public format into another.</p>
 <table class="stack">
 <thead><tr><th scope="col">Entry</th><th scope="col">What it is</th><th scope="col">Reason</th><th scope="col">Retryable</th></tr></thead>
 <tbody>

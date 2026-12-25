@@ -120,10 +120,10 @@
 <tr><th scope="row"><code translate="no">quota_exhausted</code></th><td>402, <code translate="no">usage_limit_reached</code>, or a billing body under any status (<code translate="no">insufficient_quota</code>, 401 <code translate="no">CreditsError</code> "Insufficient balance"); names the spent limit, its reset time, the key (<code translate="no">account</code>) and that key's other windows (<code translate="no">other_limits</code>) when known</td></tr>
 <tr><th scope="row"><code translate="no">invalid_key</code></th><td>401 or a rejected key message</td></tr>
 <tr><th scope="row"><code translate="no">not_available</code></th><td>Region or plan refusal (403 JSON, model not on the plan)</td></tr>
-<tr><th scope="row"><code translate="no">unreachable</code></th><td>DNS or connection failure anywhere in the exception chain</td></tr>
+<tr><th scope="row"><code translate="no">unreachable</code></th><td>A host that could not be reached: DNS, a refused connection or one that did not open in time. A connection that broke has no cause</td></tr>
 </tbody>
 </table>
-<p class="note">An ordinary 429, a 5xx, a timeout and a 403 web page from a network edge carry no cause; the error card is drawn as before.</p>
+<p class="note">An ordinary 429, a 5xx, a timeout and a 403 web page from a network edge carry no cause; the reply shows the sentence of its <a href="reliability/error-taxonomy-propagation.html#headline">reason</a>.</p>
 
 <h2 id="decisions">Decisions</h2>
 <table class="stack fixed">

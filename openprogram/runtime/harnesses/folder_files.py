@@ -15,10 +15,10 @@ if TYPE_CHECKING:
     from openprogram.state.store.project.folder_trust import Review
 
 
-def _failed(provider: str, message: str) -> Exception:
+def _failed(provider: str, message: str, zh: str) -> Exception:
     from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
-    return LLMError(message=message, provider=provider, reason=ErrorReason.INVALID_REQUEST)
+    return LLMError(message=message, zh=zh, provider=provider, reason=ErrorReason.INVALID_REQUEST)
 
 
 def review(provider: str, folder: str, machine: Optional["Machine"] = None) -> "Review":
@@ -33,7 +33,8 @@ def review(provider: str, folder: str, machine: Optional["Machine"] = None) -> "
     try:
         return there.review(machine, folder, provider, older=there.FRESH_SECONDS)
     except (OSError, RuntimeError) as exc:
-        raise _failed(provider, f"The files of {folder} on {machine.name} could not be looked through: {exc}") from exc
+        raise _failed(provider, f"The files of {folder} on {machine.name} could not be looked through: {exc}",
+                      f"无法检查 {machine.name} 上 {folder} 中的文件：{exc}") from exc
 
 
 def require(provider: str, label: str, folder: Optional[str], machine: Optional["Machine"] = None, *,
@@ -47,7 +48,7 @@ def require(provider: str, label: str, folder: Optional[str], machine: Optional[
     found = review(provider, str(folder), machine)
     if why := folder_trust.refusal(found, label, *(
             (str(folder), machine.id if machine is not None else "") if resumed else ())):
-        raise _failed(provider, why)
+        raise _failed(provider, **why)
     return found
 
 

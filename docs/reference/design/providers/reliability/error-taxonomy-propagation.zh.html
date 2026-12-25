@@ -2,7 +2,7 @@
 <meta name="description" content="失败如何分类、由 Worker 统一写成一句话，并由每个客户端显示。">
 <h1>错误原因传到界面</h1>
 <p>压成字符串后，限流、密钥被拒和对话过长看起来都一样，也给不出下一步。范围：对话轮的主流式错误。重试和压缩失败的字符串保持纯文本。</p>
-<p>失败在能够确定的位置判定，之后只读取值。由 Worker 写出说明，每个客户端都显示这句话。</p>
+<p>失败在能够确定的位置判定，之后只读取值。由 Worker 写出说明，每个客户端都显示这句话。要新增一种失败，见<a href="#new-failure">新的失败写在哪里</a>。</p>
 
 <table class="stack">
 <thead><tr><th scope="col"><code translate="no">reason</code></th><th scope="col">枚举</th><th scope="col">可重试</th><th scope="col">对话标题</th></tr></thead>
@@ -34,16 +34,27 @@
 </table>
 <p>说明在读取行和发送错误帧时生成，不保存，因此旧回复也有。客户端没有收到说明时显示“本次回复未能完成。”原文保留在下方的详情里。</p>
 
-<h2 id="new-failure">新增一种失败</h2>
-<p>抛出时用英文写消息，并在旁边写 <code translate="no">zh</code>：<code translate="no">LLMError(message=…, zh=…, reason=…)</code>。<code translate="no">failure_cause</code> 沿原因链取第一个 <code translate="no">zh</code> 和第一条 <code translate="no">failure</code> 记录，因此包装它的错误不会丢掉这两者。外部 Agent 的说明集中在 <code translate="no">runtime/harnesses/failure.py</code>；<code translate="no">signed_out</code> 从 <code translate="no">harnesses/machine.py</code> 取得每个 Agent 在每台机器上的登录命令。</p>
-<p>供应商的一种新说法，是 <code translate="no">failures/errors.py</code> 的 <code translate="no">_RULES</code> 里的一条规则和 <code translate="no">test_read_failure.py</code> 里的一行。其他代码不比对它。见<a href="error-and-timeout-mechanism.zh.html#classification">分类</a>。</p>
-<p>由外部 Agent 结束的失败轮次，错误由说明所在的同一文件里的 <code translate="no">agent_failed</code> 生成。Agent 发来的值先决定：Codex 的 <code translate="no">codexErrorInfo</code>，ACP 表示未登录的代码（<code translate="no">AUTH_REQUIRED</code>）。没有这样的值时，<code translate="no">read_failure</code> 像读取供应商的文字一样读取它的文字。</p>
+<h2 id="new-failure">新的失败写在哪里</h2>
+<p>只写在一处，由谁知道发生了什么来决定。客户端不用改，重试、备用模型和凭据选择也都不增加自己的规则。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">新增的内容</th><th scope="col">写在</th></tr></thead>
+<tbody>
+<tr><th scope="row">OpenProgram 自己拒绝</th><td>抛出的位置：<code translate="no">LLMError(message=…, zh=…, reason=…)</code>，或另一个带 <code translate="no">zh</code> 的异常。消息用英文，<code translate="no">zh</code> 是同一句话的中文</td></tr>
+<tr><th scope="row">供应商的拒绝被读错，或读成 <code translate="no">unknown</code></th><td><code translate="no">failures/errors.py</code> 的 <code translate="no">_RULES</code> 里加一条规则：条目、这些文字对哪些状态码有效、文字。<code translate="no">test_read_failure.py</code> 里加一行。含义不取决于文字的状态码写进 <code translate="no">_STATUSES</code></td></tr>
+<tr><th scope="row">外部 Agent 为它发来一个值</th><td>由该 Agent 的引擎把原因交给 <code translate="no">runtime/harnesses/failure.py</code> 的 <code translate="no">agent_failed</code>。没有这样的值时，Agent 的文字按读取供应商文字的同一组规则读取</td></tr>
+<tr><th scope="row">外部 Agent 无法运行</th><td><code translate="no">runtime/harnesses/failure.py</code> 里的一句说明，所有 Agent 共用：未安装、未启动、意外退出、未登录</td></tr>
+<tr><th scope="row">某个 reason 或 cause 需要更好的说明</th><td><code translate="no">failures/failure_text.py</code> 的 <code translate="no">_SAID</code></td></tr>
+<tr><th scope="row">文件操作或消息被拒绝</th><td>不是失败的回复：见<a href="../../ui/reader-language.zh.html#how-it-travels">如何传递</a></td></tr>
+</tbody>
+</table>
+<p><code translate="no">failure_cause</code> 沿原因链取第一个 <code translate="no">zh</code> 和第一条 <code translate="no">failure</code> 记录，因此包装它的错误不会丢掉这两者。OpenProgram 自己的拒绝从不按文字读取。条目和规则的顺序见<a href="error-and-timeout-mechanism.zh.html#classification">分类</a>。</p>
+<p>Agent 发来的值有 Codex 的 <code translate="no">codexErrorInfo</code>，以及 ACP 表示未登录的代码（<code translate="no">AUTH_REQUIRED</code>）。<code translate="no">signed_out</code> 从 <code translate="no">harnesses/machine.py</code> 取得每个 Agent 在每台机器上的登录命令。</p>
 <p>Agent 的套餐用尽记为 <code translate="no">rate_limit</code>，不是 <code translate="no">authz</code>，原因是 <code translate="no">quota_exhausted</code>，因此套餐重置后对话会继续。重置时间取 Claude Code 或 Codex 报告的值，否则取句子里写的时间。</p>
 
 <h2 id="event-shape">事件</h2>
 <pre translate="no"><code>{"type": "error", "content": "&lt;text&gt;", "error_detail": "&lt;text&gt;", "reason": "&lt;reason&gt;",
  "error_headline": "&lt;sentence&gt;", "error_headline_zh": "&lt;sentence&gt;",
- "retryable": true, "retry_after_s": 30.0}</code></pre>
+ "retryable": true, "retry_after_s": 30.0, "kind": "&lt;error_kind&gt;", "cause": {"cause": "&lt;cause&gt;", …}}</code></pre>
 
 <h2 id="where-classified">发生在哪里</h2>
 <table class="stack fixed">
@@ -64,3 +75,9 @@
 <p>密钥被拒得到 <code translate="no">auth</code>，致命。429 得到 <code translate="no">rate_limit</code>，可重试，带提示。上下文过大得到 <code translate="no">context</code>，致命。单元测试覆盖映射，以及 Agent 边界保留 <code translate="no">LLMError</code> 的原因。</p>
 <p>端到端需要前端所选模型上可重复的失败，因为前端发送自己选的模型：过期密钥对应 <code translate="no">auth</code>，返回 503 的 OpenRouter <code translate="no">:free</code> 模型对应 <code translate="no">provider</code>。</p>
 </details>
+
+<h2 id="implementation-status">实现状态</h2>
+<ul>
+<li>手机 App 仍显示失败回复的原文。它收到的行和帧里带有说明，但 <code translate="no">TelegramWorld.swift</code> 还没有读取。</li>
+<li>OpenProgram 自己的一些拒绝没有 <code translate="no">zh</code>：供应商没有密钥、租户的凭据策略，以及外部 Agent 无法执行的要求。它们显示其 cause 或 reason 的说明，或那句通用的话，下方是英文原文。</li>
+</ul>

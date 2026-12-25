@@ -434,7 +434,12 @@ def gateway_address(machine: "Machine", url: str) -> str:
         there = distro.base(url)
         ok, told = wsl.reach(name, there)
     if told and not ok:
-        raise MachineAgentError(wsl_net.unreachable_detail("The agent", name, there))
+        raise MachineAgentError(
+            wsl_net.unreachable_detail("The agent", name, there),
+            zh=f"Agent 通过 {there} 连接 OpenProgram，但从 WSL {name} 访问这个地址没有响应：Windows 防火墙阻止了 WSL。"
+               "请在 Windows 询问时允许 OpenProgram，或在管理员 PowerShell 中运行："
+               f"{wsl_net.firewall_command()}。在 Windows 11 上，也可以在 %UserProfile%\\.wslconfig 的 [wsl2] 下设置 "
+               "networkingMode=mirrored，让 WSL 通过 127.0.0.1 连接 OpenProgram。")
     _reached[(name, there)] = time.monotonic()
     return there
 
