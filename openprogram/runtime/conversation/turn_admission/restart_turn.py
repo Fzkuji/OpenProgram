@@ -43,7 +43,7 @@ def start_recovery_turn(store, execution, event):
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution.recovery import restart
     from openprogram.runtime.execution.recovery.chat_recovery import recovery_state
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import holder
     from openprogram.runtime.execution.model import ExecutionStatus
 
     data = event.payload
@@ -73,12 +73,11 @@ def start_recovery_turn(store, execution, event):
         state = recovery_state(store, current)
         if not state["can_start_new_turn"]:
             return None
-        # The turn's own branch: the continuation is superseded only by a
-        # foreground turn on the branch it continues, and a turn running on
-        # another branch of the conversation does not hold it back.
+        # The continuation is superseded only by a turn on the branch it
+        # continues; one on another branch does not hold it back.
         branch_id = continuation.branch(execution.session_id, request)
-        foreground = active_foreground_task(store, execution.session_id, selected_branch=branch_id)
-        if foreground and foreground["execution_id"] != new_id:
+        other = holder(store, execution.session_id, branch_id)
+        if other is not None and other.execution.execution_id != new_id:
             return "superseded"
         # What the interrupted turn was carrying on (a chat Goal) decides
         # whether the new turn may continue it, and binds it to the turn.

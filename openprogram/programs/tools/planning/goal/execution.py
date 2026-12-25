@@ -90,7 +90,7 @@ def goal_control_state(goal: dict, session_id: str, observed: dict | None = None
     verify_reason = "no_completed_work"
     try:
         from openprogram.runtime.execution import default_store
-        from openprogram.runtime.execution.projections.foreground import active_foreground_task
+        from openprogram.runtime.execution.branch_holder import holder
         from openprogram.runtime.execution.conversation_scope import conversation_executions
         from openprogram.runtime.execution.recovery.effects import EffectStore
         from openprogram.runtime.execution.waits import DurableWaitStore
@@ -99,8 +99,8 @@ def goal_control_state(goal: dict, session_id: str, observed: dict | None = None
             execution_reason = "execution_unavailable"
         elif not (observed["status"] == "untracked" or observed.get("finished") or observed.get("can_start_new_turn")):
             execution_reason = observed.get("recovery_reason") or "execution_not_finished"
-        foreground = active_foreground_task(store, session_id)
-        if foreground and foreground["execution_id"] != goal.get("execution_id"):
+        owner = holder(store, session_id, goal.get("branch_id"))
+        if owner is not None and owner.execution.execution_id != goal.get("execution_id"):
             execution_reason = "active_owner"
         effects, waits = EffectStore(store), DurableWaitStore(store)
         for member in conversation_executions(store, session_id):

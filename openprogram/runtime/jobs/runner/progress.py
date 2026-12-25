@@ -505,9 +505,7 @@ class ProgressOperations:
                 source_writable(j.parent_session_id, j.head_id) for j in jobs
             ) else {"mode": "read_only"}
             marks = [(self._execution_store.get_job_agent_input(j.id) or {}).get("turn_request") or {} for j in jobs]
-            # The result returns to the branch of the turn that started
-            # the job, even when the person selected another meanwhile.
-            caller_branch = conversation_link.branch_holding(deliver_session, job.caller_msg_id or job.parent_msg_id)
+            caller_branch = notices.return_branch(deliver_session, job)
             deliver_agent_id = job.agent_id or "main"
             try:
                 from openprogram.runtime.context.session_database import default_db

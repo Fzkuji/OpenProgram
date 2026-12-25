@@ -320,12 +320,14 @@ def _selected_branch(session_id: str) -> str | None:
 
 
 def _canonical_foreground_task(session_id: str) -> dict | None:
-    """The durable running turn on the branch selected now."""
+    """The durable turn that has the branch selected now."""
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import holder
+    from openprogram.runtime.execution.projections.foreground import foreground_task
 
-    return active_foreground_task(default_store(), session_id,
-                                  selected_branch=_selected_branch(session_id))
+    store = default_store()
+    place = holder(store, session_id)
+    return foreground_task(store, place) if place is not None else None
 
 
 def _reported_run_task(session_id: str, slot: dict | None) -> dict | None:
@@ -334,10 +336,9 @@ def _reported_run_task(session_id: str, slot: dict | None) -> dict | None:
 
     The durable record first, keeping the kind and id of the slot's
     operation when the two are the same turn. A durable turn that is still
-    queued for the slot, with no attempt started, has not run yet: while
-    another turn holds the slot and runs (a background-command notice
-    ahead of a Goal's next turn), the one running is reported. ``slot`` is
-    a copy of the selected branch's slot."""
+    queued has not run yet: while another turn holds the slot and runs (a
+    background-command notice ahead of a Goal's next turn), the one running
+    is reported. ``slot`` is a copy of the selected branch's slot."""
     task = state._canonical_foreground_task(session_id)
     if task is None:
         return slot
@@ -345,18 +346,9 @@ def _reported_run_task(session_id: str, slot: dict | None) -> dict | None:
         # The durable turn is the slot's operation (a retry, an edit, a
         # function run): it keeps the slot's kind and id.
         return {**task, **{key: slot[key] for key in ("op_id", "op_kind", "op_version") if key in slot}}
-    if slot and not slot.get("_reserved") and _waits_for_slot(task):
+    if slot and not slot.get("_reserved") and task.get("status") == "queued":
         return slot
     return task
-
-
-def _waits_for_slot(task: dict) -> bool:
-    """Whether a durable turn is queued and has not started an attempt."""
-    if task.get("status") != "queued" or not task.get("execution_id"):
-        return False
-    from openprogram.runtime.execution import default_store
-    execution = default_store().get_execution(task["execution_id"])
-    return execution is not None and execution.current_attempt_id is None
 
 
 def _is_run_active(session_id: str) -> bool:
@@ -1297,11 +1289,12 @@ def _branch_task_alive(task: dict) -> bool:
 def _side_branch_tasks(session_id: str) -> list[dict]:
     """Running turns on branches that are not selected, each with its ``branch_id``.
 
-    The live slots, then the durable record of a turn whose thread let go
-    of its slot while it waits on a question or approval.
+    The live slots, then the durable turns that hold no slot: one that waits
+    on a question or approval, a scheduled run, a delivered message.
     """
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import side_branch_tasks
+    from openprogram.runtime.execution.branch_holder import holders
+    from openprogram.runtime.execution.projections.foreground import foreground_task
     stale: list[tuple[str, dict]] = []
     found: dict[str, dict] = {}
     with state._running_tasks_lock:
@@ -1318,8 +1311,9 @@ def _side_branch_tasks(session_id: str) -> list[dict]:
             cleared_msg_id=task.get("msg_id"), cleared_execution_id=task.get("execution_id"),
         )
     try:
-        durable = side_branch_tasks(default_store(), session_id,
-                                    selected_branch=_selected_branch(session_id))
+        store, selected = default_store(), _selected_branch(session_id)
+        durable = [{**foreground_task(store, place), "branch_id": place.branch_id}
+                   for place in holders(store, session_id) if place.branch_id != (selected or "")]
     except Exception:
         _log.debug("side branch runs not read for %s", session_id, exc_info=True)
         durable = []
@@ -1342,13 +1336,8 @@ def _any_branch_run_active(session_id: str) -> bool:
 
 
 def _branch_run_active(session_id: str, branch_id: str) -> bool:
-    """Whether ``branch_id`` has a turn: its slot, or any unfinished
-    execution on it (a paused turn, a scheduled run, a Job)."""
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import branch_has_open_execution
-    if any(task.get("branch_id") == branch_id for task in state._side_branch_tasks(session_id)):
-        return True
-    return branch_has_open_execution(default_store(), session_id, branch_id)
+    """Whether the unselected ``branch_id`` has a turn or an operation."""
+    return any(task.get("branch_id") == branch_id for task in state._side_branch_tasks(session_id))
 
 
 def _branch_identity(task: dict) -> dict:
@@ -1634,13 +1623,19 @@ def _adopt_admitted_turn(session_id: str, owner: str, *, execution_id: str,
     The turn's own durable record is what ``_is_selected_run_active`` reads
     as "running", so the ordinary reservation would refuse the turn for
     itself, and never gets to drop a slot nothing holds any more; here only
-    another live holder of the slot refuses it, and a dead one is dropped
-    first (``_slot_is_stale``), as the run guard drops it."""
+    another turn that holds the branch or another live holder of the slot
+    refuses it, and a dead one is dropped first (``_slot_is_stale``), as the
+    run guard drops it."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.branch_holder import QUEUED, holder
     from openprogram.state.store.session.files.session_lock import session_interprocess_lock
     stale: dict | None = None
     try:
         with session_interprocess_lock(session_id, timeout=admission_lock_wait()):
             if _operation_refusal(session_id) is not None:
+                return False
+            other = holder(default_store(), session_id, branch_id)
+            if other is not None and other.state != QUEUED and other.execution.execution_id != execution_id:
                 return False
             where = _slot_of_branch(session_id, branch_id)
             selected = _selected_branch(session_id) if where == SELECTED else None

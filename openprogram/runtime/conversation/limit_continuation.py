@@ -23,8 +23,9 @@ turn on the branch, the message sent again, or a rewind past the reply.
 
 A run of a scheduled task is run again the same way, on the task's branch,
 unless the task was run, switched off or deleted meanwhile. A sub-agent, an
-always-on Agent's check-in and a single run of the command line are not
-continued (:data:`NOT_CONTINUED`): the reply says who goes on instead.
+always-on Agent's check-in and a single answer asked for by a program (the
+command line, the API, MCP, A2A) are not continued (:data:`NOT_CONTINUED`):
+the reply says who goes on instead.
 """
 from __future__ import annotations
 
@@ -65,8 +66,10 @@ WAITING, CANCELLED, OFF, STOPPED, EXPIRED, FAILED = (
     "waiting", "cancelled", "off", "stopped", "expired", "failed")
 #: Something else goes on with it; the record's ``why`` says what: the agent
 #: that started a sub-agent (``helper``), the next check-in (``check_in``), or
-#: whoever ran the command (``one_shot``).
+#: whoever asked for this one answer (``one_shot``).
 NOT_CONTINUED = "not_continued"
+#: Callers that wait for one answer and are gone when the limit resets.
+_ONE_ANSWER = frozenset({"cli", "api", "mcp", "a2a"})
 
 PROMPT = (
     "The usage limit that ended the previous turn has reset. Continue from where it stopped, using the saved "
@@ -149,10 +152,10 @@ def enabled() -> bool:
 # ── a turn ended ───────────────────────────────────────────────────────
 
 def _own_turn(request: dict) -> bool:
-    """A turn of a conversation someone reads: not a check-in, a scheduled run, a sub-agent or
-    one model of a comparison, which says that it could not answer."""
-    from openprogram.runtime.execution.projections.foreground import FOREGROUND_SOURCES
-    return not request.get("background") and not request.get("compare") and request.get("source") in FOREGROUND_SOURCES | {"process_exit"}
+    """A turn of a conversation someone reads: not a check-in, a scheduled run, a sub-agent, an
+    answer to a program or one model of a comparison, which says that it could not answer."""
+    return bool(request) and not (request.get("background") or request.get("compare") or _left_to(request)
+                                  or request.get("source") == "scheduler")
 
 
 def _task(request: dict) -> str | None:
@@ -167,7 +170,7 @@ def _left_to(request: dict) -> str | None:
         return "helper"
     if request.get("speaker_id") == "runtime/always_on":
         return "check_in"
-    return "one_shot" if request.get("source") == "cli" else None
+    return "one_shot" if request.get("source") in _ONE_ANSWER else None
 
 
 def _count_so_far(request: dict) -> int:
@@ -476,8 +479,8 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
 
 def _continue(record: dict, reply_id: str, now: float) -> dict | None:
     """What the due record becomes: None once it started or was dropped."""
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
-    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
+    from openprogram.runtime.execution import branch_holder, default_store
 
     store = default_store()
     session_id = record["session_id"]
@@ -491,13 +494,14 @@ def _continue(record: dict, reply_id: str, now: float) -> dict | None:
     if is_worker_stopping():
         return record
     later = {**record, "continues_at": now + BUSY_RETRY_SECONDS}
-    if is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
+    failed = record["execution_id"]
+    request = (store.get_agent_turn_input(failed) or {}).get("request") or {}
+    source = store.get_execution_input(failed)
+    if branch_holder.taken(store, session_id, _branch(session_id, request, source)):
         return later
     if record.get("goal"):
         # A Goal that cannot go on (paused, ended or spent meanwhile) says so itself.
-        failed = record["execution_id"]
-        request = (store.get_agent_turn_input(failed) or {}).get("request") or {}
-        _goal("resume", session_id, failed, _changed(record, request, store.get_execution_input(failed)))
+        _goal("resume", session_id, failed, _changed(record, request, source))
         return None
     return None if _start_turn(store, record, reply_id) else later
 

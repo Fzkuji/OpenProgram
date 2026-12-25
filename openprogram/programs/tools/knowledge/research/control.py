@@ -59,12 +59,9 @@ def _unsent(item: dict) -> bool:
 def check_free(session_id: str, branch_id: str | None = None) -> None:
     """Refuse to begin a stage while a reply is being written: its message could not be sent."""
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import holder
 
-    store = default_store()
-    task = active_foreground_task(store, session_id, selected_branch=branch_id)
-    execution = store.get_execution(task["execution_id"]) if task else None
-    if execution is not None and state.runs(execution):
+    if holder(default_store(), session_id, branch_id) is not None:
         raise ResearchError("The agent is still answering in this conversation. Send this again when the reply has ended, or stop it first.",
                             "Agent 正在本对话中回复。请在回复结束后再发送，或者先停止它。")
 

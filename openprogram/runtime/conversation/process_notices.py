@@ -194,19 +194,14 @@ def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str
 
 
 def _delivery_target(record: dict, processes: ProcessStore, store):
-    """Decide whether a notice can be admitted now (``ok``), deferred (``wait``), or dropped (``skip``)."""
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
-
-    session_id = record["session_id"]
-    if is_worker_stopping() or is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
-        return "wait", None, None
-    execution, payload = _latest_chat(store.list_for_session(session_id), store)
+    """The chat request and input a notice's turn copies; ``None`` when nobody is to be told."""
+    execution, payload = _latest_chat(store.list_for_session(record["session_id"]), store)
     source = store.get_execution_input(execution.execution_id) if execution else None
     if source is None or _is_cancelled_execution(execution) or _owner_cancelled(record, store):
         # Not a chat conversation, or the turn/owner was cancelled: mark reported and drop.
         processes.update(record["id"], reported=True)
-        return "skip", None, None
-    return "ok", payload, source
+        return None
+    return payload, source
 
 
 def deliver(record: dict, processes: ProcessStore) -> bool:
@@ -225,7 +220,7 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
 
 
 def admit_notice(
-    session_id: str, *, source_name: str, key: str, store, target: Callable[[], tuple],
+    session_id: str, *, source_name: str, key: str, store, target: Callable[[], tuple | None],
     text: Callable[[], str], admitted: Callable[[], Any],
     attachments: Callable[[], list[dict]] | None = None,
 ) -> bool:
@@ -236,19 +231,27 @@ def admit_notice(
     slot is taken. ``admitted`` records that the notice is told; when it raises,
     the turn does not run. ``key`` admits a notice once.
 
-    The turn takes its branch's run slot before it is admitted and holds it
+    The turn waits while another one has its branch (``branch_holder.taken``).
+    It takes the branch's run slot before it is admitted and holds it
     until it ends, like a message the owner types: clients show the
     conversation running, a Stop names the turn, and a Goal's next turn
     waits for it instead of running beside it.
     """
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.conversation.run_control import is_worker_stopping, run_slot
     from openprogram.runtime.events import emit_ws_frame
+    from openprogram.runtime.execution import branch_holder
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
-    status, payload, source = target()
-    if status != "ok":
-        return status == "skip"
+    if is_worker_stopping():
+        return False
+    found = target()
+    if found is None:
+        return True
+    payload, source = found
+    branch_id = _branch_of_last_reply(session_id, payload["request"].get("branch_id"), source)
+    if branch_holder.taken(store, session_id, branch_id):
+        return False
     message_id = store.admission_execution_id(session_id, key) + "_user"
     request = dict(payload["request"])
     request.update(automation=inherited_automation(SimpleNamespace(**request)),
@@ -260,7 +263,6 @@ def admit_notice(
                    goal_context=None, goal_trigger=False, goal_verification=None,
                    goal_previous_execution=None, surface_context=None)
     request.pop("branch_from", None)
-    branch_id = _branch_of_last_reply(session_id, request.get("branch_id"), source)
     if branch_id:
         request["branch_id"] = branch_id
     try:
@@ -274,10 +276,10 @@ def admit_notice(
         return False
     try:
         # A turn may have started or been cancelled before reserve() took the slot.
-        status, _, _ = target()
-        if status != "ok":
+        gone = target() is None
+        if gone or branch_holder.taken(store, session_id, branch_id):
             run_slot.release(session_id, message_id)
-            return status == "skip"
+            return gone
         adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
         admission = adapter.admit_payload(
             session_id=session_id, payload=dict(payload, request=request),

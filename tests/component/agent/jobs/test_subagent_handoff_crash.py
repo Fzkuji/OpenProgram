@@ -82,7 +82,7 @@ def _two_conversations(store) -> None:
 
 def _open(world, *, busy: bool) -> Any:
     """This process's own stores, as a new Worker opens them."""
-    import openprogram.runtime.conversation.run_control as run_control
+    from openprogram.runtime.execution import branch_holder
     from openprogram.runtime.jobs import notices
     from openprogram.runtime.jobs.runner import shared
     from openprogram.state import store as store_pkg
@@ -98,7 +98,7 @@ def _open(world, *, busy: bool) -> Any:
     # none of its threads, so it would never dispatch.
     shared._runner, shared._runner_lock = None, threading.Lock()
     notices._due, notices._seeded = set(), True
-    run_control.is_turn_running = lambda sid: busy and sid == "p2"
+    branch_holder.taken = lambda _store, sid, _branch=None: busy and sid == "p2"
     return store
 
 
@@ -204,12 +204,12 @@ def test_killed_right_after_the_inbox_write_the_entry_stays_once(world):
 
 def test_killed_after_the_drain_published_the_job_it_runs_once(world):
     def act() -> None:
-        import openprogram.runtime.conversation.run_control as run_control
         from openprogram.runtime.conversation.peer_agents import inbox
+        from openprogram.runtime.execution import branch_holder
         from openprogram.runtime.jobs import get_runner
 
         _dispatch_to_busy()
-        run_control.is_turn_running = lambda sid: False
+        branch_holder.taken = lambda *_a: False
         _die_after(get_runner()._governor, "mark_dispatch_ready")
         inbox.drain("p2")
 

@@ -251,16 +251,11 @@ def test_a_queued_turn_is_not_reported_while_another_turn_runs_in_the_slot(owner
     """A background-command notice holds the slot and runs; a Goal's next
     turn waits behind it, queued with no attempt. The running turn the
     clients see, and their Stop names, is the notice's."""
-    from openprogram.runtime import execution as execution_package
-
     env = owner_turn_env
     session_id = "notice-first"
     _clear(env.server, session_id)
-    monkeypatch.setattr(env.server, "_canonical_foreground_task", lambda _sid: {
-        "msg_id": "goal_user", "execution_id": "e-goal", "status": "queued", "status_version": 1})
-    attempt = {"id": None}
-    monkeypatch.setattr(execution_package, "default_store", lambda: SimpleNamespace(
-        get_execution=lambda _id: SimpleNamespace(current_attempt_id=attempt["id"])))
+    goal = {"msg_id": "goal_user", "execution_id": "e-goal", "status": "queued", "status_version": 1}
+    monkeypatch.setattr(env.server, "_canonical_foreground_task", lambda _sid: goal)
     with env.server._running_tasks_lock:
         env.server._running_tasks[session_id] = {
             "msg_id": "notice_user", "execution_id": "e-notice", "status_version": 3, "op_kind": "reply"}
@@ -271,7 +266,7 @@ def test_a_queued_turn_is_not_reported_while_another_turn_runs_in_the_slot(owner
         assert identity["status_version"] == 3
 
         # Once the Goal's turn has started, it is the one reported.
-        attempt["id"] = "a1"
+        goal["status"] = "running"
         assert env.server._run_identity(session_id)["msg_id"] == "goal_user"
     finally:
         _clear(env.server, session_id)

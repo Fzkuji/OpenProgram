@@ -311,13 +311,11 @@ def test_a_message_that_was_not_sent_is_sent_again_and_a_research_that_never_beg
 
 
 def test_nothing_begins_while_a_reply_is_written(chat, monkeypatch):
-    from openprogram.runtime.execution.projections import foreground
+    from openprogram.runtime.execution import branch_holder
 
     chat.replies += [_calls(PLAN), _said([TextContent(text="Here is the plan.")])]
     chat.send("/research How many trams does the city have?")
-    execution = state.find("s")["execution_id"]
-    monkeypatch.setattr(foreground, "active_foreground_task", lambda *_args, **_options: {"execution_id": execution})
-    monkeypatch.setattr(state, "runs", lambda _execution: True)
+    monkeypatch.setattr(branch_holder, "holder", lambda *_args: object())
     assert "still answering" in chat.send("/research start") and state.find("s")["status"] == "planned"
     refused = chat.send("/research 城市有多少辆电车？")
     assert "正在本对话中回复" in refused and refused.endswith("/research 城市有多少辆电车？"), "what was typed is given back"

@@ -1058,8 +1058,8 @@ def _start_recovery_turn(monkeypatch, saved, adapter, *, new=None):
     from openprogram.programs.tools.planning.goal import chat
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.turn_admission import restart_turn
+    from openprogram.runtime.execution import branch_holder
     from openprogram.runtime.execution.recovery import chat_recovery, restart
-    from openprogram.runtime.execution.projections import foreground
     from openprogram.runtime.execution.model import ExecutionStatus
 
     execution = SimpleNamespace(execution_id="e1", session_id="b", status=ExecutionStatus.INTERRUPTED,
@@ -1073,7 +1073,7 @@ def _start_recovery_turn(monkeypatch, saved, adapter, *, new=None):
     monkeypatch.setattr(goals, "load_goal", lambda _sid: None)
     monkeypatch.setattr(restart, "window_seconds", lambda: -1)
     monkeypatch.setattr(chat_recovery, "recovery_state", lambda *_a: {"can_start_new_turn": True})
-    monkeypatch.setattr(foreground, "active_foreground_task", lambda *_a, **_k: None)
+    monkeypatch.setattr(branch_holder, "holder", lambda *_a: None)
     event = SimpleNamespace(sequence=1, payload={"expected_version": 1, "interrupted_at": 0, "resume_before": None})
     return restart_turn.start_recovery_turn(executions, execution, event)
 

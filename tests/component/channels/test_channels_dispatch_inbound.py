@@ -1072,7 +1072,7 @@ def test_a_turn_that_cannot_start_does_not_keep_the_conversation(
 ) -> None:
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import holder
 
     async def _no_start(self, admission):
         raise RuntimeError("no owner")
@@ -1080,7 +1080,7 @@ def test_a_turn_that_cannot_start_does_not_keep_the_conversation(
     with patch.object(CanonicalAgentAdapter, "activate", _no_start):
         assert _inbound().startswith("[错误] RuntimeError")
     session_id = tmp_db.list_sessions()[0]["id"]
-    assert active_foreground_task(default_store(), session_id) is None
+    assert holder(default_store(), session_id) is None
     assert run_slot_port.holder is None
 
 

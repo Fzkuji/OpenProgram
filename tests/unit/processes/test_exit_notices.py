@@ -23,11 +23,8 @@ def _exited(store, **fields):
 
 
 class _Executions:
-    def __init__(self, *, busy=False, chat=True):
-        self.busy, self.chat = busy, chat
-
-    def list_nonterminal(self, *, session_id):
-        return [object()] if self.busy else []
+    def __init__(self):
+        self.chat = True
 
     def list_for_session(self, session_id):
         return [SimpleNamespace(execution_id="previous")]
@@ -62,9 +59,9 @@ def runtime(monkeypatch):
         async def activate(self, admission):
             return None
 
-    state = SimpleNamespace(executions=_Executions(), running=False, admitted=admitted)
+    state = SimpleNamespace(executions=_Executions(), taken=False, admitted=admitted)
     monkeypatch.setattr(driver, "CanonicalAgentAdapter", Adapter)
-    monkeypatch.setattr(run_control, "is_turn_running", lambda session_id: state.running)
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: state.taken)
     monkeypatch.setattr(run_control, "is_worker_stopping", lambda: False)
     monkeypatch.setattr(execution, "default_store", lambda: state.executions)
     # No hosting server: the slot answers from the turn registry alone.
@@ -84,14 +81,10 @@ def test_only_unseen_background_exits_are_due(store):
 
 def test_a_busy_conversation_gets_the_notice_after_its_turn(store, runtime):
     record = _exited(store)
-    runtime.running = True
+    runtime.taken = True
     notices.sweep(store)
     assert runtime.admitted == [] and store.get(record["id"])["reported"] is False
-    runtime.running = False
-    runtime.executions.busy = True
-    notices.sweep(store)
-    assert runtime.admitted == []
-    runtime.executions.busy = False
+    runtime.taken = False
     notices.sweep(store)
     assert len(runtime.admitted) == 1
     assert store.get(record["id"])["reported"] is True

@@ -452,7 +452,7 @@ def _goes_on(record: Any) -> bool:
     if record.status.value not in ("interrupted", "reconciliation_required", "paused"):
         return False
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import WAITING_PAUSE_REASONS
+    from openprogram.runtime.execution.branch_holder import WAITING_PAUSE_REASONS
     from openprogram.runtime.execution.recovery.restart import undecided
 
     return (record.status.value == "paused" and record.reason_code in WAITING_PAUSE_REASONS

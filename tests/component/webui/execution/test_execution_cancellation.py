@@ -34,7 +34,7 @@ def _canonical_execution(
     *,
     execution_id="exec-web-cancel",
     source="test",
-    interaction="interactive",
+    **request,
 ):
     store = ExecutionStore(tmp_path / "executions.sqlite3")
     revision = store.create_revision(
@@ -61,11 +61,27 @@ def _canonical_execution(
                 "user_text": "cancel me",
                 "agent_id": "main",
                 "source": source,
-                "interaction": interaction,
+                **request,
             },
         },
     )
     return store, record
+
+
+def _reach(store, record, status):
+    """Bring the turn to ``status`` with the attempt a turn has there."""
+    if status is record.status:
+        return record
+    if status is ExecutionStatus.RUNNING:
+        attempts = AttemptStore(store)
+        leased, reserved = attempts.lease(
+            record.execution_id, expected_version=record.status_version, owner_id="test")
+        return attempts.activate(leased.attempt_id, generation=leased.generation,
+                                 expected_execution_version=reserved.status_version)[1]
+    with store._transaction() as tables:
+        return store._transition_execution(
+            tables, record.execution_id, expected_version=record.status_version, target=status,
+            reason_code=None, clear_owner=status in (ExecutionStatus.PAUSED, ExecutionStatus.CANCELLED))
 
 
 def _patch_canonical_store(monkeypatch, store):
@@ -446,19 +462,18 @@ def test_orphan_cleanup_preserves_new_reservation(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "source,interaction,foreground",
+    "source,request_fields,foreground",
     [
-        ("web", "interactive", True),
-        ("tui", "interactive", True),
-        ("scheduler", "interactive", False),
-        ("web", "noninteractive", False),
+        ("web", {}, True),
+        ("mcp", {"interaction": "non-interactive"}, True),
+        ("web", {"background": True, "advance_head": False}, False),
     ],
 )
 def test_canonical_continuation_restores_hydration_and_live_controls(
     tmp_path,
     monkeypatch,
     source,
-    interaction,
+    request_fields,
     foreground,
 ):
     from openprogram.interfaces.server import server
@@ -466,7 +481,7 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
     from openprogram.runtime.execution.event_effects import ExecutionEventEffects
 
     executions, record = _canonical_execution(
-        tmp_path, source=source, interaction=interaction
+        tmp_path, source=source, **request_fields
     )
     _patch_canonical_store(monkeypatch, executions)
     sessions = SessionStore(tmp_path / "foreground-sessions")
@@ -500,12 +515,7 @@ def test_canonical_continuation_restores_hydration_and_live_controls(
             ExecutionStatus.CANCELLING,
             ExecutionStatus.CANCELLED,
         ):
-            if status is not record.status:
-                record = executions.transition_execution(
-                    record.execution_id,
-                    expected_version=record.status_version,
-                    target=status,
-                )
+            record = _reach(executions, record, status)
             active = foreground and status not in {
                 ExecutionStatus.PAUSED,
                 ExecutionStatus.CANCELLED,

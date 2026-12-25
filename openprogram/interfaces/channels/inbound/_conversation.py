@@ -201,8 +201,7 @@ def _reserve_after_restart(session_key: str, owner: str) -> bool:
     the person: then it is answered "busy" like any other message."""
     from openprogram.runtime.conversation.run_control import is_worker_draining, run_slot
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.model import ExecutionStatus
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import WAITING, holder
     from openprogram.runtime.execution.recovery import restart
 
     store = default_store()
@@ -216,8 +215,8 @@ def _reserve_after_restart(session_key: str, owner: str) -> bool:
             run_slot.release(session_key, owner)
             notify_run_slot_released(session_key)
         else:
-            running = active_foreground_task(store, session_key)
-            if running is not None and running["status"] == ExecutionStatus.PAUSED.value:
+            running = holder(store, session_key)
+            if running is not None and running.state == WAITING:
                 return False
     return False
 
@@ -1134,7 +1133,7 @@ def _show_turn_in_clients(agent_id: str, session_key: str, user_msg: dict, reply
 def _pause_note(store, execution_id: str) -> str:
     """What the chat is told about a turn that stopped before its end."""
     from openprogram.runtime.execution.model import ExecutionStatus
-    from openprogram.runtime.execution.projections.foreground import WAITING_PAUSE_REASONS
+    from openprogram.runtime.execution.branch_holder import WAITING_PAUSE_REASONS
     execution = store.get_execution(execution_id)
     if execution is None or execution.status not in (ExecutionStatus.PAUSING, ExecutionStatus.PAUSED):
         # 已经有人答复, 正接着跑.

@@ -1,8 +1,8 @@
 """Per-session send_message inbox — queueing for busy targets.
 
-When ``send_message(to="SID:HEAD")`` addresses a branch whose session is
-mid-turn (``run_control.is_turn_running``), delivering immediately would
-race the running turn for the same head. Instead the message is persisted
+When ``send_message(to="SID:HEAD")`` addresses a branch that a turn has
+(``branch_holder.taken``), delivering immediately would race that turn for
+the same head. Instead the message is persisted
 here — ``inbox.json`` in the conversation's folder, beside
 ``jobs.json`` (agent/job/store.py) — and the dispatcher drains the
 inbox at turn end (``_process_turn_once``), re-delivering each entry
@@ -538,29 +538,39 @@ def _steer_taken(entry: dict[str, Any]) -> bool:
     return taken(str(steer["command_id"]))
 
 
-def branch_busy(session_id: str, head_id: Optional[str], *, ignore: Optional[str] = None) -> bool:
+def branch_busy(session_id: str, head_id: Optional[str]) -> bool:
     """True while an unfinished job runs on, or is about to extend, the
-    branch whose tip is ``head_id``. ``ignore`` is a queued entry's own
-    pre-created job, which waits on that branch without running."""
+    branch whose tip is ``head_id``. A job that still waits in an inbox has
+    no place there yet, so two queued messages never wait for each other."""
     if not head_id:
         return False
+    from openprogram.runtime.execution import default_store
     from openprogram.runtime.jobs.store import list_jobs
-    from openprogram.runtime.jobs.types import branch_nodes, is_terminal
-    for job in list_jobs(session_id):
-        if job.id != ignore and not is_terminal(job.status) and head_id in branch_nodes(job):
-            return True
-    return False
+    from openprogram.runtime.jobs.types import JobStatus, branch_nodes, is_terminal
+    return any(
+        head_id in branch_nodes(job) and not is_terminal(job.status)
+        and (job.status not in (JobStatus.PENDING, JobStatus.QUEUED) or default_store().job_released(job.id))
+        for job in list_jobs(session_id)
+    )
 
 
 def target_busy(run_session: str, head_id: Optional[str], sender_session: str) -> bool:
-    """Whether a delivery to ``run_session:head_id`` has to wait. A
-    cross-session target waits for its session to go quiet; inside the
-    sender's own session only the addressed branch matters, because the
-    sender's running turn is always there."""
+    """Whether a delivery to ``run_session:head_id`` has to wait for the
+    addressed branch. Inside the sender's own session the branch is a
+    helper's, which only the Job list knows (:func:`branch_busy`)."""
     if run_session != sender_session:
-        from openprogram.runtime.conversation.run_control import is_turn_running
-        return is_turn_running(run_session) or _has_active_or_activating_session_delivery(run_session)
+        return _branch_taken(run_session, head_id) or _has_active_or_activating_session_delivery(run_session)
     return branch_busy(run_session, head_id)
+
+
+def _branch_taken(session_id: str, head_id: Optional[str]) -> bool:
+    """Whether a turn has the branch that ends at ``head_id``, or a Job runs
+    on it. A branch with no record counts for the selected one, as in the
+    request of the turn that is sent there."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.execution import branch_holder, default_store
+    branch_id = default_db().branch_holding(session_id, head_id) if head_id else None
+    return branch_holder.taken(default_store(), session_id, branch_id) or branch_busy(session_id, head_id)
 
 
 def _branch_tip(session_id: str, head_id: Optional[str]) -> Optional[str]:
@@ -576,11 +586,10 @@ def _branch_tip(session_id: str, head_id: Optional[str]) -> Optional[str]:
 
 
 def _ready(session_id: str, entry: dict[str, Any]) -> bool:
+    tip = _branch_tip(session_id, entry.get("target_head_id"))
     if entry.get("scope") == "branch":
-        tip = _branch_tip(session_id, entry.get("target_head_id"))
-        return not branch_busy(session_id, tip, ignore=entry.get("job_id"))
-    from openprogram.runtime.conversation.run_control import is_turn_running
-    return not is_turn_running(session_id) and not _has_active_or_activating_session_delivery(session_id)
+        return not branch_busy(session_id, tip)
+    return not (_branch_taken(session_id, tip) or _has_active_or_activating_session_delivery(session_id))
 
 
 def has_due() -> bool:

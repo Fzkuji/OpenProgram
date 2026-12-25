@@ -223,6 +223,9 @@ class _Executions:
         request = self.requests.get(execution_id)
         return {"kind": "chat", "request": dict(request)} if request is not None else None
 
+    def get_job_agent_input(self, _execution_id):
+        return None
+
     def admission_execution_id(self, _session_id, _key):
         return "exec-continued"
 
@@ -249,7 +252,8 @@ def _restart(monkeypatch, *, running_branch=None, goal=None, own_branch="branch-
     if running_branch:
         running.append(SimpleNamespace(
             execution_id="exec-running", session_id=SID, status=ExecutionStatus.RUNNING,
-            reason_code=None, status_version=2, current_attempt_id="attempt-1", created_at=2.0))
+            reason_code=None, status_version=2, current_attempt_id="attempt-1", created_at=2.0,
+            owner_lease={}, parent_execution_id=None))
         requests["exec-running"] = {"source": "web", "user_text": "other", "branch_id": running_branch,
                                     "interaction": None}
     store = _Executions(interrupted, running, requests)
@@ -266,6 +270,7 @@ def _restart(monkeypatch, *, running_branch=None, goal=None, own_branch="branch-
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", Adapter)
     monkeypatch.setattr(chat, "locked", lambda _session_id, **_kw: nullcontext())
     monkeypatch.setattr(goals, "load_goal", lambda _session_id: goal)
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder._selected", lambda _session_id: own_branch)
     monkeypatch.setattr(restart, "window_seconds", lambda: 3600)
     monkeypatch.setattr("openprogram.runtime.execution.recovery.chat_recovery.recovery_state",
                         lambda _store, _execution, **_kw: {"can_start_new_turn": True})

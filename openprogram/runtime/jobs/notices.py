@@ -8,7 +8,7 @@ result block of ``agent_result.render``: final reply, files changed and
 usage, the same shape the ``agent`` tool returns when the caller waits.
 A helper the person stopped, one a default limit stopped, and one that has
 stalled (``delegation_watch``) are told the same way. A conversation that is
-mid-turn gets the notice once its foreground turn ends, and every agent
+mid-turn gets the notice once the turn on its branch ends, and every agent
 that finished meanwhile arrives in that one notice. The notice is an
 automated event, never a message from the user.
 
@@ -673,23 +673,25 @@ def _pending_jobs(session_id: str, entries: list[dict[str, Any]]) -> tuple[list[
     return jobs, settled
 
 
+def return_branch(session_id: str, job: Job) -> Optional[str]:
+    """The branch of the turn that started ``job``, where its result goes even when
+    the person selected another one meanwhile; ``None`` for the selected branch."""
+    from openprogram.runtime import conversation_link
+    return conversation_link.branch_holding(session_id, job.caller_msg_id or job.parent_msg_id)
+
+
 def _busy(session_id: str, jobs: list[Job]) -> bool:
-    """True while the conversation has a foreground turn, or while an agent
+    """True while a turn has the branch the notice goes to, or while an agent
     that dispatched one of these jobs still runs and may read it itself.
-    Background agents running in the same session do not count: a
-    conversation waiting on three agents hears from each as it ends."""
+    Agents running beside it do not count: a conversation waiting on three
+    agents hears from each as it ends."""
     from openprogram.host.runtime_facts import worker_stopping
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.jobs.store import list_jobs
+    from openprogram.runtime.execution import branch_holder, default_store
+    from openprogram.runtime.jobs.store import load_job
     from openprogram.runtime.jobs.types import is_terminal
 
-    if worker_stopping():
+    if worker_stopping() or branch_holder.taken(default_store(), session_id, return_branch(session_id, jobs[0])):
         return True
-    background = {j.id for j in list_jobs(session_id) if not j.wait}
-    if any(r.execution_id not in background
-           for r in default_store().list_nonterminal(session_id=session_id)):
-        return True
-    from openprogram.runtime.jobs.store import load_job
     for job in jobs:
         if job.parent_job_id:
             parent = (

@@ -124,13 +124,13 @@ async def handle_get_running_sessions(ws, cmd: dict):
 
 
 def running_session_ids(_s) -> list[str]:
-    """Conversations with a held run slot or an unfinished foreground turn."""
+    """Conversations with a held run slot or a turn that has a branch."""
     from openprogram.interfaces.server.server_runtime.run_slots import (
         _cluster_slot_sync_enabled,
         list_cluster_run_slots,
     )
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import foreground_task_snapshot
+    from openprogram.runtime.execution.branch_holder import holders
 
     with _s._running_tasks_lock:
         found = set(_s._running_tasks) | {key[0] for key in _s._branch_running_tasks}
@@ -140,11 +140,7 @@ def running_session_ids(_s) -> list[str]:
             if isinstance(rsid, str) and rsid:
                 found.add(rsid)
     try:
-        store = default_store()
-        for execution in store.list_nonterminal():
-            if (execution.session_id not in found and not execution.parent_execution_id
-                    and foreground_task_snapshot(store, execution) is not None):
-                found.add(execution.session_id)
+        found.update(place.execution.session_id for place in holders(default_store()))
     except Exception:
         import logging
         logging.getLogger(__name__).debug("running executions not listed", exc_info=True)

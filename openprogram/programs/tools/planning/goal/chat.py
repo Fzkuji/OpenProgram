@@ -1008,11 +1008,11 @@ def admit(entry, **kwargs):
             require_candidate(sid, request, admission_key=key)
         if goals.budget_exhausted(goal):
             raise goals.GoalConflictError("Goal budget is exhausted")
-        from openprogram.runtime.execution.projections.foreground import active_foreground_task
+        from openprogram.runtime.execution.branch_holder import holder
         # The Goal's own branch: a turn running on another branch of the
         # conversation neither holds the Goal's turn back nor is held by it.
-        foreground = active_foreground_task(entry.store, sid, selected_branch=goal.get("branch_id"))
-        if foreground and foreground["execution_id"] != continuation_id:
+        # A continuation is admitted all the same and starts when its turn comes.
+        if continuation_id is None and holder(entry.store, sid, goal.get("branch_id")) is not None:
             raise goals.GoalConflictError("Conversation already has an active execution")
         request = dict(request, goal_context=identity(goal))
         kwargs["turn_payload"] = dict(payload, request=request)
