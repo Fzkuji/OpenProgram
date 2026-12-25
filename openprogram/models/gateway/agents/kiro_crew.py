@@ -50,6 +50,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, App, Field, Wiring, Write, find_tool
 
 BACKEND = "agent.acp_backend"
@@ -85,6 +87,8 @@ HARNESSES = (
 
 PINNED = ("Kiro Crew's config.local.json sets its harness (agent.acp_backend), and that wins over "
           "config.json, so OpenProgram leaves it alone: set it there to a harness connected to OpenProgram.")
+PINNED_ZH = ("Kiro Crew 的 config.local.json 设置了它的 Harness（agent.acp_backend），并且优先于 config.json，因此 OpenProgram 不作更改："
+             "请在那里把它设为已连接 OpenProgram 的 Harness。")
 
 
 def harness_of(backend: Any) -> Optional[Harness]:
@@ -325,7 +329,8 @@ def _pick(at: Wiring) -> tuple[Harness, dict[str, Any] | None]:
     if asked:
         harness = harness_of(asked)
         if harness is None or not wired(harness.agent):
-            raise AgentConfigError("that harness isn't connected to OpenProgram: connect it first")
+            raise AgentConfigError("that harness isn't connected to OpenProgram: connect it first",
+                                   zh="该 Harness 没有连接到 OpenProgram：请先连接它")
         return harness, None
     current = harness_of(backend())
     if current is not None:
@@ -337,7 +342,9 @@ def _pick(at: Wiring) -> tuple[Harness, dict[str, Any] | None]:
     ready = connected()
     if not ready:
         raise AgentConfigError("Kiro Crew runs on a harness: connect Codex, Claude Code, OpenCode, Pi or Goose "
-                               "to OpenProgram first, then connect Kiro Crew")
+                               "to OpenProgram first, then connect Kiro Crew",
+                               zh=("Kiro Crew 在 Harness 上运行：请先把 Codex、Claude Code、OpenCode、Pi 或 Goose 连接到 OpenProgram，"
+                                   "然后连接 Kiro Crew"))
     return next((h for h in ready if has_adapter(h)), ready[0]), None
 
 
@@ -346,7 +353,9 @@ def _wire(at: Wiring) -> list[Write]:
     if pinned():
         raise AgentConfigError("Kiro Crew's config.local.json sets its harness, and that wins over config.json: "
                                "OpenProgram leaves it alone. Change agent.acp_backend there, or take it out, "
-                               "then connect again")
+                               "then connect again",
+                               zh=("Kiro Crew 的 config.local.json 设置了它的 Harness，并且优先于 config.json：OpenProgram 不作更改。"
+                                   "请在那里更改或删除 agent.acp_backend，然后重新连接"))
     # a config.json that can't be written is said before a harness is
     # joined for it (magpie takes a joined harness off again then)
     _read(config_path())
@@ -393,14 +402,18 @@ def _on() -> Optional[Harness]:
 def _notice() -> str:
     harness = _on()
     if harness is None:
-        return PINNED if pinned() else ""
-    notes = ["Kiro Crew takes the new harness for new sessions; sessions already open keep theirs."]
+        return tr(PINNED, PINNED_ZH) if pinned() else ""
+    notes = [tr("Kiro Crew takes the new harness for new sessions; sessions already open keep theirs.",
+                "Kiro Crew 的新对话使用新的 Harness；已打开的对话仍使用原来的 Harness。")]
     if _joined_now() == harness.agent:
-        notes.append(f"Kiro Crew runs on {harness.name}, so OpenProgram connected {harness.name} too; "
-                     "turning Kiro Crew off disconnects it again.")
+        notes.append(tr(f"Kiro Crew runs on {harness.name}, so OpenProgram connected {harness.name} too; "
+                        "turning Kiro Crew off disconnects it again.",
+                        f"Kiro Crew 在 {harness.name} 上运行，因此 OpenProgram 也连接了 {harness.name}；停用 Kiro Crew 时会一并断开。"))
     if harness.adapter and not has_adapter(harness):
-        notes.append(f"Kiro Crew runs {harness.name} through {harness.adapter}, which OpenProgram didn't find here: "
-                     f"install it with npm i -g {harness.npm}, then start a new session.")
+        notes.append(tr(f"Kiro Crew runs {harness.name} through {harness.adapter}, which OpenProgram didn't find here: "
+                        f"install it with npm i -g {harness.npm}, then start a new session.",
+                        f"Kiro Crew 通过 {harness.adapter} 运行 {harness.name}，但 OpenProgram 在这里没有找到它："
+                        f"请运行 npm i -g {harness.npm} 安装，然后开始新对话。"))
     return " ".join(notes)
 
 

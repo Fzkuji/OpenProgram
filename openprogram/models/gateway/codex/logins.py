@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from ..edit import Explained
+
 _log = logging.getLogger(__name__)
 
 #: Codex CLI's own OAuth client: its refresh tokens are refreshed by it.
@@ -70,11 +72,11 @@ _lock = threading.RLock()
 _looked_at = 0.0
 
 
-class SwitchRefused(Exception):
+class SwitchRefused(Explained):
     """A switch that can't be made, in words for the row."""
 
 
-class SignedOutError(Exception):
+class SignedOutError(Explained):
     """An account OpenAI refused to renew, or with no token left: signed in again before it is used."""
 
 
@@ -327,21 +329,26 @@ def switch(key: str) -> Optional[str]:
         saved_now = _read()
         target = next((s for s in saved_now if s.key == key), None)
         if target is None:
-            raise SwitchRefused("OpenProgram has no such ChatGPT account saved for Codex")
+            raise SwitchRefused("OpenProgram has no such ChatGPT account saved for Codex",
+                                zh="OpenProgram 没有为 Codex 保存这个 ChatGPT 账号")
         from . import policy as codex_policy
         if codex_policy.access_only(key):
-            raise SwitchRefused(codex_policy.ACCESS_ONLY_SWITCH.format(who=target.email or target.key))
+            who = target.email or target.key
+            raise SwitchRefused(codex_policy.ACCESS_ONLY_SWITCH.format(who=who), zh=codex_policy.ACCESS_ONLY_SWITCH_ZH.format(who=who))
         held = _held_in(target)
         if held:
             raise SwitchRefused(f"{target.email or target.key} is signed in to Codex in {held}: run Codex there "
-                                f"(CODEX_HOME={held} codex) to use it, or put it in turn for OpenProgram's requests")
+                                f"(CODEX_HOME={held} codex) to use it, or put it in turn for OpenProgram's requests",
+                                zh=(f"{target.email or target.key} 已在 {held} 中登录 Codex：在那里运行 Codex（CODEX_HOME={held} codex）即可使用，"
+                                    "或把它加入轮换，用于 OpenProgram 的请求"))
         main = _main_home()
         try:
             current = of_auth(json.loads(codex_store.read(main)))
         except codex_store.SignedOut:
             current = None
         except (codex_store.StoreError, OSError, ValueError) as exc:
-            raise SwitchRefused(f"Codex's own sign-in couldn't be read ({exc}); nothing was changed") from exc
+            raise SwitchRefused(f"Codex's own sign-in couldn't be read ({exc}); nothing was changed",
+                                zh=f"无法读取 Codex 自己的登录信息（{exc}）；未作更改") from exc
         was = None
         if current is not None:
             if current.key == key:
@@ -427,7 +434,7 @@ def refreshed(auth: dict[str, Any], reason: str) -> dict[str, Any]:
     tokens = dict(auth.get("tokens") or {})
     refresh = tokens.get("refresh_token")
     if not isinstance(refresh, str) or not refresh:
-        raise SignedOutError("this ChatGPT account has no refresh token; sign in to it again")
+        raise SignedOutError("this ChatGPT account has no refresh token; sign in to it again", zh="这个 ChatGPT 账号没有刷新令牌；请重新登录")
     from .beside import client_headers
     body = {"client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": refresh,
             "refresh_reason": reason}
@@ -439,7 +446,8 @@ def refreshed(auth: dict[str, Any], reason: str) -> dict[str, Any]:
         fresh = None
     if not isinstance(fresh, dict) or not fresh.get("access_token"):
         if reply.status_code in (400, 401):
-            raise SignedOutError("OpenAI refused to renew this ChatGPT sign-in; sign in to it again")
+            raise SignedOutError("OpenAI refused to renew this ChatGPT sign-in; sign in to it again",
+                                 zh="OpenAI 拒绝续期这个 ChatGPT 登录；请重新登录")
         raise RuntimeError(f"the ChatGPT token refresh answered {reply.status_code}")
     tokens["access_token"] = fresh["access_token"]
     if fresh.get("id_token"):
@@ -473,7 +481,7 @@ def _home_token(home: Path, stale: str) -> tuple[str, str]:
     auth = json.loads(codex_store.read(home))
     token, account = _token_of(auth)
     if not token:
-        raise SignedOutError("Codex is signed out; run codex login")
+        raise SignedOutError("Codex is signed out; run codex login", zh="Codex 已退出登录；请运行 codex login")
     if stale and token != stale:
         return token, account
     if not stale and not _due(auth):
@@ -520,7 +528,8 @@ def sign(key: str, stale: str = "") -> tuple[str, str]:
             return _home_token(_main_home(), stale)
         target = saved(key)
         if target is None:
-            raise SignedOutError("OpenProgram has no such ChatGPT account saved for Codex")
+            raise SignedOutError("OpenProgram has no such ChatGPT account saved for Codex",
+                                 zh="OpenProgram 没有为 Codex 保存这个 ChatGPT 账号")
         held = _held_in(target)
         if held:
             return _home_token(Path(held), stale)
@@ -528,7 +537,7 @@ def sign(key: str, stale: str = "") -> tuple[str, str]:
             raise SignedOutError(target.lapsed)
         token, account = _token_of(target.auth)
         if not token:
-            raise SignedOutError("this ChatGPT account has no token; sign in to it again")
+            raise SignedOutError("this ChatGPT account has no token; sign in to it again", zh="这个 ChatGPT 账号没有令牌；请重新登录")
         from . import policy as codex_policy
         if codex_policy.access_only(key):
             return _access_only(target, token, account, stale)

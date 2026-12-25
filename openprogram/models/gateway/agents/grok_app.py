@@ -49,6 +49,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Wiring, Write
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, efforts, images, name, read_doc, window, write_now
 from .own_pick import attach
@@ -251,8 +253,10 @@ def _unwire(record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)grok-app( |$)"):
-        return ("OpenProgram is a custom provider in Grok App's Settings › Account. A chat can pick its models "
-                "in its model picker, and Grok App stays on its current route until you press Use on OpenProgram there.")
+        return tr("OpenProgram is a custom provider in Grok App's Settings › Account. A chat can pick its models "
+                  "in its model picker, and Grok App stays on its current route until you press Use on OpenProgram there.",
+                  "OpenProgram 是 Grok App 的 Settings › Account 中的一个自定义服务商。对话可以在模型菜单中选择它的模型；"
+                  "在那里按下 OpenProgram 的 Use 之前，Grok App 仍使用当前的线路。")
     return ""
 
 
@@ -301,7 +305,7 @@ def _set_route(value: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             text.write(new)
     except (OSError, edit.ConfigUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
 
 
 def agent() -> Agent:

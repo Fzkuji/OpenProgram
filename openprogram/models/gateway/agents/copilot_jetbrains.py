@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from . import context_cap
 from .base import Agent, Wiring, Write
@@ -140,9 +141,12 @@ def _wire(at: Wiring) -> list[Write]:
 
 
 def _notice() -> str:
-    return ("OpenProgram's models are in Copilot Chat's model picker in your JetBrains IDE, under openprogram, "
-            "once the IDE restarts. They need Copilot signed in to GitHub on a plan with Bring Your Own Key: "
-            "Copilot Free, Pro and Pro+ have it, Business and Enterprise when the organisation's policy allows it.")
+    return tr("OpenProgram's models are in Copilot Chat's model picker in your JetBrains IDE, under openprogram, "
+              "once the IDE restarts. They need Copilot signed in to GitHub on a plan with Bring Your Own Key: "
+              "Copilot Free, Pro and Pro+ have it, Business and Enterprise when the organisation's policy allows it.",
+              "重启 JetBrains IDE 后，Copilot Chat 的模型菜单中会在 openprogram 下列出 OpenProgram 的模型。使用它们需要 Copilot 登录 "
+              "GitHub，并且套餐支持自带密钥（Bring Your Own Key）：Copilot Free、Pro 和 Pro+ 支持，"
+              "Business 和 Enterprise 在组织策略允许时支持。")
 
 
 def _detect() -> bool:

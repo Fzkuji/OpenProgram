@@ -19,7 +19,11 @@ from typing import Any, Protocol
 
 
 class TranscriptionError(RuntimeError):
-    """Audio could not be turned into text; the message says why."""
+    """Audio could not be turned into text; the message says why, and ``zh`` says it in Chinese."""
+
+    def __init__(self, message: str, *, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
 
 
 class SpeechUnavailable(TranscriptionError):
@@ -54,9 +58,10 @@ class SpeechLink(Protocol):
 class DiarizationUnavailable(RuntimeError):
     """Speakers cannot be told apart here; ``reason`` is ``not_installed`` or ``no_model``."""
 
-    def __init__(self, reason: str, message: str = ""):
+    def __init__(self, reason: str, message: str = "", *, zh: str = ""):
         super().__init__(message or reason)
         self.reason = reason
+        self.zh = zh
 
 
 _link: SpeechLink | Any | None = None

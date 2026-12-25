@@ -26,6 +26,7 @@ Under pytest the system's store is never reached: :data:`keyring_here` is
 what tests replace with a stand-in.
 """
 from __future__ import annotations
+from ..edit import Explained
 
 import base64
 import binascii
@@ -50,7 +51,7 @@ class NoEntry(Exception):
     """agy has no sign-in stored."""
 
 
-class KeyringError(Exception):
+class KeyringError(Explained):
     """The store couldn't be read or written: this says nothing of what is in it."""
 
 
@@ -191,13 +192,15 @@ class SecretTool:
             done = subprocess.run([self.path, "lookup", "service", SERVICE, "username", USER],
                                   capture_output=True, text=True, timeout=KEY_WAIT)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise KeyringError("the Secret Service didn't give agy's sign-in to OpenProgram") from exc
+            raise KeyringError("the Secret Service didn't give agy's sign-in to OpenProgram",
+                               zh="Secret Service 没有把 agy 的登录信息交给 OpenProgram") from exc
         if done.returncode == 0 and done.stdout.strip():
             return decode(done.stdout)
         # secret-tool exits 1 saying nothing when no item matches; a keyring it couldn't reach it says so
         if done.returncode == 1 and not done.stderr.strip():
             raise NoEntry("agy has no sign-in stored")
-        raise KeyringError("the Secret Service didn't give agy's sign-in to OpenProgram")
+        raise KeyringError("the Secret Service didn't give agy's sign-in to OpenProgram",
+                           zh="Secret Service 没有把 agy 的登录信息交给 OpenProgram")
 
     def write(self, value: str) -> None:
         try:
@@ -205,9 +208,9 @@ class SecretTool:
                                    "service", SERVICE, "username", USER],
                                   input=value, capture_output=True, text=True, timeout=KEY_WAIT)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise KeyringError("the Secret Service didn't take agy's sign-in") from exc
+            raise KeyringError("the Secret Service didn't take agy's sign-in", zh="Secret Service 没有接受 agy 的登录信息") from exc
         if done.returncode != 0:
-            raise KeyringError("the Secret Service didn't take agy's sign-in")
+            raise KeyringError("the Secret Service didn't take agy's sign-in", zh="Secret Service 没有接受 agy 的登录信息")
 
 
 class WinCredential:
@@ -264,7 +267,7 @@ def _cred_read(target: str) -> bytes:  # pragma: no cover - Windows only
 def _cred_write(target: str, user: str, blob: bytes) -> None:  # pragma: no cover - Windows only
     import ctypes
     if not blob:
-        raise KeyringError("no sign-in to write")
+        raise KeyringError("no sign-in to write", zh="没有可写入的登录信息")
     CREDENTIAL = _credential_type()
     buffer = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
     credential = CREDENTIAL(Type=1, TargetName=target, UserName=user,  # CRED_TYPE_GENERIC
@@ -299,11 +302,13 @@ def system_keyring() -> Keyring:
     signs in another way, or OpenProgram can't reach it."""
     for name in ENV_SIGN_INS:
         if os.environ.get(name):
-            raise KeyringError(f"agy signs in with {name} here, not with an account in the keyring")
+            raise KeyringError(f"agy signs in with {name} here, not with an account in the keyring",
+                               zh=f"agy 在这里使用 {name} 登录，不使用密钥环中的账号")
     if sys.platform.startswith("linux") and linux_uses_file():
         return FileStore(token_file(Path.home()))
     if sys.platform not in ("darwin", "win32") and not sys.platform.startswith("linux"):
-        raise KeyringError(f"OpenProgram doesn't switch agy's account on {sys.platform}")
+        raise KeyringError(f"OpenProgram doesn't switch agy's account on {sys.platform}",
+                           zh=f"OpenProgram 不支持在 {sys.platform} 上切换 agy 的账号")
     if os.environ.get("PYTEST_CURRENT_TEST"):
         # the developer's own keychain is never a test's
         raise KeyringError("the system's keyring is never reached under tests")
@@ -313,7 +318,8 @@ def system_keyring() -> Keyring:
         return WinCredential()
     found = shutil.which("secret-tool")
     if not found:
-        raise KeyringError("OpenProgram needs secret-tool (libsecret-tools) to switch agy's account here")
+        raise KeyringError("OpenProgram needs secret-tool (libsecret-tools) to switch agy's account here",
+                           zh="OpenProgram 需要 secret-tool（libsecret-tools）才能在这里切换 agy 的账号")
     return SecretTool(found)
 
 

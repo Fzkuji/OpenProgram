@@ -49,6 +49,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
+from openprogram.host._platform.language import tr
 from openprogram.state.store.session.external_import.hermes import default_home, home
 
 from .base import Agent, Field, Pick, Wiring, Write
@@ -58,6 +59,7 @@ from .model_rows import PROVIDER_ID, dotted, fixed, read_doc, write_now
 #: header names it for the gateway's usage view.
 USER_AGENT = "hermes-agent"
 NOTICE = "Hermes reads its settings at start-up — restart open Hermes sessions to use this."
+NOTICE_ZH = "Hermes 在启动时读取设置；请重启已打开的 Hermes 对话。"
 
 #: The names a Hermes profile may have (hermes_constants.PROFILE_ID_RE).
 PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -613,7 +615,8 @@ def through(prefix_: str) -> None:
     path = config_path()
     values = dict(_record().get("values") or {})
     if not values.get("model") or not _entry(read_doc("yaml", path), PROVIDER_ID):
-        raise AgentConfigError("connect Hermes to OpenProgram first: pick one of OpenProgram's models for it")
+        raise AgentConfigError("connect Hermes to OpenProgram first: pick one of OpenProgram's models for it",
+                               zh="请先把 Hermes 连接到 OpenProgram：为它选择一个 OpenProgram 的模型")
     at = wiring(agent(), values)
     for config in [path, *others(path.parent)]:
         doc = read_doc("yaml", config)
@@ -632,7 +635,7 @@ def through(prefix_: str) -> None:
 
 def _notice() -> str:
     from .running import any_running
-    return NOTICE if any_running(r"(^|/)hermes( |$)") else ""
+    return tr(NOTICE, NOTICE_ZH) if any_running(r"(^|/)hermes( |$)") else ""
 
 
 def agent() -> Agent:

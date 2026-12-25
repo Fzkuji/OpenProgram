@@ -35,7 +35,7 @@ class SpeechToText:
         try:
             wav = audio.to_wav(Path(path))
         except audio.AudioError as exc:
-            raise speech_link.TranscriptionError(str(exc)) from exc
+            raise speech_link.TranscriptionError(str(exc), zh=exc.zh) from exc
         duration, peak = audio.wav_info(wav)
         if peak < audio.SILENCE_PEAK:
             # Whisper invents text ("Thank you.") for silent audio.
@@ -56,7 +56,7 @@ class SpeechToText:
         try:
             return diarize.run(converted())
         except diarize.Unavailable as exc:
-            raise speech_link.DiarizationUnavailable(exc.reason, str(exc)) from exc
+            raise speech_link.DiarizationUnavailable(exc.reason, str(exc), zh=exc.zh) from exc
 
     def readiness(self) -> dict:
         from openprogram.interfaces.speech import audio, speech_to_text
@@ -64,7 +64,8 @@ class SpeechToText:
             speech = speech_to_text.resolve_engine() is not None
         except Exception:
             speech = False
-        return {"speech": speech, "ffmpeg": audio.ffmpeg() is not None, "ffmpeg_missing": audio.MISSING}
+        return {"speech": speech, "ffmpeg": audio.ffmpeg() is not None, "ffmpeg_missing": audio.MISSING,
+                "ffmpeg_missing_zh": audio.MISSING_ZH}
 
 
 speech_link.register(SpeechToText())
@@ -92,7 +93,7 @@ def _page_hears(data: bytes, mime: str, language: str) -> str:
         try:
             wav = audio.to_wav(Path(path))
         except audio.AudioError as exc:
-            raise speech_port.Unavailable(str(exc)) from exc
+            raise speech_port.Unavailable(str(exc), zh=exc.zh) from exc
     finally:
         Path(path).unlink(missing_ok=True)
     if audio.wav_info(wav)[1] < audio.SILENCE_PEAK:
@@ -103,7 +104,7 @@ def _page_hears(data: bytes, mime: str, language: str) -> str:
             return " ".join(str(s.get("text") or "").strip() for s in found.get("segments") or []).strip()
         return str(speech_to_text.transcribe(wav).get("text") or "").strip()
     except speech_to_text.VoiceError as exc:
-        raise speech_port.Unavailable(str(exc)) from exc
+        raise speech_port.Unavailable(str(exc), zh=exc.zh) from exc
 
 
 def _register_page_speech() -> None:

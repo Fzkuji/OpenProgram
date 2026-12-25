@@ -32,6 +32,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from ..edit import ConfigUnreadable
 from . import context_cap
 from .base import ROOT, Agent, Field, Wiring, Write, taken
@@ -102,8 +104,9 @@ def agent_at(user: Path, exts: Path) -> Agent:
             on = joined()
         except ConfigUnreadable:
             on = False
-        return ("Zoo Code reads OpenProgram's profile when it starts — run Developer: Reload Window in VS Code "
-                "to use this.") if on else ""
+        return tr("Zoo Code reads OpenProgram's profile when it starts — run Developer: Reload Window in VS Code "
+                  "to use this.",
+                  "Zoo Code 在启动时读取 OpenProgram 的 profile；请在 VS Code 中运行 Developer: Reload Window。") if on else ""
 
     return Agent(
         id="zoo_code", name="Zoo Code", icon="zoo-code", kind="ide", protocol="openai-chat",

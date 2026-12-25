@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 
 def fetch(provider_id: str, timeout: float) -> Any:
     import httpx
@@ -29,7 +31,7 @@ def fetch(provider_id: str, timeout: float) -> Any:
 
     api_key = resolve_api_key_with_auth_store(provider_id) or resolve_provider_key(provider_id)
     if not api_key:
-        return {"error": "No API key set (DEEPSEEK_API_KEY)"}
+        return {"error": tr("No API key set (DEEPSEEK_API_KEY)", "没有设置 API 密钥（DEEPSEEK_API_KEY）")}
 
     base = (_resolve_base_url(provider_id) or "https://api.deepseek.com/v1").rstrip("/")
     origin = normalize_origin(base)
@@ -65,5 +67,5 @@ def fetch(provider_id: str, timeout: float) -> Any:
         if mid:
             out.append({"id": mid})
     if not out:
-        return {"error": "DeepSeek returned an empty model list"}
+        return {"error": tr("DeepSeek returned an empty model list", "DeepSeek 返回的模型列表为空")}
     return out

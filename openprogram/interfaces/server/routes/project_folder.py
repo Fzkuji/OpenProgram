@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.host._platform import changes
 from openprogram.state.store.project import command_settings, folder_trust
 
@@ -250,9 +251,9 @@ def _carried_out(work, *args: Any) -> tuple[int, dict[str, Any]]:
     except _Refused as exc:
         return exc.status, {"error": str(exc), "code": exc.code, "detail": exc.detail}
     except NotStarted as exc:
-        return 409, {"error": str(exc), "code": exc.code, "detail": exc.detail}
+        return 409, {"error": said(exc), "code": exc.code, "detail": exc.detail}
     except ValueError as exc:
-        return 400, {"error": str(exc), "code": "invalid"}
+        return 400, {"error": said(exc), "code": "invalid"}
     except (OSError, RuntimeError) as exc:
         _log.warning("project folder request failed", exc_info=True)
         return 503, {"error": str(exc), "code": "failed"}

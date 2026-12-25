@@ -69,6 +69,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import (PROVIDER_ID, choice, dotted, efforts, fixed, name, native_api, read_doc, window,
                          wrote_before)
@@ -92,7 +94,7 @@ class GrokKind:
     env: str        # the variable its home is moved to
     dir: str        # else this folder under the user's home
     proc: str       # the pattern of its running process
-    notice: str     # what it says after a change while one runs
+    notice: tuple[str, str]  # what it says after a change while one runs, in English and in Chinese
     icon: str = ""  # its mark; its id when empty
     compact_pct: bool = False
     """It takes the "Compact at" percent (magpie ``CompactPctAgents``)."""
@@ -108,7 +110,8 @@ GROK_BUILD = GrokKind(
     id="grok", name="Grok Build", aliases=("grok-build", "grok-cli"), icon="xai",
     ua=("grok-shell", "grok-pager", "xai-grok-build"),  # grok-pager: its terminal front end
     env="GROK_HOME", dir=".grok", proc=r"(^|/)grok( |$)",
-    notice="Grok Build reads its settings at start-up — restart open grok sessions to use this.",
+    notice=("Grok Build reads its settings at start-up — restart open grok sessions to use this.",
+            "Grok Build 在启动时读取设置；请重启已打开的 grok 对话。"),
     compact_pct=True, subscription="xai-subscription", direct="xAI",
 )
 
@@ -348,7 +351,7 @@ def grok_like(kind: GrokKind) -> Agent:
 
     def notice() -> str:
         from .running import any_running
-        return kind.notice if any_running(kind.proc) else ""
+        return tr(*kind.notice) if any_running(kind.proc) else ""
 
     def own_options() -> list[tuple[str, str]]:
         # OpenProgram's rows for the account Grok is signed in to fold in
@@ -510,7 +513,8 @@ def same_account(kind: GrokKind, home: Path) -> list[tuple[str, str]]:
         rows = enabled_model_refs()
     except Exception:  # noqa: BLE001 - a catalog that can't load offers none
         return []
-    return [(row["id"], f"{name(row) or row['id']} · {email} · via OpenProgram")
+    return [(row["id"], tr(f"{name(row) or row['id']} · {email} · via OpenProgram",
+                           f"{name(row) or row['id']} · {email} · 通过 OpenProgram"))
             for row in rows if row.get("provider") == kind.subscription and row.get("id")]
 
 
@@ -531,7 +535,7 @@ def set_default(path: Path, value: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             text.write(new)
     except (OSError, edit.ConfigUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
 
 
 

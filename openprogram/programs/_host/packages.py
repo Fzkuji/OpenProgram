@@ -49,6 +49,7 @@ import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from openprogram.host._platform.language import explained
 from openprogram.host._platform.filesystem import (
     is_directory_link,
     make_staging_directory,
@@ -65,6 +66,7 @@ _lock = threading.RLock()
 CHECKED_REF = "refs/openprogram/checked"
 CACHE_DIRECTORY = "programs-cache"
 GIT_MISSING = "Git is not available"
+GIT_MISSING_ZH = "Git 不可用"
 CALL_WAIT_SECONDS = 30.0
 _CACHE_KEEP = 3
 _GOOD_FILE = "good"
@@ -83,15 +85,27 @@ class PackageStatus:
     entries: list[str] = field(default_factory=list)
     revision: str = ""
     note: str = ""
+    #: ``error`` and ``note`` in Chinese.
+    error_zh: str = ""
+    note_zh: str = ""
+
+    def says(self, *, error: tuple[str, str] | None = None, note: tuple[str, str] | None = None) -> None:
+        """Set ``error`` and ``note`` from what is said in English and in Chinese; ``None`` leaves one as it is."""
+        if error is not None:
+            self.error, self.error_zh = error
+        if note is not None:
+            self.note, self.note_zh = note
 
     def to_dict(self) -> dict:
         return {
             "name": self.name, "path": self.path, "state": self.state,
-            "error": self.error, "entries": list(self.entries),
-            "revision": self.revision, "note": self.note,
+            "error": self.error, "error_zh": self.error_zh, "entries": list(self.entries),
+            "revision": self.revision, "note": self.note, "note_zh": self.note_zh,
         }
 
 
+#: Nothing to say, in English and in Chinese.
+_NOTHING = ("", "")
 _status: dict[str, PackageStatus] = {}
 _fingerprints: dict[str, tuple] = {}
 # A checked commit that failed to import: not tried again while the version
@@ -185,42 +199,51 @@ def _revision(owner: str, fn) -> str:
 
 def entry_problems(module) -> list[str]:
     """Contract problems in a Program module's ``PROGRAM_ENTRIES``."""
+    return [en for en, _zh in entry_findings(module)]
+
+
+def entry_findings(module) -> list[tuple[str, str]]:
+    """:func:`entry_problems`, each in English and in Chinese."""
     entries = getattr(module, "PROGRAM_ENTRIES", None)
     if not isinstance(entries, (list, tuple)) or not entries:
-        return ["PROGRAM_ENTRIES must be a non-empty list of functions."]
+        return [("PROGRAM_ENTRIES must be a non-empty list of functions.", "PROGRAM_ENTRIES 必须是非空的函数列表。")]
     problems = []
     options = getattr(module, "ENTRY_OPTIONS", {}) or {}
     if not isinstance(options, dict):
-        problems.append("ENTRY_OPTIONS must be a dict keyed by entry name.")
+        problems.append(("ENTRY_OPTIONS must be a dict keyed by entry name.", "ENTRY_OPTIONS 必须是以条目名称为键的字典。"))
     for entry in entries:
         fn = inspect.unwrap(entry)
         if not inspect.isfunction(fn):
-            problems.append(f"{entry!r} in PROGRAM_ENTRIES is not a function.")
+            problems.append((f"{entry!r} in PROGRAM_ENTRIES is not a function.", f"PROGRAM_ENTRIES 中的 {entry!r} 不是函数。"))
             continue
         if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
-            problems.append(f"{fn.__name__}: entries cannot be generators.")
+            problems.append((f"{fn.__name__}: entries cannot be generators.", f"{fn.__name__}：条目不能是生成器。"))
         if not (inspect.getdoc(fn) or "").strip():
-            problems.append(f"{fn.__name__}: an entry needs a docstring; it is the tool description.")
+            problems.append((f"{fn.__name__}: an entry needs a docstring; it is the tool description.",
+                             f"{fn.__name__}：条目需要文档字符串，它是工具的说明。"))
         entry_options = options.get(fn.__name__, {}) if isinstance(options, dict) else {}
         if entry_options.get("resumable"):
             if inspect.iscoroutinefunction(fn):
-                problems.append(f"{fn.__name__}: a resumable entry must be synchronous.")
+                problems.append((f"{fn.__name__}: a resumable entry must be synchronous.", f"{fn.__name__}：可恢复的条目必须是同步函数。"))
             if entry_options.get("run_in_worker"):
-                problems.append(f"{fn.__name__}: a resumable entry cannot run in the worker.")
+                problems.append((f"{fn.__name__}: a resumable entry cannot run in the worker.",
+                                 f"{fn.__name__}：可恢复的条目不能在 Worker 中运行。"))
         for parameter in inspect.signature(fn).parameters.values():
             if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
-                problems.append(f"{fn.__name__}: *{parameter.name} cannot be a tool parameter.")
+                problems.append((f"{fn.__name__}: *{parameter.name} cannot be a tool parameter.",
+                                 f"{fn.__name__}：*{parameter.name} 不能作为工具参数。"))
             elif parameter.annotation is inspect.Parameter.empty and parameter.name not in ("runtime",):
-                problems.append(f"{fn.__name__}: parameter {parameter.name!r} needs a type annotation.")
+                problems.append((f"{fn.__name__}: parameter {parameter.name!r} needs a type annotation.",
+                                 f"{fn.__name__}：参数 {parameter.name!r} 需要类型注解。"))
     return problems
 
 
 def register_entries(module, *, owner: str = "") -> list[str]:
     """Register ``PROGRAM_ENTRIES`` as tools. Returns the tool names."""
     from openprogram.runtime.agent.methods import register_agent_method, wrap_agent_method
-    problems = entry_problems(module)
+    problems = entry_findings(module)
     if problems:
-        raise ImportError("; ".join(problems))
+        raise explained(ImportError("; ".join(en for en, _zh in problems)), "；".join(zh for _en, zh in problems))
     options_by_name = dict(getattr(module, "ENTRY_OPTIONS", {}) or {})
     from openprogram.programs._host.runtime import get
     taken = []
@@ -231,7 +254,7 @@ def register_entries(module, *, owner: str = "") -> list[str]:
         if existing is not None and getattr(existing, "_package_owner", None) != owner:
             taken.append(name)
     if taken:
-        raise ImportError("Tool names already in use: " + ", ".join(taken))
+        raise explained(ImportError("Tool names already in use: " + ", ".join(taken)), f"工具名称已被使用：{'、'.join(taken)}")
     registered = []
     replacements = {}
     for entry in module.PROGRAM_ENTRIES:
@@ -355,12 +378,12 @@ def working_copy_path(source: Path) -> Path:
     return root.resolve().joinpath(name, *rest)
 
 
-def name_problem(name: str, directory: Path | None = None) -> str:
-    """Why ``name`` cannot be a Program package name, or ``""``."""
+def name_problem(name: str, directory: Path | None = None) -> tuple[str, str] | None:
+    """Why ``name`` cannot be a Program package name, in English and in Chinese, or ``None``."""
     if not name.isidentifier() or name.startswith("_"):
-        return f"{name!r} is not a valid Python package name."
+        return f"{name!r} is not a valid Python package name.", f"{name!r} 不是有效的 Python 包名称。"
     if name in sys.builtin_module_names or name in getattr(sys, "stdlib_module_names", ()):
-        return f"{name!r} is a Python standard library module."
+        return f"{name!r} is a Python standard library module.", f"{name!r} 是 Python 标准库的模块。"
     base = directory.parent if directory is not None else programs_root()
     root = os.path.realpath(base)
     # A loaded user package comes from its checked copy in the cache.
@@ -368,15 +391,15 @@ def name_problem(name: str, directory: Path | None = None) -> str:
     loaded = sys.modules.get(name)
     origin = getattr(loaded, "__file__", None) if loaded is not None else None
     if origin and not os.path.realpath(origin).startswith(mine):
-        return f"{name!r} is already an imported module ({origin})."
+        return f"{name!r} is already an imported module ({origin}).", f"{name!r} 是已经导入的模块（{origin}）。"
     try:
         spec = importlib.machinery.PathFinder.find_spec(name)
     except (ImportError, ValueError):
         spec = None
     origin = getattr(spec, "origin", None) or (list(spec.submodule_search_locations or [""])[0] if spec else "")
     if spec is not None and origin and not os.path.realpath(origin).startswith(root + os.sep):
-        return f"{name!r} is already an importable module ({origin})."
-    return ""
+        return f"{name!r} is already an importable module ({origin}).", f"{name!r} 是已经可以导入的模块（{origin}）。"
+    return None
 
 
 def fingerprint(directory: Path) -> tuple:
@@ -508,13 +531,15 @@ def _unregister(name: str) -> None:
     dispose_program(name)
 
 
-def _error_text(exc: BaseException) -> str:
+def _error_text(exc: BaseException) -> tuple[str, str]:
+    """What stopped the import and where, in English and in Chinese."""
     frames = traceback.extract_tb(exc.__traceback__)
     roots = (str(programs_root()), str(_cache_root(programs_root())))
     where = next((f"{frame.filename}:{frame.lineno}" for frame in reversed(frames)
                   if frame.filename.startswith(roots)), "")
     message = f"{type(exc).__name__}: {exc}"
-    return f"{message} ({where})" if where else message
+    message_zh = f"{type(exc).__name__}: {getattr(exc, 'zh', '') or exc}"
+    return (f"{message} ({where})", f"{message_zh}（{where}）") if where else (message, message_zh)
 
 
 def _materialize(directory: Path, cache: Path, commit: str) -> Path:
@@ -528,11 +553,12 @@ def _materialize(directory: Path, cache: Path, commit: str) -> Path:
         archive = run_with_deadline(["git", "-C", str(directory), "archive", "--format=tar", commit],
                                     timeout=120)
         if archive.returncode != 0:
-            raise RuntimeError("git archive failed: " + archive.stderr.decode(errors="replace").strip())
+            why = archive.stderr.decode(errors="replace").strip()
+            raise explained(RuntimeError("git archive failed: " + why), f"git archive 失败：{why}")
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(scratch, filter="data")
         if not (scratch / "__init__.py").is_file():
-            raise RuntimeError(f"Commit {commit[:7]} has no __init__.py.")
+            raise explained(RuntimeError(f"Commit {commit[:7]} has no __init__.py."), f"提交 {commit[:7]} 中没有 __init__.py。")
         try:
             move_folder(scratch, target)
         except OSError:
@@ -570,12 +596,17 @@ def _prune(cache: Path, keep: set[str]) -> None:
             shutil.rmtree(path, ignore_errors=True)
 
 
-def _working_copy_note(directory: Path, checked: str, head: str, dirty: bool) -> str:
+def _working_copy_note(directory: Path, checked: str, head: str, dirty: bool) -> tuple[str, str]:
     if dirty:
-        return "Uncommitted changes. The last checked version is still loaded."
+        return "Uncommitted changes. The last checked version is still loaded.", "有未提交的更改；加载的仍是上次通过检查的版本。"
     if head != checked:
-        return f"Commit {head[:7]} is not checked. Run `openprogram programs check {directory}` to load it."
-    return ""
+        return (f"Commit {head[:7]} is not checked. Run `openprogram programs check {directory}` to load it.",
+                f"提交 {head[:7]} 未经检查。运行 `openprogram programs check {directory}` 以加载它。")
+    return _NOTHING
+
+
+def _kept_version(old: str, new: str) -> tuple[str, str]:
+    return f"Kept version {old[:7]}; version {new[:7]} failed.", f"保留版本 {old[:7]}；版本 {new[:7]} 加载失败。"
 
 
 def _import_version(name: str, version: Path) -> list[str]:
@@ -593,23 +624,24 @@ def _import_version(name: str, version: Path) -> list[str]:
         raise
 
 
-def _replace(name: str, directory: Path, status: PackageStatus, new: str, note: str, loaded: bool) -> None:
+def _replace(name: str, directory: Path, status: PackageStatus, new: str, note: tuple[str, str],
+             loaded: bool) -> None:
     """Serve ``new``, or keep the version before it when ``new`` fails."""
     global _retries
     cache = _cache_root(directory.parent) / name
     old = status.revision if loaded else _last_good(cache)
     if old == new:
         old = ""
-    reason = ""
+    reason = None  # why ``new`` fails, in English and in Chinese
     target = None
     try:
         target = _materialize(directory, cache, new)
     except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as exc:
-        reason = f"{type(exc).__name__}: {exc}"
+        reason = f"{type(exc).__name__}: {exc}", f"{type(exc).__name__}: {getattr(exc, 'zh', '') or exc}"
     if loaded and not reason and not _wait_for_calls(name):
         _fingerprints.pop(name, None)
         _retries += 1
-        status.note = f"Version {new[:7]} is waiting for running calls to finish."
+        status.says(note=(f"Version {new[:7]} is waiting for running calls to finish.", f"版本 {new[:7]} 正在等待运行中的调用结束。"))
         logger.info("Program package %s: waiting for running calls before loading %s", name, new[:7])
         return
     tools: list[str] = []
@@ -621,18 +653,19 @@ def _replace(name: str, directory: Path, status: PackageStatus, new: str, note: 
                 raise
             reason = _error_text(exc)
     if not reason:
-        status.state, status.error, status.revision, status.note = "loaded", "", new, note
+        status.state, status.revision = "loaded", new
+        status.says(error=_NOTHING, note=note)
         status.entries = list(tools)
         _failed.pop(name, None)
         _remember_good(cache, new)
         _prune(cache, {new, old})
         return
-    logger.warning("Cannot load Program package %s at %s: %s", name, new[:7], reason)
+    logger.warning("Cannot load Program package %s at %s: %s", name, new[:7], reason[0])
     _failed[name] = new
     if old and target is None and loaded:
         # Nothing was disposed: the old version is still in place.
-        status.state, status.error = "error", reason
-        status.note = f"Kept version {old[:7]}; version {new[:7]} failed."
+        status.state = "error"
+        status.says(error=reason, note=_kept_version(old, new))
         return
     if old:
         try:
@@ -640,13 +673,14 @@ def _replace(name: str, directory: Path, status: PackageStatus, new: str, note: 
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
-            logger.warning("Cannot load Program package %s back at %s: %s", name, old[:7], _error_text(exc))
+            logger.warning("Cannot load Program package %s back at %s: %s", name, old[:7], _error_text(exc)[0])
         else:
-            status.state, status.error, status.revision = "error", reason, old
-            status.note = f"Kept version {old[:7]}; version {new[:7]} failed."
+            status.state, status.revision = "error", old
+            status.says(error=reason, note=_kept_version(old, new))
             status.entries = list(tools)
             return
-    status.state, status.error, status.revision, status.entries, status.note = "error", reason, "", [], ""
+    status.state, status.revision, status.entries = "error", "", []
+    status.says(error=reason, note=_NOTHING)
 
 
 #: States asked for ahead by the load pass in progress, by directory.
@@ -659,31 +693,34 @@ def _load_one(name: str, directory: Path) -> None:
     problem = name_problem(name, directory)
     if problem:
         _unregister(name)
-        status.state, status.error, status.entries, status.note = "error", problem, [], ""
-        status.revision = ""
+        status.state, status.revision, status.entries = "error", "", []
+        status.says(error=problem, note=_NOTHING)
         return
     from openprogram.programs._host.registry import program_tools
     loaded = bool(program_tools(name))
     if not git_available():
         if loaded:
-            status.note = GIT_MISSING
+            status.says(note=(GIT_MISSING, GIT_MISSING_ZH))
         else:
-            status.state, status.error, status.entries, status.note = "error", GIT_MISSING, [], ""
+            status.state, status.entries = "error", []
+            status.says(error=(GIT_MISSING, GIT_MISSING_ZH), note=_NOTHING)
         return
     checked = _checked_commit(directory)
     if not checked:
-        note = f"Run `openprogram programs check {directory}` to make it callable."
+        note = (f"Run `openprogram programs check {directory}` to make it callable.",
+                f"运行 `openprogram programs check {directory}` 后即可调用。")
         if loaded:
-            status.note = note
+            status.says(note=note)
         else:
-            status.state, status.error, status.note = "pending", "", note
+            status.state = "pending"
+            status.says(error=_NOTHING, note=note)
         return
     if loaded and _failed.get(name) == checked:
         return
     head, dirty = _asked_states.pop(directory, None) or git_state(directory)
     note = _working_copy_note(directory, checked, head, dirty)
     if loaded and status.revision == checked and status.state == "loaded":
-        status.note = note
+        status.says(note=note)
         return
     _replace(name, directory, status, checked, note, loaded)
 
@@ -773,10 +810,11 @@ def load_user_packages(root: Path | None = None) -> dict[str, PackageStatus]:
             _asked_states.clear()
         waiting = dependencies.waiting()
         if waiting:
-            note = "Python packages " + ", ".join(waiting) + " load when OpenProgram next starts."
+            note = ("Python packages " + ", ".join(waiting) + " load when OpenProgram next starts.",
+                    f"Python 包 {'、'.join(waiting)} 在 OpenProgram 下次启动时加载。")
             for status in _status.values():
                 if status.state == "error" and not status.note:
-                    status.note = note
+                    status.says(note=note)
         return dict(_status)
 
 

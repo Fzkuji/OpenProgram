@@ -34,6 +34,7 @@ from typing import Any, Callable
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.interfaces.server.rbac import (
     authorize_session_request,
     require_owner_route,
@@ -55,7 +56,7 @@ def _answer(run: Callable[[], Any]) -> JSONResponse:
     try:
         result = run()
     except manage.CredentialEditError as exc:
-        return _error(str(exc), exc.status, **exc.extra)
+        return _error(said(exc), exc.status, **exc.extra)
     return JSONResponse(content=result if result is not None else {"ok": True})
 
 
@@ -201,7 +202,7 @@ def register(app):
         try:
             saved = set_pin(session_id, provider, cid)
         except AuthConfigError as exc:
-            return _error(str(exc), 404)
+            return _error(said(exc), 404)
         if not saved:
             return _error("no such conversation", 404)
         try:

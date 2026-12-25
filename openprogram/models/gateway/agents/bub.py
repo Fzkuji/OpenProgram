@@ -40,6 +40,8 @@ import glob
 import os
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Pick, Wiring, Write, agent_dir, find_tool, taken
 from .model_rows import PROVIDER_ID
 
@@ -48,6 +50,7 @@ ENTRY = f"providers.{PROVIDER_ID}"
 #: Republic's provider type for a local model gateway.
 GATEWAY_TYPE = "magpie"
 NOTICE = "Bub reads its settings at start-up — restart open bub sessions to use this."
+NOTICE_ZH = "Bub 在启动时读取设置；请重启已打开的 bub 对话。"
 
 
 def home() -> Path:
@@ -112,7 +115,7 @@ def _detect() -> bool:
 
 def _notice() -> str:
     from .running import any_running
-    return NOTICE if any_running(r"(^|/)bub( |$)") else ""
+    return tr(NOTICE, NOTICE_ZH) if any_running(r"(^|/)bub( |$)") else ""
 
 
 def _before() -> str:
@@ -142,7 +145,7 @@ def own_options() -> list[tuple[str, str]]:
         if not value or value.startswith((f"{PROVIDER_ID}:", f"{PROVIDER_ID}/")) \
                 or any(value == seen for seen, _label in out):
             continue
-        out.append((value, f"{value} · Bub's own"))
+        out.append((value, tr(f"{value} · Bub's own", f"{value} · Bub 自带")))
     return out
 
 
@@ -159,7 +162,7 @@ def set_own(value: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             text.write(new)
     except (OSError, edit.ConfigUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{getattr(exc, 'zh', '') or exc}；保持原样") from exc
 
 
 def agent() -> Agent:

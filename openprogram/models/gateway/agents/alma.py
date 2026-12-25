@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
+from ..edit import Explained
 from . import local_api
 from .base import Agent, App, AppGone, Field, Live, Wiring, app_bundles, find_tool, user_config_dir
 from .model_rows import price
@@ -68,6 +69,7 @@ LEVELS = ("low", "medium", "high", "xhigh", "max")
 #: Overrides whose value a model already has in Alma is the user's own.
 USER_FIRST = ("functionCalling",)
 DOWN = "Alma isn't running — open Alma and try again"
+DOWN_ZH = "Alma 没有运行，请打开 Alma 后重试"
 APP = App("com.yetone.alma", ("Alma.app",))
 #: Where Alma's Windows installer puts it, under %LOCALAPPDATA%\Programs, and
 #: the guid electron-builder registers it under (magpie ``almaApp``).
@@ -84,7 +86,7 @@ SCHEME = "alma"
 READ_FOR = 5.0
 
 
-class _Down(Exception):
+class _Down(Explained):
     """Alma does not answer."""
 
 
@@ -109,7 +111,7 @@ def _ask(method: str, path: str, body: Any = None, recent: bool = False) -> Any:
     try:
         answer = local_api.request(method, url, body, timeout=TIMEOUT)
     except local_api.NotRunning as exc:
-        raise _Down(DOWN) from exc
+        raise _Down(DOWN, zh=DOWN_ZH) from exc
     except local_api.ApiError as exc:
         raise AgentConfigError(f"Alma: {method} {path}: {exc.status} {exc}") from exc
     if method == "GET":
@@ -323,7 +325,7 @@ def wire(at: Wiring, kept: dict[str, Any]) -> str:
         if not isinstance(new, dict) or not new.get("id"):
             p = ours(_providers(), v1)
             if p is None:
-                raise AgentConfigError("Alma didn't keep OpenProgram's provider")
+                raise AgentConfigError("Alma didn't keep OpenProgram's provider", zh="Alma 没有保留 OpenProgram 的服务商")
         else:
             p = new
     elif p.get("baseURL") != v1 or not p.get("enabled"):
@@ -650,7 +652,8 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
     kept.pop("default", None)
     mine = own(at.model, at)
     if not mine and "/" not in at.model:
-        raise AgentConfigError(f"Alma: expected <providerId>:<model> or one of OpenProgram's models, got {at.model!r}")
+        raise AgentConfigError(f"Alma: expected <providerId>:<model> or one of OpenProgram's models, got {at.model!r}",
+                               zh=f"Alma：需要 <providerId>:<model> 或 OpenProgram 的一个模型，收到的是 {at.model!r}")
     try:
         had = at.same_pick and ours(_providers(), at.base("openai-chat")) is not None
         pid = wire(at, kept)

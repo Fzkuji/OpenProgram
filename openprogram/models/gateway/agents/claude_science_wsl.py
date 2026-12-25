@@ -46,6 +46,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from openprogram.host._platform.language import explained, tr
+
 from . import claude_science as cs
 from . import wsl_net
 from .model_rows import provider_field
@@ -220,8 +222,9 @@ class Distro:
             return Path(local)
         to = self.links[best]
         if not to:
-            raise ValueError(f"~/{best} in WSL {self.name} is a link OpenProgram couldn't follow (readlink -f there "
-                             "failed), so nothing is written through it; check where it points from a shell there")
+            raise explained(ValueError(f"~/{best} in WSL {self.name} is a link OpenProgram couldn't follow (readlink -f there "
+                                       "failed), so nothing is written through it; check where it points from a shell there"),
+                            f"WSL {self.name} 中的 ~/{best} 是 OpenProgram 无法跟随的链接（在其中运行 readlink -f 失败），因此不通过它写入任何内容；请在那里的 Shell 中检查它指向哪里")
         return Path(str(self.where(to)) + rest)
 
     def host(self) -> str:
@@ -463,9 +466,11 @@ def relay(name: str, port: str, to: str) -> None:
         science_wsl_run(name, 30, RELAY_SCRIPT, port, to)
     except subprocess.CalledProcessError as exc:
         said = decode(exc.output or b"").strip()
-        raise cs.ScienceError(f"the relay to OpenProgram's gateway in WSL {name}: {said or exc}") from exc
+        raise cs.ScienceError(f"the relay to OpenProgram's gateway in WSL {name}: {said or exc}",
+                              zh=f"WSL {name} 中到 OpenProgram 网关的转发：{said or exc}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
-        raise cs.ScienceError(f"the relay to OpenProgram's gateway in WSL {name}: {exc}") from exc
+        raise cs.ScienceError(f"the relay to OpenProgram's gateway in WSL {name}: {exc}",
+                              zh=f"WSL {name} 中到 OpenProgram 网关的转发：{exc}") from exc
 
 
 def host(distro: Distro, cfg: Optional[str] = None) -> cs.Host:
@@ -574,23 +579,30 @@ def agent_in(distro: Distro, live: bool = True, cfg: Optional[str] = None) -> Ag
                               lambda name, base: reach(name, base))
         if seen[1]:
             return ""
-        return (f"{cs.NAME} in WSL {distro.name} reaches OpenProgram's gateway through a relay to {target}, where "
-                "nothing answers from WSL: OpenProgram must listen there, and Windows' firewall may keep WSL out "
-                f"(in an administrator's PowerShell: {firewall_command()}). On Windows 11, networkingMode=mirrored "
-                "under [wsl2] in %UserProfile%\\.wslconfig lets WSL reach it at 127.0.0.1 instead.")
+        return tr(f"{cs.NAME} in WSL {distro.name} reaches OpenProgram's gateway through a relay to {target}, where "
+                  "nothing answers from WSL: OpenProgram must listen there, and Windows' firewall may keep WSL out "
+                  f"(in an administrator's PowerShell: {firewall_command()}). On Windows 11, networkingMode=mirrored "
+                  "under [wsl2] in %UserProfile%\\.wslconfig lets WSL reach it at 127.0.0.1 instead.",
+                  f"WSL {distro.name} 中的 {cs.NAME} 通过到 {target} 的中继连接 OpenProgram 的网关，但从 WSL 访问该地址没有响应："
+                  "OpenProgram 必须在该地址监听，而且 Windows 防火墙可能阻止了 WSL"
+                  f"（在管理员 PowerShell 中运行：{firewall_command()}）。在 Windows 11 上，也可以在 %UserProfile%\\.wslconfig "
+                  "的 [wsl2] 下设置 networkingMode=mirrored，让 WSL 通过 127.0.0.1 访问。")
 
     def said() -> str:
         if distro.no_relay(cfg):
-            return (f"WSL {distro.name} is in {distro.net} networking with localhostForwarding=false in "
-                    f"%UserProfile%\\.wslconfig, so 127.0.0.1 there, where its {cs.NAME} was pointed, isn't relayed "
-                    "to Windows, where OpenProgram listens. Remove localhostForwarding=false under [wsl2] (it is on "
-                    "by default) and run wsl --shutdown.")
+            return tr(f"WSL {distro.name} is in {distro.net} networking with localhostForwarding=false in "
+                      f"%UserProfile%\\.wslconfig, so 127.0.0.1 there, where its {cs.NAME} was pointed, isn't relayed "
+                      "to Windows, where OpenProgram listens. Remove localhostForwarding=false under [wsl2] (it is on "
+                      "by default) and run wsl --shutdown.",
+                      f"WSL {distro.name} 使用 {distro.net} 网络，并在 %UserProfile%\\.wslconfig 中设置了 localhostForwarding=false，"
+                      f"因此 {cs.NAME} 使用的 127.0.0.1 不会转发到 OpenProgram 所在的 Windows。"
+                      "请删除 [wsl2] 下的 localhostForwarding=false（默认开启），然后运行 wsl --shutdown。")
         return notice()
 
     return Agent(
         id=at_host.id, name=f"{cs.NAME} · WSL {distro.name}", icon="anthropic", kind="app",
         protocol="anthropic", detect=lambda: bool(distro.bin), detect_only=True, path=lambda: mark_path(distro.name),
-        fields=[Field("model", "Model"), provider_field(cs.PROVIDER_NOTE)],
+        fields=[Field("model", "Model"), provider_field(cs.PROVIDER_NOTE, cs.PROVIDER_NOTE_ZH)],
         # Claude Science's own key in its path: the gateway serves it as
         # Claude Science (magpie's WSL requests are known by its header)
         named_key=True, key_of=cs.ID, path_keyed=True,

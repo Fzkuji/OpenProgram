@@ -39,6 +39,7 @@ _log = logging.getLogger(__name__)
 #: The Claude Code row's choice, and its values (magpie ``ClaudeWarmup``, ``Warmups``).
 FIELD = "warmup"
 WARMUPS = (("week", "Weekly window"), ("all", "Weekly and 5-hour windows"))
+WARMUPS_ZH = {"week": ("每周用量窗口",), "all": ("每周和 5 小时用量窗口",)}
 #: How often the windows are looked at (magpie ``codexWarmEvery``).
 EVERY = 300.0
 #: How long after starting the keeper first looks (magpie ``keepWarm``'s first timer).

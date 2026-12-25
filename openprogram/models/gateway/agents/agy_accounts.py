@@ -64,6 +64,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
+from ..edit import Explained
 from . import agy_keyring
 from .agy_keyring import FileStore, KeyringError, NoEntry, token_file, write_private
 
@@ -129,7 +132,7 @@ _HOME_ID = re.compile(r"^[a-z0-9]{8,32}$")
 _lock = threading.RLock()
 
 
-class SwitchRefused(Exception):
+class SwitchRefused(Explained):
     """A switch that can't be made, in words for the row; nothing was changed."""
 
 
@@ -137,7 +140,8 @@ class TurnUnderWay(SwitchRefused):
     """A switch held back by a turn under way (magpie ``AgyTurnError``): ``file`` is the conversation written to."""
 
     def __init__(self, file: str) -> None:
-        super().__init__("agy or the Antigravity app is in the middle of a turn; switch once it has finished")
+        super().__init__("agy or the Antigravity app is in the middle of a turn; switch once it has finished",
+                         zh="agy 或 Antigravity 应用正在处理一轮对话；请在结束后切换")
         self.file = file
 
 
@@ -358,7 +362,7 @@ def _refusal(body: dict[str, Any]) -> str:
     return "refused"
 
 
-class Renewal(Exception):
+class Renewal(Explained):
     """A sign-in that couldn't be renewed, said for the user."""
 
 
@@ -372,9 +376,9 @@ def renew(raw: str) -> str:
         data = json.loads(raw)
         stored = parse(raw)
     except ValueError as exc:
-        raise Renewal("its sign-in can't be read") from exc
+        raise Renewal("its sign-in can't be read", zh="无法读取它的登录信息") from exc
     if not stored.refresh_token:
-        raise Renewal("its sign-in can't be renewed: sign in to it again")
+        raise Renewal("its sign-in can't be renewed: sign in to it again", zh="无法续期它的登录：请重新登录")
     client_id, client_secret = oauth_client()
     if not client_id or not client_secret:
         ends = stored.expiry()
@@ -382,7 +386,8 @@ def renew(raw: str) -> str:
             return raw
         raise Renewal(
             "Antigravity OAuth client credentials are not configured; install agy or set "
-            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET"
+            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET",
+            zh="没有配置 Antigravity OAuth 客户端凭据；请安装 agy，或设置 OPENPROGRAM_AGY_CLIENT_ID 和 OPENPROGRAM_AGY_CLIENT_SECRET",
         )
     form = {"grant_type": "refresh_token", "refresh_token": stored.refresh_token,
             "client_id": client_id, "client_secret": client_secret}
@@ -391,13 +396,15 @@ def renew(raw: str) -> str:
     except Exception:  # noqa: BLE001 - Google not reached: the token as it is, while it runs
         status, body = 0, {}
     if 400 <= status < 500:
-        raise Renewal(f"Google no longer takes its sign-in ({_refusal(body)}): sign in to it again")
+        raise Renewal(f"Google no longer takes its sign-in ({_refusal(body)}): sign in to it again",
+                      zh=f"Google 不再接受它的登录（{_refusal(body)}）：请重新登录")
     access = body.get("access_token") if status == 200 else None
     if not isinstance(access, str) or not access:
         ends = stored.expiry()
         if ends is not None and (ends - datetime.now(timezone.utc)).total_seconds() > RENEW_GRACE:
             return raw
-        raise Renewal("OpenProgram couldn't renew its sign-in with Google, and it has run out; try again")
+        raise Renewal("OpenProgram couldn't renew its sign-in with Google, and it has run out; try again",
+                      zh="OpenProgram 无法向 Google 续期它的登录，而登录已过期；请重试")
     token = data["token"]
     token["access_token"] = access
     if isinstance(body.get("token_type"), str) and body["token_type"]:
@@ -455,7 +462,7 @@ def agy_on() -> tuple[str, str]:
     try:
         keyring = agy_keyring.keyring_here()
     except KeyringError as exc:
-        raise KeyringError(f"agy's keyring: {exc}") from exc
+        raise KeyringError(f"agy's keyring: {exc}", zh=f"agy 的密钥环：{getattr(exc, 'zh', '') or exc}") from exc
     try:
         live = keyring.read()
     except NoEntry:
@@ -463,11 +470,12 @@ def agy_on() -> tuple[str, str]:
             _note_seen("")
         return "", keyring.where()
     except KeyringError as exc:
-        raise KeyringError(f"{keyring.where()}: {exc}") from exc
+        raise KeyringError(f"{keyring.where()}: {exc}", zh=f"{keyring.where()}：{getattr(exc, 'zh', '') or exc}") from exc
     try:
         stored = parse(live)
     except ValueError as exc:
-        raise KeyringError(f"{keyring.where()}: it isn't a sign-in OpenProgram can read") from exc
+        raise KeyringError(f"{keyring.where()}: it isn't a sign-in OpenProgram can read",
+                           zh=f"{keyring.where()}：OpenProgram 无法读取这种登录信息") from exc
     _note_own(stored.email, live)
     if by_act():
         _note_seen(stored.email)
@@ -539,19 +547,19 @@ def agy_on_held() -> tuple[str, str]:
     with _held_lock:
         if _held["at"] and time.monotonic() - _held["at"] < ON_FOR:
             if _held["err"] is not None:
-                raise KeyringError(_held["err"])
+                raise KeyringError(str(_held["err"]), zh=_held["err"].zh)
             return _held["on"], _held["where"]
         gen = _held["gen"]
     on, where, err = "", "", None
     try:
         on, where = agy_on()
     except KeyringError as exc:
-        err = str(exc)
+        err = exc
     with _held_lock:
         if _held["gen"] == gen:
             _held.update(at=time.monotonic(), on=on, where=where, err=err)
     if err is not None:
-        raise KeyringError(err)
+        raise KeyringError(str(err), zh=err.zh)
     return on, where
 
 
@@ -603,13 +611,14 @@ def switch(user: str) -> None:
     from . import agy_pick
     if not switch_only():
         raise SwitchRefused("turn on Only switch agy's sign-in first: OpenProgram writes agy's sign-in only then; "
-                            "nothing was changed")
+                            "nothing was changed",
+                            zh="请先开启“只切换 agy 的登录”：OpenProgram 只在开启时写入 agy 的登录信息；未作更改")
     settle_own()
     with _lock:
         listed = load()
         entry = next((a for a in listed if _same(a.email, user)), None)
     if entry is None:
-        raise SwitchRefused(f"no Antigravity CLI account {user}")
+        raise SwitchRefused(f"no Antigravity CLI account {user}", zh=f"没有 Antigravity CLI 账号 {user}")
     if not entry.home:
         # agy's own already: only the order moves, unless agy was signed in to
         # another account since, outside OpenProgram, which kept no sign-in of
@@ -618,18 +627,21 @@ def switch(user: str) -> None:
             on, where = agy_on()
         except KeyringError as exc:
             raise SwitchRefused(f"OpenProgram couldn't read agy's sign-in ({exc}), so it doesn't know who agy is "
-                                "signed in to; nothing was changed") from exc
+                                "signed in to; nothing was changed",
+                                zh=f"OpenProgram 无法读取 agy 的登录信息（{getattr(exc, 'zh', '') or exc}），因此不知道 agy 登录了哪个账号；未作更改") from exc
         want = entry.email or user
         if on and not _same(on, want):
             raise SwitchRefused(f"agy is signed in to {on}, not {want}: it was signed in outside OpenProgram, which "
                                 f"kept no sign-in of {want} to give it; sign in to {want} again (Add another Google "
-                                "account); nothing was changed")
+                                "account); nothing was changed",
+                                zh=(f"agy 登录的是 {on}，不是 {want}：它在 OpenProgram 之外登录，OpenProgram 没有保存 {want} 的登录信息；"
+                                    f"请重新登录 {want}（添加其他 Google 账号）；未作更改"))
         _set_first(entry.slot)
         agy_pick.pick_done()
         return
     home = home_of(entry.home)
     if home is None:
-        raise SwitchRefused(f"{user}'s sign-in names no home OpenProgram knows")
+        raise SwitchRefused(f"{user}'s sign-in names no home OpenProgram knows", zh=f"{user} 的登录信息所在的文件夹不是 OpenProgram 创建的")
     try:
         keyring = agy_keyring.keyring_here()
     except KeyringError as exc:
@@ -640,14 +652,16 @@ def switch(user: str) -> None:
         live = ""
     except KeyringError as exc:
         raise SwitchRefused(f"OpenProgram couldn't read agy's sign-in in {keyring.where()}, so it doesn't know who "
-                            f"agy is signed in to; nothing was changed ({exc})") from exc
+                            f"agy is signed in to; nothing was changed ({exc})",
+                            zh=f"OpenProgram 无法读取 {keyring.where()} 中 agy 的登录信息，因此不知道 agy 登录了哪个账号；未作更改（{getattr(exc, 'zh', '') or exc}）") from exc
     old: Optional[Stored] = None
     if live:
         try:
             old = parse(live)
         except ValueError as exc:
             raise SwitchRefused(f"agy's sign-in in {keyring.where()} isn't one OpenProgram can read; nothing was "
-                                "changed") from exc
+                                "changed",
+                                zh=f"OpenProgram 无法读取 {keyring.where()} 中这种 agy 登录信息；未作更改") from exc
     busy = turn_under_way(home)
     if busy:
         raise TurnUnderWay(busy)
@@ -657,17 +671,18 @@ def switch(user: str) -> None:
     try:
         cur = file.read()
     except (NoEntry, KeyringError) as exc:
-        raise SwitchRefused(f"{user}'s sign-in can't be read; sign in to it again") from exc
+        raise SwitchRefused(f"{user}'s sign-in can't be read; sign in to it again", zh=f"无法读取 {user} 的登录信息；请重新登录") from exc
     try:
         held = parse(cur)
     except ValueError as exc:
-        raise SwitchRefused(f"{user}'s sign-in can't be read; sign in to it again") from exc
+        raise SwitchRefused(f"{user}'s sign-in can't be read; sign in to it again", zh=f"无法读取 {user} 的登录信息；请重新登录") from exc
     if held.email and entry.email and not _same(held.email, entry.email):
-        raise SwitchRefused(f"{user}'s home holds another account's sign-in; nothing was changed")
+        raise SwitchRefused(f"{user}'s home holds another account's sign-in; nothing was changed",
+                            zh=f"{user} 的文件夹中是另一个账号的登录信息；未作更改")
     try:
         fresh = renew(cur)
     except Renewal as exc:
-        raise SwitchRefused(f"{user}: {exc}") from exc
+        raise SwitchRefused(f"{user}: {exc}", zh=f"{user}：{exc.zh or exc}") from exc
     want = parse(fresh)
     if not want.email:
         want.email = entry.email
@@ -678,7 +693,8 @@ def switch(user: str) -> None:
             write_private(backup_path(), live.encode("utf-8"))
         except OSError as exc:
             raise SwitchRefused(f"OpenProgram couldn't keep a copy of agy's sign-in first; nothing was changed "
-                                f"({exc})") from exc
+                                f"({exc})",
+                                zh=f"OpenProgram 无法先保存 agy 登录信息的副本；未作更改（{exc}）") from exc
 
     def put_back() -> None:
         if not live:
@@ -693,21 +709,24 @@ def switch(user: str) -> None:
         keyring.write(fresh)
     except KeyringError as exc:
         put_back()
-        raise SwitchRefused(f"{keyring.where()} didn't take {user}'s sign-in: {exc}") from exc
+        raise SwitchRefused(f"{keyring.where()} didn't take {user}'s sign-in: {exc}",
+                            zh=f"{keyring.where()} 没有接受 {user} 的登录信息：{getattr(exc, 'zh', '') or exc}") from exc
     try:
         got = parse(keyring.read())
     except (NoEntry, KeyringError, ValueError):
         got = None
     if got is None or not _same(got.email, want.email) or got.refresh_token != want.refresh_token:
         put_back()
-        raise SwitchRefused(f"{keyring.where()} didn't keep {user}'s sign-in; agy is left on the account it had")
+        raise SwitchRefused(f"{keyring.where()} didn't keep {user}'s sign-in; agy is left on the account it had",
+                            zh=f"{keyring.where()} 没有保存 {user} 的登录信息；agy 仍使用原来的账号")
     if live:
         try:
             file.write(live)
         except KeyringError as exc:
             put_back()
             was = old.email if old is not None and old.email else "the account agy had"
-            raise SwitchRefused(f"OpenProgram couldn't keep {was}'s sign-in, so agy is left on it: {exc}") from exc
+            raise SwitchRefused(f"OpenProgram couldn't keep {was}'s sign-in, so agy is left on it: {exc}",
+                                zh=f"OpenProgram 无法保存 {old.email if old is not None and old.email else 'agy 原账号'} 的登录信息，因此 agy 仍使用它：{getattr(exc, 'zh', '') or exc}") from exc
     try:
         _swap(entry.slot, want.email, old.email if old is not None else "", entry.home)
     except (OSError, SwitchRefused) as exc:
@@ -753,7 +772,7 @@ def _swap(slot: str, now: str, was: str, home_id: str) -> None:
         listed = load()
         index = next((i for i, a in enumerate(listed) if a.slot == slot), -1)
         if index < 0:
-            raise SwitchRefused("the account was signed out meanwhile")
+            raise SwitchRefused("the account was signed out meanwhile", zh="该账号已在此期间退出登录")
         own = next((i for i, a in enumerate(listed) if not a.home and i != index), -1)
         named = next((i for i, a in enumerate(listed)
                       if i != index and a.home and was and _same(a.email, was)), -1)
@@ -831,7 +850,8 @@ def settle_own() -> bool:
                     FileStore(token_file(home)).write(copy)
                 except KeyringError as exc:
                     raise SwitchRefused(f"OpenProgram couldn't give {account.email} a home of its own; nothing was "
-                                        f"changed ({exc})") from exc
+                                        f"changed ({exc})",
+                                        zh=f"OpenProgram 无法为 {account.email} 创建单独的文件夹；未作更改（{exc}）") from exc
             account.home = home_id
             account.slot = new_slot(taken)
             taken.add(account.slot)
@@ -861,7 +881,7 @@ def add_signed_in(email: str, raw: str) -> str:
             except KeyringError:
                 on = ""
             if not on or _same(on, email):
-                return f"agy is signed in to {email} already."
+                return tr(f"agy is signed in to {email} already.", f"agy 已登录 {email}。")
             # agy holds another account now: this one gets a home of its own
             entry.home = new_home_id()
             entry.slot = new_slot({a.slot for a in listed})
@@ -870,11 +890,12 @@ def add_signed_in(email: str, raw: str) -> str:
             listed.append(entry)
         home = home_of(entry.home)
         if home is None:
-            raise SwitchRefused(f"{email}'s sign-in names no home OpenProgram knows")
+            raise SwitchRefused(f"{email}'s sign-in names no home OpenProgram knows", zh=f"{email} 的登录信息所在的文件夹不是 OpenProgram 创建的")
         FileStore(token_file(home)).write(raw)
         _save(listed)
     forget_agy_on()
-    return f"{email} is added to Antigravity CLI's accounts in OpenProgram."
+    return tr(f"{email} is added to Antigravity CLI's accounts in OpenProgram.",
+              f"已把 {email} 添加到 OpenProgram 中 Antigravity CLI 的账号。")
 
 
 def forget(email: str) -> bool:

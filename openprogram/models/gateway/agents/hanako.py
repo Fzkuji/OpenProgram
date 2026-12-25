@@ -52,7 +52,7 @@ from typing import Any, Callable, Optional
 from openprogram.state.files.text_encoding import read_text
 
 from .. import edit
-from ..edit import ConfigText, ConfigUnreadable
+from ..edit import ConfigText, ConfigUnreadable, Explained
 from . import local_api
 from .base import Agent, App, Field, Live, Wiring
 
@@ -100,13 +100,14 @@ def _installed() -> bool:
 installed: Callable[[], bool] = _installed
 
 
-def sealed_msg(what: str) -> str:
-    return (f"OpenHanako keeps its providers encrypted, so OpenProgram can only {what} it while it runs: "
-            "open OpenHanako and try again")
-
-
-class HanakoError(Exception):
+class HanakoError(Explained):
     pass
+
+
+def only_running(what: str, zh: str) -> HanakoError:
+    return HanakoError(f"OpenHanako keeps its providers encrypted, so OpenProgram can only {what} it while it runs: "
+                       "open OpenHanako and try again",
+                       zh=f"OpenHanako 加密保存服务商，因此 OpenProgram 只能在它运行时{zh}：请打开 OpenHanako 后重试")
 
 
 # Files
@@ -314,7 +315,7 @@ def save_plugin(folder: Path, entry: dict[str, Any]) -> None:
     file there is nothing to keep up to date, and only OpenHanako can add it."""
     file = plugin_file(folder)
     if not file.is_file():
-        raise HanakoError(sealed_msg("add OpenProgram to"))
+        raise only_running("add OpenProgram to", "加入 OpenProgram")
     _edit("json", file, sets={"displayName": entry["display_name"], "defaultBaseUrl": entry["base_url"],
                               "defaultApi": entry["api"], "models": entry["models"]})
 
@@ -330,7 +331,7 @@ def remove(folder: Path) -> None:
         return
     path = catalog_path(folder)
     if sealed(path):
-        raise HanakoError(sealed_msg("take OpenProgram out of"))
+        raise only_running("take OpenProgram out of", "移除 OpenProgram")
     if path.exists():
         _edit("json", path, deletes=[f"providers.{ID}"])
         ids = deleted(path)
@@ -386,7 +387,8 @@ def back(folder: Path, aid: str, prev: str) -> None:
         return
     if not pick:
         raise HanakoError("OpenHanako has no model of its own to go back to — add a provider in OpenHanako's "
-                          "settings, then turn OpenProgram off again")
+                          "settings, then turn OpenProgram off again",
+                          zh="OpenHanako 没有可以恢复使用的自有模型：请在 OpenHanako 的设置中添加服务商，然后再停用 OpenProgram")
     set_chat(folder, aid, pick)
 
 
@@ -402,7 +404,7 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
     folder = home()
     aid = primary_agent(folder)
     if not aid:
-        raise AgentConfigError("OpenHanako has no agent yet — open it once to make one")
+        raise AgentConfigError("OpenHanako has no agent yet — open it once to make one", zh="OpenHanako 还没有 Agent：请打开它一次以创建")
     kept = dict(kept)
     provider, mid = chat_of(folder, aid)
     if provider != ID and mid:
@@ -427,7 +429,7 @@ def _disconnect(kept: dict[str, Any]) -> None:
         if current(folder) is not None and sealed(catalog_path(folder)) and live_server(folder) is None:
             if installed():
                 # nothing changes rather than half of it, while OpenHanako can be opened to do it all
-                raise HanakoError(sealed_msg("take OpenProgram out of"))
+                raise only_running("take OpenProgram out of", "移除 OpenProgram")
             # uninstalled, it can't be opened: the model goes back in its plain
             # config and the provider stays in the sealed catalog
             gone = True
@@ -513,7 +515,7 @@ def _set_own(value: str) -> None:
     folder = home()
     aid = primary_agent(folder)
     if not aid:
-        raise AgentConfigError("OpenHanako has no agent yet — open it once to make one")
+        raise AgentConfigError("OpenHanako has no agent yet — open it once to make one", zh="OpenHanako 还没有 Agent：请打开它一次以创建")
     provider, _, mid = value.partition(":")
     try:
         set_chat(folder, aid, f"{provider}/{mid}")

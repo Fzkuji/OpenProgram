@@ -24,7 +24,7 @@ said honestly) and OpenCode's connect flow (ending on "choose a model").
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal, Optional, TypedDict
+from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 _log = logging.getLogger(__name__)
 
@@ -68,6 +68,8 @@ class KeyCheck(TypedDict):
     http_status: Optional[int]
     #: The probe's own sentence (never the key); the web prints its own words per result.
     detail: Optional[str]
+    #: The same in Chinese, where the check wrote it.
+    detail_zh: NotRequired[str]
     #: Which provider page fixes it: 'keys' for a rejected key, 'billing' for no credit.
     fix_page: Optional[Literal["keys", "billing"]]
     fix_url: Optional[str]
@@ -126,6 +128,7 @@ def check_of(provider_id: str, probe: Any) -> KeyCheck:
         "result": result,
         "http_status": getattr(probe, "http_status", None),
         "detail": getattr(probe, "detail", None),
+        **({"detail_zh": zh} if (zh := getattr(probe, "detail_zh", None)) else {}),
         "fix_page": page,  # type: ignore[typeddict-item]
         "fix_url": console_url(provider_id, page) if page else None,
         "balance": None,

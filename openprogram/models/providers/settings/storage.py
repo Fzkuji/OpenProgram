@@ -476,6 +476,8 @@ def _migrate_specs(providers: dict[str, dict[str, Any]]) -> bool:
 
 import re as _re
 
+from openprogram.host._platform.language import said, tr
+
 # kebab-case slug: lowercase alnum groups joined by single hyphens.
 _SLUG_RE = _re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
@@ -556,14 +558,14 @@ def create_custom_provider(
     label = _normalize_label(label or "")
     base_url = (base_url or "").strip()
     if not base_url:
-        return {"ok": False, "error": "base_url is required"}
+        return {"ok": False, "error": tr("base_url is required", "必须提供 base_url")}
 
     if local:
         from ..catalog.local import validate_local_url
         try:
             validate_local_url(base_url)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": said(exc)}
         remote: dict[str, Any] = {}
     else:
         # another computer's OpenProgram: its gateway, every API at its
@@ -583,12 +585,12 @@ def create_custom_provider(
                 if not _SLUG_RE.match(pid):
                     return {
                         "ok": False,
-                        "error": "id must be a kebab-case slug (a-z, 0-9, hyphens)",
+                        "error": tr("id must be a kebab-case slug (a-z, 0-9, hyphens)", "id 必须由小写字母 a-z、数字和连字符组成"),
                     }
                 if _resolve_alias(pid) != pid:
                     return {
                         "ok": False,
-                        "error": f"{pid!r} is a reserved alias — pick another id",
+                        "error": tr(f"{pid!r} is a reserved alias — pick another id", f"{pid} 是保留的别名，请选择其他 ID"),
                     }
                 if pid in _known_provider_ids() or (
                     isinstance(cfg.get(pid), dict)
@@ -596,14 +598,14 @@ def create_custom_provider(
                 ):
                     return {
                         "ok": False,
-                        "error": f"provider {pid!r} already exists",
+                        "error": tr(f"provider {pid!r} already exists", f"服务商 {pid} 已存在"),
                     }
             else:
                 base_pid = _slugify(label)
                 if not base_pid:
                     return {
                         "ok": False,
-                        "error": "name must contain letters or digits (a-z, 0-9)",
+                        "error": tr("name must contain letters or digits (a-z, 0-9)", "名称必须包含字母或数字（a-z、0-9）"),
                     }
                 pid = base_pid
                 n = 2
@@ -658,7 +660,7 @@ def delete_custom_provider(provider_id: str) -> dict[str, Any]:
             if not isinstance(pcfg, dict) or pcfg.get("source") != "custom":
                 result = {
                     "ok": False,
-                    "error": f"{pid!r} is not a custom provider",
+                    "error": tr(f"{pid!r} is not a custom provider", f"{pid} 不是自定义服务商"),
                 }
                 return
             del providers[pid]
@@ -695,11 +697,11 @@ def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *
     from openprogram.models.providers.catalog.metadata import default_api_for
     mid = (model_id or "").strip()
     if not mid:
-        return {"ok": False, "error": "model id is required"}
+        return {"ok": False, "error": tr("model id is required", "必须提供模型 ID")}
     from ..catalog.local import is_local_provider
     local = is_local_provider(provider_id)
     if any(value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0) for value in (context_window, max_tokens)):
-        return {"ok": False, "error": "token limits must be positive integers"}
+        return {"ok": False, "error": tr("token limits must be positive integers", "token 上限必须是正整数")}
     known_provider = _is_known_provider(provider_id)
     fallback_api = default_api_for(provider_id) or "openai-completions"
     fallback_base_url = _resolve_base_url(provider_id) or ""
@@ -711,7 +713,7 @@ def add_manual_model(provider_id: str, model_id: str, name: str | None = None, *
             ):
                 return {
                     "ok": False,
-                    "error": f"unknown provider {provider_id!r}",
+                    "error": tr(f"unknown provider {provider_id!r}", f"没有服务商 {provider_id}"),
                 }
             pcfg = cfg.setdefault(provider_id, {})
             resolved_base_url = (
@@ -772,15 +774,15 @@ def set_provider_config(provider_id: str, patch: dict[str, Any]) -> dict[str, An
         try:
             validate_local_url(patch["base_url"].strip())
         except ValueError as exc:
-            return {"error": str(exc)}
+            return {"error": said(exc)}
     if ("server_autostart" in patch or "server_command" in patch) and not is_local_provider(provider_id):
-        return {"error": "Only a local provider's server can be started on demand"}
+        return {"error": tr("Only a local provider's server can be started on demand", "只有本地服务商的服务器可以按需启动")}
     command = patch.get("server_command")
     if command is not None and not (
         isinstance(command, str)
         or (isinstance(command, list) and all(isinstance(part, str) and part for part in command))
     ):
-        return {"error": "server_command must be a command line or a list of arguments"}
+        return {"error": tr("server_command must be a command line or a list of arguments", "server_command 必须是一条命令或参数列表")}
     with _cache_lock:
 
         def set_config(cfg: dict[str, Any]) -> dict[str, Any]:

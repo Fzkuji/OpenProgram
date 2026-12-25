@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 from openprogram.host._platform.filesystem import remove_tree, replace_file
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import read, said, tr
 from openprogram.interfaces.cli.commands.capabilities._words import word
 from openprogram.interfaces.cli.terminal import fit
 
@@ -178,7 +178,7 @@ def program_rows() -> list[dict]:
 
     for status in package_statuses():
         rows.append(row(status["name"], "package", status["name"], status["state"], status["path"],
-                        entries=status["entries"], note=status["error"] or status["note"]))
+                        entries=status["entries"], note=read(status, "error") or read(status, "note")))
 
     recorded = set()
     for definition in catalog.installed():
@@ -315,18 +315,18 @@ def _cmd_check(directory: str, *, message: str = "", as_json: bool = False) -> i
     except CheckFailed as exc:
         report = exc.report
     except (OSError, RuntimeError, ValueError) as exc:
-        report = {"ok": False, "problems": [f"{type(exc).__name__}: {exc}"]}
+        report = {"ok": False, "problems": [f"{type(exc).__name__}: {exc}"], "problems_zh": [f"{type(exc).__name__}: {said(exc)}"]}
     if as_json:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0 if report.get("ok") else 1
     if not report.get("ok"):
-        for problem in report.get("problems") or []:
+        for problem in read(report, "problems") or []:
             print(tr(f"error: {problem}", f"错误：{problem}"), file=sys.stderr)
         if report.get("traceback"):
             print(report["traceback"].rstrip(), file=sys.stderr)
         tests = report.get("tests") or {}
         if tests.get("ran") and not tests.get("passed"):
-            print(tests.get("output", "").rstrip(), file=sys.stderr)
+            print(read(tests, "output").rstrip(), file=sys.stderr)
             print(tr("Tests failed; nothing was committed.", "测试失败，没有提交任何内容。"), file=sys.stderr)
         return 1
     application = report.get("application")
@@ -382,16 +382,14 @@ def _install_dependencies(dest: str, label: str) -> None:
 
     try:
         requirements = dependencies.declared(Path(dest))
-        found = dependencies.problems(requirements)
-        if found:
-            raise dependencies.DependencyError(" ".join(found))
+        dependencies.require_installable(requirements)
         if not requirements:
             return
         by_owner = {**dependencies.program_declarations(exclude=Path(dest).name), Path(dest).name: requirements}
         dependencies.publish(dependencies.build(by_owner))
     except dependencies.DependencyError as exc:
         print(tr(f"[!] {label}: cloned, but its Python packages were not installed: {exc}",
-                 f"[!] {label}：已克隆，但没有安装它的 Python 包：{exc}"))
+                 f"[!] {label}：已克隆，但没有安装它的 Python 包：{said(exc)}"))
 
 
 def _record_application(directory: str, *, replace: bool = False, trust: bool = False) -> dict:
@@ -494,7 +492,7 @@ def _install_git(ref: str, *, upgrade: bool = False, replace: bool = False, trus
     if "package" in kinds:
         from openprogram.programs._host.packages import name_problem
         problem = name_problem(name, dest)
-        print(tr(f"[!] {name}: {problem}", f"[!] {name}：{problem}") if problem else
+        print(tr(f"[!] {name}: {problem[0]}", f"[!] {name}：{problem[1]}") if problem else
               tr(f"[ok] {name}: package; it loads once `openprogram programs check` has passed.",
                  f"[ok] {name}：包；通过 `openprogram programs check` 后加载。"))
     if "application" in kinds:

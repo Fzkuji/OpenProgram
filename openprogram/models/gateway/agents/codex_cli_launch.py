@@ -15,6 +15,8 @@ import sys
 import tempfile
 import tomllib
 
+from openprogram.host._platform.language import explained
+
 
 def _read(path: Path) -> dict:
     try:
@@ -45,10 +47,10 @@ def _native_catalog(binary: str, native: Path, private: Path) -> tuple[Path, lis
     from openprogram.host._platform.process_ownership import run_with_deadline
     result = run_with_deadline([binary, "debug", "models", "--bundled"], timeout=15)
     if result.returncode:
-        raise ValueError("This Codex version could not provide its bundled model catalog")
+        raise explained(ValueError("This Codex version could not provide its bundled model catalog"), "这个 Codex 版本不能提供它内置的模型目录")
     entries = json.loads(result.stdout)["models"]
     if not entries:
-        raise ValueError("Codex returned an empty bundled model catalog")
+        raise explained(ValueError("Codex returned an empty bundled model catalog"), "Codex 返回的内置模型目录为空")
     with tempfile.NamedTemporaryFile(dir=private, delete=False) as tmp:
         tmp.write(result.stdout)
     try:
@@ -72,7 +74,7 @@ def _openai_url(binary: str, native: dict) -> str:
         return base + "/codex"
     if "api key" in status or "not logged in" in status:
         return "https://api.openai.com/v1"
-    raise ValueError("Codex could not identify its native login for this model route")
+    raise explained(ValueError("Codex could not identify its native login for this model route"), "Codex 无法为这个模型的线路识别它自己的登录")
 
 
 def _explicit_profile(native: Path, args: list[str]) -> dict:
@@ -104,7 +106,7 @@ def _launch_defaults(binary: str, native: Path, args: list[str], env: dict) -> d
         table = (cli.get("model_providers") or {}).get("openprogram") or {}
         key = table.get("experimental_bearer_token")
         if not key or not table.get("base_url"):
-            raise ValueError("Codex CLI's gateway configuration is incomplete")
+            raise explained(ValueError("Codex CLI's gateway configuration is incomplete"), "Codex CLI 的网关配置不完整")
         # A separate provider ID prevents desktop-only provider options from
         # being merged back by the native layered config loader.
         provider = "openprogram_cli"
@@ -135,7 +137,7 @@ def _launch_defaults(binary: str, native: Path, args: list[str], env: dict) -> d
             if "model" not in overrides:
                 listed = [m for m in entries if m.get("visibility") == "list" and m.get("slug")]
                 if not listed:
-                    raise ValueError("Codex's native catalog does not identify a default model")
+                    raise explained(ValueError("Codex's native catalog does not identify a default model"), "Codex 自己的模型目录没有指定默认模型")
                 overrides["model"] = min(listed, key=lambda m: m.get("priority", 9999))["slug"]
 
     # A server injected into the desktop's global file must not be present

@@ -40,6 +40,7 @@ from typing import Any
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.server.rbac import require_owner_route
 
 _log = logging.getLogger(__name__)
@@ -217,7 +218,7 @@ def register(app):
                 requested_label, allow_empty=True
             )
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
         method = method.strip()
         if not method:
             from openprogram.models.auth.login.login_method_registry import default_method
@@ -286,7 +287,9 @@ def register(app):
                 from openprogram.models.auth.methods.pkce_oauth import OAuthExchangeError
                 from openprogram.models.auth.types import AuthConfigError
                 sess.error_code = e.category if isinstance(e, OAuthExchangeError) else None
-                sess.error = str(e) if isinstance(e, (AuthConfigError, OAuthExchangeError, TimeoutError, ValueError)) else f"{e.__class__.__name__}: {e}"
+                plain = isinstance(e, (AuthConfigError, OAuthExchangeError, TimeoutError, ValueError))
+                english = str(e) if plain else f"{e.__class__.__name__}: {e}"
+                sess.error = tr(english, getattr(e, "zh", "") or english)
             finally:
                 if not sess.done:
                     sess.done = True

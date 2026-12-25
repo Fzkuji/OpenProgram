@@ -158,7 +158,7 @@ def _cmd_download_model(model: str | None = None, *, as_json: bool = False) -> i
     try:
         path = stt.download_local_model(target)
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json({"model": target, "path": str(path)})
     else:
