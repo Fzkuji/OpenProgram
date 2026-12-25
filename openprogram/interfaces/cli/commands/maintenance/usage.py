@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from openprogram.host._platform.language import current, said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 
 
@@ -11,7 +12,7 @@ def _since_until(days: int | None) -> tuple[float | None, float | None]:
     if days is None:
         return None, None
     if days <= 0:
-        raise ValueError("--days must be positive")
+        raise ValueError(tr("--days must be positive", "--days 必须大于 0"))
     now = time.time()
     return now - (days * 86400.0), now
 
@@ -46,7 +47,7 @@ def _cmd_summary(*, days: int | None = None, as_json: bool = False) -> int:
     try:
         since, until = _since_until(days)
     except ValueError as exc:
-        return emit_error(str(exc), as_json=as_json, code=2)
+        return emit_error(said(exc), as_json=as_json, code=2)
 
     kw = {"since": since, "until": until}
     totals = default_ledger.query(**kw)
@@ -117,19 +118,24 @@ def _cmd_summary(*, days: int | None = None, as_json: bool = False) -> int:
         return 0
 
     t = payload["totals"]
-    print(f"Total tokens:   {t['total_tokens']:,} (in {t['input_tokens']:,}, out {t['output_tokens']:,}, cache_read {t['cache_read_tokens']:,})")
-    print(f"Events:         {t['events']}")
-    print(f"Billed cost:    ${t['billed_cost']:.4f}  (included list: ${t['included_cost']:.4f}, unpriced: {t['unpriced_events']})")
+    print(tr(f"Total tokens:   {t['total_tokens']:,} (in {t['input_tokens']:,}, out {t['output_tokens']:,}, "
+             f"cache_read {t['cache_read_tokens']:,})",
+             f"总 token 数：{t['total_tokens']:,}（输入 {t['input_tokens']:,}，输出 {t['output_tokens']:,}，"
+             f"缓存读取 {t['cache_read_tokens']:,}）"))
+    print(tr(f"Events:         {t['events']}", f"调用次数：  {t['events']}"))
+    print(tr(f"Billed cost:    ${t['billed_cost']:.4f}  (included list: ${t['included_cost']:.4f}, unpriced: {t['unpriced_events']})",
+             f"计费金额：  ${t['billed_cost']:.4f}（套餐内按 API 价约 ${t['included_cost']:.4f}，"
+             f"{t['unpriced_events']} 次调用无价格）"))
     if model_rows:
         print()
         print(format_table(
-            ["provider/model", "tokens", "events", "cost"],
+            [tr("provider/model", "服务商/模型"), tr("tokens", "token 数"), tr("events", "调用次数"), tr("cost", "费用")],
             [
                 [
                     f"{r['provider']}/{r['model']}" if r["provider"] else (r["model"] or "-"),
                     f"{r['total_tokens']:,}",
                     str(r["events"]),
-                    "Included" if r["included"] else f"${r['cost']:.4f}",
+                    tr("Included", "套餐内") if r["included"] else f"${r['cost']:.4f}",
                 ]
                 for r in model_rows
             ],
@@ -139,8 +145,8 @@ def _cmd_summary(*, days: int | None = None, as_json: bool = False) -> int:
 
         print()
         print(format_table(
-            ["source", "tokens", "events", "list price"],
-            [[call_kind_name(r["kind"]), f"{r['total_tokens']:,}", str(r["events"]), f"${r['cost']:.4f}"]
+            [tr("source", "来源"), tr("tokens", "token 数"), tr("events", "调用次数"), tr("list price", "API 价")],
+            [[call_kind_name(r["kind"], int(current() == "zh")), f"{r['total_tokens']:,}", str(r["events"]), f"${r['cost']:.4f}"]
              for r in kind_rows],
         ))
     return 0
@@ -150,7 +156,7 @@ def _cmd_trend(*, days: int = 30, bucket: str = "day", group: str | None = None,
     from openprogram.models.usage.ledger import default_ledger
 
     if bucket not in ("day", "hour"):
-        return emit_error("--bucket must be 'day' or 'hour'", as_json=as_json, code=2)
+        return emit_error(tr("--bucket must be 'day' or 'hour'", "--bucket 必须是 'day' 或 'hour'"), as_json=as_json, code=2)
     bucket_secs = 86400 if bucket == "day" else 3600
     days = max(1, min(int(days), 366))
     group_by = [bucket] + ([group] if group else [])
@@ -179,10 +185,10 @@ def _cmd_trend(*, days: int = 30, bucket: str = "day", group: str | None = None,
         emit_json({"bucket": bucket, "days": days, "group": group or "", "points": points})
         return 0
     if not points:
-        print("No usage trend data in window.")
+        print(tr("No usage trend data in window.", "这段时间内没有用量数据。"))
         return 0
     fmt = "%Y-%m-%d" if bucket == "day" else "%Y-%m-%d %H:00"
-    headers = ["time", *([group] if group else []), "tokens", "events", "cost"]
+    headers = [tr("time", "时间"), *([group] if group else []), tr("tokens", "token 数"), tr("events", "调用次数"), tr("cost", "费用")]
     table_rows = []
     for p in points:
         label = time.strftime(fmt, time.localtime(p["ts"]))
@@ -205,7 +211,7 @@ def _cmd_harnesses(*, days: int = 30, as_json: bool = False) -> int:
         return 0
     agents = data.get("agents") or []
     if not agents:
-        print("No third-party harness usage found.")
+        print(tr("No third-party harness usage found.", "没有找到第三方 Harness 的用量。"))
         return 0
     table_rows = [
         [
@@ -216,7 +222,7 @@ def _cmd_harnesses(*, days: int = 30, as_json: bool = False) -> int:
         ]
         for a in agents
     ]
-    print(format_table(["harness", "sessions", "tokens", "cost"], table_rows))
+    print(format_table(["harness", tr("sessions", "对话数"), tr("tokens", "token 数"), tr("cost", "费用")], table_rows))
     return 0
 
 
@@ -225,7 +231,7 @@ def _cmd_tuning(*, days: float = 30.0, as_json: bool = False) -> int:
     from openprogram.runtime.context.token_accounting.tuning import tune
 
     if not 1 <= days <= 90:
-        return emit_error("--days must be in [1, 90]", as_json=as_json, code=2)
+        return emit_error(tr("--days must be in [1, 90]", "--days 必须在 1 到 90 之间"), as_json=as_json, code=2)
     res = tune(days=days, ledger=default_ledger).to_dict()
     if as_json:
         emit_json(res)

@@ -4,7 +4,16 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from openprogram.host._platform.language import read, said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+
+
+def _yes(value: object) -> str:
+    return tr(str(bool(value)), "是" if value else "否")
+
+
+def _not_found(agent_id: str, as_json: bool) -> int:
+    return emit_error(tr(f"Gateway agent {agent_id!r} not found", f"没有网关 Agent {agent_id!r}"), as_json=as_json)
 
 
 def _agent_status_dict(agent) -> dict[str, Any]:
@@ -43,13 +52,13 @@ def _cmd_status(*, as_json: bool = False) -> int:
     if as_json:
         emit_json(payload)
         return 0
-    print(f"Restore on quit: {restore_quit}")
-    print(f"Detected agents: {len(agent_rows)}")
+    print(tr(f"Restore on quit: {restore_quit}", f"退出时恢复配置：{_yes(restore_quit)}"))
+    print(tr(f"Detected agents: {len(agent_rows)}", f"检测到的 Agent：{len(agent_rows)} 个"))
     if agent_rows:
         print()
         print(format_table(
-            ["id", "name", "kind", "connected"],
-            [[r["id"], r["name"], r["kind"], str(bool(r.get("connected")))] for r in agent_rows],
+            ["id", tr("name", "名称"), tr("kind", "类型"), tr("connected", "已连接")],
+            [[r["id"], r["name"], r["kind"], _yes(r.get("connected"))] for r in agent_rows],
         ))
     return 0
 
@@ -63,11 +72,11 @@ def _cmd_agents(*, include_all: bool = False, as_json: bool = False) -> int:
         emit_json({"agents": rows, "all": include_all})
         return 0
     if not rows:
-        print("No gateway agents found.")
+        print(tr("No gateway agents found.", "没有找到网关 Agent。"))
         return 0
     print(format_table(
-        ["id", "name", "kind", "protocol", "connected"],
-        [[r["id"], r["name"], r["kind"], r["protocol"], str(bool(r.get("connected")))] for r in rows],
+        ["id", tr("name", "名称"), tr("kind", "类型"), tr("protocol", "协议"), tr("connected", "已连接")],
+        [[r["id"], r["name"], r["kind"], r["protocol"], _yes(r.get("connected"))] for r in rows],
     ))
     return 0
 
@@ -77,7 +86,7 @@ def _cmd_connect(agent_id: str, *, model: str | None = None, as_json: bool = Fal
 
     agent = find(agent_id)
     if agent is None:
-        return emit_error(f"Gateway agent {agent_id!r} not found", as_json=as_json)
+        return _not_found(agent_id, as_json)
     from openprogram.host._platform.keychain import explicit_act
     from openprogram.models.gateway.kept_picks import kept
 
@@ -88,11 +97,11 @@ def _cmd_connect(agent_id: str, *, model: str | None = None, as_json: bool = Fal
         with explicit_act():
             res = engine.connect(agent.id, values)
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json({"agent_id": agent.id, **res})
     else:
-        print(f"Connected gateway agent {agent.id!r}")
+        print(tr(f"Connected gateway agent {agent.id!r}", f"已连接网关 Agent {agent.id!r}"))
     return 0
 
 
@@ -101,7 +110,7 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
 
     agent = find(agent_id)
     if agent is None:
-        return emit_error(f"Gateway agent {agent_id!r} not found", as_json=as_json)
+        return _not_found(agent_id, as_json)
     from openprogram.host._platform.keychain import explicit_act
 
     try:
@@ -109,13 +118,13 @@ def _cmd_disconnect(agent_id: str, *, as_json: bool = False) -> int:
         with explicit_act():
             res = engine.disconnect(agent.id)
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json({"agent_id": agent.id, **res})
     else:
-        print(f"Disconnected gateway agent {agent.id!r}")
+        print(tr(f"Disconnected gateway agent {agent.id!r}", f"已断开网关 Agent {agent.id!r}"))
         if res.get("notice"):
-            print(res["notice"])
+            print(read(res, "notice"))
     return 0
 
 
@@ -133,7 +142,7 @@ def _cmd_disconnect_all(*, as_json: bool = False) -> int:
     if as_json:
         emit_json({"disconnected_all": True, "errors": []})
     else:
-        print("Disconnected all gateway agents.")
+        print(tr("Disconnected all gateway agents.", "已断开所有网关 Agent。"))
     return 0
 
 
@@ -147,9 +156,9 @@ def _cmd_lifecycle(verb: str, *, as_json: bool = False) -> int:
         return 1 if errors else 0
     if errors:
         for err in errors:
-            print(f"[warn] {err}")
+            print(tr("[warn] ", "[警告] ") + str(err))
         return 1
-    print(f"Gateway {verb} complete.")
+    print(tr(f"Gateway {verb} complete.", "已重新写入网关配置。" if verb == "rewire" else "已重新同步网关配置和模型。"))
     return 0
 
 
@@ -162,7 +171,7 @@ def _cmd_quotas(*, kept: bool = False, as_json: bool = False) -> int:
         return 0
     providers = data.get("providers") or data
     if not providers:
-        print("No quota data.")
+        print(tr("No quota data.", "没有额度数据。"))
         return 0
     if isinstance(providers, dict):
         for k, v in providers.items():
@@ -180,10 +189,10 @@ def _cmd_accounts(*, provider: str = "", as_json: bool = False) -> int:
         emit_json({"accounts": rows})
         return 0
     if not rows:
-        print("No gateway accounts.")
+        print(tr("No gateway accounts.", "没有网关账号。"))
         return 0
     print(format_table(
-        ["provider", "label", "status", "model"],
+        [tr("provider", "服务商"), tr("label", "名称"), tr("status", "状态"), tr("model", "模型")],
         [
             [
                 str(r.get("provider") or "-"),
