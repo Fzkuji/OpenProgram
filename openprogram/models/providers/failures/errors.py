@@ -483,10 +483,15 @@ _SAID_STATUS = re.compile(
 
 def _is_own(exc: BaseException) -> bool:
     """An error of the program itself, or a refusal it words itself (``zh``): its
-    words name a key, a file or a setting and say nothing about the provider."""
+    words name a key, a file or a setting and say nothing about the provider.
+    A credential's error and one that only has its Chinese in its text (``Both``)
+    are read: they say that a sign-in, a helper or a connection failed."""
+    from openprogram.models.auth.types import AuthError
+
     return (isinstance(exc, (LookupError, TypeError, AttributeError, ImportError, AssertionError, ArithmeticError))
             or isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or bool(exc.errno and exc.filename))
-            or type(exc).__name__ == "MemoryPolicyError" or bool(chinese_of(exc)))
+            or type(exc).__name__ == "MemoryPolicyError"
+            or bool(getattr(exc, "zh", "")) and not isinstance(exc, AuthError))
 
 
 def _text_of(chain: list[BaseException]) -> str:

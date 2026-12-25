@@ -75,7 +75,8 @@ openprogram sessions send a41c "use the new one"</code></pre>
 <h2 id="language">Language</h2>
 <pre translate="no"><code>openprogram language          # show it
 openprogram language zh       # auto, en or zh
-OPENPROGRAM_LANG=zh openprogram status   # one start</code></pre>
+OPENPROGRAM_LANG=zh openprogram status   # one start
+$env:OPENPROGRAM_LANG = 'zh'; openprogram status   # PowerShell: until this window closes</code></pre>
 <p>On a terminal every answer of the command line comes in English or Chinese. <code translate="no">auto</code>, the default, follows the computer. The same setting holds for the <a href="tui.html#language">terminal interface</a>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Output</th><th scope="col">Language</th></tr></thead>

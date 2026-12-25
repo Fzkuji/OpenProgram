@@ -104,6 +104,8 @@ _RESOURCE_REASON_CODES = (
     "delivery.refused",
     "delivery.not_started",
     "delivery.inbox_full",
+    "delivery.stopped",
+    "delivery.deleted",
     "completed",
 )
 

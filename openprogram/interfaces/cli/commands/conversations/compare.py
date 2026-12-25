@@ -206,7 +206,7 @@ def _state(worker: _Worker, session_id: str, message_id: str | None) -> dict[str
         except (ConnectionClosed, OSError, WorkerTurnError) as exc:
             worker.close()
             if time.monotonic() >= until:
-                raise _Refused(tr(f"The connection to OpenProgram was lost: {exc}", f"与 OpenProgram 的连接已断开：{exc}"),
+                raise _Refused(tr(f"The connection to OpenProgram was lost: {exc}", f"与 OpenProgram 的连接已断开：{said(exc)}"),
                                "disconnected") from exc
             time.sleep(_POLL_S)
 

@@ -735,7 +735,7 @@ class _Run:
                 return get_credential_provider().prepare(cred)
             except AuthError as err:
                 if isinstance(err, (AuthNeedsReauthError, AuthReadOnlyError)):
-                    mark(self.provider, cred.id, "needs_login", message=str(err))
+                    mark(self.provider, cred.id, "needs_login", message=str(err), message_zh=err.zh)
                 self._note_refresh_failure(cred, err)
                 self.tried.add(cred.id)
             except TimeoutError as err:

@@ -443,7 +443,7 @@ def _apply_rewind(
         if result.get("status") != "committed":
             if result.get("error") == "stale_plan":
                 return {"__error__": (Both("Files changed since you asked to rewind. Rewind again.",
-                                           "请求回退之后文件有变化，请重新回退。"), 409)}
+                                           "请求回退之后文件有变化，请重新回退。"), 409), "code": "stale_plan"}
             return {
                 "__error__": (result.get("error") or Both("Could not restore the files", "无法恢复文件"), 409),
                 "status": result.get("status"),

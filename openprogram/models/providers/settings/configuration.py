@@ -28,7 +28,7 @@ import os
 import shutil
 from pathlib import Path
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, said, tr
 from openprogram.state.files.text_encoding import read_text
 
 
@@ -164,9 +164,9 @@ PROVIDER_CONFIG: dict[str, dict] = {
         "label": "ChatGPT Codex (OAuth)",
         "type": "cli-oauth",
         "description": (
-            tr("Use your ChatGPT Plus/Pro/Business subscription via the Codex CLI. "
-               "Requires `codex` on PATH and a one-time `codex login --device-auth`.",
-               "通过 Codex CLI 使用 ChatGPT Plus/Pro/Business 订阅。需要 PATH 中有 codex，并运行一次 codex login --device-auth。")
+            Both("Use your ChatGPT Plus/Pro/Business subscription via the Codex CLI. "
+                 "Requires `codex` on PATH and a one-time `codex login --device-auth`.",
+                 "通过 Codex CLI 使用 ChatGPT Plus/Pro/Business 订阅。需要 PATH 中有 codex，并运行一次 codex login --device-auth。")
         ),
         "steps": [
             {"id": "check_cli",    "label": "Check codex CLI installed", "run": _codex_check_cli},
@@ -185,7 +185,7 @@ def list_providers() -> list[dict]:
             "id": pid,
             "label": entry["label"],
             "type": entry["type"],
-            "description": entry.get("description", ""),
+            "description": said(entry.get("description", "")),
             "step_ids": [s["id"] for s in entry["steps"]],
         }
         for pid, entry in PROVIDER_CONFIG.items()
@@ -193,7 +193,8 @@ def list_providers() -> list[dict]:
 
 
 def get_provider(provider: str) -> dict | None:
-    return PROVIDER_CONFIG.get(provider)
+    entry = PROVIDER_CONFIG.get(provider)
+    return entry and {**entry, "description": said(entry.get("description", ""))}
 
 
 def run_step(provider: str, step_id: str, context: dict) -> dict:

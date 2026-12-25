@@ -283,7 +283,9 @@ def _decide(access: Access, call_id: str, name: str, arguments: dict[str, Any]
             return False, refusal.outside_agent(runs.tool.name, command, "NO_ONE_TO_APPROVE"), None
         answer = access.turn.ask(
             ask_live_approval, owner, call_id, tool=runs.tool.name, arguments=command,
-            allowed_scopes=("once",), ended=access.ended.is_set,
+            allowed_scopes=("once",),
+            # An agent that gave its call up (its own time limit) waits for no answer: the card is taken back.
+            ended=lambda: access.ended.is_set() or bool(call_id) and call_id not in access.turn.open_cards,
             allowed_now=allowed_now(access.req, tool=name, arguments=arguments),
         )
         if not answer.allowed:

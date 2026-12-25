@@ -316,7 +316,10 @@ def resolve(root: Path, row: dict | None = None) -> dict:
         if definition["dataSchema"] != reviewed.get("dataSchema", 1) or definition["scope"] != reviewed.get("scope", "global"):
             raise ValueError(Both("dataSchema/scope changes require an explicit migration; not loaded", "dataSchema 或 scope 的变化需要明确迁移；没有加载"))
         if needs_trust(definition) and not trusted(row):
-            raise ValueError(Both("the source now needs trust (" + trust_prompt(definition) + "); reinstall it", "来源现在需要信任，因为它包含在本机运行的受信任代码；请检查后重新安装"))
+            raise ValueError(Both("the source now needs trust (" + trust_prompt(definition) + "); reinstall it", "来源现在需要信任，因为它包含在本机运行的受信任代码"
+                                  + ("，并且 files.project.write 允许它在绑定的项目中创建和替换文件"
+                                     if "files.project.write" in definition.get("capabilities", ()) else "")
+                                  + "；请检查后重新安装"))
     check_tree(root)
     return {**definition, "digest": package_digest(root), "path": str(root)}
 

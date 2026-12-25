@@ -267,7 +267,7 @@ def _memory_edit(root, path: str) -> int:
     try:
         validate_writable_path(relative)
     except TransactionError as exc:
-        print(tr(f"Cannot edit {relative}: {exc.message}", f"不能编辑 {relative}：{exc.message}"))
+        print(tr(f"Cannot edit {relative}: {exc.message}", f"不能编辑 {relative}：{said(exc)}"))
         return 1
     if not target.is_file():
         print(tr(f"No memory file at {relative!r}.", f"没有记忆文件 {relative!r}。"))

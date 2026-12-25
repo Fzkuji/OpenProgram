@@ -66,7 +66,7 @@ CONTEXT = 128000
 OUTPUT = 32000
 LINE_LIMIT = 64 << 20
 #: How long one connection to the daemon may take, a pipe's included.
-WAIT = 60.0
+WAIT = 60
 
 _mu = threading.Lock()
 

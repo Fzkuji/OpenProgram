@@ -925,7 +925,9 @@ def notice_text(jobs: list[Job]) -> str:
             if detail := (job.error or "").removeprefix(not_delivered(agent_name(job), job.reason_code or "")[0]).strip():
                 lines.append(f"Details: {detail}")
             lines.append("The message:")
-            lines.append(clip_reply(str((job.deferred_inbox or {}).get("message") or job.prompt), job.id))
+            message = str((job.deferred_inbox or {}).get("message") or job.prompt)
+            # One from an entry has no Job that could be read for the rest.
+            lines.append(message.strip() if job.source == "inbox" else clip_reply(message, job.id))
             continue
         if kind == "idle":
             lines.append("Its latest reply:")
