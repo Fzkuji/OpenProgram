@@ -26,6 +26,7 @@
 <tr><th scope="row">Agent run</th><td>Answers in English inside, whoever asked: what a tool returns is read by the model</td></tr>
 <tr><th scope="row">Kept text</th><td>Is stored in English with its Chinese beside it (<code translate="no">message_zh</code>, <code translate="no">content_zh</code>, <code translate="no">error_zh</code>); the client picks. An exception carries it as <code translate="no">zh</code>, through every error that wraps it; a <a href="../providers/reliability/error-taxonomy-propagation.html#new-failure">failed reply</a> keeps both</td></tr>
 <tr><th scope="row">Refused file action</th><td>Names its code where it is refused (<code translate="no">Refusal</code>) and is kept in English for a repeated request; <code translate="no">files/reasons.py</code> looks up the Chinese by the sentence as the answer is sent. A sentence without one stays English, with the same code</td></tr>
+<tr><th scope="row">Sentence by a code</th><td>Is written once, on the Worker's side, in both languages. <code translate="no">SEND_REFUSALS</code> is generated into the web page, the terminal interface and the phone App, because a refused message is told by its code. The answers about <a href="../integrations/own-computers.html">paired computers</a> bring <code translate="no">message_zh</code> and <code translate="no">reason_text_zh</code>, those about knowledge collections <code translate="no">reason_zh</code>. For these a client has no table of its own</td></tr>
 <tr><th scope="row">Post without a request</th><td>A question or a notice in a chat asks for the language of that chat</td></tr>
 </tbody>
 </table>
@@ -45,3 +46,4 @@
 
 <h2>Implementation status</h2>
 <p>Implemented as described. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>
+<p>Not implemented: the phone App still shows a refused message from a Chinese table of its own in <code translate="no">TelegramWorld.swift</code>, not the generated <code translate="no">messageZh</code>.</p>

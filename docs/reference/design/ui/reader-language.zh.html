@@ -26,6 +26,7 @@
 <tr><th scope="row">Agent 运行</th><td>内部始终使用英文，与谁提出请求无关：工具返回的内容由模型读取</td></tr>
 <tr><th scope="row">保存的文字</th><td>以英文保存，并附上中文（<code translate="no">message_zh</code>、<code translate="no">content_zh</code>、<code translate="no">error_zh</code>），由客户端选择。异常用 <code translate="no">zh</code> 携带中文，包装它的错误不会丢掉它；<a href="../providers/reliability/error-taxonomy-propagation.zh.html#new-failure">失败的回复</a>两者都保存</td></tr>
 <tr><th scope="row">被拒绝的文件操作</th><td>在拒绝处给出代码（<code translate="no">Refusal</code>），并以英文为重复的请求保存；<code translate="no">files/reasons.py</code> 在发送回答时按句子查找中文。没有中文的句子保持英文，代码不变</td></tr>
+<tr><th scope="row">由代码决定的句子</th><td>只在 Worker 一侧以两种语言写一次。<code translate="no">SEND_REFUSALS</code> 会生成到网页、终端界面和手机 App 中，因为被拒绝的消息只给出代码。关于<a href="../integrations/own-computers.zh.html">已配对电脑</a>的回答带有 <code translate="no">message_zh</code> 和 <code translate="no">reason_text_zh</code>，关于知识库的回答带有 <code translate="no">reason_zh</code>。对于这些句子，客户端没有自己的对照表</td></tr>
 <tr><th scope="row">不对应请求的消息</th><td>发到聊天中的提问或通知使用该聊天的语言</td></tr>
 </tbody>
 </table>
@@ -45,3 +46,4 @@
 
 <h2>实现状态</h2>
 <p>已按上述设计实现。只有英文的部分：日志、给模型的文字、JSON、纯文本聊天、<code translate="no">openprogram setup</code>，以及<a href="../../../interfaces/cli.zh.html#language">命令行页面</a>没有列出的命令的回答。</p>
+<p>尚未实现：手机 App 仍用 <code translate="no">TelegramWorld.swift</code> 中自己的中文对照表显示被拒绝的消息，没有使用生成的 <code translate="no">messageZh</code>。</p>

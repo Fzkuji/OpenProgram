@@ -5,7 +5,7 @@
 The definition is ``runtime/execution/control/command_schema.py`` (execution
 commands), ``interfaces/server/wire_schema.py`` (the chat command and the
 frames that answer) and ``interfaces/send_refusal.py`` (the codes that refuse a
-send). The TypeScript goes to the Web app and the terminal
+send, with their sentences). The TypeScript goes to the Web app and the terminal
 client, the Swift to the iOS app. ``generate_transcript_types.py`` and
 ``generate_provider_status_types.py`` render their own schemas with the same
 functions.
@@ -211,7 +211,7 @@ def render_swift(header: str, *, sent: Sequence[type], received: Sequence[type])
 
 def _render_wire_typescript() -> str:
     codes = "".join(
-        f"  {code}: {{ message: {json.dumps(refusal['message'])}, retryable: {json.dumps(refusal['retryable'])} }},\n"
+        f"  {code}: {{ {', '.join(f'{key}: {json.dumps(value, ensure_ascii=False)}' for key, value in refusal.items())} }},\n"
         for code, refusal in SEND_REFUSALS.items())
     return render_typescript(_HEADER, (*SENT, *RECEIVED, *FRAMES),
                              unions={"ExecutionCommand": commands.ExecutionCommand}) + (
@@ -221,12 +221,12 @@ def _render_wire_typescript() -> str:
 
 def _render_wire_swift() -> str:
     codes = "".join(
-        f"{_NESTING * 2}\"{code}\": ({json.dumps(refusal['message'])}, {json.dumps(refusal['retryable'])}),\n"
+        f"{_NESTING * 2}\"{code}\": ({', '.join(json.dumps(value, ensure_ascii=False) for value in refusal.values())}),\n"
         for code, refusal in SEND_REFUSALS.items())
     types_text = render_swift(_HEADER, sent=SENT, received=RECEIVED)
     return types_text.removesuffix("}\n") + (
         f"\n{_NESTING}/// Codes that prove a send ran nothing (interfaces/send_refusal.py). Any other code leaves it unknown.\n"
-        f"{_NESTING}static let sendRefusals: [String: (message: String, retryable: Bool)] = [\n{codes}{_NESTING}]\n}}\n")
+        f"{_NESTING}static let sendRefusals: [String: (message: String, messageZh: String, retryable: Bool)] = [\n{codes}{_NESTING}]\n}}\n")
 
 
 #: Each generated file with the function that renders it.

@@ -41,7 +41,7 @@ export function SameSetupDialog({ computer, onClose }: { computer: OwnComputer; 
     if (!asked) return;
     compareSetup(computer.id, asked.split(" ") as ItemKind[])
       .then((answer) => { if (current) setFound(answer); })
-      .catch((error: unknown) => { if (current) setFailure(failureWords(error, name, text)); });
+      .catch((error: unknown) => { if (current) setFailure(failureWords(error)); });
     return () => { current = false; };
     // Asked again when the kinds change or somebody presses Try again; a change of language needs no new answer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -62,7 +62,7 @@ export function SameSetupDialog({ computer, onClose }: { computer: OwnComputer; 
         : text(`This computer and ${name} have the same setup`, `这台电脑与 ${name} 的配置已相同`), done.refused?.length ? { tone: "warn" } : {});
       onClose();
     } catch (error) {
-      setFailure(failureWords(error, name, text));
+      setFailure(failureWords(error));
       setBusy(false);
     }
   }
@@ -165,7 +165,7 @@ function DifferenceRow({ row, computer, choice, onChoice, disabled }: {
   const name = computer.name;
   const label = (locale === "zh" && row.label_zh) || row.label;
   const removes = row.action === "send" ? !row.on_here : row.action === "fetch" ? !row.on_there : false;
-  const what = row.action === "stay" ? reasonWords(row.reason, row.message, name, text)
+  const what = row.action === "stay" ? reasonWords(row, text)
     : row.action === "choose" ? text("Different on both", "两台不同")
     : row.action === "send"
       ? removes ? text(`Removed on ${name}`, `从 ${name} 上移除`) : text(`Goes to ${name}`, `发送到 ${name}`)
@@ -184,7 +184,7 @@ function DifferenceRow({ row, computer, choice, onChoice, disabled }: {
     setOpen(!open);
     if (!open && !both) {
       setFailure("");
-      itemDifference(computer.id, row.id).then(setBoth).catch((error: unknown) => setFailure(failureWords(error, name, text)));
+      itemDifference(computer.id, row.id).then(setBoth).catch((error: unknown) => setFailure(failureWords(error)));
     }
   }
 

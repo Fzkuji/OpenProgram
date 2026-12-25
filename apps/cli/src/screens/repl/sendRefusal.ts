@@ -11,6 +11,7 @@
 import type { WsEnvelope } from '../../ws/client.js';
 import { SEND_REFUSALS } from '../../ws/wire.generated.js';
 import type { PendingSend } from './cancelExecution.js';
+import { tr } from '../../i18n.js';
 
 /** `refused` holds what to show: nothing ran. Null: the turn may be running. */
 export interface SendAnswer { refused: string | null }
@@ -33,5 +34,5 @@ export function sendAnswer(
     || source.request_id !== transmission || ('client_request_id' in source && source.client_request_id !== send.requestId)) return null;
   const refusal = !repeated && typeof code === 'string' && Object.hasOwn(SEND_REFUSALS, code)
     ? SEND_REFUSALS[code as keyof typeof SEND_REFUSALS] : undefined;
-  return { refused: refusal?.message ?? null };
+  return { refused: refusal ? tr(refusal.message, refusal.message_zh) : null };
 }

@@ -47,20 +47,20 @@ export function SameSetupSection() {
   const moves = (state?.moves ?? []).filter((move) => ["running", "failed", "interrupted"].includes(move.state));
   const reviewed = computers.find((computer) => computer.id === review);
 
-  async function act(id: string, name: string, work: () => Promise<string | void>) {
+  async function act(id: string, work: () => Promise<string | void>) {
     setBusy(id);
     try {
       const said = await work();
       if (said) showToast(said);
     } catch (error) {
-      showToast(failureWords(error, name, text), { tone: "error" });
+      showToast(failureWords(error), { tone: "error" });
     } finally {
       setBusy(null);
       await loadOwnComputers();
     }
   }
 
-  const syncNow = (computer: OwnComputer) => act(computer.id, computer.name, async () => {
+  const syncNow = (computer: OwnComputer) => act(computer.id, async () => {
     const done = await sameSetup(computer.id);
     const changed = (done.sent ?? 0) + (done.fetched ?? 0);
     if (done.waiting?.length || done.removals) setReview(computer.id);
@@ -80,7 +80,7 @@ export function SameSetupSection() {
       confirmLabel: text("Undo", "撤销"),
     });
     if (!ok) return;
-    await act(run.id, run.name, async () => {
+    await act(run.id, async () => {
       const back = await undoSetupRun(run.id);
       return back.kept.length
         ? text(`${back.undone} put back. ${back.kept.length} changed since and stay.`, `已恢复 ${back.undone} 项。${back.kept.length} 项之后有改动，保持不变。`)
@@ -129,7 +129,7 @@ export function SameSetupSection() {
               aria-label={text(`Same setup on ${computer.name}`, `${computer.name} 使用相同配置`)}
               onCheckedChange={(on) => {
                 if (on) setReview(computer.id);
-                else void act(computer.id, computer.name, async () => {
+                else void act(computer.id, async () => {
                   await keepSameSetup(computer.id, false);
                   return text("Off. What was shared stays on both computers.", "已关闭。已共享的内容保留在两台电脑上。");
                 });
@@ -172,16 +172,16 @@ function runItems(run: SetupRun, locale: string): string {
 }
 
 function MoveButtons({ move, busy, act }: {
-  move: Move; busy: boolean; act: (id: string, name: string, work: () => Promise<string | void>) => Promise<void>;
+  move: Move; busy: boolean; act: (id: string, work: () => Promise<string | void>) => Promise<void>;
 }) {
   const { text } = useTranslation();
   return (
     <>
-      <Button variant="ghost" disabled={busy || Boolean(move.new_session_id)} onClick={() => void act(move.id, move.name, async () => { await cancelMove(move.id); })}>
+      <Button variant="ghost" disabled={busy || Boolean(move.new_session_id)} onClick={() => void act(move.id, async () => { await cancelMove(move.id); })}>
         {text("Cancel", "取消")}
       </Button>
       {move.state === "running" ? null : (
-        <Button variant="elevated" disabled={busy} onClick={() => void act(move.id, move.name, async () => { await moveAgain(move.id); })}>
+        <Button variant="elevated" disabled={busy} onClick={() => void act(move.id, async () => { await moveAgain(move.id); })}>
           {text("Try again", "重试")}
         </Button>
       )}

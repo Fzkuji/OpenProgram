@@ -3,7 +3,7 @@
 /** How far a conversation on its way to another computer is, and how a move ended. */
 import { Progress } from "@/components/ui/progress";
 import { useTranslation } from "@/lib/i18n";
-import { errorWords, movePercent, type Move } from "@/lib/own-computers/own-computers";
+import { movePercent, said, type Move } from "@/lib/own-computers/own-computers";
 
 const MEGABYTE = 1024 * 1024;
 
@@ -40,7 +40,7 @@ export function MoveOutcome({ move }: { move: Move }) {
     );
   }
   if (move.state === "failed") {
-    return <p role="alert" className="text-fs-base text-destructive">{errorWords(move.error, move.message, move.name, text)}</p>;
+    return <p role="alert" className="text-fs-base text-destructive">{said(move, text)}</p>;
   }
   const place = move.project?.folder;
   const where = move.way === "there" ? move.name : text("this computer", "这台电脑");

@@ -902,7 +902,8 @@ class _Relay:
                 answer = self._gateway_answer(frame)
                 if answer is not None and answer.refused:
                     raise WorkerTurnError(answer.message, code=answer.code, kind=answer.code,
-                                          retryable=answer.retryable)
+                                          retryable=answer.retryable,
+                                          headline=(answer.message, answer.message_zh))
                 if answer is not None:
                     raise self.unknown("The Worker failed while handling this request")
                 continue
