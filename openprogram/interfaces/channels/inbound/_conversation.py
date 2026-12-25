@@ -91,6 +91,11 @@ def fixed_reply(name: str) -> str:
     return tr(*_REPLIES[name])
 
 
+def _error_line(e: BaseException) -> str:
+    """A failure as a reply: a refusal of OpenProgram itself is a sentence for the sender as it stands."""
+    return tr("[error] ", "[错误] ") + (_said(e) if getattr(e, "zh", "") else f"{type(e).__name__}: {e}")
+
+
 _SESSION_LOCKS: dict[str, list] = {}
 _SESSION_LOCKS_GUARD = threading.Lock()
 
@@ -477,7 +482,7 @@ def stop_current_work(
     except Exception as e:  # noqa: BLE001
         # 这条命令在 handle_inbound 的线程里跑, 抛出去用户什么也收不到.
         _log.exception("[%s:%s] /stop failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        return _error_line(e)
     return tr("✓ The work in progress is stopped.", "✓ 已停止正在进行的任务。") if stopped else tr(
         "Nothing is in progress.", "现在没有正在进行的任务。")
 
@@ -494,7 +499,7 @@ def continue_after_limit(
         return _limits.continue_command(route[1], arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /continue failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        return _error_line(e)
 
 
 def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> str:
@@ -507,7 +512,7 @@ def pull_requests(*, channel: str, account_id: str, peer_kind: str, peer_id: str
         return run(arg, session_id=route[1])
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /pull-requests failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        return _error_line(e)
 
 
 def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg: str) -> tuple[str, str]:
@@ -520,7 +525,7 @@ def routine(*, channel: str, account_id: str, peer_kind: str, peer_id: str, arg:
         out = routine_handler({"session_id": route[1]}, arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /routine failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}", ""
+        return _error_line(e), ""
     return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
@@ -544,7 +549,7 @@ def research(*, channel: str, account_id: str, peer_kind: str, peer_id: str, use
         out = research_command({"session_id": session_key, "scoped": True}, arg)
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] /research failed", channel, account_id)
-        return tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}", ""
+        return _error_line(e), ""
     return str(out.get("text") or ""), str(out.get("send_text") or "")
 
 
@@ -683,7 +688,7 @@ def _run_turn_body(*, channel: str, account_id: str, ambient: bool,
         raise
     except Exception as e:  # noqa: BLE001
         _log.exception("[%s:%s] channel turn failed", channel, account_id)
-        err_text = tr("[error] ", "[错误] ") + f"{type(e).__name__}: {e}"
+        err_text = _error_line(e)
         if turn["streamer"] is not None:
             try:
                 turn["streamer"].close()
@@ -973,8 +978,7 @@ def _run_turn_core(
             fixed_reply("stopped")
             if admission is not None
             and _stopped_on_request(adapter.store, admission.execution_id)
-            # A refusal of OpenProgram itself is a sentence for the sender as it stands.
-            else tr("[error] ", "[错误] ") + (_said(e) if getattr(e, "zh", "") else f"{type(e).__name__}: {e}")
+            else _error_line(e)
         )
         if slot["execution_id"]:
             # 没能开始的轮次要收尾, 否则它的记录一直占着这个会话. 已经开始

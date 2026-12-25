@@ -47,8 +47,8 @@
 <tr><th scope="row">A file action or a message is refused</th><td>Not a failed reply: see <a href="../../ui/reader-language.html#how-it-travels">How it travels</a></td></tr>
 </tbody>
 </table>
-<p><code translate="no">failure_cause</code> finds the first <code translate="no">zh</code> and the first <code translate="no">failure</code> record in the chain of causes, so an error that wraps it loses neither. A refusal of OpenProgram itself is never read by words. See <a href="error-and-timeout-mechanism.html#classification">Classification</a> for the entries and the order of the rules.</p>
-<p>The values of an agent are Codex's <code translate="no">codexErrorInfo</code> and ACP's code for a missing sign-in (<code translate="no">AUTH_REQUIRED</code>). <code translate="no">signed_out</code> takes the command from <code translate="no">harnesses/machine.py</code> for every agent and machine.</p>
+<p><code translate="no">failure_cause</code> takes the first error in the chain of causes that has <code translate="no">zh</code> or a <code translate="no">failure</code> record, so an error that wraps it loses neither. A refusal of OpenProgram itself is never read by words. See <a href="error-and-timeout-mechanism.html#classification">Classification</a> for the entries and the order of the rules.</p>
+<p>The values of an agent are Codex's <code translate="no">codexErrorInfo</code>, ACP's code for a missing sign-in (<code translate="no">AUTH_REQUIRED</code>), and the spent plan that Codex or Claude Code (<code translate="no">rate_limit_event</code>) reports. <code translate="no">signed_out</code> takes the command from <code translate="no">harnesses/machine.py</code> for every agent and machine.</p>
 <p>A spent plan of an agent is <code translate="no">rate_limit</code>, not <code translate="no">authz</code>, with the cause <code translate="no">quota_exhausted</code>, so the conversation goes on once the plan resets. The reset is the one Claude Code or Codex reports, else the one in the sentence.</p>
 
 <h2 id="event-shape">Event</h2>

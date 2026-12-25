@@ -456,12 +456,13 @@ _RULES = (
     ("key", (403,), _words(r"revoked|expired|invalid[ _]token|unauthenticated|permission[ _]denied"
                            r"|(?:account|key) (?:has been|is) disabled|deactivated")),
     ("access", (None, 400, 404), _words(r"permission_(?:denied|error)")),
-    ("overloaded", (None, 400, *_SERVER), _words(
-        r"overloaded|at capacity|over capacity|high demand|service[ _]unavailable")),
-    ("rate", (None, 400), _too_often),
+    ("overloaded", (None, 400, 403, *_SERVER), _words(
+        r"overloaded|at capacity|over capacity|high demand|(?:service|temporarily)[ _]unavailable")),
+    # Google and GitHub refuse a request that came too soon with 403 too.
+    ("rate", (None, 400, 403), _too_often),
 )
 #: What a status says where no words above decided.
-_STATUSES = {401: "key", 402: "quota", 403: "access", 413: "too_long", 429: "rate", 529: "overloaded"}
+_STATUSES = {401: "key", 402: "quota", 403: "access", 408: "connection", 413: "too_long", 429: "rate", 529: "overloaded"}
 
 _says_unreachable = _words(
     rf"\b(?:{'|'.join(_UNREACHABLE_EXC_NAMES)})\b|connection refused\b|name or service not known"
@@ -667,17 +668,16 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
     ``other_limits`` lists that key's other limits as
     ``{"label", "left_fraction", "resets_at"}`` ("Weekly 71% left").
 
-    A refusal of OpenProgram itself, the first error in the chain with a
-    Chinese text (``zh``), is its sentence in both languages: ``message`` and
-    ``message_zh``. Neither it nor a ``failure`` an error carries is read
-    from words.
+    The first error in the chain that says it already is not read from words:
+    by the ``failure`` it carries, or as a refusal of OpenProgram itself by its
+    sentence in both languages (``zh``), kept as ``message`` and ``message_zh``.
     """
     chain = _chain(exc)
-    known = next((e.failure for e in chain if isinstance(getattr(e, "failure", None), dict)), None)
-    own = next((e for e in chain if isinstance(getattr(e, "zh", None), str) and e.zh), None)
-    if known is not None or own is not None:
-        said = {} if own is None else {"message": getattr(own, "message", None) or str(own), "message_zh": own.zh}
-        return {**said, **(known or {})}
+    for error in chain:
+        known, zh = getattr(error, "failure", None), getattr(error, "zh", None)
+        if isinstance(known, dict) or zh and isinstance(zh, str):
+            said = {"message": getattr(error, "message", None) or str(error), "message_zh": zh} if zh else {}
+            return {**said, **(known or {})}
     cause = read_failure(exc).cause
     if cause is None:
         return None

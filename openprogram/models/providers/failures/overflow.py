@@ -22,7 +22,7 @@ OVERFLOW_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),     # Google (Gemini)
     re.compile(r"maximum prompt length is \d+", re.IGNORECASE),               # xAI (Grok)
     re.compile(r"reduce the length of the messages", re.IGNORECASE),          # Groq
-    re.compile(r"exceeds the limit of \d+", re.IGNORECASE),                   # GitHub Copilot
+    re.compile(r"token count of \d+ exceeds the limit of \d+", re.IGNORECASE),  # GitHub Copilot
     re.compile(r"exceeds the available context size", re.IGNORECASE),         # llama.cpp server
     re.compile(r"exceeded model token limit", re.IGNORECASE),                 # Kimi For Coding
     # OpenAI, OpenRouter, LM Studio, Mistral

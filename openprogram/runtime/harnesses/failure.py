@@ -80,14 +80,17 @@ def agent_failed(label: str, harness_id: str, provider: str, said: object = "", 
 
     ``reason`` is what a value of the agent, or this program, says it was. Without one the agent's words are read
     as a provider's are (:func:`read_failure`). A spent plan is a ``rate_limit`` here: the turn goes on once it
-    resets. ``spent`` is the cause record of the plan the agent reports, more exact than its sentence.
+    resets. ``spent`` is the cause record of the plan the agent reports: a value too, and more exact than its sentence.
     """
-    from openprogram.models.providers.failures.errors import Entry, ErrorReason, LLMError, read_failure
+    from openprogram.models.providers.failures.errors import (
+        Entry, ErrorReason, LLMError, failure_cause, read_failure,
+    )
     from openprogram.models.providers.failures.limit_reset import reset_from_text
     text, zh = str(said), getattr(said, "zh", "")
+    reason = ErrorReason.RATE_LIMIT if spent else reason
     entry = Entry("", reason or ErrorReason.UNKNOWN) if reason or zh else read_failure(RuntimeError(text))
     reason = ErrorReason.RATE_LIMIT if entry.name == "quota" else entry.reason
-    failure = spent if reason is ErrorReason.RATE_LIMIT else None
+    failure = spent
     now = time.time()
     resets_at = reset_from_text(text, now) if entry.name == "rate" and failure is None else None
     if zh:
@@ -99,6 +102,7 @@ def agent_failed(label: str, harness_id: str, provider: str, said: object = "", 
     error = LLMError(message=text if text.startswith(label) else f"{label}: {text}", reason=reason, provider=provider,
                      model=model, failure=failure, retry_after_s=resets_at - now if resets_at else None)
     error.read_entry = entry  # type: ignore[attr-defined]
+    error.failure = failure_cause(error)
     return error
 
 

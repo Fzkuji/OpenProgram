@@ -47,8 +47,8 @@
 <tr><th scope="row">文件操作或消息被拒绝</th><td>不是失败的回复：见<a href="../../ui/reader-language.zh.html#how-it-travels">如何传递</a></td></tr>
 </tbody>
 </table>
-<p><code translate="no">failure_cause</code> 沿原因链取第一个 <code translate="no">zh</code> 和第一条 <code translate="no">failure</code> 记录，因此包装它的错误不会丢掉这两者。OpenProgram 自己的拒绝从不按文字读取。条目和规则的顺序见<a href="error-and-timeout-mechanism.zh.html#classification">分类</a>。</p>
-<p>Agent 发来的值有 Codex 的 <code translate="no">codexErrorInfo</code>，以及 ACP 表示未登录的代码（<code translate="no">AUTH_REQUIRED</code>）。<code translate="no">signed_out</code> 从 <code translate="no">harnesses/machine.py</code> 取得每个 Agent 在每台机器上的登录命令。</p>
+<p><code translate="no">failure_cause</code> 沿原因链取第一个带有 <code translate="no">zh</code> 或 <code translate="no">failure</code> 记录的错误，因此包装它的错误不会丢掉这两者。OpenProgram 自己的拒绝从不按文字读取。条目和规则的顺序见<a href="error-and-timeout-mechanism.zh.html#classification">分类</a>。</p>
+<p>Agent 发来的值有 Codex 的 <code translate="no">codexErrorInfo</code>、ACP 表示未登录的代码（<code translate="no">AUTH_REQUIRED</code>），以及 Codex 或 Claude Code（<code translate="no">rate_limit_event</code>）报告的已用完的套餐。<code translate="no">signed_out</code> 从 <code translate="no">harnesses/machine.py</code> 取得每个 Agent 在每台机器上的登录命令。</p>
 <p>Agent 的套餐用尽记为 <code translate="no">rate_limit</code>，不是 <code translate="no">authz</code>，原因是 <code translate="no">quota_exhausted</code>，因此套餐重置后对话会继续。重置时间取 Claude Code 或 Codex 报告的值，否则取句子里写的时间。</p>
 
 <h2 id="event-shape">事件</h2>

@@ -96,7 +96,7 @@ def codex_effort(effort: Optional[str], supported: Optional[list[str]] = None) -
 
 #: What Codex's own name for a failure (``codexErrorInfo``) says; the words of any other are read.
 _REASONS = {
-    "usageLimitExceeded": "rate_limit", "rateLimitExceeded": "rate_limit", "unauthorized": "auth",
+    "rateLimitExceeded": "rate_limit", "unauthorized": "auth",
     "contextWindowExceeded": "context", "serverOverloaded": "provider", "internalServerError": "provider",
     "badRequest": "invalid", "cyberPolicy": "policy", "httpConnectionFailed": "transport",
     "responseStreamDisconnected": "transport", "responseStreamConnectionFailed": "transport",

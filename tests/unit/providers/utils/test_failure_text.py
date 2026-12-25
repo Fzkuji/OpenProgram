@@ -86,11 +86,24 @@ def test_a_plan_limit_keeps_its_reset_and_is_continued():
     at, cause = reset("You've hit your weekly limit. Try again in 3 days.")
     assert abs(at - now - 3 * 86400) < 5 and cause["limit"] == "Weekly"
     assert reset("You've hit your session limit", spent=told) == (now + 9000, told)
-    assert reset("limit", spent=told, reason=ErrorReason.RATE_LIMIT) == (now + 9000, told)
-    # A plan's record says nothing of a turn that ended for another reason.
-    assert reset("Could not process src/login.tsx", spent=told) is None
+    assert reset("Opus 4.5 limit reached", spent=told) == (now + 9000, told)
     # A limit that clears in seconds is a request rate, and is waited for as well.
     assert abs(reset("You have exhausted your capacity on this model. Your quota will reset after 45s.")[0] - now - 45) < 5
+
+
+def test_a_plan_claude_code_reports_as_spent_is_continued_whatever_it_calls_the_limit():
+    from openprogram.runtime.harnesses.claude_code.engine import _spent_plan
+
+    info = {"status": "rejected", "resetsAt": 1900000000, "rateLimitType": "seven_day_opus"}
+    assert _spent_plan("Opus 4.5 limit reached", info)["resets_at"] == 1900000000
+    assert _spent_plan("Could not process src/login.tsx", info) is None
+    assert _spent_plan("Opus 4.5 limit reached", {**info, "status": "allowed"}) is None
+
+
+def test_the_first_error_that_says_why_decides_alone():
+    spent = failure.agent_failed("Claude Code", "claude-code", "x", "stopped: Claude usage limit reached")
+    spent.__cause__ = LLMError(message="Claude Code stopped", zh="Claude Code \u610f\u5916\u9000\u51fa")
+    assert failure_cause(spent)["cause"] == "quota_exhausted" and "message" not in failure_cause(spent)
 
 
 def test_a_reason_or_a_sentence_that_is_given_is_not_read_from_words():

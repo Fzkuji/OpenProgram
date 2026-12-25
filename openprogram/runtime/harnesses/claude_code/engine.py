@@ -101,10 +101,11 @@ _LIMIT_WINDOWS = {"five_hour": "5h", "seven_day": "Weekly", "seven_day_opus": "W
 
 def _spent_plan(message: str, info: Any) -> Optional[dict]:
     """The failure cause of a plan's limit, as the last ``rate_limit_event`` of the turn (its ``rate_limit_info``)
-    reports it, or None when that refused nothing. Its reset is exact, the sentence's is a clock time."""
+    reports it, or None when it refused nothing or the turn ended for another reason. Its reset is exact, the
+    sentence's is a clock time."""
     from openprogram.models.providers.failures.errors import CAUSE_QUOTA
     from openprogram.models.providers.failures.limit_reset import limit_name, reset_from_text
-    if not isinstance(info, dict) or info.get("status") != "rejected":
+    if not isinstance(info, dict) or info.get("status") != "rejected" or "limit" not in message.lower():
         return None
     resets_at = info.get("resetsAt")
     if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):

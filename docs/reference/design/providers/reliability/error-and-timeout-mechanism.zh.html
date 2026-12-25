@@ -142,9 +142,9 @@
 <tr><th scope="row"><code translate="no">too_long</code></th><td>请求超出模型的长度，以及 413</td><td><code translate="no">CONTEXT_LENGTH</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">content</code></th><td>被内容政策拒绝</td><td><code translate="no">CONTENT_POLICY</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">request</code>、<code translate="no">unknown_model</code></th><td>其他 4xx；供应商没有的模型</td><td><code translate="no">INVALID_REQUEST</code></td><td>否</td></tr>
-<tr><th scope="row"><code translate="no">rate</code></th><td>429、写明频率限制的 400，以及两分钟内重置的套餐限制</td><td><code translate="no">RATE_LIMIT</code></td><td>是</td></tr>
-<tr><th scope="row"><code translate="no">overloaded</code>、<code translate="no">server</code></th><td>5xx，以及写明供应商过载的 400</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
-<tr><th scope="row"><code translate="no">unreachable</code>、<code translate="no">connection</code></th><td>传输异常（<code translate="no">ConnectError</code>、<code translate="no">ReadTimeout</code> 等）、由它们引起的任何异常，或它们的文字。SDK 的 <code translate="no">APIConnectionError</code> 以引起它的那个错误为准</td><td><code translate="no">TRANSPORT</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">rate</code></th><td>429、写明频率限制的 400 或 403，以及两分钟内重置的套餐限制</td><td><code translate="no">RATE_LIMIT</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">overloaded</code>、<code translate="no">server</code></th><td>5xx，以及写明供应商过载或暂时不可用的 400 或 403</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">unreachable</code>、<code translate="no">connection</code></th><td>传输异常（<code translate="no">ConnectError</code>、<code translate="no">ReadTimeout</code> 等）、由它们引起的任何异常，或它们的文字，以及 408。SDK 的 <code translate="no">APIConnectionError</code> 以引起它的那个错误为准</td><td><code translate="no">TRANSPORT</code></td><td>是</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>无匹配，以及程序自身的所有错误</td><td><code translate="no">UNKNOWN</code></td><td>否</td></tr>
 </tbody>
 </table>
