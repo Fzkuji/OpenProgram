@@ -164,7 +164,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">种类</th><th scope="col">它的消息</th></tr></thead>
 <tbody>
-<tr><th scope="row">审批</th><td>标题是电脑给出的问题（<code translate="no">prompt</code>、<code translate="no">prompt_zh</code>）。1.16.1 及更早的电脑没有两种语言的问题，这时标题用回复里步骤的说法，如“修改 auth.py”“运行命令”，命令要离开沙箱时也写在标题里。下面是电脑给出的理由，并逐行写出请求的内容，每行有名称：路径、目录、修改前和修改后、完整的命令（<code translate="no">TelegramApproval</code>）。App 没有名称的字段用它自己的名字。内容不当作 Markdown 解析，电脑重复发来的只显示一次。一开始显示前 16,000 个字符，余下的写出字数，用“显示更多”看完</td></tr>
+<tr><th scope="row">审批</th><td>标题是电脑给出的问题（<code translate="no">prompt</code>、<code translate="no">prompt_zh</code>）。1.17.0 及更早的电脑没有两种语言的问题，这时标题用回复里步骤的说法，如“修改 auth.py”“运行命令”，命令要离开沙箱时也写在标题里。下面是电脑给出的理由，并逐行写出请求的内容，每行有名称：路径、目录、修改前和修改后、完整的命令（<code translate="no">TelegramApproval</code>）。App 没有名称的字段用它自己的名字。内容不当作 Markdown 解析，电脑重复发来的只显示一次。一开始显示前 16,000 个字符，余下的写出字数，用“显示更多”看完</td></tr>
 <tr><th scope="row">提问</th><td>选项是按钮；可以多选时是勾选项和“提交”。只有一个等待中的问题接受文字时，发送的消息就是它的答案</td></tr>
 <tr><th scope="row">几个问题、表单</th><td>在同一条消息里依次提问，可以回到上一题，可省略的字段可以不填。答案一起发出，类型和各字段一致</td></tr>
 <tr><th scope="row">受保护的表单</th><td>写明是哪个页面或命令在询问，带“填写”按钮。按钮打开系统自己的提示框（<code translate="no">SecureFormAlert</code>），其中的内容发到 <code translate="no">POST /api/execution/wait/secure-input</code>，不进入任何消息。网页或手机的连接未加密（<code translate="no">http</code>）时，先有一个提示框说明同一网络中的其他人可能读到输入的内容，选择“继续”后才出现输入框。这期间发到聊天里的消息交给 agent</td></tr>

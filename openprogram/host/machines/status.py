@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from openprogram.host._platform.language import Both
+from openprogram.host._platform.language import Both, chinese_of
 
 _log = logging.getLogger(__name__)
 
@@ -134,7 +134,8 @@ def state_of(machine, *, refresh: bool = True, max_age: float = STALE_AFTER) -> 
                          daemon=True).start()
     if known is None:
         return {"state": CONNECTING, "message": ""}
-    return {"state": known[1], "message": known[2]}
+    zh = chinese_of(known[2])
+    return {"state": known[1], "message": known[2], **({"message_zh": zh} if zh else {})}
 
 
 def unreachable(machine, *, refresh: bool = False) -> Optional[str]:

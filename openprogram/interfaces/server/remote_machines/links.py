@@ -37,6 +37,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from openprogram.host._platform import changes
 from openprogram.host._platform.asyncio import run_in_background
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 from .own_computers import while_connected
@@ -53,9 +54,10 @@ CHANGE_FRAMES = frozenset({
     "sessions_list", "projects_changed", "session_alias_changed",
     "running_task", "running_task_clear", "chat_ack", "app_activity",
 })
-#: Frames that say themselves what changed. Workers up to 1.16.1 send parts of rows, and several in one frame.
+#: Frames that say themselves what changed. Workers up to 1.17.0 send parts of rows, and several in one frame.
 ROW_FRAMES = frozenset({"session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted"})
-NEEDS_UPDATE = "The other computer's OpenProgram needs an update before it can be used from here."
+NEEDS_UPDATE = Both("The other computer's OpenProgram needs an update before it can be used from here.",
+                    "另一台电脑上的 OpenProgram 需要更新，之后才能从这里使用它。")
 
 _lock = threading.Lock()
 # machine id -> rows by conversation id / projects, as that computer sent them
@@ -503,7 +505,7 @@ async def open_socket(route: str, token: str):
     timeout = 5.0 if is_local else 15.0
     # An address passes from one computer to another: the credential is sent once this one is known.
     if not await asyncio.to_thread(_admitted, route, token, timeout, proxy_url, tls):
-        raise ConnectionError(f"{route} is another computer's now")
+        raise ConnectionError(Both(f"{route} is another computer's now", f"{route} 现在是另一台电脑的地址"))
     try:
         return await connect(
             url,
@@ -918,7 +920,7 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
         if machine is None:
             return
         routes, token = credential(machine)
-        reason = "not paired"
+        reason = Both("not paired", "尚未配对")
         revoked = False
         if token and routes:
             _signed_in[machine_id] = token
@@ -930,16 +932,16 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
                 try:
                     async with socket:
                         await _session(machine_id, socket)
-                    reason = "the connection closed"
+                    reason = Both("the connection closed", "连接已关闭")
                 except Exception as exc:
                     reason = f"{route}: {exc.__class__.__name__}"
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status in (401, 403):
                     revoked = True
-                    reason = "the other computer revoked this one; pair again"
+                    reason = Both("the other computer revoked this one; pair again", "另一台电脑已撤销这台电脑的访问权限，请重新配对")
                 else:
-                    reason = f"{exc.__class__.__name__}: {exc}"
+                    reason = Both(f"{exc.__class__.__name__}: {exc}", f"{exc.__class__.__name__}：{chinese_of(exc) or exc}")
         else:
             revoked = True
 

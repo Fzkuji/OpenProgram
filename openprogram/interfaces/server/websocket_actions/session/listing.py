@@ -74,8 +74,8 @@ def _with_counts(counts: dict) -> dict:
     return {"counts": counts, "archived_count": counts["archived"], "total_active": counts["active"]}
 
 
-def _project_member_ids(project_id: str) -> set[str] | None:
-    """The ids of a project's conversations, also of one on a linked computer; None when there is no such project."""
+def _project_member_ids(project_id: str) -> set[str]:
+    """The ids of a project's conversations, also of one on a linked computer; none when there is no such project."""
     from openprogram.interfaces.server.remote_machines.links import project_key, split_project_key
     from openprogram.state.store.project import project_store as _ps
 
@@ -83,7 +83,8 @@ def _project_member_ids(project_id: str) -> set[str] | None:
         # Under the id its computer has now: the asked one may be from before two entries were merged.
         key = project_key(*linked)
         return {row["id"] for row in _linked_rows(set()) if row["project_id"] == key}
-    return None if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
+    # None of an unknown one, not all: a limited caller may name a project that does not exist (``rbac._WS_NAMED_BY``).
+    return set() if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
 
 
 def _all_db_rows() -> list[dict]:
@@ -649,6 +650,12 @@ async def handle_list_sessions(ws, cmd: dict):
         exclude_ids=[str(x) for x in exclude_ids] if exclude_ids else None,
         project_id=project_id,
     )
+    from openprogram.interfaces.server.rbac import limited_access
+
+    if project_id is not None and limited_access(getattr(ws, "scope", None)):
+        # Such a caller has to name a project and is told of that one alone, not of the archived ones either.
+        active = page["counts"]["projects"].get(project_id, 0)
+        page["counts"] = {"active": active, "archived": 0, "projects": {project_id: active}}
     payload: dict = {
         "type": "sessions_list",
         "data": _with_fields(page["rows"], cmd.get("fields")),

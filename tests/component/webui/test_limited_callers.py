@@ -299,6 +299,58 @@ def test_a_file_of_this_computer_is_read_only_for_its_owner(monkeypatch, authori
     assert bool(seen) is reads
 
 
+def _conversations_of_two_projects(tmp_path) -> str:
+    """One conversation in the home project and one in another, whose id is returned."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store
+
+    folder = tmp_path / "other"
+    folder.mkdir()
+    other = project_store.resolve_project(str(folder)).id
+    default_db().create_session("in-home", "main", title="Talk at home")
+    default_db().create_session("in-other", "main", title="Talk in the other", project_id=other)
+    return other
+
+
+def test_a_limited_key_is_told_of_the_project_it_names_and_no_other(tmp_path):
+    from openprogram.interfaces.server.websocket_actions.session.listing import handle_list_sessions
+
+    other = _conversations_of_two_projects(tmp_path)
+
+    def listed(workspace: str) -> dict:
+        ws = _WS({**KEY, "workspace_id": workspace})
+        asyncio.run(handle_list_sessions(ws, {"action": "list_sessions", "project_id": workspace}))
+        return ws.sent[0]
+
+    nowhere = listed("no-such-project")
+    assert (nowhere["data"], nowhere["counts"]["projects"]) == ([], {"no-such-project": 0})
+    home = listed("default")
+    assert "in-home" in {row["id"] for row in home["data"]} and "in-other" not in {row["id"] for row in home["data"]}
+    assert set(home["counts"]["projects"]) == {"default"} and other not in json.dumps(home)
+
+
+@pytest.mark.parametrize("route", ["/api/file-raw", "/api/file-read"])
+def test_a_project_named_beside_a_path_opens_nothing_for_a_limited_key(tmp_path, monkeypatch, route):
+    """A route that does not look in the project it is told of reads the path as it does without one."""
+    from openprogram.interfaces.server.routes.files import file_search, limited_callers
+
+    other = _conversations_of_two_projects(tmp_path)
+    private = tmp_path / "diary.txt"
+    private.write_text("private words", encoding="utf-8")
+    monkeypatch.setattr(limited_callers, "_roots", lambda _session_id: [])
+    app = FastAPI()
+    file_search.register(app)
+
+    async def as_key(scope, receive, send):
+        scope.setdefault("state", {})["authority"] = {**KEY, "scopes": ["*"]}
+        await app(scope, receive, send)
+
+    client = TestClient(as_key)
+    for named in ({}, {"project_id": other}):
+        answer = client.get(route, params={"path": str(private), "session_id": "in-home", **named})
+        assert answer.status_code == 403 and "private words" not in answer.text
+
+
 @pytest.mark.parametrize("authority", [OWNER, KEY])
 def test_an_edit_over_http_says_whether_the_owner_sent_it(monkeypatch, authority):
     from openprogram.interfaces.server.routes import chat_branches

@@ -61,8 +61,11 @@ def refuse_outside_projects(request: Request) -> None:
     caller names a file it may not read. What it may read, the route itself still checks as for the owner."""
     if not _is_limited(request):
         return
+    import inspect
+
     asked = request.query_params
-    if asked.get("project_id"):
+    # Only where the route itself looks for the path in that project: another one does not read the name.
+    if asked.get("project_id") and "project_id" in inspect.signature(request.scope["endpoint"]).parameters:
         refuse_home_project(request, asked["project_id"])
         return
     path = asked.get("path") or ""

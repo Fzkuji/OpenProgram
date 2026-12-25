@@ -11,7 +11,7 @@ globalThis.WebSocket ??= { OPEN: 1 };
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
 const { branchRows, currentBranchLists, setBranchRows, useBranchLists } = await import("../../lib/chat/branch-lists.ts");
 const { forgetMissingSession, forgetSessionAndRefocus } = await import("../../lib/tabs/navigation/open-session.ts");
-const { useSideQuestions } = await import("../../lib/chat/side-question.ts");
+const { useSideQuestions } = await import("../../lib/chat/side-question-state.ts");
 const store = () => useSessionStore.getState();
 
 beforeEach(() => {
