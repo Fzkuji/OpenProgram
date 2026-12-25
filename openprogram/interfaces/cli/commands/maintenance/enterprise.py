@@ -1,6 +1,8 @@
 """CLI dispatch handlers for ``approvals``, ``analytics``, and ``compliance``."""
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 
@@ -11,6 +13,25 @@ _WAITS = {"open": "等待中", "claimed": "处理中", "resolved": "已处理", 
 
 def _yes(value: object) -> str:
     return tr(str(value), "是" if value else "否")
+
+
+def _decided_by_worker(wait_id: str, answer: dict) -> dict | None:
+    """The Worker takes the answer: it has the run that waits, and the clients that show the card. None without one."""
+    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
+    from openprogram.interfaces.cli import worker_client
+
+    try:
+        endpoint = resolve_backend_endpoint()
+    except OwnerAuthError:
+        return None
+    status, result = worker_client.request(
+        endpoint, "POST", f"/api/approvals/{quote(wait_id, safe='')}/decide", answer, exit_if_unreachable=False)
+    if status == 0:
+        raise RuntimeError(tr("OpenProgram did not answer. Look at `openprogram approvals pending` before you try again.",
+                              "OpenProgram 没有响应。重试前请先查看 `openprogram approvals pending`。"))
+    if status >= 400:
+        raise RuntimeError(worker_client.problem(result, f"HTTP {status}"))
+    return result
 
 
 def dispatch_approvals(args, parser) -> int:
@@ -59,12 +80,10 @@ def dispatch_approvals(args, parser) -> int:
             return 0
 
         if verb == "decide":
-            res = get_approval_escalation_router().resolve_durable_wait(
-                args.wait_id,
-                decision=args.decision,
-                scope=args.scope,
-                reason=getattr(args, "reason", "") or "",
-            )
+            answer = {"decision": args.decision, "scope": args.scope, "reason": getattr(args, "reason", "") or ""}
+            res = _decided_by_worker(args.wait_id, answer)
+            if res is None:         # the run goes on when a Worker starts
+                res = get_approval_escalation_router().resolve_durable_wait(args.wait_id, **answer)
             if as_json:
                 emit_json(res)
             else:
