@@ -8,8 +8,9 @@ than one way (``family`` in the payload) is one line with its best state,
 its ways indented under it. ``--json`` prints the payload itself;
 ``--refresh`` reads the quota endpoints now.
 
-On a terminal each provider is one line (:func:`render_lines`), those in
-trouble first. Output that goes to a pipe keeps the full table. The table fits
+On a terminal each provider is one line (:func:`render_lines`) in the
+reader's language, those in trouble first. Output that goes to a pipe keeps
+the full table (:func:`render`), which is always in English. The table fits
 its ``COLUMNS``: a bar gives up cells (down to
 :data:`MIN_BAR_CELLS`) and then its reset time moves to a line of its own.
 Output that goes to a pipe without ``COLUMNS`` is not wrapped.
@@ -22,6 +23,7 @@ import sys
 import time
 from typing import Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal
 
 BAR_CELLS = 20
@@ -32,10 +34,14 @@ _DOT = {
     "invalid_key": "✕", "unknown": "·", "not_configured": "○", "not_running": "○",
 }
 _STATE_WORDS = {
-    "ready": "ready", "rate_limited": "rate limited", "signed_out": "signed out",
-    "no_credit": "no credit", "invalid_key": "invalid key", "unknown": "unchecked",
-    "not_configured": "not set up", "not_running": "not running",
+    "ready": ("ready", "可用"), "rate_limited": ("rate limited", "限流中"), "signed_out": ("signed out", "已退出登录"),
+    "no_credit": ("no credit", "余额不足"), "invalid_key": ("invalid key", "密钥无效"), "unknown": ("unchecked", "未检查"),
+    "not_configured": ("not set up", "未配置"), "not_running": ("not running", "未运行"),
 }
+
+
+def _state_words(state: str) -> str:
+    return tr(*_STATE_WORDS.get(state, (state, state)))
 
 
 def bar(left_fraction: Optional[float], cells: int = BAR_CELLS) -> str:
@@ -139,17 +145,22 @@ def quota_lines(quota: dict, now: float, width: Optional[int] = None) -> list[st
     return lines
 
 
-def spend_text(spend: dict) -> str:
+def _cost(spend: dict) -> str:
     if spend["included"]:
-        money = "Included"
+        money = tr("Included", "套餐内")
     elif spend["cost_usd"] is None or (spend["calls"] and spend["unpriced_calls"] == spend["calls"]):
-        money = "unpriced"
+        money = tr("unpriced", "无价格")
     else:
         money = _money(spend["cost_usd"])
-        if spend["unpriced_calls"]:
-            money += f" · {spend['unpriced_calls']} calls unpriced"
+    return tr(f"30d {money}", f"30 天 {money}")
+
+
+def spend_text(spend: dict) -> str:
+    some = (spend["unpriced_calls"] and spend["unpriced_calls"] != spend["calls"]
+            and not spend["included"] and spend["cost_usd"] is not None)
+    unpriced = f" · {spend['unpriced_calls']} calls unpriced" if some else ""
     cache = "" if spend["cache_share"] is None else f" · cache {round(spend['cache_share'] * 100)}%"
-    return f"30d {money} · {_tokens(spend['total_tokens'])} tok{cache}"
+    return f"{_cost(spend)}{unpriced} · {_tokens(spend['total_tokens'])} tok{cache}"
 
 
 #: Best first: a company's line shows the state of its best way.
@@ -159,7 +170,7 @@ _BEST = ("ready", "unknown", "rate_limited", "signed_out", "no_credit", "invalid
 
 def _words(health: dict, now: float) -> str:
     state = health["state"]
-    words = _STATE_WORDS.get(state, state)
+    words = _state_words(state)
     until = _clock(health.get("until"), now) if state == "rate_limited" else ""
     return words + (f" · until {until}" if until else "")
 
@@ -230,22 +241,23 @@ def _back_in(ts: Optional[float], now: float) -> str:
     left = ts - now
     size = (f"{int(left // 86400)}d" if left >= 86400 else f"{int(left // 3600)}h" if left >= 36000
             else terminal.clock(left) if left >= 3600 else f"{max(1, int(left // 60))}m")
-    return f", back in {size}"
+    return tr(f", back in {size}", f"，{size} 后恢复")
 
 
 def _line_facts(provider: dict, now: float) -> tuple[str, str, Optional[float], str]:
     """A provider's mark, what its state is, the share its tightest window has left, and its money."""
     health, limits = provider["health"], provider["quota"].get("limits") or []
-    mark, words = _MARKS.get(health["state"], "idle"), _STATE_WORDS.get(health["state"], health["state"])
+    mark, words = _MARKS.get(health["state"], "idle"), _state_words(health["state"])
     windows = [limit for limit in limits if limit["unit"] == "percent" and limit.get("left_fraction") is not None]
     tight = min(windows, key=lambda limit: limit["left_fraction"], default=None)
     left = tight["left_fraction"] if tight else None
     if health["state"] == "rate_limited":
         words += _back_in(health.get("until") or (tight or {}).get("resets_at"), now)
     elif mark == "done" and left is not None and left < _LOW:
-        mark, words = "needs_input", "low" + _back_in(tight.get("resets_at"), now)
-    money = next((f"{_money(limit['remaining'], limit['unit'])} left" for limit in limits
+        mark, words = "needs_input", tr("low", "余量不足") + _back_in(tight.get("resets_at"), now)
+    money = next((_money(limit["remaining"], limit["unit"]) for limit in limits
                   if limit["unit"] in ("usd", "cny") and limit.get("remaining") is not None), "")
+    money = money and tr(f"{money} left", f"剩余 {money}")
     return mark, words, left, money
 
 
@@ -254,11 +266,11 @@ def render_lines(payload: dict, pen: terminal.Style, *, now: Optional[float] = N
     now = time.time() if now is None else now
     providers = payload.get("providers") or []
     if not providers:
-        return f"No connected providers.\n{pen.hint('openprogram setup')}"
+        return tr("No connected providers.", "没有已连接的服务商。") + f"\n{pen.hint('openprogram setup')}"
     facts = [(provider, *_line_facts(provider, now)) for provider in providers]
     facts.sort(key=lambda fact: _SEVERITY.index(fact[1]))
     names = min(26, max(terminal.cells(provider["label"]) for provider in providers))
-    states = min(30, max(len(words) for _p, _m, words, _l, _money_left in facts))
+    states = min(30, max(terminal.cells(words) for _p, _m, words, _l, _money_left in facts))
     with_bar, with_spend = pen.width >= names + states + 28, pen.width >= names + states + 44
     lines = []
     for provider, mark, words, left, money in facts:
@@ -271,16 +283,15 @@ def render_lines(payload: dict, pen: terminal.Style, *, now: Optional[float] = N
                 filled = round(max(0.0, min(1.0, left)) * 10)
                 full, rest = ("█", "░") if pen.unicode else ("#", "-")
                 parts.append(pen.paint(full * filled, "33" if left < _LOW else "32") + pen.dim(rest * (10 - filled))
-                             + " " + pen.fit(f"{round(left * 100)}% left", 9))
+                             + " " + pen.fit(tr(f"{round(left * 100)}% left", f"剩余 {round(left * 100)}%"), 9))
         if with_spend:
-            spend = spend_text(provider["spend"]).split(" · ")[0]
-            parts.append(pen.dim(spend))
+            parts.append(pen.dim(_cost(provider["spend"])))
         lines.append(" ".join(parts).rstrip())
     again = [provider["id"] for provider, *_rest in facts if provider["health"]["state"] in ("signed_out", "invalid_key")]
     if again:
         lines += ["", *(pen.hint(f"openprogram providers login {provider_id}") for provider_id in again)]
     else:
-        lines += ["", f"{pen.dim('All about one:')} {pen.bold('openprogram providers status ' + facts[0][0]['id'])}"]
+        lines += ["", f"{pen.dim(tr('All about one:', '查看其中一个：'))} {pen.bold('openprogram providers status ' + facts[0][0]['id'])}"]
     return "\n".join(lines)
 
 
@@ -316,7 +327,8 @@ def cmd_overview(refresh: bool, as_json: bool) -> int:
         if payload is None:
             payload = build_status(refresh="force" if refresh else "stale")
     except Exception as exc:  # noqa: BLE001 -- one line instead of a traceback
-        print(f"Provider status could not be read: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(tr(f"Provider status could not be read: {type(exc).__name__}: {exc}",
+                 f"无法读取服务商状态：{type(exc).__name__}: {exc}"), file=sys.stderr)
         return 1
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))

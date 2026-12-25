@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.host._platform import locking
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.processes import process_alive
 from openprogram.host.worker.lock import held_in_this_process
 from openprogram.host.worker.ports import FIRST_WEB_PORT
+from openprogram.interfaces.cli import terminal
 from openprogram.state.paths import get_active_profile
 
 
@@ -125,14 +127,15 @@ def discover_profiles(home: Path | None = None) -> list[dict[str, Any]]:
 
 def _print_table(rows: list[dict[str, Any]]) -> None:
     if not rows:
-        print("No OpenProgram profiles found.")
+        print(tr("No OpenProgram profiles found.", "没有找到 OpenProgram 配置档。"))
         return
-    headers = ("PROFILE", "ACTIVE", "STATUS", "PID", "PORT", "STATE DIR")
+    headers = (tr("PROFILE", "配置档"), tr("ACTIVE", "当前"), tr("STATUS", "状态"), "PID", tr("PORT", "端口"),
+               tr("STATE DIR", "状态目录"))
     formatted = [
         (
             r["name"],
             "*" if r["active"] else "",
-            r["status"],
+            tr("running", "运行中") if r["status"] == "running" else tr("stopped", "已停止"),
             str(r["pid"]) if r["pid"] is not None else "-",
             str(r["port"]) if r["port"] is not None else "-",
             r["state_dir"],
@@ -140,12 +143,11 @@ def _print_table(rows: list[dict[str, Any]]) -> None:
         for r in rows
     ]
     widths = [
-        max(len(headers[i]), *(len(row[i]) for row in formatted))
+        max(terminal.cells(line[i]) for line in (headers, *formatted))
         for i in range(len(headers))
     ]
-    print("  ".join(headers[i].ljust(widths[i]) for i in range(len(headers))).rstrip())
-    for row in formatted:
-        print("  ".join(row[i].ljust(widths[i]) for i in range(len(row))).rstrip())
+    for line in (headers, *formatted):
+        print("  ".join(terminal.fit(text, width) for text, width in zip(line, widths)).rstrip())
 
 
 def cmd_profiles(args, *, home: Path | None = None) -> int:
@@ -159,7 +161,7 @@ def cmd_profiles(args, *, home: Path | None = None) -> int:
         if target:
             matched = next((r for r in rows if r["name"] == target), None)
             if matched is None:
-                print(f"Profile {target!r} not found.", file=sys.stderr)
+                print(tr(f"Profile {target!r} not found.", f"没有配置档 {target!r}。"), file=sys.stderr)
                 return 1
             if as_json:
                 print(json.dumps(matched, indent=2, ensure_ascii=False))

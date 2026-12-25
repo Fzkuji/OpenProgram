@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
+
 
 def map_roots() -> list[Path]:
     """Folders that may hold the Web bundle's source maps and chunks."""
@@ -51,7 +53,8 @@ def _cmd_performance(args) -> int:
         print(compare(get_logs_dir(), deployed, days=days, top=min(top, 5)))  # noqa: T201 - command output
     if getattr(args, "since_deploy", False):
         if deployed is None:
-            print("No deploy is recorded for this profile, so there is nothing to compare.")  # noqa: T201
+            print(tr("No deploy is recorded for this profile, so there is nothing to compare.",  # noqa: T201
+                     "这个配置档没有部署记录，因此没有可以比较的内容。"))
         return 0
     text = report(get_logs_dir(), map_roots(), days=days, top=top, execution=execution)
     print(text, end="")  # noqa: T201 - command output

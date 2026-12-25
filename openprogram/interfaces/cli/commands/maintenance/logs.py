@@ -29,6 +29,8 @@ import time
 from pathlib import Path
 from typing import Optional
 from openprogram.host._platform.filesystem import format_byte_size
+from openprogram.host._platform.language import tr
+from openprogram.interfaces.cli import terminal
 
 
 def _log_targets() -> list[tuple[str, Path]]:
@@ -56,12 +58,12 @@ def _resolve(name: Optional[str]) -> Optional[Path]:
 
 def _human_age(seconds: float) -> str:
     if seconds < 60:
-        return f"{int(seconds)}s ago"
+        return tr(f"{int(seconds)}s ago", f"{int(seconds)} 秒前")
     if seconds < 3600:
-        return f"{int(seconds // 60)}m ago"
+        return tr(f"{int(seconds // 60)}m ago", f"{int(seconds // 60)} 分钟前")
     if seconds < 86400:
-        return f"{int(seconds // 3600)}h ago"
-    return f"{int(seconds // 86400)}d ago"
+        return tr(f"{int(seconds // 3600)}h ago", f"{int(seconds // 3600)} 小时前")
+    return tr(f"{int(seconds // 86400)}d ago", f"{int(seconds // 86400)} 天前")
 
 
 def _cmd_logs_list() -> int:
@@ -73,23 +75,26 @@ def _cmd_logs_list() -> int:
             rows.append((tag, str(path), format_byte_size(stat.st_size),
                          _human_age(now - stat.st_mtime)))
         else:
-            rows.append((tag, str(path), "(missing)", ""))
+            rows.append((tag, str(path), tr("(missing)", "不存在"), ""))
     if not rows:
-        print("No logs known.")
+        print(tr("No logs known.", "没有日志。"))
         return 0
-    name_w = max(len(r[0]) for r in rows)
-    size_w = max(len(r[2]) for r in rows)
-    age_w = max(len(r[3]) for r in rows)
-    print(f"{'name':<{name_w}}  {'size':>{size_w}}  {'updated':<{age_w}}  path")
-    for name, path, size, age in rows:
-        print(f"{name:<{name_w}}  {size:>{size_w}}  {age:<{age_w}}  {path}")
+    head = (tr("name", "名称"), tr("path", "路径"), tr("size", "大小"), tr("updated", "更新"))
+    name_w, size_w, age_w = (max(terminal.cells(r[i]) for r in rows) for i in (0, 2, 3))
+    for name, path, size, age in (head, *rows):
+        # A heading wider than its column is written out, not cut.
+        print("  ".join([_padded(name, name_w), _padded(size, size_w, right=True), _padded(age, age_w), path]))
     return 0
+
+
+def _padded(text: str, width: int, *, right: bool = False) -> str:
+    return terminal.fit(text, max(width, terminal.cells(text)), right=right)
 
 
 def _cmd_logs_path(name: Optional[str]) -> int:
     path = _resolve(name)
     if path is None:
-        print(f"Unknown log: {name!r}. Try `openprogram logs list`.",
+        print(tr(f"Unknown log: {name!r}. Try `openprogram logs list`.", f"没有日志 {name!r}。运行 `openprogram logs list` 查看可用的日志。"),
               file=sys.stderr)
         return 2
     print(str(path))
@@ -100,11 +105,11 @@ def _cmd_logs_tail(name: Optional[str], lines: int, follow: bool) -> int:
     """Last ``lines`` lines, then optionally follow appends."""
     path = _resolve(name)
     if path is None:
-        print(f"Unknown log: {name!r}. Try `openprogram logs list`.",
+        print(tr(f"Unknown log: {name!r}. Try `openprogram logs list`.", f"没有日志 {name!r}。运行 `openprogram logs list` 查看可用的日志。"),
               file=sys.stderr)
         return 2
     if not path.exists():
-        print(f"Log file does not exist yet: {path}", file=sys.stderr)
+        print(tr(f"Log file does not exist yet: {path}", f"日志文件还不存在：{path}"), file=sys.stderr)
         return 1
 
     try:
@@ -132,7 +137,7 @@ def _cmd_logs_tail(name: Optional[str], lines: int, follow: bool) -> int:
             except KeyboardInterrupt:
                 return 0
     except OSError as e:
-        print(f"Failed to read {path}: {e}", file=sys.stderr)
+        print(tr(f"Failed to read {path}: {e}", f"无法读取 {path}：{e}"), file=sys.stderr)
         return 1
 
 
