@@ -236,6 +236,7 @@ _WANTED = {
     "PLAN_EXIT": "leaving Plan mode asks",
     "SANDBOX_ESCALATION": "this command asks to leave the sandbox",
     "SITE_ASK": "sign-in and payment pages are set to ask",
+    "NOT_SENT": "the agent did not say which command or file",
 }
 
 
@@ -300,17 +301,15 @@ def _no_approver_change(name: str, args: Any, wanted: str, rule: str | None, ori
     if wanted == "SANDBOX_ESCALATION":
         return "set the mode at the bottom to Bypass permissions, or turn off the Sandbox switch for this conversation"
     if standalone_mcp:
-        return f"{_standalone_mcp_allow_hint(name)}, or add an allow rule: {_exact_rule(name, args)}"
-    return f"set the mode at the bottom to Bypass permissions, or add an allow rule: {_exact_rule(name, args)}"
+        return _standalone_mcp_allow_hint(name) + _or_allow_rules(name, args)
+    return "set the mode at the bottom to Bypass permissions" + _or_allow_rules(name, args)
 
 
-def _exact_rule(name: str, args: Any) -> str:
-    from openprogram.runtime.permissions.rule import exact_rule_for_call, rule_to_string
-    try:
-        value = exact_rule_for_call(name, args)
-    except Exception:  # noqa: BLE001 - the plain tool name is still a valid rule
-        value = None
-    return rule_to_string(value) if value is not None else name
+def _or_allow_rules(name: str, args: Any) -> str:
+    """The allow rules that would let the call run; nothing for a call that is only ever allowed once."""
+    from openprogram.runtime.permissions.policy import kept_rules
+    rules = kept_rules(name, args)
+    return f", or add {'an allow rule' if len(rules) == 1 else 'allow rules'}: {' and '.join(rules)}" if rules else ""
 
 
 # -- mode ----------------------------------------------------------------------
@@ -351,9 +350,9 @@ def declined(name: str, args: Any, *, layer: Layer = "mode", note: str | None = 
 
 
 def outside_agent(name: str, args: Any, code: str) -> Refusal:
-    """A call of an outside agent that was refused without a person: by a rule or the mode here, because
-    nobody could be asked, or by the agent itself (``AGENT_DENIED``)."""
-    return Refusal("rule" if code == "RULE_DENY" else "mode", code, describe(name, args),
+    """A call of an outside agent that was refused without a decision here: because nobody could be
+    asked (``NO_ONE_TO_APPROVE``), or by the agent itself (``AGENT_DENIED``)."""
+    return Refusal("mode", code, describe(name, args),
                    "the permissions of this conversation do not allow it", _SELECTOR)
 
 

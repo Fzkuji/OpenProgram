@@ -110,7 +110,7 @@
 </details>
 
 <h2 id="powershell-rules">Deny and ask rules for PowerShell</h2>
-<p>Where commands run in PowerShell, deny and ask rules also read the command lowered to POSIX words (<code translate="no">runtime/permissions/powershell_words.py</code>). Each pipeline element becomes an argv. Allow rules never read the lowered form: they match the command as written, and "Always allow" saves that exact text.</p>
+<p>Where commands run in PowerShell or <code translate="no">cmd</code>, deny and ask rules also read a delete, move or copy as the POSIX shells spell it (<code translate="no">posix_words</code> in <code translate="no">runtime/permissions/command_acts.py</code>; how the commands are found is in the <a href="../runtime/security/permission-decision.html#may-run">decision design</a>). Allow rules never read that form: they match the command as written.</p>
 <table class="stack fixed" id="powershell-aliases">
 <thead><tr><th scope="col">Reads as</th><th scope="col">PowerShell</th></tr></thead>
 <tbody>
@@ -118,20 +118,21 @@
 <tr><th scope="row"><code translate="no">mv</code></th><td><code translate="no">Move-Item, mi, mv, move</code></td></tr>
 <tr><th scope="row"><code translate="no">cp</code></th><td><code translate="no">Copy-Item, cp, cpi, copy</code></td></tr>
 <tr><th scope="row"><code translate="no">-r</code>, <code translate="no">-f</code></th><td><code translate="no">-Recurse</code>, <code translate="no">-Force</code>, or any prefix PowerShell accepts</td></tr>
+<tr><th scope="row"><code translate="no">-r</code>, <code translate="no">-f</code></th><td><code translate="no">/s</code> and <code translate="no">/q</code> or <code translate="no">/f</code> of <code translate="no">rd</code> and <code translate="no">del</code></td></tr>
 <tr><th scope="row">Operands</th><td>Positional words and the values of <code translate="no">-Path</code>, <code translate="no">-LiteralPath</code>, <code translate="no">-Destination</code></td></tr>
 </tbody>
 </table>
-<p>So <code translate="no">bash(rm -rf *)</code> stops <code translate="no">Remove-Item -Recurse -Force .</code>. A command the lowering cannot read for certain (variables, subexpressions, script blocks, arrays, redirections, <code translate="no">&amp;</code>, dot-sourcing, comments, backticks, Unicode quotes and dashes) is asked about, not refused, when it names one of those cmdlets or runs a computed command, and only if a deny or ask rule names <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code>.</p>
+<p>So <code translate="no">bash(rm -rf *)</code> stops <code translate="no">Remove-Item -Recurse -Force .</code>. Where the text hides what runs (<code translate="no">iex $x</code>, <code translate="no">&amp; $x</code>) or what such a cmdlet gets (<code translate="no">Remove-Item $x</code>) and the rule does not match already, the call is asked about, not refused, and only if a deny or ask rule names <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code>.</p>
 <details>
 <summary>Why this design</summary>
 <table class="stack fixed">
 <thead><tr><th scope="col">Point</th><th scope="col">Reason</th></tr></thead>
 <tbody>
-<tr><th scope="row">Codex, followed</th><td>Its in-process tree-sitter lowering accepts plain words and literal strings and treats the rest as unreadable, with the same deletion alias table</td></tr>
+<tr><th scope="row">Codex, followed</th><td>It reads PowerShell's names for a delete by the same alias table and asks about what it cannot read</td></tr>
 <tr><th scope="row">Claude Code</th><td>Parses PowerShell's AST and keeps Bash and PowerShell rules apart, suggesting the PowerShell tool be turned off when a Bash deny exists; with one command tool that turns off every command</td></tr>
 <tr><th scope="row">ZCode</th><td>Matches each dialect separately</td></tr>
 <tr><th scope="row">One rule, both shells</th><td>An owner who writes <code translate="no">bash(rm -rf *)</code> means "no recursive delete"</td></tr>
-<tr><th scope="row">No grammar</th><td>Codex's accepted subset reads exactly without one, and <code translate="no">tree-sitter-language-pack</code> 1.x downloads grammars on first use, which a permission check must not do</td></tr>
+<tr><th scope="row">No grammar</th><td>The reader only separates commands and words, and <code translate="no">tree-sitter-language-pack</code> 1.x downloads grammars on first use, which a permission check must not do</td></tr>
 <tr><th scope="row">Ask, not refuse</th><td>Prompts stay rare: only an owner who wrote such a deny rule sees the extra question</td></tr>
 </tbody>
 </table>
@@ -141,7 +142,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Status</th></tr></thead>
 <tbody>
-<tr><th scope="row">Tested</th><td>Resolution, the shim folder's spelling with a stand-in <code translate="no">cygpath</code>, the 5.1 prelude, rule lowering and hook shells, with injected machines and environments. On Windows also with real Git Bash and Windows PowerShell 5.1. PowerShell 7 and Cygwin have not been run; the ConstrainedLanguage exit code test runs only on Windows</td></tr>
+<tr><th scope="row">Tested</th><td>Resolution, the shim folder's spelling with a stand-in <code translate="no">cygpath</code>, the 5.1 prelude, the rules' reading of PowerShell and hook shells, with injected machines and environments. On Windows also with real Git Bash and Windows PowerShell 5.1. PowerShell 7 and Cygwin have not been run; the ConstrainedLanguage exit code test runs only on Windows</td></tr>
 <tr><th scope="row">Waiting on a build</th><td>Whether the dugite archive carries a bash is answered by the next Windows base build</td></tr>
 <tr><th scope="row">Not built</th><td>The Web page does not show <code translate="no">hook_shell_fallback</code>: it is logged and sent as a WebSocket frame no client handles yet</td></tr>
 <tr><th scope="row">Unmeasured</th><td>How often the model writes bash syntax into 5.1 or writes UTF-16 files; that baseline needs a Windows machine and real model calls. The byte order mark of <code translate="no">echo 你好 &gt; a.txt</code> is checked only as prelude text</td></tr>

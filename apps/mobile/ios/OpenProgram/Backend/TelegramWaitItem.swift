@@ -356,8 +356,6 @@ final class TelegramWaitItem {
             return zh ? "本对话允许" : "Allow for Chat"
         case "always":
             return zh ? "始终允许" : "Always Allow"
-        case "always_path":
-            return zh ? "始终允许此路径" : "Always Allow This Path"
         default:
             return scope
         }

@@ -349,7 +349,7 @@ def _durable_approval_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         },
         policy_snapshot={
             "version": 1, "kind": "approval",
-            "allowed_scopes": ["once", "always", "always_path"],
+            "allowed_scopes": ["once", "always"],
         },
         expires_at=time.time() + 60,
     )
@@ -454,7 +454,7 @@ def test_await_user_approval_consumes_typed_prepublished_wait(tmp_path, monkeypa
     async def _drive():
         return await permissions_approval.await_user_approval(
             req=req, tool_name="bash", args={"command": "ls"},
-            on_event=lambda e: None, timeout=5.0,
+            on_event=lambda e: None,
         )
     try:
         approved, reason, scope = asyncio.run(_drive())
@@ -475,7 +475,7 @@ def test_await_user_approval_requires_prepublished_safe_point() -> None:
     async def _drive():
         return await permissions_approval.await_user_approval(
             req=req, tool_name="bash", args={"command": "ls"},
-            on_event=lambda e: None, timeout=5.0,
+            on_event=lambda e: None,
         )
 
     with pytest.raises(RuntimeError, match="pre-dispatch durable wait"):

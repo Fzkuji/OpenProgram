@@ -131,9 +131,10 @@
 <p>The events go through the same stream tap as the agent loop's, so a reload shows the turn, and a channel that relays questions relays Codex's approvals too.</p>
 <p>An agent that asks is answered by the mode chosen now (<code translate="no">harnesses/permissions.py</code>, <code translate="no">live_verdict</code>), not always by the person: its own mode may not have taken (Claude Code without its auto mode asks about every call) or was changed while it worked.</p>
 <ul>
-<li>Auto runs reads and ordinary calls and asks about a destructive or high-risk one; with model review on, a high-risk call is reviewed first.</li>
-<li>Bypass answers everything and takes back a card that is waiting.</li>
-<li>Deny rules refuse in every mode.</li>
+<li>The decision is that of the same call of OpenProgram's own agent (<a href="../runtime/security/permission-decision.html#outside-agents">permission decision</a>): Auto also asks about a file that is protected or outside the working folders, and with model review on, a call the rules do not settle is reviewed first.</li>
+<li>Bypass answers what no rule, identity limit or firewall holds back, and takes back a card that is waiting.</li>
+<li>Deny rules refuse in every mode, under the agent's own tool name or OpenProgram's.</li>
+<li>Where nobody can answer, a call that would be asked about is refused, and no card is opened.</li>
 </ul>
 <p>An active Goal reaches the agent as a note after each message (<code translate="no">handoff.with_outside_notes</code>, the <code translate="no">outside_notes</code> turn moment). The agent has no Goal tools and reports on the last line of its reply.</p>
 <p>An approval card shows the agent's reason above what it asks. For a Codex patch it also names the folder that allowing it for the chat opens for writing. When the agent stops, or settles a request itself (an interrupt in the Codex app, a request Claude Code withdraws), the card is taken back.</p>

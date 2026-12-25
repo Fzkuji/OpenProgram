@@ -5,8 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from openprogram.runtime.permissions import command_acts, tool_profiles
 from openprogram.runtime.security.taint import TaintSummary
-from openprogram.runtime.permissions.auto_mode import windows_commands
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
 RiskTier = Literal["low", "medium", "high", "critical"]
@@ -16,23 +16,8 @@ _SHELL_TOOLS = frozenset({"bash"})
 _MUTATING_TOOLS = frozenset({"bash", "write", "edit", "apply_patch"})
 _DELETE_WORDS = ("delete", "remove")
 
-_CRITICAL_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"""(?:^|[\s;|&"'])(?:/[^\s"']*/)?rm(?:\.exe)?\s+[^\n;|&]*-[^\s;|&]*[rf][^\s;|&]*\s+['"]?(?:/\*?|~/|~(?!\w)|\$HOME\b)['"]?(?:\s|$|[;|&"'])""", re.I),
-     "destructive root/home recursive delete"),
-    (re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|dd\s+if=)\b", re.I), "raw filesystem/block write"),
-    (re.compile(r":\(\)\s*\{\s*:\|\s*:&\s*\}\s*;:"), "fork bomb pattern"),
-    (re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:env\s+)?(?:/[^\s|]*/)?(?:(?:ba|z|da|k)?sh|python[0-9.]*)\b", re.I), "remote script pipe to shell"),
-    (re.compile(r"\bchmod\s+-R\s+777\s+/"), "recursive world-writable root chmod"),
-)
-
-_HIGH_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bsudo\b", re.I), "privilege escalation (sudo)"),
-    (re.compile(r"\brm(?:\.exe)?\s+[^\n;|&]*-r", re.I), "recursive remove"),
-    (re.compile(r"\bgit(?:\.exe)?(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+push\b[^\n]*\s(?:--force(?:-with-lease)?|-f)\b", re.I), "forced git push"),
-    (re.compile(r"\bgit(?:\.exe)?(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+reset\b[^\n]*--hard", re.I), "hard git reset"),
-)
 # A plain curl or wget is an ordinary command: Sandbox decides whether it reaches
-# the network, as Codex's does. Piped into a shell it is critical (above), and
+# the network, as Codex's does. Piped into a shell it is critical (``command_acts``), and
 # after suspicious input an upload asks (``_UPLOAD_CMD_RE``).
 
 _EXFIL_CMD_RE = re.compile(
@@ -96,13 +81,11 @@ def assess_tool_risk(
 
     if name in _SHELL_TOOLS:
         cmd = str(args_dict.get("command") or "")
-        windows = windows_commands.rate(cmd)
-        critical = next((desc for pat, desc in _CRITICAL_CMD_RES if pat.search(cmd)), None) or (
-            windows[1] if windows and windows[0] == "critical" else None)
-        if critical:
+        danger, dangers = command_acts.rate(cmd) or ("", ())
+        if danger == "critical":
             return RiskAssessment(
                 tier="critical",
-                reasons=(critical,),
+                reasons=dangers,
                 tainted=suspicious_taint,
                 escalation="ask",
                 fast_allow=False,
@@ -128,11 +111,7 @@ def assess_tool_risk(
                 escalation="classify",
                 fast_allow=False,
             )
-        for pat, desc in _HIGH_CMD_RES:
-            if pat.search(cmd):
-                reasons.append(desc)
-        if windows and windows[1] not in reasons:
-            reasons.append(windows[1])
+        reasons += dangers
         if suspicious_taint:
             reasons.append("shell execution after suspicious untrusted input")
         if reasons:
@@ -151,6 +130,13 @@ def assess_tool_risk(
             fast_allow=False,
         )
 
+    later = tool_profiles.later_call(tool_name, args_dict)
+    if later is not None:
+        # The danger of the call it amounts to is its own; that such a call is harmless says nothing.
+        rated = assess_tool_risk(*later, taint=taint)
+        if rated.tier in ("high", "critical"):
+            return rated
+
     sends = bool(getattr(agent_tool, "_sends_on_behalf", False))
     annotations = _mcp_annotations(agent_tool)
     readonly_hint = _annotation_flag(annotations, "readOnlyHint") is True
@@ -165,7 +151,11 @@ def assess_tool_risk(
             fast_allow=False,
         )
 
-    if destructive_hint or sends or any(word in name for word in _DELETE_WORDS):
+    found = tool_profiles.profile(tool_name)
+    danger = found.danger(args_dict) if found is not None and found.danger is not None else None
+    if danger or destructive_hint or sends or any(word in name for word in _DELETE_WORDS):
+        if danger:
+            reasons.append(danger)
         if destructive_hint:
             reasons.append("MCP tool marked destructiveHint")
         if sends:
@@ -232,4 +222,10 @@ def assess_tool_risk(
     )
 
 
-__all__ = ["EscalationAction", "RiskAssessment", "RiskTier", "assess_tool_risk"]
+def card_level(tool_name: str, args: dict[str, Any]) -> str:
+    """The danger an approval card shows: ``low``, ``medium`` or ``high``."""
+    tier = assess_tool_risk(tool_name, args).tier
+    return "high" if tier == "critical" else tier
+
+
+__all__ = ["EscalationAction", "RiskAssessment", "RiskTier", "assess_tool_risk", "card_level"]

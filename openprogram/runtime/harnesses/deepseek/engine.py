@@ -625,7 +625,7 @@ class DshTurn:
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
         from openprogram.runtime.harnesses.permissions import (
-            allowed_now, current_request, evaluate_harness_permission, names_a_tool,
+            allowed_now, current_request, evaluate_harness_permission, known_call, names_a_tool,
         )
         # The request names its tool call and may leave out what the call's updates said (ACP
         # ``ToolCallUpdate``); the card may not exist yet.
@@ -639,9 +639,10 @@ class DshTurn:
             arguments["command"] = tool
         from openprogram.runtime.permissions import refusal
         # The mode chosen now: one changed while the turn runs decides this request.
-        verdict, reason = evaluate_harness_permission(
+        decided = evaluate_harness_permission(
             current_request(self.req), tool=tool, arguments=arguments, kind=kind,
         )
+        verdict = decided.outcome
         from openprogram.runtime.harnesses import host_tools
         if host_tools.current() is not None and host_tools.is_own(tool, arguments):
             verdict = "allow"  # decided when the call arrives, on the command it runs
@@ -649,7 +650,7 @@ class DshTurn:
             self.server.respond(message["id"], allow)
             return
         if verdict == "deny":
-            self.refused[call_id] = refusal.outside_agent(tool, arguments, reason)
+            self.refused[call_id] = decided.refusal
             self.server.respond(message["id"], reject)
             return
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
@@ -660,7 +661,7 @@ class DshTurn:
             return
         decision = ask_live_approval(
             owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail="",
-            allowed_scopes=("once",), risk_level="high" if kind == "execute" else "medium",
+            allowed_scopes=("once",), judged=known_call(tool, arguments, kind),
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,
             allowed_now=allowed_now(self.req, tool=tool, arguments=arguments, kind=kind),

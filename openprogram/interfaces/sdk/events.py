@@ -104,8 +104,8 @@ class ApprovalRequest(Event):
 
     Answer with :meth:`approve` or :meth:`deny`; the turn stays paused until
     one of them, or the wait's own timeout. ``scopes`` are the scopes
-    :meth:`approve` may name: ``once`` always, ``session``, ``always`` (a
-    project rule) or ``always_path`` when the Worker offers them.
+    :meth:`approve` may name: ``once`` always, ``session`` or ``always`` (a
+    project rule) when the Worker offers them.
     """
 
     id: str = ""

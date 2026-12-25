@@ -5,6 +5,8 @@ import os
 
 import pytest
 
+from openprogram.host._platform import command_shell
+from openprogram.host._platform.command_shell import ShellProfile
 from openprogram.runtime.permissions.policy import match_rule
 
 from openprogram.runtime.permissions.modes import PermissionRules
@@ -16,6 +18,12 @@ from openprogram.runtime.permissions.rule import (
     parse_rule,
 )
 from openprogram.state.store.project import project_store
+
+
+@pytest.fixture(autouse=True)
+def bash(monkeypatch):
+    """The commands here are written for bash, whatever shell this computer has."""
+    monkeypatch.setattr(command_shell, "resolve_shell", lambda *a, **kw: ShellProfile("bash", "/bin/bash", "system"))
 
 
 def _match_rule(rules, tool_name, args):

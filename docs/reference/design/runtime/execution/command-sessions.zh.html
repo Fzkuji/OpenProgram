@@ -171,7 +171,7 @@
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">write_stdin</code>，空或 <code translate="no">"\x03"</code></th><td>无需决定（<code translate="no">SESSION_POLL</code>）；<code translate="no">bash</code> 已批准该命令</td></tr>
-<tr><th scope="row"><code translate="no">write_stdin</code>，其他输入</th><td>按模式处理，同 <code translate="no">bash</code>。在 Auto、MCP 和委托约束、危险允许规则中算高风险工具。</td></tr>
+<tr><th scope="row"><code translate="no">write_stdin</code>，其他输入</th><td>按模式处理，同 <code translate="no">bash</code>。拒绝和询问规则以及危险评级把文本<a href="../security/permission-decision.zh.html#amounts-to">当作 <code translate="no">bash</code> 命令</a>读取。在 Auto、MCP 和委托约束、危险允许规则中算高风险工具。</td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code> <code translate="no">input</code>, <code translate="no">interrupt</code>, <code translate="no">close</code></th><td>任何标签页都按模式处理。卡片（<code translate="no">TerminalApproval</code>）显示标签页、目录、是否有命令运行、未完成的人工输入，以及拼写出控制字符的确切输入。</td></tr>
 </tbody>
 </table>

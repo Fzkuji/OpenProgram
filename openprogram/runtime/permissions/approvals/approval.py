@@ -20,27 +20,21 @@ from openprogram.runtime.permissions.approvals.file_state import capture as capt
 
 from openprogram.runtime import program_host
 from openprogram.runtime.permissions import refusal, site_rules, tool_profiles
+from openprogram.runtime.permissions.auto_mode.risk_tier import card_level
 from openprogram.runtime.permissions.identity import RISKY_TOOLS, page_script
-from openprogram.runtime.permissions.policy import can_approve, one_shot_approval, permission_decision
+from openprogram.runtime.permissions.policy import can_approve, kept_rules, kept_text, one_shot_approval, permission_decision
 
 EventCallback = Callable[[dict], None]
 
 
-def _persist_always_allow_rule(session_id: str, tool_name: str, args: dict) -> bool:
-    """把 "总是允许" 写成一条精确操作规则，落到**项目**层
+def _persist_project_rule(session_id: str, serialized: str) -> bool:
+    """把 "总是允许" 的一条规则落到**项目**层
     （<state>/projects/<id>/settings.json 的 permission_rules.allow）。
     规则跟项目走——切会话仍生效、长期记住。见 docs/reference/design/runtime/security/permission-decision.html。"""
     if not session_id:
         return False
     try:
-        from openprogram.runtime.permissions.rule import (
-            exact_rule_for_call, rule_to_string,
-        )
         from openprogram.state.store.project import project_store as _projects
-        value = exact_rule_for_call(tool_name, args)
-        if value is None:
-            return False
-        serialized = rule_to_string(value)
         proj = _projects.project_for_session(session_id) or _projects.get_default_project()
         settings = _projects.load_project_settings(proj.id)
         rules = settings.get("permission_rules") or {"allow": [], "deny": [], "ask": []}
@@ -53,21 +47,6 @@ def _persist_always_allow_rule(session_id: str, tool_name: str, args: dict) -> b
         return serialized in (saved.get("permission_rules") or {}).get("allow", [])
     except Exception:
         return False
-
-
-# Tools whose approval card offers "allow for this conversation": the grant
-# is written as a session-layer rule, so it ends with the conversation.
-_SESSION_SCOPE_TOOLS = {"computer_use"}
-
-
-def _persist_session_allow_rule(session_id: str, tool_name: str, args: dict) -> bool:
-    """Write "allow for this conversation" as an exact rule in the session layer."""
-    try:
-        from openprogram.runtime.permissions.rule import exact_rule_for_call, rule_to_string
-        value = exact_rule_for_call(tool_name, args)
-    except Exception:
-        return False
-    return value is not None and _persist_session_rule(session_id, rule_to_string(value))
 
 
 def _persist_session_rule(session_id: str, serialized: str) -> bool:
@@ -95,6 +74,11 @@ def _persist_session_rule(session_id: str, serialized: str) -> bool:
         return False
 
 
+def save_allow_rules(sessions: list[str], rules: list[str], scope: str) -> bool:
+    """Keep a yes as ``rules``: for each conversation, or for its project when the scope is "always"."""
+    save = {"session": _persist_session_rule, "always": _persist_project_rule}.get(scope)
+    return save is None or not rules or bool(sessions) and all(
+        [save(session_id, rule) for session_id in sessions for rule in rules])
 
 # Tools that take sandbox_permissions="require_escalated": the model asks to
 # leave the sandbox before the command runs, as Codex does, and the approval
@@ -248,23 +232,22 @@ def wrap_with_approval(
             return None
         from openprogram.state.worktree.context import current_worktree_path
         import os
-        from openprogram.runtime.permissions.rule import exact_rule_for_call
-        scopes = ["once"]
+        scopes, kept = ["once"], []
         asked_sites = _asked_sites(req, name, args)
         if asked_sites and reason == "SITE_ASK":
             # A yes to a website: for this call, or for that site in this conversation.
             scopes.append("session")
-        elif reason != "AUTO_REFUSAL_FALLBACK" and not one_shot_approval(name, args) and exact_rule_for_call(name, args) is not None:
-            if name in _SESSION_SCOPE_TOOLS:
-                scopes.append("session")
-            scopes.append("always")
+        elif verdict.layer == "mode" and reason != "AUTO_REFUSAL_FALLBACK":
+            # An allow rule is read before the mode, so what the mode asks about can be kept.
+            kept = kept_rules(name, args, getattr(req, "permission_rules", None))
+            scopes += ["session", "always"] if kept else []
         shown = _shown_args(name, args, req)
         detail = _approval_detail(name, shown)
-        warning = site_rules.card_text(asked_sites) or _no_sandbox_warning(name)
-        if warning:
+        why = "\n\n".join(filter(None, (site_rules.card_text(asked_sites), kept_text(name, kept))))
+        if why:
             # The terminal UI and the chat channels show only the detail; the
             # web card shows the reason above the arguments instead.
-            detail = f"{warning}\n\n{detail}"
+            detail = f"{why}\n\n{detail}"
         return {
             "kind": "approval",
             "prompt": f"允许执行 {tool_profiles.call_names(name, args)[-1]}？",
@@ -275,9 +258,10 @@ def wrap_with_approval(
                 "tool": name, "args": args, "tool_call_id": str(call_id),
                 **({"shown_args": shown} if shown is not args else {}),
                 **_asker_metadata(req),
-                "risk_level": _risk_level(name, args),
+                "risk_level": card_level(name, args),
                 "approval_reason": reason,
-                **({"reason": warning} if warning else {}),
+                **({"reason": why} if why else {}),
+                "kept_rules": kept,
                 **({"asked_sites": asked_sites} if asked_sites else {}),
                 "allowed_scopes": scopes,
                 "permission_version": getattr(req, "_permission_version", 0),
@@ -467,24 +451,14 @@ def wrap_with_approval(
                 return _denied(refusal.stale("APPROVAL_DENIED", reason.strip()))
             note = reason.strip() if isinstance(reason, UserDeclineReason) else None
             return _denied(refusal.declined(name, args, layer=layer, note=note))
-        if scope == "always" and not one_shot_approval(name, args):
-            targets = _approval_sessions(req)
-            if not targets or not all(_persist_always_allow_rule(target_sid, name, args) for target_sid in targets):
-                return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
-                                             "Could not save the project approval rule, so the operation was not executed. Ask again."))
         # Each of them was on the card: ``await_user_approval`` has compared them.
         asked_sites = _asked_sites(req, name, args)
-        if asked_sites and scope == "session" and code == "SITE_ASK":
-            targets = _approval_sessions(req)
-            if not targets or not all(_persist_session_rule(sid, site_rules.conversation_rule(name, host, why))
-                                      for sid in targets for host, why in asked_sites):
-                return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
-                                             "Could not save the conversation approval rule, so the operation was not executed. Ask again."))
-        elif scope == "session" and name in _SESSION_SCOPE_TOOLS and code != "SITE_ASK":
-            targets = _approval_sessions(req)
-            if not targets or not all(_persist_session_allow_rule(target_sid, name, args) for target_sid in targets):
-                return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
-                                             "Could not save the conversation approval rule, so the operation was not executed. Ask again."))
+        rules = [] if scope == "once" else (
+            [site_rules.conversation_rule(name, host, why) for host, why in asked_sites]
+            if asked_sites and code == "SITE_ASK" else _rules_on_the_card(req, name, args))
+        if not save_allow_rules(_approval_sessions(req), rules, scope):
+            return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
+                                         "Could not save the approval rule, so the operation was not executed. Ask again."))
         prepared = prepared_by_call.get(str(call_id))
         if _fallback(call_id, args) and prepared is not None and prepared.history is not None:
             prepared.history.record(blocked=False, reason="owner approved operation",
@@ -594,14 +568,6 @@ def _asker_metadata(req) -> dict:
     return out
 
 
-def _risk_level(tool_name: str, args: dict) -> str:
-    """审批卡片的危险分级 "low"|"medium"|"high"，驱动前端高亮。"""
-    from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
-
-    tier = assess_tool_risk(tool_name, args).tier
-    return "high" if tier in {"high", "critical"} else tier
-
-
 def _self_update_retry(tool_name: str, args) -> bool:
     return tool_name == "self_update" and isinstance(args, dict) and args.get("action") == "retry"
 
@@ -635,15 +601,15 @@ def _asked_sites(req, name: str, args) -> list[tuple[str, str]]:
                               for item in site_rules.questions(called, given, rules, session_id)))
 
 
-def _no_sandbox_warning(tool_name: str) -> str:
-    """What the card says above code that nothing holds on this computer, or an empty string."""
-    if tool_name != "ptc_execute":
-        return ""
-    from openprogram.host.sandbox import code_isolation
-    if code_isolation() != "host":
-        return ""
-    return ("There is no sandbox for this code here: it runs with all your permissions.\n"
-            "这里没有沙箱：这段代码以你的全部权限运行。")
+def _rules_on_the_card(req, name: str, args: dict) -> list[str]:
+    """The rules the answered card named. A card opened by an earlier version named none; they are made now."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.waits import DurableWaitStore
+    from openprogram.runtime.permissions.session_facts import facts
+    wait_id = facts().preapproved_wait_id()
+    wait = DurableWaitStore(default_store()).get_wait(wait_id) if wait_id else None
+    named = wait.request.get("kept_rules") if wait is not None else None
+    return kept_rules(name, args, getattr(req, "permission_rules", None)) if named is None else list(named)
 
 
 def _approval_detail(tool_name: str, args: dict) -> str:
@@ -670,17 +636,17 @@ async def await_user_approval(
     tool_name: str,
     args: dict,
     on_event: EventCallback,
-    timeout: float = 300.0,
     tool_call_id: str | None = None,
 ) -> tuple[bool, "str | None", str]:
     """Consume the resolved approval wait selected by the Agent safe point.
     返回 (approved, reason, scope)：approved=是否放行；reason=拒绝理由（可为 None）；
-    scope ∈ {"once","session","always","always_path"}——"总是允许"经 canonical
+    scope ∈ {"once","session","always"}——"总是允许"经 canonical
     wait answer command 的 scope 字段带回。
 
     审批等待由 Agent safe-point handoff 预先发布，答案通过 canonical
     ``execution.wait.answer`` / ``execution.wait.decline`` command 写入 durable
     execution state；此函数只读取该结果，不创建第二个本地审批状态。
+    答案就是等待的状态：RESOLVED 是同意（写入时只接受明确的同意），其余都不是。
     """
     from openprogram.runtime.permissions.session_facts import facts
     preapproved_wait_id = facts().preapproved_wait_id()
@@ -718,18 +684,7 @@ async def await_user_approval(
             if moved := site_rules.not_answered(_asked_sites(req, tool_name, args), site_rules.answered_by(on_card)):
                 return False, (f"the call now touches {', '.join(host for host, _ in moved)}, which the user was not "
                                "asked about; repeat it and they are asked"), "once"
-            value = wait.answer
-            answer, scope = (
-                (value.get("answer"), value.get("scope", "once"))
-                if isinstance(value, dict) else (value, "once")
-            )
-            allowed = (
-                answer.strip() in ("允许", "approve", "yes", "y", "true", "ok", "是")
-                if isinstance(answer, str) else bool(answer)
-            )
-            return allowed, None, (
-                scope if scope in ("once", "session", "always", "always_path") else "once"
-            )
+            return True, None, wait.answer["scope"]
         if wait.status is WaitStatus.DECLINED and isinstance(wait.answer, str) and wait.answer.strip():
             return False, UserDeclineReason(wait.answer.strip()), "once"
         if wait.status in {WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED}:

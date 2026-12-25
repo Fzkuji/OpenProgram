@@ -72,18 +72,18 @@ class Asked:
 def test_an_approval_shows_what_it_allows_as_it_is(connect):  # noqa: F811
     command = "echo '**kept**' `id` <b>" + "x" * 20000
     wait = Asked(connect, kind="approval", tool="bash", detail="Runs `rm` *here*", args={"command": command},
-                 allowed_scopes=["once", "always_path"])
+                 allowed_scopes=["once", "always"])
     assert "Runs `rm` *here*" in wait.text and "echo '**kept**' `id` <b>" in wait.text
-    assert wait.buttons == ["Show more", "Allow Once", "Always Allow This Path", "Decline"]
+    assert wait.buttons == ["Show more", "Allow Once", "Always Allow", "Decline"]
     assert "x" * 15000 in wait.text and command not in wait.text and "more characters are not shown" in wait.text
 
     assert wait.press("Show more") == ""
     assert command in wait.text and "Show more" not in wait.buttons and "are not shown" not in wait.text
     wait.nothing_sent()
 
-    assert wait.press("Always Allow This Path") == ""
-    assert wait.sent()["answer"] == {"answer": "approve", "scope": "always_path"}
-    assert "✓ Always Allow This Path" in wait.text
+    assert wait.press("Always Allow") == ""
+    assert wait.sent()["answer"] == {"answer": "approve", "scope": "always"}
+    assert "✓ Always Allow" in wait.text
 
 
 def test_the_arguments_of_an_approval_are_shown_once(connect):  # noqa: F811

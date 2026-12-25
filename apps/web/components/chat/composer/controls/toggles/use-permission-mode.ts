@@ -57,8 +57,8 @@ const MODE_LABELS: {
 }[] = [
   {
     value: "auto", en: "Auto", zh: "Auto", key: "1",
-    enDesc: "The model handles permission decisions",
-    zhDesc: "由模型处理权限决定",
+    enDesc: "Fixed rules decide; a model reviews only if chosen in Settings",
+    zhDesc: "由固定规则决定；在设置中选择后才由模型审查",
   },
   {
     value: "bypass", en: "Bypass permissions", zh: "Bypass permissions", key: "2",

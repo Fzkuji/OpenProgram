@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_claude_code.py")
@@ -63,9 +64,10 @@ def claude(tmp_path, monkeypatch):
 
 def _request(text="hello", *, msg="m1", mode="bypass", effort="high", model="claude-code-harness/sonnet"):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
         permission_mode=mode, thinking_effort=effort, attachments=None, branch_id=None,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 

@@ -104,8 +104,7 @@ async def handle_set_permission(ws, cmd: dict):
             data["error"] = exc.code
             data["active_branch_id"] = current_branch(sid)
             if exc.code in ("session_not_found", "invalid_session"):
-                from openprogram.runtime.permissions.modes import global_default_permission
-                data["default_mode"] = global_default_permission()
+                data["default_mode"] = permission_state(sid if isinstance(sid, str) else "")["mode"]
                 if exc.code == "session_not_found" and cmd.get("harness") == "antigravity":
                     _, preset = _external_permission_preset(None, named, cmd)
                     data["external_permission_preset"] = preset

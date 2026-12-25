@@ -83,7 +83,7 @@ def test_ptc_enforces_fail_closed_permissions_and_max_ops():
     )
     broker = PTCToolBroker(tools, req=req, max_ops=2)
     code = """
-denied = await tools.call("bash", command="echo hi")
+denied = await tools.call("bash", command="make hi")
 ok1 = await tools.call("read", a=1, b=1)
 over = await tools.call("read", a=2, b=2)
 return {"denied": denied, "ok1": ok1, "over": over}

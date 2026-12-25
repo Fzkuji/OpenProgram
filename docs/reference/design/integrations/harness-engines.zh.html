@@ -131,9 +131,10 @@
 <p>这些事件和智能体循环的事件走同一条流记录，所以刷新后仍能看到这一轮；能转发提问的 channel 也会转发 Codex 的审批。</p>
 <p>外部代理发来的授权请求由当前选择的模式回答（<code translate="no">harnesses/permissions.py</code> 的 <code translate="no">live_verdict</code>），不是一律交给人：它自己的模式可能没生效（Claude Code 没有 auto 模式时每次调用都问），也可能在它工作途中被改了。</p>
 <ul>
-<li>Auto 下读取和普通调用直接运行，破坏性或高风险的问人；打开模型审查时，高风险的先审查。</li>
-<li>绕过权限全部放行，并收回正在等待的卡片。</li>
-<li>拒绝规则在任何模式下都拒绝。</li>
+<li>结论与 OpenProgram 自己的 agent 做同一次调用时相同（<a href="../runtime/security/permission-decision.zh.html#outside-agents">权限判定</a>）：Auto 对受保护的文件和工作目录外的文件也会问；打开模型审查时，规则没有定论的调用先审查。</li>
+<li>绕过权限放行规则、身份限制和防火墙都没有拦下的调用，并收回正在等待的卡片。</li>
+<li>拒绝规则在任何模式下都拒绝，写 agent 自己的工具名或 OpenProgram 的工具名都有效。</li>
+<li>没有人能回答时，需要询问的调用直接拒绝，不打开卡片。</li>
 </ul>
 <p>活动中的 Goal 作为说明跟在每条消息后面发给代理（<code translate="no">handoff.with_outside_notes</code>，轮次时机 <code translate="no">outside_notes</code>）。代理没有 Goal 工具，在回复最后一行报告状态。</p>
 <p>授权卡片在请求内容上方显示代理给出的理由；Codex 的补丁还写明本对话内允许后会一并开放写入的文件夹。代理退出，或者自己了结了请求（在 Codex App 里打断、Claude Code 撤回请求），卡片随即撤回。</p>

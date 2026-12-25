@@ -5,7 +5,7 @@ Design: docs/reference/design/runtime/security/permission-decision.html.
 from __future__ import annotations
 
 from openprogram.runtime.permissions.rule import (
-    parse_rule, rule_to_string, parse_command, pattern_matches, PermissionRuleValue,
+    holds_for, parse_rule, rule_to_string, parse_command, pattern_matches, PermissionRuleValue,
 )
 from openprogram.runtime.permissions.policy import match_rule
 
@@ -53,20 +53,14 @@ def test_exact():
 
 # ── parse_command ──
 
-def test_parse_command_bash():
-    assert parse_command("bash", {"command": "git status"}) == "git status"
-
-
-def test_parse_command_normalizes_unicode_ansi_and_nul():
-    command = "\x1b[31mｅｎｖ\x1b[0m Ｘ=1 ｇｉｔ status\x00"
-    assert parse_command("bash", {"command": command}) == "env X=1 git status"
+def test_a_command_is_read_as_the_shell_gets_it():
+    # Full-width letters name another program; the text is not normalized.
+    assert holds_for("git:*", {"command": "ｇｉｔ status"}) is False
 
 
 def test_env_wrapper_matches_real_executable():
-    command = parse_command("bash", {"command": "env X=1 git status"})
-    assert command is not None
-    assert pattern_matches("git:*", command)
-    assert not pattern_matches("rm:*", command)
+    assert holds_for("git:*", {"command": "env X=1 git status"}) is True
+    assert holds_for("rm:*", {"command": "env X=1 git status"}) is False
 
 
 def test_env_wrapper_cannot_evade_deny_rule():
@@ -520,7 +514,7 @@ def test_scheduled_turn_follows_its_conversations_permission_mode(source, tool_n
         tool, ran = _make_tool(tool_name)
         req = _frozen_runtime_request(session_id="s", user_text="", agent_id="main", source=source,
                                       permission_mode=mode, permission_rules=rules)
-        return _run_with_args(tool, req, {"command": "echo x"}, approve=True), ran
+        return _run_with_args(tool, req, {"command": "make x"}, approve=True), ran
 
     for mode, rules in (("bypass", None), ("ask", PermissionRules(allow=[tool_name]))):
         result, ran = run(mode, rules)
@@ -606,7 +600,7 @@ def test_ask_runs_when_user_approves():
     assert ran["called"]
 
 
-def test_always_allow_persists_exact_normalized_operation(monkeypatch):
+def test_always_allow_saves_the_rules_of_the_card_in_the_project(monkeypatch):
     from openprogram.state.store.project import project_store
     saved = {}
     project = type("Project", (), {"id": "p"})()
@@ -617,29 +611,11 @@ def test_always_allow_persists_exact_normalized_operation(monkeypatch):
         lambda _pid, settings: saved.update(settings),
     )
 
-    assert _approval._persist_always_allow_rule(
-        "s", "bash", {"command": "env X=1 ｇｉｔ status"}
-    )
-    assert saved["permission_rules"]["allow"] == [
-        "bash(env X=1 git status)"
-    ]
-
-
-def test_always_allow_does_not_persist_complex_shell(monkeypatch):
-    from openprogram.state.store.project import project_store
-    saved = []
-    project = type("Project", (), {"id": "p"})()
-    monkeypatch.setattr(project_store, "project_for_session", lambda _sid: project)
-    monkeypatch.setattr(project_store, "load_project_settings", lambda _pid: {})
-    monkeypatch.setattr(
-        project_store, "save_project_settings",
-        lambda _pid, settings: saved.append(settings),
-    )
-
-    assert not _approval._persist_always_allow_rule(
-        "s", "bash", {"command": "git status && rm -rf build"}
-    )
-    assert saved == []
+    assert _approval.save_allow_rules(["s"], ["bash(mkdir:*)", "bash(make a)"], "always")
+    assert saved["permission_rules"]["allow"] == ["bash(mkdir:*)", "bash(make a)"]
+    assert not _approval.save_allow_rules([], ["bash(make b)"], "always"), "no conversation to keep it for"
+    assert _approval.save_allow_rules(["s"], ["bash(make b)"], "once")
+    assert saved["permission_rules"]["allow"] == ["bash(mkdir:*)", "bash(make a)"]
 
 
 @pytest.mark.parametrize(("speaker_kind", "interaction", "tier"), [
@@ -668,7 +644,7 @@ def test_only_interactive_owner_can_request_approval(
     wrapped = _approval.wrap_with_approval(tool, req, on_event=lambda _e: None)
     monkeypatch.setattr(_approval, "await_user_approval", _unexpected)
     result = asyncio.run(wrapped.execute(
-        "c", {"command": "git status"}, None, None
+        "c", {"command": "make build"}, None, None
     ))
     assert _denied(result)
     assert not ran["called"]

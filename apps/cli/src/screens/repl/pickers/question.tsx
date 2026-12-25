@@ -71,7 +71,6 @@ const SCOPES = (): Array<[scope: string, label: string]> => [
   ['once', tr('Allow once', '允许一次')],
   ['session', tr('Allow in this conversation', '在此会话中允许')],
   ['always', tr('Always allow in this project', '在此项目中始终允许')],
-  ['always_path', tr('Always allow this path', '始终允许此路径')],
 ];
 const DENY = () => tr('Deny', '拒绝');
 /** The Worker's own choices of a yes-or-no question; the answer stays the Worker's word. */

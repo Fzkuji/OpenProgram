@@ -8,6 +8,8 @@ permission policy independently.
 | Module | Responsibility |
 | --- | --- |
 | `rule.py` | Rule strings: parsing, printing, command matching and merged global/project/session rule sets |
+| `command_text.py` | What a command text runs for certain, from a small strict grammar for each shell, and every command it may run |
+| `command_acts.py` | What programs do: which only read, with which options, which a yes is kept for by name, and which delete or endanger |
 | `claude_rules.py` | Claude Code's permission rules as rules here, for the import of its settings and the `if` of a hook |
 | `state.py` | Persisted modes, authenticated owner validation and atomic version checks |
 | `policy.py` | Shared decisions, explicit rules, Plan restrictions and hard constraints |
@@ -17,7 +19,7 @@ permission policy independently.
 | `modes.py` | Permission modes (`VALID_PERMISSION`, `DEFAULT_PERMISSION`) and `PermissionRules`; session settings re-export them |
 | `session_facts.py` | The session and turn facts permission code reads, registered by the conversation package |
 | `found_addresses.py` | The web addresses an unattended research found, which it opens without the firewall's question |
-| `tool_profiles.py` | What a tool says about its own calls (capability, read-only, screen approval and rule key, page scripts, written files, its own card), registered by the tool |
+| `tool_profiles.py` | What a tool says about its own calls (capability, read-only, screen approval and rule key, page scripts, written files, the call it amounts to, its danger, its own card), registered by the tool |
 | `file_reservations.py` | Worker-local reservations shared by approved file access, tool dispatch and worker threads |
 | `file_safety.py` | Path safety: working directories, dangerous files and directories, Windows name tricks, a check-in's protected reads, writes into read-only directory references |
 

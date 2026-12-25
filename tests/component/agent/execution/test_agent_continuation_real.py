@@ -121,7 +121,6 @@ class _Tools:
                             tool_name="first",
                             args={},
                             on_event=lambda _event: None,
-                            timeout=self.wait_timeout,
                         )
                 finally:
                     self.wait_finished.set()

@@ -24,7 +24,7 @@ import type {
 /**
  * The permission tiers — must match the backend VALID_PERMISSION
  * (runtime/permissions/modes.py) and the web Mode menu (use-permission-mode.ts):
- * 1 bypass (Bypass, the default) · 2 auto · 3 ask · 4 plan.
+ * bypass, auto (the default), ask, plan.
  * acceptEdits is an unused option kept valid for stored conversations;
  * the picker lists it only while it is the current mode.
  */
@@ -536,6 +536,8 @@ export type PermissionChangedEnvelope = {
   data: {
     session_id: string; branch_id?: string | null; active_branch_id?: string | null;
     mode?: PermissionMode; version?: number; error?: string; request_id?: string;
+    /** With an error: the Worker has no such conversation, and one begun now starts in this mode. */
+    default_mode?: PermissionMode;
   };
 };
 

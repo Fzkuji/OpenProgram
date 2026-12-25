@@ -798,6 +798,46 @@ def test_file_approval_rechecks_durable_state_on_resume(tmp_path, monkeypatch, c
     if change == 'modified': assert path.read_text() == 'user contents'
 
 
+@pytest.mark.parametrize("way", ["chat", "signed link"])
+def test_a_yes_runs_the_call_however_it_was_given(tmp_path, monkeypatch, way):
+    from types import SimpleNamespace
+    from openprogram.interfaces.channels.inbound._question_commands import _read_answer
+    from openprogram.runtime.permissions.approvals.approval import await_user_approval
+    from openprogram.runtime.permissions.approvals.escalation import ApprovalEscalationRouter
+    from openprogram.runtime.conversation.run_control import set_preapproved_wait_id, reset_preapproved_wait_id
+    executions, attempts, execution, attempt = _active_execution(tmp_path)
+    wait = DurableWaitStore(executions).open_wait(
+        execution_id=execution.execution_id, attempt_id=attempt.attempt_id,
+        generation=attempt.generation, kind='approval', expires_at=0,
+        request={'prompt': 'Allow?', 'options': ['允许', '拒绝'], 'tool': 'bash', 'args': {'command': 'ls'}},
+        policy_snapshot={'version': 1},
+    )
+    if way == "chat":
+        declined, value = _read_answer(SimpleNamespace(kind='approval', options=wait.request['options']), '1')
+        assert not declined
+        asyncio.run(RuntimeControlService(executions, attempts, DriverRegistry()).request_wait_answer(
+            command_id='chat', execution_id=execution.execution_id,
+            expected_version=execution.status_version, actor={'surface': 'test'},
+            wait_id=wait.wait_id, generation=0, answer=value,
+        ))
+    else:
+        router = ApprovalEscalationRouter(db_path=tmp_path / 'esc.db', signing_secret=b'x' * 32)
+        try:
+            claims = router.verify_and_consume_token(router.issue_signed_token(wait.wait_id, 'approve'))
+            router.resolve_durable_wait(claims['wait_id'], decision=claims['decision'], scope=claims['scope'], store=executions)
+        finally:
+            router.close()
+    monkeypatch.setattr(execution_module, 'default_store', lambda: ExecutionStore(tmp_path / 'executions.db'))
+    token = set_preapproved_wait_id(wait.wait_id)
+    try:
+        assert asyncio.run(await_user_approval(
+            req=SimpleNamespace(session_id=execution.session_id), tool_name='bash',
+            args={'command': 'ls'}, on_event=lambda _: None,
+        )) == (True, None, 'once')
+    finally:
+        reset_preapproved_wait_id(token)
+
+
 @pytest.mark.parametrize("reason", [None, "Keep build/; just run npm run build"])
 def test_a_declined_approval_hands_the_users_reason_to_the_tool(tmp_path, monkeypatch, reason):
     from types import SimpleNamespace

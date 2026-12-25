@@ -1124,6 +1124,7 @@ class ClaudeTurn:
         if host_tools.current() is not None and host_tools.is_own(tool):
             self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
             return  # decided when the call arrives, on the command it runs
+        from openprogram.runtime.harnesses.permissions import allowed_now, known_call, live_verdict
         from openprogram.runtime.permissions import refusal
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, HARNESS_ID)
@@ -1146,22 +1147,20 @@ class ClaudeTurn:
             # Claude Code asks when its own mode did not take (no auto mode on this
             # account, Bypass not allowed at launch) or was changed mid-turn: the
             # mode chosen here answers, not the person.
-            from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
-            verdict, why = live_verdict(self.req, tool=shown_tool, arguments=arguments)
-            if verdict == "allow":
+            verdict = live_verdict(self.req, tool=shown_tool, arguments=arguments)
+            if verdict.outcome == "allow":
                 self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
                 return
-            if verdict == "deny":
-                self.refused[call_id] = refusal.outside_agent(shown_tool, arguments, why)
-                self.process.respond(request_id, {"behavior": "deny",
-                                                  "message": "A permission rule denies this."})
+            if verdict.refusal is not None:
+                self.refused[call_id] = verdict.refusal
+                self.process.respond(request_id, {"behavior": "deny", "message": verdict.refusal.text})
                 return
             mode_allows = allowed_now(self.req, tool=shown_tool, arguments=arguments)
         decision = ask_live_approval(
             owner, tool=shown_tool, arguments=shown_arguments, prompt=prompt, detail=detail,
             reason=detail if tool != "ExitPlanMode" else "",
             allowed_scopes=("once", "session") if suggestions else ("once",),
-            risk_level="high" if tool in ("Bash", "PowerShell") else "medium",
+            judged=known_call(shown_tool, shown_arguments),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
             allowed_now=mode_allows, call=(self.assistant_msg_id, call_id),
         )

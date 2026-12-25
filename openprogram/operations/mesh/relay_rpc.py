@@ -2401,7 +2401,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                 res = await asyncio.to_thread(
                     get_mesh_approval_bridge().handle_incoming_wait_resolution,
                     parts[3],
-                    decision=str(req.get("decision") or "approve"),
+                    decision=str(req.get("decision") or ""),
                     reason=str(req.get("reason") or ""),
                     scope=str(req.get("scope") or "once"),
                     actor_principal=f"mesh:{peer.node_id}/owner",

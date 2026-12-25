@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_hermes_acp.py")
@@ -71,9 +72,10 @@ def hermes(tmp_path, monkeypatch):
 
 def _request(text="hello", *, msg="m1", mode="bypass", model="hermes-harness/nous:hermes-4-405b", attachments=None):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
         permission_mode=mode, thinking_effort="high", attachments=attachments, branch_id=None,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 
@@ -222,7 +224,7 @@ def test_a_dangerous_command_waits_for_the_person_in_ask_mode(hermes, monkeypatc
     monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
     hermes.script([[CALL, {"permission": "rm -rf build"}, DONE]])
     (_, _, calls), frames, _ = _run(_request(mode="ask"))
-    assert asked[0]["tool"] == "rm -rf build" and asked[0]["risk_level"] == "high"
+    assert asked[0]["tool"] == "rm -rf build" and asked[0]["judged"][0] == "bash"
     assert asked[0]["arguments"]["command"] == "rm -rf build"
     [answer] = [row for row in hermes.log("in") if "result" in row and row.get("id", 0) >= 900]
     assert answer["result"]["outcome"]["optionId"] == option

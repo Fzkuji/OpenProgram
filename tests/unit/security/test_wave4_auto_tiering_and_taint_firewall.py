@@ -20,9 +20,8 @@ from openprogram.runtime.security.taint import (
     record_taint,
     session_taint,
 )
-from openprogram.runtime.permissions.approvals.approval import _risk_level
 from openprogram.runtime.permissions.authority import local_owner_authority
-from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk, card_level
 from openprogram.runtime.permissions.policy import permission_decision
 
 # These cases cover Auto with a model review (``tools.auto_mode_review`` = ``model``).
@@ -157,7 +156,7 @@ def test_risk_tiering_and_auto_mode_escalation(monkeypatch):
         setattr(mcp_send, "_sends_on_behalf", True)
         dec_send = permission_decision(mcp_send, req, {"to": "a@b.c"})
         assert dec_send.outcome == "ask" and dec_send.code == "TAINT_ESCALATION"
-        assert _risk_level("bash", {"command": "rm -rf /"}) == "high"
+        assert card_level("bash", {"command": "rm -rf /"}) == "high"
         assert assess_tool_risk("read", {"path": "x.py"}).tier == "low"
 
         # SAFE_TOOL outbound tools under suspicious taint: a send asks, a fetch is reviewed

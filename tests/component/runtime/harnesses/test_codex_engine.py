@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
@@ -61,9 +62,10 @@ def codex(tmp_path, monkeypatch):
 
 def _request(text="hello", *, msg="m1", mode="bypass", effort="high", branch=None):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override="codex-harness/gpt-fake",
         permission_mode=mode, thinking_effort=effort, attachments=None, branch_id=branch,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 
