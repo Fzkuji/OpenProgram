@@ -543,7 +543,9 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
 
     doctor = subprocess.run(
         [sys.executable, "-X", "utf8", "-c",
-         "import json;from openprogram.operations.diagnostics.checks import run_checks;"
+         "import json;from openprogram.host._platform.language import use_for_process;"
+         f"use_for_process({tr('en', 'zh')!r});"
+         "from openprogram.operations.diagnostics.checks import run_checks;"
          "print(json.dumps(run_checks()))"],
         cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
     )
@@ -560,9 +562,9 @@ def _cold_start_probe(root: Path, target_sha: str) -> str:
     # The worker-port check legitimately fails inside the probe profile
     # (the probe worker is already stopped), so it is not a gate.
     blocking = [r for r in results
-                if not r["ok"] and not r["label"].startswith("worker on")]
+                if not r["ok"] and r["id"] != "_check_backend_port"]
     if blocking:
-        names = ", ".join(r["label"] for r in blocking)
+        names = tr(", ", "、").join(r["label"] for r in blocking)
         raise UpgradeError("probe-failed", tr(f"doctor check(s) failed: {names}", f"doctor 检查未通过：{names}"))
     return _Both(f"cold start ok on :{port}, {len(results)} doctor check(s)",
                  f"在端口 {port} 上冷启动成功，已运行 {len(results)} 项 doctor 检查")
@@ -860,7 +862,7 @@ class _UpdateScreen:
 
 def _cmd_upgrade(args) -> int:
     from openprogram.operations.self_update.github_release.detect import (
-        INSTALL_GUIDE, UPDATE_GUIDANCE, InstallMethod, UpdateRoute, detect_install_method, update_route,
+        UPDATE_GUIDANCE, InstallMethod, UpdateRoute, detect_install_method, update_route,
     )
     from openprogram.host._platform.runtime_layout import current_runtime
 
@@ -887,7 +889,7 @@ def _cmd_upgrade(args) -> int:
         return 1
     route = update_route()
     if route is UpdateRoute.DESKTOP_APP and not check_only:
-        detail = tr(UPDATE_GUIDANCE[route], "这一份在桌面 App 中运行，由 App 更新。请打开 App 的“设置”，使用“检查更新”。")
+        detail = tr(*UPDATE_GUIDANCE[route])
         print(json.dumps({"ok": False, "reason": "use-desktop-update", "detail": detail}) if as_json else detail)
         return 1
     method = detect_install_method()
@@ -902,8 +904,7 @@ def _cmd_upgrade(args) -> int:
             dry_run=getattr(args, "dry_run", False),
         )
     if method is InstallMethod.UNKNOWN:
-        detail = tr(UPDATE_GUIDANCE[UpdateRoute.REINSTALL],
-                    f"这一份用其他方式安装（例如 pip），不能自行更新。请按此说明安装最新版本：{INSTALL_GUIDE}")
+        detail = tr(*UPDATE_GUIDANCE[UpdateRoute.REINSTALL])
         print(json.dumps({"ok": False, "reason": "unknown-install", "detail": detail}) if as_json else f"unknown-install: {detail}")
         return 1
 

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from openprogram.host._platform.language import tr
 from openprogram.operations.diagnostics.performance_fields import frame_fields, safe_fields
 from openprogram.operations.diagnostics.performance_log import log_files
 from openprogram.operations.diagnostics.source_maps import SourceMaps
@@ -125,19 +126,19 @@ def _ms(entry: dict) -> float:
 def script_key(script: dict | None, maps: SourceMaps | None) -> tuple[str, bool]:
     """What a frame's longest script is called in the summary, and whether a map named it."""
     if not script:
-        return "(no script attribution)", False
+        return tr("(no script attribution)", "（没有脚本归属信息）"), False
     url = str(script.get("url") or "")
     original = maps.resolve(url, script.get("pos")) if maps is not None else None
     if original is not None:
         return original.label(), True
-    name = str(script.get("fn") or "") or "(anonymous)"
+    name = str(script.get("fn") or "") or tr("(anonymous)", "（匿名函数）")
     if url:
         where = url.rsplit("/", 1)[-1]
         position = script.get("pos")
         suffix = f":{int(position)}" if isinstance(position, (int, float)) else ""
         return f"{name} @ {where}{suffix}", False
     invoker = str(script.get("invoker") or "")
-    return (f"{name} via {invoker}" if invoker else name), False
+    return (tr(f"{name} via {invoker}", f"{name}，由 {invoker} 调用") if invoker else name), False
 
 
 def _innermost_product_call(stack: list[str]) -> str | None:
@@ -152,15 +153,16 @@ def lag_key(entry: dict) -> str:
     """What one lag record is grouped by: where the loop was first seen late."""
     looks = entry.get("looks")
     if not isinstance(looks, list) or not looks or not isinstance(looks[0], dict):
-        return "(not seen: shorter than a look)"
+        return tr("(not seen: shorter than a look)", "（没有观察到：短于一次采样间隔）")
     look = looks[0]
     if look.get("waiting"):
-        return f"(loop idle; other threads: {look.get('others') or 'none'})"
+        others = look.get("others") or "none"
+        return tr(f"(loop idle; other threads: {others})", f"（事件循环空闲；其他线程：{'无' if others == 'none' else others}）")
     stack = [str(call) for call in look.get("stack") or []]
     found = _innermost_product_call(stack)
     if found:
         return found
-    return stack[-1] if stack else "(empty stack)"
+    return stack[-1] if stack else tr("(empty stack)", "（调用栈为空）")
 
 
 def _computer_use_route(entry: dict[str, Any]) -> str:
@@ -243,15 +245,17 @@ class ComputerUseSummary:
 # different denominators. Never fill missing or overlapping stages by subtraction.
 _STAGES = {
     "turn_attempt": (
-        ("ms", "attempt"), ("ack_ms", "send to acknowledgement"), ("queue_ms", "execution queue"),
-        ("request_ms", "acknowledgement to request"), ("frame_ms", "first content to first frame"),
-        ("tool_ms", "all tools of a turn"), ("compaction_ms", "compaction"), ("finish_ms", "finish"),
-        ("cpu_ms", "processor time of a turn"),
+        ("ms", "attempt", "一次尝试"), ("ack_ms", "send to acknowledgement", "从发送到确认"),
+        ("queue_ms", "execution queue", "执行队列"), ("request_ms", "acknowledgement to request", "从确认到请求"),
+        ("frame_ms", "first content to first frame", "从首个内容到首帧"), ("tool_ms", "all tools of a turn", "一轮的全部工具"),
+        ("compaction_ms", "compaction", "压缩"), ("finish_ms", "finish", "收尾"),
+        ("cpu_ms", "processor time of a turn", "一轮的处理器时间"),
     ),
-    "turn_context": (("ms", "context preparation"),),
-    "turn_model": (("ms", "model response"), ("first_token_ms", "first content"), ("first_text_ms", "first text")),
-    "turn_tool": (("ms", "tool wait"),),
-    "turn_delivery": (("queue_ms", "delivery queue"), ("ms", "terminal send")),
+    "turn_context": (("ms", "context preparation", "准备上下文"),),
+    "turn_model": (("ms", "model response", "模型响应"), ("first_token_ms", "first content", "首个内容"),
+                   ("first_text_ms", "first text", "首段文字")),
+    "turn_tool": (("ms", "tool wait", "等待工具"),),
+    "turn_delivery": (("queue_ms", "delivery queue", "投递队列"), ("ms", "terminal send", "发送结束帧")),
 }
 # A turn without tools or compaction has a zero here; it is no sample of them.
 _ONLY_WHEN_THERE = frozenset({"tool_ms", "compaction_ms"})
@@ -268,9 +272,9 @@ class TurnSummary:
     samples: dict[str, list[dict]] = field(default_factory=dict)
 
     def add(self, kind: str, row: dict[str, Any]) -> None:
-        for name, stage in _STAGES[kind]:
+        for name, stage, stage_zh in _STAGES[kind]:
             if name in row and (row[name] or name not in _ONLY_WHEN_THERE):
-                self.stages.add(stage, row[name])
+                self.stages.add(tr(stage, stage_zh), row[name])
         self.counts[kind] += 1
         self.samples.setdefault(kind, []).append(row)
         if "status" in row:
@@ -300,23 +304,24 @@ class TurnSummary:
 
 
 def _turn_section(summary: TurnSummary, top: int) -> list[str]:
-    lines = _table("Conversation timings, by observed stage", summary.stages, len(summary.stages.groups))
+    lines = _table(tr("Conversation timings, by observed stage", "对话耗时，按观察到的阶段"), summary.stages, len(summary.stages.groups))
     if not summary.samples:
         return lines
     counts = summary.counts
     if counts["turn_model"]:
-        usage = f"  Reported tokens  usage={counts['usage']}/{counts['turn_model']}"
+        usage = tr("  Reported tokens", "  报告的 token 数") + f"  usage={counts['usage']}/{counts['turn_model']}"
         if counts["usage"]:
             usage += "  " + " ".join(f"{key}={counts[key]}" for key in ("input", "output", "cache_read", "cache_write"))
         lines.append(usage + f"  retries={counts['retries']}")
     if counts["connections"]:
-        lines.append(f"  First request over a connection already open  {counts['reused']}/{counts['connections']}")
+        lines.append(tr("  First request over a connection already open", "  首个请求使用已打开的连接")
+                     + f"  {counts['reused']}/{counts['connections']}")
     if counts["turn_delivery"]:
-        lines.append(f"  Terminal frame bytes  sent={counts['sent']}  attempted={counts['attempted']}")
-    for title, counter in (("Outcomes", summary.outcomes), ("Retry reasons", summary.retries)):
+        lines.append(tr("  Terminal frame bytes", "  结束帧的字节数") + f"  sent={counts['sent']}  attempted={counts['attempted']}")
+    for title, counter in ((tr("Outcomes", "结果"), summary.outcomes), (tr("Retry reasons", "重试原因"), summary.retries)):
         if counter:
             lines.append(f"  {title}  " + "  ".join(f"{key}={n}" for key, n in sorted(counter.items())))
-    lines += ["", "Slowest observations per kind (local ID digests)"]
+    lines += ["", tr("Slowest observations per kind (local ID digests)", "每一类中最慢的记录（本机 ID 的摘要）")]
     for kind, rows in summary.samples.items():
         for row in sorted(rows, key=lambda r: r["ms"], reverse=True)[:top]:
             labels = "  ".join(f"{key}={row[key]}" for key in (
@@ -329,9 +334,9 @@ def _turn_section(summary: TurnSummary, top: int) -> list[str]:
             lines.append(f"  {kind.removeprefix('turn_')}  {row['ms']:.2f} ms  {labels}")
     lines.append("")
     if summary.models.groups:
-        lines += _table("Model responses, by model digest", summary.models, top)
+        lines += _table(tr("Model responses, by model digest", "模型响应，按模型的摘要"), summary.models, top)
     if summary.tools.groups:
-        lines += _table("Tool waits, by tool digest", summary.tools, top)
+        lines += _table(tr("Tool waits, by tool digest", "等待工具，按工具的摘要"), summary.tools, top)
     return lines
 
 
@@ -357,21 +362,27 @@ class BackgroundSummary:
 
 
 def _background_section(background: BackgroundSummary, top: int) -> list[str]:
-    lines = ["What the Worker did on its own, by owner"]
+    lines = [tr("What the Worker did on its own, by owner", "Worker 自行执行的工作，按所有者")]
     ms = sum(total.get("ms", 0) for total in background.totals)
     if not ms:
-        return [*lines, "  none", ""]
+        return [*lines, tr("  none", "  无"), ""]
     cpu = sum(total["cpu_ms"] for total in background.totals)
     rest = sum(total.get("rest_cpu_ms", 0) for total in background.totals)
     quietest = min(total["cpu_ms"] / total["ms"] for total in background.totals if total.get("ms"))
-    lines.append(f"  {'% core':>7} {'per hour':>8} {'cpu ms':>7}  owner (passes for each hour; processor time of one)")
+    # A Chinese character takes two cells: a heading is padded to as many fewer characters.
+    lines.append(tr(f"  {'% core':>7} {'per hour':>8} {'cpu ms':>7}  owner (passes for each hour; processor time of one)",
+                    f"  {'% 核心':>5} {'每小时':>5} {'cpu ms':>7}  所有者（每小时运行的次数；一次的处理器时间）"))
     for name, owner in sorted(background.owners.items(), key=lambda item: item[1].cpu_ms, reverse=True)[:top]:
         each = f"{owner.cpu_ms / owner.passes:.2f}" if owner.passes else "-"
         why = ", ".join(f"{reason} {count}" for reason, count in owner.reasons.most_common(3))
         lines.append(f"  {owner.cpu_ms / ms * 100:>7.2f} {owner.passes / ms * 3_600_000:>8.0f} {each:>7}  {name}"
-                     + (f" ({why})" if why else ""))
-    lines.append(f"  The Worker used {cpu / ms * 100:.2f}% of a core in {ms / 3_600_000:.1f} h, requests and turns included, and "
-                 f"{quietest * 100:.2f}% in the quietest stretch; no owner explains {rest / cpu * 100 if cpu else 0:.0f}% of it.")
+                     + (tr(f" ({why})", f"（{why}）") if why else ""))
+    whole, hours, quiet, left = (f"{cpu / ms * 100:.2f}%", f"{ms / 3_600_000:.1f}", f"{quietest * 100:.2f}%",
+                                 f"{rest / cpu * 100 if cpu else 0:.0f}%")
+    lines.append(tr(f"  The Worker used {whole} of a core in {hours} h, requests and turns included, and "
+                    f"{quiet} in the quietest stretch; no owner explains {left} of it.",
+                    f"  在 {hours} 小时内，Worker 使用了一个核心的 {whole}，包括请求和对话轮次；最空闲的一段为 {quiet}；"
+                    f"其中 {left} 没有对应的所有者。"))
     return [*lines, ""]
 
 
@@ -397,8 +408,8 @@ class Summary:
     attributed: int = 0
 
 
-_FRAME_PARTS = {"script": "scripts", "forced": "style and layout forced within them",
-                "style": "style and layout", "paint": "painting"}
+_FRAME_PARTS = {"script": ("scripts", "脚本"), "forced": ("style and layout forced within them", "脚本中强制的样式与布局计算"),
+                "style": ("style and layout", "样式与布局"), "paint": ("painting", "绘制")}
 
 
 def summarize(records: Iterable[dict], *, since: float, until: float,
@@ -450,10 +461,10 @@ def summarize(records: Iterable[dict], *, since: float, until: float,
         elif kind == "http":
             status = entry.get("status")
             summary.http.add(f"{entry.get('method') or '?'} {entry.get('route') or '?'}", ms,
-                             f"status {status}" if status is not None else "no reply")
+                             tr(f"status {status}", f"状态码 {status}") if status is not None else tr("no reply", "没有响应"))
         elif kind == "ws":
             summary.ws.add(str(entry.get("action") or "?"), ms,
-                           "side lane" if entry.get("side") else "")
+                           tr("side lane", "旁路通道") if entry.get("side") else "")
         elif kind == "computer_use":
             summary.computer_use.add(entry)
         elif kind == "background":
@@ -466,11 +477,12 @@ def summarize(records: Iterable[dict], *, since: float, until: float,
 def _table(title: str, grouping: Grouping, top: int) -> list[str]:
     groups = grouping.worst(top)
     total = sum(len(group.durations) for group in grouping.groups.values())
-    lines = [f"{title} ({total})"]
+    lines = [tr(f"{title} ({total})", f"{title}（{total}）")]
     if not groups:
-        return [*lines, "  none", ""]
+        return [*lines, tr("  none", "  无"), ""]
     blocked = any(group.blocked is not None for group in groups)
-    lines.append(f"  {'count':>6} {'p50 ms':>8} {'p95 ms':>8} {'max ms':>8}  " + ("blocked ms  " if blocked else "") + "where")
+    lines.append(tr(f"  {'count':>6} {'p50 ms':>8} {'p95 ms':>8} {'max ms':>8}  " + ("blocked ms  " if blocked else "") + "where",
+                    f"  {'次数':>4} {'p50 ms':>8} {'p95 ms':>8} {'最大 ms':>6}  " + (f"{'阻塞 ms':>8}  " if blocked else "") + "位置"))
     for group in groups:
         count, p50, p95, largest = group.stats()
         lines.append(f"  {count:>6} {p50:>8.0f} {p95:>8.0f} {largest:>8.0f}  "
@@ -481,12 +493,13 @@ def _table(title: str, grouping: Grouping, top: int) -> list[str]:
 
 
 def _computer_use_section(cu: ComputerUseSummary, top: int) -> list[str]:
-    lines = [f"Computer use ({cu.total})"]
+    lines = [tr(f"Computer use ({cu.total})", f"电脑操作（{cu.total}）")]
     routes = cu.ranked_routes(top)
     if not routes:
-        lines.append("  none")
+        lines.append(tr("  none", "  无"))
     else:
-        lines.append(f"  {'count':>6} {'1st ok':>7} {'rec ok':>7} {'p50 ms':>8} {'p95 ms':>8}  route")
+        lines.append(tr(f"  {'count':>6} {'1st ok':>7} {'rec ok':>7} {'p50 ms':>8} {'p95 ms':>8}  route",
+                        f"  {'次数':>4} {'首次':>5} {'恢复后':>4} {'p50 ms':>8} {'p95 ms':>8}  方式（首次成功率；恢复后的成功率）"))
         for route in routes:
             count, first_rate, rec_rate, p50, p95 = route.stats()
             lines.append(
@@ -494,50 +507,57 @@ def _computer_use_section(cu: ComputerUseSummary, top: int) -> list[str]:
             )
         causes = cu.top_causes(5)
         if causes:
-            lines.append("  Top failure causes:")
-            lines.append(f"  {'count':>6}  cause")
+            lines.append(tr("  Top failure causes:", "  主要的失败原因："))
+            lines.append(tr(f"  {'count':>6}  cause", f"  {'次数':>4}  原因"))
             for cause, count in causes:
                 lines.append(f"  {count:>6}  {cause}")
-    lines.append(
+    lines.append(tr(
         "  Note: permission-layer blocks (approval timeouts and repeated-failure stops) "
-        "occur before computer_use.run() and are not included here."
-    )
+        "occur before computer_use.run() and are not included here.",
+        "  说明：权限层的拦截（审批超时和重复失败后的停止）发生在 computer_use.run() 之前，不计入这里。",
+    ))
     return [*lines, ""]
 
 
 def render(summary: Summary, *, top: int = TOP) -> str:
     start = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.since))
     end = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.until))
-    lines = [f"Performance log, {start} to {end}; groups ordered by the total time they cost, "
-             "long frames by how long they kept input waiting.", ""]
+    lines = [tr(f"Performance log, {start} to {end}; groups ordered by the total time they cost, "
+                "long frames by how long they kept input waiting.",
+                f"性能日志，{start} 至 {end}；各组按总耗时排列，长帧按它们让输入等待的时间排列。"), ""]
     lines += _turn_section(summary.turns, top)
     if summary.filtered:
         if summary.dropped:
-            lines.append("Sampling limits dropped observations across executions in this period.")
+            lines.append(tr("Sampling limits dropped observations across executions in this period.",
+                            "这段时间内，采样上限丢弃了一些执行的记录。"))
         return "\n".join(lines).rstrip() + "\n"
-    lines += _table("Long animation frames over 50 ms, by the script that ran longest",
+    lines += _table(tr("Long animation frames over 50 ms, by the script that ran longest", "超过 50 ms 的长动画帧，按运行最久的脚本"),
                     summary.frames_by_script, top)
     if summary.attributed and summary.mapped < summary.attributed:
-        lines += [f"  {summary.attributed - summary.mapped} of {summary.attributed} attributed frames "
-                  "have no source map here; they show the minified position.", ""]
+        unmapped = summary.attributed - summary.mapped
+        lines += [tr(f"  {unmapped} of {summary.attributed} attributed frames "
+                     "have no source map here; they show the minified position.",
+                     f"  {summary.attributed} 个有归属信息的帧中，{unmapped} 个在这里没有 source map，显示的是压缩后的位置。"), ""]
     if summary.development_frames:
-        lines += [f"  {summary.development_frames} frames of development builds are left out.", ""]
-    lines += _table("Long animation frames, by route", summary.frames_by_route, top)
+        lines += [tr(f"  {summary.development_frames} frames of development builds are left out.",
+                     f"  不包含开发构建的 {summary.development_frames} 个帧。"), ""]
+    lines += _table(tr("Long animation frames, by route", "长动画帧，按页面路径"), summary.frames_by_route, top)
     if summary.frames_by_control.groups:
-        lines += _table("Long animation frames in which a control was used", summary.frames_by_control, top)
+        lines += _table(tr("Long animation frames in which a control was used", "使用控件时的长动画帧"), summary.frames_by_control, top)
     if summary.frame_parts["ms"]:
-        lines += [f"  Of the time of {summary.frames_with_parts} frame{'s'[:summary.frames_with_parts != 1]}: " + ", ".join(
-            f"{name} {summary.frame_parts[part] / summary.frame_parts['ms'] * 100:.0f}%"
-            for part, name in _FRAME_PARTS.items() if summary.frame_parts[part]) + ".", ""]
-    lines += _table("Worker event-loop lag over 50 ms, by where the loop was",
+        lines += [tr(f"  Of the time of {summary.frames_with_parts} frame{'s'[:summary.frames_with_parts != 1]}: ",
+                     f"  {summary.frames_with_parts} 个帧的时间中：") + tr(", ", "，").join(
+            f"{tr(*name)} {summary.frame_parts[part] / summary.frame_parts['ms'] * 100:.0f}%"
+            for part, name in _FRAME_PARTS.items() if summary.frame_parts[part]) + tr(".", "。"), ""]
+    lines += _table(tr("Worker event-loop lag over 50 ms, by where the loop was", "超过 50 ms 的 Worker 事件循环延迟，按事件循环所在的位置"),
                     summary.lag, top)
-    lines += _table("HTTP replies over 100 ms (to their headers)", summary.http, top)
-    lines += _table("WebSocket actions over 100 ms", summary.ws, top)
+    lines += _table(tr("HTTP replies over 100 ms (to their headers)", "超过 100 ms 的 HTTP 响应（到响应头为止）"), summary.http, top)
+    lines += _table(tr("WebSocket actions over 100 ms", "超过 100 ms 的 WebSocket 操作"), summary.ws, top)
     lines += _computer_use_section(summary.computer_use, top)
     lines += _background_section(summary.background, top)
     if summary.dropped:
         dropped = ", ".join(f"{kind} {count}" for kind, count in sorted(summary.dropped.items()))
-        lines.append(f"Dropped by the per-minute cap: {dropped}.")
+        lines.append(tr(f"Dropped by the per-minute cap: {dropped}.", f"因每分钟的上限而丢弃：{dropped}。"))
     return "\n".join(lines).rstrip() + "\n"
 
 

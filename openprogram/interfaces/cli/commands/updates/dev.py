@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import read, tr
 
 
 def _short(value: str | None) -> str:
@@ -25,14 +25,6 @@ _STARTS = (("building Web assets", "Build"), ("running the offline Harness check
            ("restarting the dev worker", "Restart the Worker"))
 #: From these on, what runs is being replaced.
 _SWITCHING = ("Replace the App", "Take the new files over", "Restart the Worker")
-#: ``dev_instance.DEPLOY_CHECKS`` in Chinese.
-_CHECKS_ZH = {
-    "harness": "切换开发版运行时之前的离线 Harness 回归测试",
-    "performance": "交互场景与打包体积上限；失败会停止部署",
-    "docs": "上次部署以来的文档问题；只报告，不停止部署",
-    "gate": "上次部署以来没有测试记录的提交；只报告，不停止部署",
-    "uncommitted": "在检出中运行脚本时，拒绝有未提交改动的检出",
-}
 
 
 def _step(name: str) -> str:
@@ -89,7 +81,7 @@ def _deploy(instances, ref: str) -> int:
 def _restarted(instances, revision: str) -> str:
     """What the deploy of ``revision`` restarted and why; the script of an older commit does not say."""
     result = instances.last_deploy() or {}
-    return str(result.get("summary")) if result.get("revision") == revision else tr("its Worker restarted", "已重启它的 Worker")
+    return str(read(result, "summary")) if result.get("revision") == revision else tr("its Worker restarted", "已重启它的 Worker")
 
 
 def _deploy_json(instances, ref: str) -> int:
@@ -129,8 +121,7 @@ def _cmd_dev(args) -> int:
                 return 0
             for name, on in checks.items():
                 if args.check in (None, "all", name):
-                    about = instances.DEPLOY_CHECKS[name]
-                    print(f"{name:<12} {tr('on ', '开') if on else tr('off', '关')}  {tr(about, _CHECKS_ZH.get(name, about))}")
+                    print(f"{name:<12} {tr('on ', '开') if on else tr('off', '关')}  {tr(*instances.DEPLOY_CHECKS[name])}")
             return 0
         if args.dev_verb == "open":
             session_id = getattr(args, "session", None)

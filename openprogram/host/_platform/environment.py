@@ -6,6 +6,7 @@ import re as _re
 import subprocess as _subprocess
 import sys as _sys
 from openprogram.host._platform import processes
+from openprogram.host._platform.language import tr
 
 
 #: The variables Windows gives every program: where the system, the installed
@@ -503,16 +504,17 @@ def platform_environment_advisories(state_dir) -> list[tuple[bool, str, str]]:
 
         sandbox_reason = host_facts.sandbox_unavailable_reason()
         sandbox_detail = (
-            "available (bubblewrap namespaces verified)"
+            tr("available (bubblewrap namespaces verified)", "可用（已验证 bubblewrap 命名空间）")
             if sandbox_reason is None
-            else f"optional isolation unavailable: {sandbox_reason}"
+            else tr(f"optional isolation unavailable: {sandbox_reason}", f"可选的隔离不可用：{sandbox_reason}")
         )
         service_reason = _linux_systemd_user_reason()
         service_detail = (
-            "available"
+            tr("available", "可用")
             if service_reason is None
-            else f"optional login service unavailable: {service_reason}; "
-                 "use `openprogram worker start`"
+            else tr(f"optional login service unavailable: {service_reason}; "
+                    "use `openprogram worker start`",
+                    f"可选的登录服务不可用：{service_reason}；请使用 `openprogram worker start`")
         )
         return [
             (True, "linux sandbox", sandbox_detail),
@@ -522,6 +524,7 @@ def platform_environment_advisories(state_dir) -> list[tuple[bool, str, str]]:
     if _sys.platform != "win32":
         return []
 
+    unread = tr("status unavailable; no setting was changed", "无法读取状态；没有更改任何设置")
     long_paths = processes._windows_powershell(
         "$v=(Get-ItemProperty "
         "'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem' "
@@ -529,13 +532,14 @@ def platform_environment_advisories(state_dir) -> list[tuple[bool, str, str]]:
         "if($null -eq $v){'unknown'}elseif($v -eq 1){'enabled'}else{'disabled'}"
     ).strip().lower()
     if long_paths == "enabled":
-        long_path_detail = "enabled"
+        long_path_detail = tr("enabled", "已启用")
     elif long_paths == "disabled":
-        long_path_detail = (
-            "disabled — enable Win32 long paths if deeply nested Programs fail"
+        long_path_detail = tr(
+            "disabled — enable Win32 long paths if deeply nested Programs fail",
+            "未启用；如果嵌套很深的程序运行失败，请启用 Win32 长路径",
         )
     else:
-        long_path_detail = "status unavailable; no setting was changed"
+        long_path_detail = unread
 
     import json
 
@@ -547,7 +551,7 @@ def platform_environment_advisories(state_dir) -> list[tuple[bool, str, str]]:
         timeout=8.0,
     ).strip()
     runtime_dir = _os.path.join(_os.fspath(state_dir), "runtime")
-    defender_detail = "status unavailable; no setting was changed"
+    defender_detail = unread
     if defender_output:
         try:
             payload = json.loads(defender_output)
@@ -562,14 +566,15 @@ def platform_environment_advisories(state_dir) -> list[tuple[bool, str, str]]:
                 if value
             )
             if excluded:
-                defender_detail = f"runtime exclusion present: {runtime_dir}"
+                defender_detail = tr(f"runtime exclusion present: {runtime_dir}", f"已排除运行时文件夹：{runtime_dir}")
             elif payload.get("realTime"):
-                defender_detail = (
+                defender_detail = tr(
                     "real-time scanning active; if startup is slow, consider "
-                    f"excluding only {runtime_dir}"
+                    f"excluding only {runtime_dir}",
+                    f"实时扫描已开启；如果启动缓慢，可以考虑只排除 {runtime_dir}",
                 )
             else:
-                defender_detail = "real-time scanning is not active"
+                defender_detail = tr("real-time scanning is not active", "实时扫描没有开启")
         except (TypeError, ValueError, OSError):
             pass
 

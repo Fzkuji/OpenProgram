@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from openprogram.host._platform import processes
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
 
 DEV_PROFILE = "dev"
@@ -53,17 +54,22 @@ DEPLOY_RESULT_FILE = "deploy.json"
 DEPLOY_LOCK = ".refresh.lock"
 DEPLOY_LOCK_ENV = "OPENPROGRAM_DEPLOY_LOCK_PID"
 DEPLOY_CHECKS = {
-    "harness": "Offline Harness regression tests before switching the development runtime",
-    "performance": "Interaction scenarios and the bundle budget; a failure stops the deploy",
-    "docs": "Docs problems since the last deploy; reported, never stops the deploy",
-    "gate": "Commits since the last deploy without a recorded test run; reported, never stops the deploy",
-    "uncommitted": "Refuses a checkout with uncommitted changes when the script is run in it",
+    "harness": ("Offline Harness regression tests before switching the development runtime",
+                "切换开发版运行时之前的离线 Harness 回归测试"),
+    "performance": ("Interaction scenarios and the bundle budget; a failure stops the deploy",
+                    "交互场景与打包体积上限；失败会停止部署"),
+    "docs": ("Docs problems since the last deploy; reported, never stops the deploy",
+             "上次部署以来的文档问题；只报告，不停止部署"),
+    "gate": ("Commits since the last deploy without a recorded test run; reported, never stops the deploy",
+             "上次部署以来没有测试记录的提交；只报告，不停止部署"),
+    "uncommitted": ("Refuses a checkout with uncommitted changes when the script is run in it",
+                    "在检出中运行脚本时，拒绝有未提交改动的检出"),
 }
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 
 
 class InstanceError(Exception):
-    """A deploy was refused; the message says why."""
+    """A deploy was refused; the message says why, in the language of whoever asked for it."""
 
 
 def stable_state_dir() -> Path:
@@ -185,13 +191,15 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
     from openprogram.host._platform.terminal import node_tool_cmd
 
     if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
-        raise InstanceError(f"invalid live UI port: {port!r} (expected 1024..65535)")
+        raise InstanceError(tr(f"invalid live UI port: {port!r} (expected 1024..65535)",
+                               f"实时界面的端口无效：{port!r}（应为 1024..65535）"))
     if port in (DEV_PORT, STABLE_PORT):
-        raise InstanceError(f"live UI port {port} conflicts with worker ports ({STABLE_PORT}, {DEV_PORT})")
+        raise InstanceError(tr(f"live UI port {port} conflicts with worker ports ({STABLE_PORT}, {DEV_PORT})",
+                               f"实时界面的端口 {port} 与 Worker 的端口（{STABLE_PORT}、{DEV_PORT}）冲突"))
 
     web_dir = source_repo() / "apps" / "web"
     if not (web_dir / "package.json").is_file():
-        raise InstanceError(f"web app directory not found at {web_dir}")
+        raise InstanceError(tr(f"web app directory not found at {web_dir}", f"没有找到网页应用的文件夹：{web_dir}"))
 
     current = live_ui_status()
     if current["active"] and current["healthy"] and current["port"] == port:
@@ -208,7 +216,8 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
     )
     if prep.returncode != 0:
         detail = ((prep.stderr or "") + "\n" + (prep.stdout or "")).strip()[-1000:]
-        raise InstanceError(f"prepare-document-assets failed (exit {prep.returncode}): {detail}")
+        raise InstanceError(tr(f"prepare-document-assets failed (exit {prep.returncode}): {detail}",
+                               f"prepare-document-assets 失败（退出码 {prep.returncode}）：{detail}"))
 
     state_dir = dev_state_dir()
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -237,7 +246,7 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
         if rc is not None:
             tail = _log_tail(log_path)
             raise InstanceError(
-                f"next dev exited early (code {rc}); see {log_path}"
+                tr(f"next dev exited early (code {rc}); see {log_path}", f"next dev 提前退出（退出码 {rc}）；日志：{log_path}")
                 + (f":\n{tail}" if tail else "")
             )
         if _upstream_ready(port):
@@ -254,7 +263,8 @@ def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
         _kill_process_tree(proc.pid, pgid)
         tail = _log_tail(log_path)
         raise InstanceError(
-            f"next dev did not respond on 127.0.0.1:{port} within {timeout:.0f}s; see {log_path}"
+            tr(f"next dev did not respond on 127.0.0.1:{port} within {timeout:.0f}s; see {log_path}",
+               f"next dev 在 {timeout:.0f} 秒内没有在 127.0.0.1:{port} 上响应；日志：{log_path}")
             + (f":\n{tail}" if tail else "")
         )
 
@@ -306,12 +316,13 @@ def source_repo() -> Path:
         except FileNotFoundError:
             value = ""
     if not value:
-        raise InstanceError(
+        raise InstanceError(tr(
             "no source checkout is known; set OPENPROGRAM_SOURCE_REPO or "
-            "run scripts/local-instances/refresh-dev-instance.sh from the checkout once")
+            "run scripts/local-instances/refresh-dev-instance.sh from the checkout once",
+            "没有记录源码检出的位置；请设置 OPENPROGRAM_SOURCE_REPO，或在检出中运行一次 scripts/local-instances/refresh-dev-instance.sh"))
     repo = Path(value).expanduser()
     if not (repo / ".git").exists():
-        raise InstanceError(f"the recorded source checkout is not a Git repository: {repo}")
+        raise InstanceError(tr(f"the recorded source checkout is not a Git repository: {repo}", f"记录的源码检出不是 Git 仓库：{repo}"))
     return repo
 
 
@@ -319,7 +330,7 @@ def _git(repo: Path, *args: str, check: bool = True) -> str:
     result = subprocess.run(["git", "-C", str(repo), *args],
                             capture_output=True, text=True, encoding="utf-8", errors="replace")
     if check and result.returncode != 0:
-        raise InstanceError(result.stderr.strip() or f"git {' '.join(args)} failed")
+        raise InstanceError(result.stderr.strip() or tr(f"git {' '.join(args)} failed", f"git {' '.join(args)} 失败"))
     return result.stdout.strip()
 
 
@@ -347,14 +358,15 @@ def dev_python() -> Path:
     try:
         manifest = json.loads((runtime / "runtime-manifest.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise InstanceError("the development instance is not deployed; run `openprogram dev deploy`") from None
+        raise InstanceError(tr("the development instance is not deployed; run `openprogram dev deploy`",
+                               "开发版还没有部署；请运行 `openprogram dev deploy`")) from None
     return runtime / manifest["python"]
 
 
 def validate_session_id(session_id: str) -> str:
     value = session_id.strip()
     if not _SESSION_ID_RE.fullmatch(value):
-        raise InstanceError(f"invalid session id: {session_id!r}")
+        raise InstanceError(tr(f"invalid session id: {session_id!r}", f"对话的 ID 无效：{session_id!r}"))
     return value
 
 
@@ -372,7 +384,8 @@ def auth_url(session_id: str | None = None) -> str:
         env={**os.environ, "OPENPROGRAM_PROFILE": DEV_PROFILE})
     url = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
     if result.returncode != 0 or not url.startswith("http"):
-        raise InstanceError(result.stderr.strip() or "the development instance gave no sign-in link; is it running?")
+        raise InstanceError(result.stderr.strip() or tr("the development instance gave no sign-in link; is it running?",
+                                                        "开发版没有返回登录链接；请确认它正在运行"))
     if validated is None:
         return url
     parts = urlsplit(url)
@@ -389,9 +402,10 @@ def _dev_app_running() -> bool:
 def open_dev_app(session_id: str | None = None) -> None:
     """Open the macOS development desktop App, optionally jumping to ``session_id``."""
     if sys.platform != "darwin":
-        raise InstanceError("the development desktop App is macOS only")
+        raise InstanceError(tr("the development desktop App is macOS only", "开发版桌面 App 只支持 macOS"))
     if not DEV_APP_PATH.exists():
-        raise InstanceError(f"{DEV_APP_PATH} is not installed; run `openprogram dev deploy`")
+        raise InstanceError(tr(f"{DEV_APP_PATH} is not installed; run `openprogram dev deploy`",
+                               f"没有安装 {DEV_APP_PATH}；请运行 `openprogram dev deploy`"))
     validated = validate_session_id(session_id) if session_id is not None else None
     if _dev_app_running() and validated is not None:
         executable = DEV_APP_PATH / "Contents" / "MacOS" / "OpenProgram"
@@ -403,14 +417,14 @@ def open_dev_app(session_id: str | None = None) -> None:
                 start_new_session=True,
             )
         except OSError as exc:
-            raise InstanceError(f"failed to signal {DEV_APP_PATH}: {exc}") from exc
+            raise InstanceError(tr(f"failed to signal {DEV_APP_PATH}: {exc}", f"无法通知 {DEV_APP_PATH}：{exc}")) from exc
         return
     command = ["open", "-a", str(DEV_APP_PATH)]
     if validated is not None:
         command.extend(["--args", f"--open-session={validated}"])
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
-        raise InstanceError(result.stderr.strip() or f"failed to open {DEV_APP_PATH}")
+        raise InstanceError(result.stderr.strip() or tr(f"failed to open {DEV_APP_PATH}", f"无法打开 {DEV_APP_PATH}"))
 
 
 def stable_version() -> str | None:
@@ -635,7 +649,7 @@ def _run(script: Path, cwd: Path, on_line: Callable[[str], None] | None = None) 
                 on_line(line.rstrip("\n"))
             code = process.wait()
     if code != 0:
-        raise InstanceError(f"{script.name} failed (exit {code})")
+        raise InstanceError(tr(f"{script.name} failed (exit {code})", f"{script.name} 失败（退出码 {code}）"))
 
 
 def deploy_checks() -> dict[str, bool]:
@@ -650,7 +664,8 @@ def deploy_checks() -> dict[str, bool]:
 def set_deploy_check(name: str, on: bool) -> dict[str, bool]:
     """Switch one check (or ``all``) for every later deploy on this machine."""
     if name != "all" and name not in DEPLOY_CHECKS:
-        raise InstanceError(f"unknown check: {name} (there are {', '.join(DEPLOY_CHECKS)})")
+        raise InstanceError(tr(f"unknown check: {name} (there are {', '.join(DEPLOY_CHECKS)})",
+                               f"没有检查 {name}（可用的有 {'、'.join(DEPLOY_CHECKS)}）"))
     checks = {each: on if name in (each, "all") else now for each, now in deploy_checks().items()}
     path = dev_state_dir() / DEPLOY_CHECKS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -671,11 +686,11 @@ def deploy_dev(ref: str = DEV_BRANCH, on_line: Callable[[str], None] | None = No
     ``on_line`` gets each line the build prints, instead of the terminal;
     :func:`last_deploy` then says what restarted."""
     if not can_deploy():
-        raise InstanceError("deploying the development instance needs macOS or Linux")
+        raise InstanceError(tr("deploying the development instance needs macOS or Linux", "部署开发版需要 macOS 或 Linux"))
     repo = source_repo()
     revision = _ref(repo, ref)
     if not revision:
-        raise InstanceError(f"unknown ref: {ref}")
+        raise InstanceError(tr(f"unknown ref: {ref}", f"没有 Git 引用 {ref}"))
     with _deploy_lock() as release_lock:
         tree = _managed_worktree(repo, dev_state_dir() / "source", revision)
         script = tree / "scripts" / "local-instances" / "refresh-dev-instance.sh"

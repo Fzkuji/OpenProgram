@@ -159,10 +159,12 @@ def _environment_probes() -> dict[str, Any]:
     doctor`` can never disagree about what healthy means, then adds the
     filesystem details doctor has no reason to print.
     """
+    from openprogram.host._platform.language import speaking
     from openprogram.operations.diagnostics.checks import run_checks
     from openprogram.state.paths import get_logs_dir, get_state_dir
 
-    probes: dict[str, Any] = {"doctor_checks": run_checks()}
+    with speaking("en"):  # Whoever reads the report is not whoever asked for it.
+        probes: dict[str, Any] = {"doctor_checks": run_checks()}
 
     import openprogram
 

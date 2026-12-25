@@ -70,15 +70,16 @@ def verify_signature(data: bytes, signature_text: str, keys: Iterable[str] | Non
 
     trusted = list(RELEASE_PUBLIC_KEYS if keys is None else keys)
     if not trusted:
-        raise ReleaseError("this build has no release signing key, so it accepts no official update")
+        raise ReleaseError("this build has no release signing key, so it accepts no official update",
+                           "这个版本没有内置发布签名公钥，因此不接受正式更新")
     try:
         signature = bytes.fromhex(signature_text.strip())
     except ValueError as exc:
-        raise ReleaseError("the signature is malformed") from exc
+        raise ReleaseError("the signature is malformed", "签名的格式无效") from exc
     for key in trusted:
         try:
             Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(signature, data)
             return
         except (InvalidSignature, ValueError):
             continue
-    raise ReleaseError("the signature does not match a trusted key")
+    raise ReleaseError("the signature does not match a trusted key", "签名与受信任的公钥不匹配")
