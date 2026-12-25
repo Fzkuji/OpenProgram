@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import current, said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 from openprogram.interfaces.cli.commands.conversations import session_receipts, targets
@@ -55,6 +55,8 @@ def _worker_http(
     data: bytes | None = None
     headers = {
         "Accept": "application/json",
+        # What the Worker says to a person comes back in this command's language.
+        "Accept-Language": current(),
         "Authorization": endpoint.authorization_header,
         "Host": endpoint.host,
         "X-Forwarded-Proto": endpoint.scheme,
@@ -150,7 +152,8 @@ def _cmd_sessions(*, as_json: bool = False) -> None:
         q = s.get("question", "?")
         status = s.get("status", "?")
         print(f"  {sid}  [{status}]  {q[:80]}")
-    print("\nResume with: agentic resume <session_id> \"your answer\"")
+    print(tr("\nResume with: agentic resume <session_id> \"your answer\"",
+             "\n回答并继续：agentic resume <session_id> \"你的回答\""))
 
 
 def _cmd_sessions_export(session_id, export_format="md", output=None):
@@ -192,6 +195,14 @@ def _cmd_sessions_export(session_id, export_format="md", output=None):
 
 
 _IMPORT_BATCH = 8
+#: What an import finds, would do and did, in Chinese; in English the code is its own word.
+_IMPORT_ZH = {"new": "新对话", "updated": "有新内容", "imported": "已导入", "unchecked": "未检查", "create": "新建", "append": "追加",
+              "fail": "失败", "created": "已新建", "appended": "已追加", "unchanged": "无变化", "empty": "无内容", "failed": "失败"}
+
+
+def _import_word(code: str, width: int = 0) -> str:
+    word = tr(code, _IMPORT_ZH.get(code, code))
+    return " " * (width - terminal.cells(word)) + word
 
 
 @session_receipts.report_errors(exit_on_error=True)
@@ -220,8 +231,8 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
         found = {str(Path(r["path"]).resolve()) for r in rows}
         for resolved, given in wanted.items():
             if resolved not in found:
-                print(f"[warn] not a {' or '.join(ext.AGENT_LABELS[a] for a in agents)} "
-                      f"conversation: {given}", file=sys.stderr)
+                labels = tr(" or ", " 或 ").join(ext.AGENT_LABELS[a] for a in agents)
+                print(tr(f"[warn] not a {labels} conversation: {given}", f"[警告] 不是 {labels} 的对话：{given}"), file=sys.stderr)
     if list_only:
         if not rows:
             print(tr("No Claude Code or Codex conversations found.", "没有找到 Claude Code 或 Codex 的对话。"))
@@ -229,7 +240,7 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
         print(tr(f"{len(rows)} conversation(s):\n", f"{len(rows)} 个对话：\n"))
         for r in rows:
             day = time.strftime("%Y-%m-%d", time.localtime(r["updated_at"]))
-            print(f"  [{r['state']:>8}] {r['agent_label']:<11} {day}  {r['title'][:60]}")
+            print(f"  [{_import_word(r['state'], 8)}] {r['agent_label']:<11} {day}  {r['title'][:60]}")
         return
     pending = [r for r in rows if r["state"] in ("new", "updated")]
     if not pending:
@@ -251,8 +262,9 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
         for p in plans:
             action = {"created": "create", "appended": "append"}.get(p["status"], "fail")
             day = time.strftime("%Y-%m-%d", time.localtime(days.get(p["path"], 0)))
-            extra = f": {p.get('error')}" if p["status"] == "failed" else f"  (+{p['turns_added']} turns)"
-            print(f"  {action:>6}  {labels.get(p['path'], p['agent']):<11} {day}  {p['title'][:60]}{extra}")
+            extra = (tr(": ", "：") + str(p.get("error")) if p["status"] == "failed"
+                     else tr(f"  (+{p['turns_added']} turns)", f"  （+{p['turns_added']} 轮）"))
+            print(f"  {_import_word(action, 6)}  {labels.get(p['path'], p['agent']):<11} {day}  {p['title'][:60]}{extra}")
             print(f"          {p['path']}")
         return
 
@@ -275,8 +287,9 @@ def _import_from_acp_agent(harness, ids, since_days, list_only, dry_run):
     try:
         rows = history.list_sessions(harness)
     except history.HistoryError as exc:
-        hint = " `openprogram harnesses list` shows the IDs." if exc.code == "unknown_harness" else ""
-        print(f"{exc}{hint}", file=sys.stderr)
+        hint = (tr(" `openprogram harnesses list` shows the IDs.", " 可用的 ID 见 `openprogram harnesses list`。")
+                if exc.code == "unknown_harness" else "")
+        print(f"{said(exc)}{hint}", file=sys.stderr)
         sys.exit(1)
     if since_days:
         # One without a time may be as new as any.
@@ -295,10 +308,10 @@ def _import_from_acp_agent(harness, ids, since_days, list_only, dry_run):
                  f"{len(shown)} 个对话{'' if list_only else '将被导入，尚未导入任何内容'}：\n"))
         for r in shown:
             day = time.strftime("%Y-%m-%d", time.localtime(r["updated_at"])) if r["updated_at"] else "-"
-            print(f"  [{r['state']:>8}] {day:<10}  {r['title'][:60]}  {r['source_id']}")
+            print(f"  [{_import_word(r['state'], 8)}] {day:<10}  {r['title'][:60]}  {r['source_id']}")
         if any(r["state"] == "unchecked" for r in shown):
             print(tr("\nunchecked: the agent does not say when it was last active. An import reads it and adds what is new.",
-                     "\nunchecked：该 Agent 没有说明对话最近何时活动。导入时会读取它并添加新内容。"))
+                     "\n未检查：该 Agent 没有说明对话最近何时活动。导入时会读取它并添加新内容。"))
         return
     if not pending:
         print(tr("Nothing new to import.", "没有新内容可以导入。"))
@@ -319,10 +332,11 @@ def _import_batches(todo, run):
         for r in run(todo[i:i + _IMPORT_BATCH]):
             counts[r["status"]] = counts.get(r["status"], 0) + 1
             if r["status"] in ("created", "appended"):
-                print(f"  {r['status']:>8}  {r['title'][:60]}  (+{r['turns_added']} turns)")
+                print(f"  {_import_word(r['status'], 8)}  {r['title'][:60]}  "
+                      + tr(f"(+{r['turns_added']} turns)", f"（+{r['turns_added']} 轮）"))
             elif r["status"] == "failed":
-                print(f"  {'failed':>8}  {r['title'][:60]}: {r.get('error')}", file=sys.stderr)
-    print("\n" + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+                print(f"  {_import_word('failed', 8)}  {r['title'][:60]}{tr(': ', '：')}{r.get('error')}", file=sys.stderr)
+    print("\n" + tr(", ", "，").join(tr(f"{n} {s}", f"{_import_word(s)} {n} 个") for s, n in sorted(counts.items())))
     if counts.get("failed"):
         sys.exit(1)
 
@@ -473,14 +487,14 @@ def _cmd_session_send(args, parser) -> int:
     wait_reply = bool(getattr(args, "wait_reply", True))
     timeout = min(3600, int(getattr(args, "timeout", 300)))
     if wait_reply and timeout < 1:
-        parser.error("--timeout must be a positive number of seconds")
+        parser.error(tr("--timeout must be a positive number of seconds", "--timeout 必须是大于 0 的秒数"))
     raw_prompt = getattr(args, "prompt", None)
     if raw_prompt is None:
         raw_prompt = "-"
     try:
         prompt_text = resolve_prompt(raw_prompt)
     except PromptInputError as exc:
-        parser.error(str(exc))
+        parser.error(said(exc))
         return 2
 
     target = getattr(args, "session_id", "")
@@ -494,9 +508,11 @@ def _cmd_session_send(args, parser) -> int:
     if endpoint is None:
         # A print turn can only resume a whole session and deliver an ordinary prompt.
         if from_session or steer or not wait_reply or ":" in target:
-            return emit_error(
+            return emit_error(tr(
                 "Sending to a branch or using --from, --steer or --no-wait requires the Worker "
-                "without --standalone or --output-format stream-json.", as_json=as_json,
+                "without --standalone or --output-format stream-json.",
+                "发送到分支，或使用 --from、--steer 或 --no-wait 时，需要正在运行的 Worker，"
+                "且不能使用 --standalone 或 --output-format stream-json。"), as_json=as_json,
             )
         from openprogram.interfaces.server.routes.sessions import _session_meta
         from openprogram.runtime.conversation.peer_agents.addressing import addressable_conversation
@@ -515,7 +531,7 @@ def _cmd_session_send(args, parser) -> int:
             try:
                 provider, model_id = print_turn.parse_model(model_arg)
             except ValueError as exc:
-                parser.error(str(exc))
+                parser.error(said(exc))
                 return 2
             options["model"] = f"{provider}/{model_id}"
         for key in ("effort", "permission_mode"):
@@ -533,7 +549,7 @@ def _cmd_session_send(args, parser) -> int:
 
     if any(getattr(args, key, None) for key in ("model", "effort", "permission_mode")):
         return emit_error(tr("Use --standalone for model, effort or permission overrides.",
-                             "要指定模型、推理强度或权限，请加 --standalone。"), as_json=as_json)
+                             "要指定模型、思考强度或权限，请加 --standalone。"), as_json=as_json)
     resp = _session_http(
         endpoint, "POST", "/api/sessions/cross/send",
         {"to": target, "message": prompt_text, "from_session": from_session,
@@ -605,7 +621,7 @@ def _cmd_session_read(args) -> int:
         return 1 if payload.get("failed") else 0
     if payload.get("kind") == "execution":
         print(
-            f"Execution: {payload.get('execution_id')}  "
+            f"{tr('Execution:', '执行：')} {payload.get('execution_id')}  "
             f"[{payload.get('status')}]  session={payload.get('session_id') or '-'}"
         )
         if payload.get("output"):
@@ -637,7 +653,7 @@ def _cmd_session_stop(args) -> int:
         ident = payload.get("execution_id") or payload["session_id"]
         if payload["kind"] == "branch":
             ident = f"{ident}:{payload['head_id']}"
-        note = " (archived)" if payload["archived"] else ""
+        note = tr(" (archived)", "（已归档）") if payload["archived"] else ""
         print(tr(f"Stop requested for {ident}{note}", f"已请求停止 {ident}{note}") if stopped
               else tr(f"No active run for {ident}{note}", f"{ident} 没有正在进行的运行{note}"))
     return 0 if stopped or (archive and payload["archived"]) else 1
@@ -737,7 +753,7 @@ def _cmd_session_merge(args) -> int:
         emit_json(payload)
     else:
         print(
-            f"Merged into {payload.get('session_id') or target} -> "
+            f"{tr('Merged into', '已合并到')} {payload.get('session_id') or target} -> "
             f"{payload.get('target_assistant_id') or '-'}"
         )
         if payload.get("final_text"):
@@ -936,7 +952,7 @@ def _cmd_session_move(session_id: str, project_id: str, *, as_json: bool = False
     try:
         result = db.move_session(session_id, project_id)
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
 
     if result.get("moved"):
         record_move(
@@ -1121,7 +1137,7 @@ def _cmd_session_branches(args, parser) -> int:
         try:
             tail = db.branch_tail(session_id, head_msg_id)
         except ValueError as exc:
-            return emit_error(str(exc), as_json=as_json)
+            return emit_error(said(exc), as_json=as_json)
         start_id = tail.get("start") or head_msg_id
         deleted = db.delete_branch_tail(session_id, str(start_id))
         if as_json:
@@ -1139,7 +1155,7 @@ def _cmd_session_branches(args, parser) -> int:
         try:
             new_sid = branch_session(session_id, msg_id, title=getattr(args, "title", None))
         except Exception as exc:
-            return emit_error(str(exc), as_json=as_json)
+            return emit_error(said(exc), as_json=as_json)
         if as_json:
             emit_json({"source_session_id": session_id, "msg_id": msg_id, "new_session_id": new_sid})
         else:

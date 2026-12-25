@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 
 
@@ -16,16 +18,16 @@ def _cmd_list(*, session_id: str | None = None, status: str | None = None, as_js
         try:
             status_filter = {WorktreeStatus(status)}
         except ValueError:
-            return emit_error(f"Invalid worktree status {status!r}", as_json=as_json, code=2)
+            return emit_error(tr(f"Invalid worktree status {status!r}", f"无效的 worktree 状态 {status!r}"), as_json=as_json, code=2)
     rows = mgr.list_worktrees(status_filter=status_filter, parent_session=session_id)
     if as_json:
         emit_json({"worktrees": [w.to_dict() for w in rows]})
         return 0
     if not rows:
-        print("No worktrees.")
+        print(tr("No worktrees.", "没有 worktree。"))
         return 0
     print(format_table(
-        ["id", "status", "branch", "session", "path"],
+        ["id", tr("status", "状态"), tr("branch", "分支"), tr("session", "对话"), tr("path", "路径")],
         [
             [w.id, w.status.value, w.branch_name, w.parent_session or "-", w.worktree_path]
             for w in rows
@@ -40,19 +42,22 @@ def _cmd_show(worktree_id: str, *, as_json: bool = False) -> int:
     mgr = get_manager()
     wt = mgr.get_worktree(worktree_id)
     if wt is None:
-        return emit_error(f"Worktree {worktree_id!r} not found", as_json=as_json)
+        return emit_error(tr(f"Worktree {worktree_id!r} not found", f"没有 worktree {worktree_id!r}"), as_json=as_json)
     summary = mgr.summarize(wt)
     payload = {**wt.to_dict(), "summary": summary}
     if as_json:
         emit_json(payload)
         return 0
-    print(f"ID:       {wt.id}")
-    print(f"Status:   {wt.status.value}")
-    print(f"Repo:     {wt.source_repo}")
-    print(f"Path:     {wt.worktree_path}")
-    print(f"Branch:   {wt.branch_name} (base {wt.base_ref})")
-    print(f"Session:  {wt.parent_session or '-'}")
-    print(f"Commits:  {summary.get('commits', 0)}  Dirty: {summary.get('dirty', False)}  Files: {len(summary.get('files') or [])}")
+    commits, dirty, files = summary.get("commits", 0), summary.get("dirty", False), len(summary.get("files") or [])
+    for label, value in (
+        ("ID:", wt.id), (tr("Status:", "状态："), wt.status.value), (tr("Repo:", "仓库："), wt.source_repo),
+        (tr("Path:", "路径："), wt.worktree_path),
+        (tr("Branch:", "分支："), tr(f"{wt.branch_name} (base {wt.base_ref})", f"{wt.branch_name}（基于 {wt.base_ref}）")),
+        (tr("Session:", "对话："), wt.parent_session or "-"),
+        (tr("Commits:", "提交："), tr(f"{commits}  Dirty: {dirty}  Files: {files}",
+                                    f"{commits}  未提交的改动：{'有' if dirty else '无'}  文件：{files}")),
+    ):
+        print(f"{terminal.fit(label, 9)} {value}")
     return 0
 
 
@@ -77,14 +82,15 @@ def _cmd_add(
             parent_session=session_id,
         )
     except (WorktreeError, ValueError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     from openprogram.host.project_commands import folder_in_worktree
     from openprogram.interfaces.cli.commands.conversations.project_folder import prepare_made_worktree
     folder = folder_in_worktree(wt.worktree_path, wt.source_repo, os.path.abspath(os.path.expanduser(repo_path)))
     if as_json:
         emit_json({**wt.to_dict(), "prepare": prepare_made_worktree(folder, follow_output=False)})
     else:
-        print(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})", flush=True)
+        print(tr(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})",
+                 f"已创建 worktree {wt.id}，分支 {wt.branch_name}（{wt.worktree_path}）"), flush=True)
         prepare_made_worktree(folder, follow_output=True)
     return 0
 
@@ -110,11 +116,12 @@ def _cmd_merge(
             message=message,
         )
     except (WorktreeError, ValueError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(wt.to_dict())
     else:
-        print(f"Merged worktree {wt.id} ({wt.status.value}, sha={wt.merge_sha or '-'})")
+        print(tr(f"Merged worktree {wt.id} ({wt.status.value}, sha={wt.merge_sha or '-'})",
+                 f"已合并 worktree {wt.id}（{wt.status.value}，sha={wt.merge_sha or '-'}）"))
     return 0
 
 
@@ -131,11 +138,11 @@ def _cmd_discard(
     try:
         wt = mgr.discard_worktree(worktree_id, force=force, delete_branch=not keep_branch)
     except (WorktreeError, ValueError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(wt.to_dict())
     else:
-        print(f"Discarded worktree {wt.id} ({wt.status.value})")
+        print(tr(f"Discarded worktree {wt.id} ({wt.status.value})", f"已丢弃 worktree {wt.id}（{wt.status.value}）"))
     return 0
 
 
@@ -146,11 +153,11 @@ def _cmd_keep(worktree_id: str, *, as_json: bool = False) -> int:
     try:
         wt = mgr.keep_worktree(worktree_id)
     except (WorktreeError, ValueError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(wt.to_dict())
     else:
-        print(f"Kept worktree {wt.id} ({wt.status.value})")
+        print(tr(f"Kept worktree {wt.id} ({wt.status.value})", f"已保留 worktree {wt.id}（{wt.status.value}）"))
     return 0
 
 

@@ -129,7 +129,7 @@ def dispatch_research(args, parser) -> int:
         try:
             args.model = "/".join(parse_model(args.model))
         except ValueError as exc:
-            return emit_error(str(exc), as_json=as_json, code=2)
+            return emit_error(said(exc), as_json=as_json, code=2)
     *_, state = _parts()
     try:
         return _run(args, parser)
@@ -154,7 +154,10 @@ def _run(args, parser) -> int:
         try:
             question = resolve_prompt(args.question)
         except PromptInputError as exc:
-            return emit_error(str(exc).replace("--print needs a prompt", "research needs a question"), as_json=as_json, code=2)
+            # What misses is a question here, not the prompt of --print.
+            chinese = "research 需要一个问题：请直接写出，或通过管道传入" if "--print" in str(exc) else said(exc)
+            return emit_error(tr(str(exc).replace("--print needs a prompt", "research needs a question"), chinese),
+                              as_json=as_json, code=2)
         words = ["/research", "--plan" if args.plan else "--now",
                  *(f"--{name}={limits[key]:g}" for name, key in (("minutes", "minutes"), ("cost", "cost_usd"), ("sources", "sources"))
                    if key in limits), "--question", question]
