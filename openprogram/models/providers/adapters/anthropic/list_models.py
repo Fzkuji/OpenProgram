@@ -18,6 +18,8 @@ from __future__ import annotations
 from typing import Any
 import logging
 
+from openprogram.host._platform.language import tr
+
 _log = logging.getLogger(__name__)
 
 
@@ -29,23 +31,23 @@ def fetch(provider_id: str, timeout: float) -> Any:
     from openprogram.host.security.safe_http import configured_safe_client, safe_client
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
-    from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED
+    from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED, API_KEY_REQUIRED_ZH
     if provider_id in UNSUPPORTED_PROVIDERS:
-        return {"error": API_KEY_REQUIRED}
+        return {"error": tr(API_KEY_REQUIRED, API_KEY_REQUIRED_ZH)}
     api_key = resolve_api_key_with_auth_store(provider_id)
     if provider_id == "anthropic":
         url = "https://api.anthropic.com/v1/models"
     else:
         base = _resolve_base_url(provider_id)
         if not base:
-            return {"error": f"No base URL resolvable for {provider_id}."}
+            return {"error": tr(f"No base URL resolvable for {provider_id}.", f"{provider_id} 没有可用的 Base URL。")}
         url = base.rstrip("/") + "/v1/models"
     if not api_key:
         from openprogram.models.providers.catalog.metadata import env_var_for
         env = env_var_for(provider_id)
-        return {"error": f"No API key set ({env})." if env else "No credential — sign in first."}
+        return {"error": tr(f"No API key set ({env}).", f"没有设置 API 密钥（{env}）。") if env else tr("No credential — sign in first.", "没有凭据，请先登录。")}
     if "sk-ant-oat" in api_key:
-        return {"error": API_KEY_REQUIRED}
+        return {"error": tr(API_KEY_REQUIRED, API_KEY_REQUIRED_ZH)}
     headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
     import time as _time
     # Total budget for the whole fetch: the list call plus every per-model

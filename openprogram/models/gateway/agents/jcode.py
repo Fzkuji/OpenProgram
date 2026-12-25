@@ -26,6 +26,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from . import model_rows
@@ -114,7 +115,8 @@ def _unwire(record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)jcode( |$)"):
-        return "jcode reads its settings at start-up — restart open jcode sessions to use this."
+        return tr("jcode reads its settings at start-up — restart open jcode sessions to use this.",
+                  "jcode 在启动时读取设置；请重启已打开的 jcode 对话。")
     return ""
 
 

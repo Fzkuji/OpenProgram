@@ -78,6 +78,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, get_path
@@ -432,7 +433,7 @@ def add_launcher(app: Path, folder: Path, claude_dir: Optional[Path] = None) -> 
     from .engine import AgentConfigError
     target = launcher_path()
     if (target.exists() or target.is_symlink()) and not launcher_mine(target):
-        raise AgentConfigError(f"{target} is there already and isn't OpenProgram's")
+        raise AgentConfigError(f"{target} is there already and isn't OpenProgram's", zh=f"{target} 已存在，而且不是 OpenProgram 创建的")
     exe = _launcher_exe(app)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{LAUNCHER_NAME}.app-", dir=target.parent))
@@ -462,7 +463,7 @@ def _ensure_launcher(values: dict[str, Any]) -> None:
     from .engine import AgentConfigError
     app, folder = claude_app(), isolated_dir()
     if app is None or folder is None:
-        raise AgentConfigError("Claude Desktop (Claude.app) isn't installed")
+        raise AgentConfigError("Claude Desktop (Claude.app) isn't installed", zh="没有安装 Claude Desktop（Claude.app）")
     folder.mkdir(parents=True, exist_ok=True)
     claude_dir = code_dir(values)
     target = launcher_path()
@@ -511,22 +512,25 @@ def reopen_isolated(run: Any) -> Optional[str]:
         return None
     launcher = launcher_path()
     if not launcher_mine(launcher):
-        return f"{LAUNCHER_NAME}.app isn't in ~/Applications any more. Turn Runs In off and on again."
+        return tr(f"{LAUNCHER_NAME}.app isn't in ~/Applications any more. Turn Runs In off and on again.",
+                  f"{LAUNCHER_NAME}.app 已不在 ~/Applications 中。请关闭“Runs In”再重新开启。")
     pattern = "^" + re.escape(str(run.exe)) + " .*--user-data-dir=" + re.escape(str(folder)) + "( |$)"
     try:
         subprocess.run(["/usr/bin/pkill", "-TERM", "-f", pattern], capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        return f"OpenProgram couldn't ask {LAUNCHER_NAME} to quit. Quit it yourself, then open it again."
+        return tr(f"OpenProgram couldn't ask {LAUNCHER_NAME} to quit. Quit it yourself, then open it again.",
+                  f"OpenProgram 无法让 {LAUNCHER_NAME} 退出。请自行退出，然后重新打开。")
     deadline = time.monotonic() + QUIT_WAIT
     while find_app(APP) is not None:
         if time.monotonic() > deadline:
-            return (f"{LAUNCHER_NAME} is still open; it may be asking something in its window. "
-                    "Answer it there, or quit it, then open it again.")
+            return tr(f"{LAUNCHER_NAME} is still open; it may be asking something in its window. "
+                      "Answer it there, or quit it, then open it again.",
+                      f"{LAUNCHER_NAME} 仍在运行，可能在窗口中等待你回答。请在那里回答，或退出它，然后重新打开。")
         time.sleep(POLL)
     try:
         subprocess.run(["open", str(launcher)], capture_output=True, timeout=30, check=True)
     except (OSError, subprocess.SubprocessError):
-        return f"{LAUNCHER_NAME} quit, but didn't open again. Open it yourself."
+        return tr(f"{LAUNCHER_NAME} quit, but didn't open again. Open it yourself.", f"{LAUNCHER_NAME} 已退出，但没有重新打开。请自行打开。")
     return ""
 
 
@@ -733,12 +737,13 @@ def _wire(at: Wiring) -> list[Write]:
     runs_in = at.values.get("runs_in", "")
     if runs_in:
         if isolated_dir() is None:
-            raise AgentConfigError("Claude Desktop runs in a folder of its own on macOS only")
+            raise AgentConfigError("Claude Desktop runs in a folder of its own on macOS only",
+                                   zh="Claude Desktop 只在 macOS 上使用独立的文件夹运行")
         if claude_app() is None:
-            raise AgentConfigError("Claude Desktop (Claude.app) isn't installed")
+            raise AgentConfigError("Claude Desktop (Claude.app) isn't installed", zh="没有安装 Claude Desktop（Claude.app）")
         target = launcher_path()
         if (target.exists() or target.is_symlink()) and not launcher_mine(target):
-            raise AgentConfigError(f"{target} is there already and isn't OpenProgram's")
+            raise AgentConfigError(f"{target} is there already and isn't OpenProgram's", zh=f"{target} 已存在，而且不是 OpenProgram 创建的")
         _code_folder_default(at)
         if isolated_claude_on(at.values):
             _make_code_dir()
@@ -1269,20 +1274,24 @@ def _check_set(paths: Paths) -> str:
     if _doc(paths.meta).get("appliedId") != PROFILE_ID:
         profile = applied_gateway(paths)
         if profile is None:
-            return ("Claude Desktop uses another gateway configuration now "
-                    "(appliedId in configLibrary/_meta.json), not OpenProgram's")
+            return tr("Claude Desktop uses another gateway configuration now "
+                      "(appliedId in configLibrary/_meta.json), not OpenProgram's",
+                      "Claude Desktop 现在使用其他网关配置（configLibrary/_meta.json 中的 appliedId），不是 OpenProgram 的配置")
     if not three_p(paths, profile):
-        return ("Claude Desktop's deploymentMode (Claude-3p/claude_desktop_config.json) is 1p now, "
-                "so it signs in with Anthropic rather than using OpenProgram")
+        return tr("Claude Desktop's deploymentMode (Claude-3p/claude_desktop_config.json) is 1p now, "
+                  "so it signs in with Anthropic rather than using OpenProgram",
+                  "Claude Desktop 的 deploymentMode（Claude-3p/claude_desktop_config.json）现在是 1p，因此它登录 Anthropic，不使用 OpenProgram")
     # Desktop seals the key at rest: the one it opens to is the one it sends;
     # one that can't be opened here is unknown, and not said to be changed
     value = _doc(profile).get("inferenceGatewayApiKey")
     opened, known = desktop_open("inferenceGatewayApiKey", value)
     if known and not _key_taken(opened, token_for(AGENT_ID)):
-        where = f"Claude Desktop's inferenceGatewayApiKey ({profile.name})"
+        where = tr(f"Claude Desktop's inferenceGatewayApiKey ({profile.name})",
+                   f"Claude Desktop 的 inferenceGatewayApiKey（{profile.name}）")
         if not opened:
-            return f"{where} is gone, so it no longer reaches OpenProgram"
-        return f"{where} was changed, so OpenProgram's gateway won't take its requests"
+            return tr(f"{where} is gone, so it no longer reaches OpenProgram", f"{where}已不存在，因此不再连接到 OpenProgram")
+        return tr(f"{where} was changed, so OpenProgram's gateway won't take its requests",
+                  f"{where}已被更改，因此 OpenProgram 的网关不会接受它的请求")
     return ""
 
 
@@ -1319,28 +1328,37 @@ def _detect() -> bool:
 NOTICE_ON = ("Claude Desktop reads this at start-up — quit and reopen it. Its Code and Cowork tabs then run on OpenProgram "
              "instead of your Anthropic sign-in. To get the sign-in back, choose Client Default in OpenProgram, then "
              "quit and reopen Desktop.")
+NOTICE_ON_ZH = ("Claude Desktop 在启动时读取这项设置；请退出并重新打开。之后它的 Code 和 Cowork 标签页使用 OpenProgram，不使用你的 "
+                "Anthropic 登录。要恢复该登录，请在 OpenProgram 中选择“客户端默认”，然后退出并重新打开 Desktop。")
 NOTICE_OFF = "Claude Desktop reads this at start-up — quit and reopen it to sign in with Anthropic again."
+NOTICE_OFF_ZH = "Claude Desktop 在启动时读取这项设置；请退出并重新打开，以重新登录 Anthropic。"
 NOTICE_KEPT = ("Chats and projects from your Anthropic sign-in stay in Desktop's own profile, not shown on "
                "OpenProgram; nothing is deleted, and turning this off brings them back.")
+NOTICE_KEPT_ZH = "你的 Anthropic 登录中的对话和项目保留在 Desktop 自己的配置中，使用 OpenProgram 时不显示；没有删除任何内容，停用后会恢复显示。"
 NOTICE_BACK = "Your chats and projects from before are back there."
+NOTICE_BACK_ZH = "你之前的对话和项目已恢复显示。"
 NOTICE_IMPORT = ("To go on with them on OpenProgram, open Settings → Import in Desktop: it can copy in your "
                  "Claude.ai chats and projects and this computer's earlier sessions, and leaves the originals "
                  "as they are.")
+NOTICE_IMPORT_ZH = ("要在 OpenProgram 上继续使用它们，请在 Desktop 中打开 Settings → Import：可以复制你在 Claude.ai 的对话和项目，"
+                    "以及这台电脑上以前的对话，原件保持不变。")
 NOTICE_ISOLATED = (f"Open {LAUNCHER_NAME} from Applications to use Claude Desktop on OpenProgram. "
                    "Your own Claude Desktop stays signed in with Anthropic.")
+NOTICE_ISOLATED_ZH = f"从“应用程序”中打开 {LAUNCHER_NAME}，即可在 OpenProgram 上使用 Claude Desktop。你自己的 Claude Desktop 仍登录 Anthropic。"
 NOTICE_ISOLATED_OFF = f"Quit {LAUNCHER_NAME} if it is open: it no longer runs on OpenProgram."
+NOTICE_ISOLATED_OFF_ZH = f"如果 {LAUNCHER_NAME} 仍打开，请退出它：它已不再使用 OpenProgram。"
 
 
 def _notice() -> str:
     if isolated_on():
-        return NOTICE_ISOLATED
-    return f"{NOTICE_ON} {NOTICE_KEPT} {NOTICE_IMPORT}"
+        return tr(NOTICE_ISOLATED, NOTICE_ISOLATED_ZH)
+    return tr(f"{NOTICE_ON} {NOTICE_KEPT} {NOTICE_IMPORT}", NOTICE_ON_ZH + NOTICE_KEPT_ZH + NOTICE_IMPORT_ZH)
 
 
 def _notice_off() -> str:
     if _iso_state().get("off_isolated"):
-        return NOTICE_ISOLATED_OFF
-    return f"{NOTICE_OFF} {NOTICE_BACK}"
+        return tr(NOTICE_ISOLATED_OFF, NOTICE_ISOLATED_OFF_ZH)
+    return tr(f"{NOTICE_OFF} {NOTICE_BACK}", NOTICE_OFF_ZH + NOTICE_BACK_ZH)
 
 
 def _keep() -> None:
@@ -1378,7 +1396,7 @@ def _efforts() -> list[tuple[str, str]]:
 
 def _longest() -> list[tuple[str, str]]:
     from ..desktop import LONGEST
-    return [(LONGEST, "Only each model's largest window")]
+    return [(LONGEST, tr("Only each model's largest window", "每个模型只使用最大的上下文窗口"))]
 
 
 def agent() -> Agent:

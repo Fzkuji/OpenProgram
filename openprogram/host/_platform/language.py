@@ -24,9 +24,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, TypeVar
 
 LANGUAGES = ("en", "zh")
+_Error = TypeVar("_Error", bound=BaseException)
 
 #: For one start of the command line or the terminal interface. The first one set counts.
 ENVIRONMENT = ("OPENPROGRAM_LANG", "OPENPROGRAM_LANGUAGE")
@@ -62,6 +63,12 @@ def read(data: Mapping[str, Any], key: str) -> Any:
 def said(error: BaseException) -> str:
     """What an error says, in the reader's language where it carries a Chinese text (``zh``)."""
     return tr(str(error), getattr(error, "zh", "") or str(error))
+
+
+def explained(error: _Error, zh: str) -> _Error:
+    """``error`` with its Chinese as ``zh``, for a class of Python's own, which takes none."""
+    error.zh = zh  # type: ignore[attr-defined]
+    return error
 
 
 @contextmanager
@@ -138,5 +145,5 @@ def chosen(setting: object = "auto") -> str:
     return code_of(setting) or system_language()
 
 
-__all__ = ["ENVIRONMENT", "LANGUAGES", "chosen", "code_of", "current", "from_environment", "of_text", "said", "speaking",
+__all__ = ["ENVIRONMENT", "LANGUAGES", "chosen", "code_of", "current", "explained", "from_environment", "of_text", "said", "speaking",
            "system_language", "told", "tr", "use_for_process"]

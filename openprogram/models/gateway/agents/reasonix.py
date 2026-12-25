@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .base import Agent, Field, Members, Pick, Wiring, Write, find_tool
@@ -63,6 +64,7 @@ from .model_rows import PROVIDER_ID, efforts, images, max_tokens, name, prefixed
 KEY_ENV = "OPENPROGRAM_REASONIX_API_KEY"
 NOTICE = ("Reasonix Studio 2.x and the native 1.39.x/2.x CLI read global settings at startup. "
           "Start a new process to load changes. Project/session models can override Executor and Plan.")
+NOTICE_ZH = "Reasonix Studio 2.x 和原生 1.39.x/2.x CLI 在启动时读取全局设置。请启动新进程以加载更改。项目或对话的模型可以覆盖 Executor 和 Plan。"
 #: The efforts Reasonix's ``supported_efforts`` takes.
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 #: How a model of the user's own Reasonix providers is spelt as a pick.
@@ -187,9 +189,10 @@ def read_config(path: Path) -> dict[str, Any]:
     for p in providers(doc):
         given = str(p.get("name") or "")
         if given.strip() == PROVIDER_ID and given != PROVIDER_ID:
-            raise edit.ConfigUnreadable("Reasonix provider has a noncanonical openprogram name")
+            raise edit.ConfigUnreadable("Reasonix provider has a noncanonical openprogram name",
+                                        zh="Reasonix 的服务商名称 openprogram 写法不规范")
         if given in names:
-            raise edit.ConfigUnreadable(f"Reasonix has duplicate provider {given!r}")
+            raise edit.ConfigUnreadable(f"Reasonix has duplicate provider {given!r}", zh=f"Reasonix 有重复的服务商 {given!r}")
         names.add(given)
     return doc
 
@@ -249,22 +252,24 @@ def env_value(env: Path) -> tuple[bool, str]:
     return KEY_ENV in values, str(values.get(KEY_ENV) or "")
 
 
-def owner_problem(doc: dict[str, Any], env: Path, connected: bool) -> str:
+def owner_problem(doc: dict[str, Any], env: Path, connected: bool) -> Optional[tuple[str, str]]:
     """What makes OpenProgram's provider or key in Reasonix not provably its
-    own (magpie ``checkOwner``), ``""`` for nothing. ``connected``:
+    own (magpie ``checkOwner``), in English and in Chinese. ``connected``:
     OpenProgram's provider is there by an earlier pick of its own."""
     for p in providers(doc):
         if p.get("name") == PROVIDER_ID and (not connected or p.get("api_key_env") != KEY_ENV):
-            return "Reasonix already has a provider named openprogram that OpenProgram does not own"
+            return ("Reasonix already has a provider named openprogram that OpenProgram does not own",
+                    "Reasonix 已有一个名为 openprogram 的服务商，它不是由 OpenProgram 创建的")
         if p.get("name") != PROVIDER_ID and p.get("api_key_env") == KEY_ENV:
-            return f"Reasonix's {KEY_ENV} is used by another provider"
+            return f"Reasonix's {KEY_ENV} is used by another provider", f"Reasonix 的 {KEY_ENV} 正由另一个服务商使用"
     # Studio's dotenv reader resolves duplicate assignments differently from
     # the editor: ownership is ambiguous, so neither is replaced or removed
     if len(_KEY_LINE.findall(env_text(env))) > 1:
-        return f"Reasonix credentials repeat {KEY_ENV}"
+        return f"Reasonix credentials repeat {KEY_ENV}", f"Reasonix 的凭据中重复出现 {KEY_ENV}"
     if not connected and env_value(env)[0]:
-        return f"Reasonix's {KEY_ENV} already exists; it was not created by OpenProgram"
-    return ""
+        return (f"Reasonix's {KEY_ENV} already exists; it was not created by OpenProgram",
+                f"Reasonix 的 {KEY_ENV} 已存在；它不是由 OpenProgram 创建的")
+    return None
 
 
 def original(record: dict[str, Any], path: Path, key: str) -> tuple[bool, Any]:
@@ -291,9 +296,9 @@ class Place:
     cold: bool = False
     """A stopped distro's: its files are left unread (that would start it)
     until something is changed there."""
-    unreached: str = ""
-    """Why its folder can't be opened (a link the distro couldn't follow):
-    nothing is written."""
+    unreached: Optional[tuple[str, str]] = None
+    """Why its folder can't be opened (a link the distro couldn't follow), in
+    English and in Chinese: nothing is written."""
 
     def config(self) -> Path:
         return self.dir() / "config.toml"
@@ -320,7 +325,7 @@ def _wire(at: Wiring, place: Place = HERE) -> list[Write]:
     from ..edit import ConfigUnreadable
     from .engine import AgentConfigError
     if place.unreached:
-        raise AgentConfigError(place.unreached)
+        raise AgentConfigError(place.unreached[0], zh=place.unreached[1])
     path, env = place.config(), place.env()
     try:
         doc = read_config(path)
@@ -341,7 +346,7 @@ def _wire(at: Wiring, place: Place = HERE) -> list[Write]:
     if on or connected:
         problem = owner_problem(doc, env, connected)
         if problem:
-            raise AgentConfigError(problem)
+            raise AgentConfigError(problem[0], zh=problem[1])
     for key, value in (("model", model), ("planner", planner)):
         ref = own_ref(value)
         if ref is None or value == before.get(key):
@@ -349,7 +354,8 @@ def _wire(at: Wiring, place: Place = HERE) -> list[Write]:
         known = has_model(doc, ref) or ref in (doc.get("default_model"), (doc.get("agent") or {}).get("planner_model")) \
             or ref in (original(at.previous, path, "default_model")[1], original(at.previous, path, PLANNER)[1])
         if not known:
-            raise AgentConfigError(f"Reasonix has no {'planner ' if key == 'planner' else ''}model {ref!r}")
+            raise AgentConfigError(f"Reasonix has no {'planner ' if key == 'planner' else ''}model {ref!r}",
+                                   zh=f"Reasonix 没有{'规划' if key == 'planner' else ''}模型 {ref!r}")
     if on:
         effort = str(values.get("effort") or "")
         current = ours_entry(doc) or {}
@@ -454,7 +460,7 @@ def _unwire(record: dict[str, Any], place: Place = HERE) -> None:
     doc = read_config(place.config())
     problem = owner_problem(doc, place.env(), True)
     if problem:
-        raise ConfigUnreadable(problem)
+        raise ConfigUnreadable(problem[0], zh=problem[1])
 
 
 def _check(place: Place = HERE) -> str:
@@ -465,8 +471,8 @@ def _check(place: Place = HERE) -> str:
     try:
         doc = read_config(place.config())
     except ConfigUnreadable:
-        return "Reasonix configuration cannot be read"
-    return owner_problem(doc, place.env(), True)
+        return tr("Reasonix configuration cannot be read", "无法读取 Reasonix 的配置")
+    return tr(*(owner_problem(doc, place.env(), True) or ("", "")))
 
 
 # Field options (magpie's Executor and Planner Options)
@@ -511,7 +517,7 @@ def planner_options(place: Place = HERE) -> list[tuple[str, str]]:
              own_ref(str(picked.get("planner") or "")) or ""]
     own = _own_options(own_models(doc), extra)
     catalog = [(row["id"], name(row)) for row in enabled_model_refs()]
-    return [(OFF, "Off (no separate planner)"), *own, *catalog]
+    return [(OFF, tr("Off (no separate planner)", "关闭（没有单独的规划模型）")), *own, *catalog]
 
 
 def read_back(place: Place = HERE) -> dict[str, str]:
@@ -765,7 +771,7 @@ def _held() -> list[Path]:
 
 
 def agent_at(place: Place, *, detect: Callable[[], bool], held_at: Callable[[], list[Path]] = lambda: [],
-             notice: Callable[[], str] = lambda: NOTICE) -> Agent:
+             notice: Callable[[], str] = lambda: tr(NOTICE, NOTICE_ZH)) -> Agent:
     """Reasonix at ``place``."""
     from .model_rows import choice
     return Agent(

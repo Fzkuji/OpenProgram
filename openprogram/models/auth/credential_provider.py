@@ -266,6 +266,7 @@ class CredentialProvider:
                     f"the {cred.provider_id} login read from another tool has expired; "
                     "sign in with that tool again",
                     provider_id=cred.provider_id,
+                    zh=f"从其他工具读取的 {cred.provider_id} 登录已过期，请在该工具中重新登录",
                 )
             return cred
         if not force and not _oauth_stale(cred, cfg.refresh_skew_seconds):
@@ -274,6 +275,7 @@ class CredentialProvider:
             raise AuthNeedsReauthError(
                 f"the {cred.provider_id} sign-in has expired and cannot be refreshed",
                 provider_id=cred.provider_id,
+                zh=f"{cred.provider_id} 的登录已过期，并且不能续期",
             )
         from . import refresh_lock
 
@@ -300,7 +302,8 @@ class CredentialProvider:
                 permanent = _is_permanent_refresh_failure(e)
                 if permanent:
                     from .selection import mark
-                    mark(cred.provider_id, cred.id, "needs_login", message=str(e)[:200])
+                    mark(cred.provider_id, cred.id, "needs_login", message=str(e)[:200],
+                         message_zh=getattr(e, "zh", "")[:200])
                 self.store.emit(AuthEvent(type=AuthEventType.REFRESH_FAILED,
                                            provider_id=cred.provider_id, credential_id=cred.id,
                                            detail={"error": str(e)[:200]}))
@@ -308,8 +311,8 @@ class CredentialProvider:
                     raise
                 message = str(e) or f"{type(e).__name__} while refreshing {cred.provider_id} sign-in"
                 if permanent:
-                    raise AuthNeedsReauthError(message, provider_id=cred.provider_id) from e
-                raise AuthRefreshError(message, provider_id=cred.provider_id) from e
+                    raise AuthNeedsReauthError(message, provider_id=cred.provider_id, zh=getattr(e, "zh", "")) from e
+                raise AuthRefreshError(message, provider_id=cred.provider_id, zh=getattr(e, "zh", "")) from e
 
             def _save(row: Credential) -> None:
                 row.payload = refreshed.payload
@@ -329,7 +332,8 @@ class CredentialProvider:
             return cfg.refresh(cred)
         if cfg.async_refresh is not None:
             return _run_sync(lambda: cfg.async_refresh(cred), f"refresh-{cred.provider_id}")
-        raise AuthRefreshError("no refresh callable registered", provider_id=cred.provider_id)
+        raise AuthRefreshError("no refresh callable registered", provider_id=cred.provider_id,
+                               zh=f"没有注册 {cred.provider_id} 的登录续期函数")
 
 
 # ---------------------------------------------------------------------------

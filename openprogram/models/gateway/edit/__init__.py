@@ -22,7 +22,7 @@ from typing import Any
 from .dotenv import dotenv_edit, dotenv_load
 from .jsonc import jsonc_edit, jsonc_load, valid_jsonc
 from .mark import mark_dotenv, mark_toml, mark_yaml
-from .text import (ROW_MARK, ConfigText, ConfigUnreadable, SqliteRowText, delete_path, get_path, row_path, set_path,
+from .text import (ROW_MARK, ConfigText, ConfigUnreadable, Explained, SqliteRowText, delete_path, get_path, row_path, set_path,
                    split_path, target, write_atomic, write_bytes_atomic)
 from .toml_text import toml_edit, toml_load, toml_value
 from .yaml_text import yaml_edit, yaml_load
@@ -31,7 +31,7 @@ from .yaml_text import yaml_edit, yaml_load
 FORMATS = ("toml", "json", "jsonc", "yaml", "dotenv")
 
 __all__ = [
-    "FORMATS", "ConfigText", "ConfigUnreadable", "load", "edit", "get_path", "set_path",
+    "FORMATS", "ConfigText", "ConfigUnreadable", "Explained", "load", "edit", "get_path", "set_path",
     "delete_path", "split_path", "target", "write_atomic", "write_bytes_atomic", "toml_value", "valid_jsonc",
     "ROW_MARK", "SqliteRowText", "row_path",
 ]

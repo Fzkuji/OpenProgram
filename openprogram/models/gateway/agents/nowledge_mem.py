@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from ..edit import Explained
 from .. import self_proof
 from . import local_api
 from .base import Agent, App, Field, Live, Wiring
@@ -59,6 +60,7 @@ DEFAULT_BASE = "http://127.0.0.1:3425/v1"
 PROBE = 1.5
 WAIT = 20.0
 DOWN = "Nowledge Mem changes its AI only while it runs: open Nowledge Mem, then try again"
+DOWN_ZH = "Nowledge Mem 只在运行时才能更改它的 AI：请打开 Nowledge Mem，然后重试"
 APP = App(BUNDLE, ("Nowledge Mem.app",))
 
 
@@ -79,7 +81,7 @@ def _path() -> Path:
     return config_dir() / "remote_llm.json"
 
 
-class MemError(Exception):
+class MemError(Explained):
     pass
 
 
@@ -244,7 +246,7 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
     from .engine import AgentConfigError
     s, c = _now()
     if c is None:
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     kept = dict(kept)
     providers = s.get("providers") or {}
     had = providers.get(PROVIDER) if isinstance(providers.get(PROVIDER), dict) else None
@@ -324,7 +326,7 @@ def _disconnect(kept: dict[str, Any]) -> None:
     if not on and not (stashed and isinstance(p, dict)):
         return
     if c is None:
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         _unwire(c, s, kept)
     except MemError as exc:

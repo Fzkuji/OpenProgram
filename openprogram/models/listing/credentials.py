@@ -46,6 +46,7 @@ UNKNOWN = "unknown"
 #: The detail of a check that could not run because the provider has no
 #: address here (a custom provider removed from the config): not set up.
 NO_BASE_URL = "No base URL resolvable."
+NO_BASE_URL_ZH = "没有可用的 Base URL。"
 
 # ``ok`` / green Valid means usable *now* — only the exact persist-grade
 # ``valid``. Probe-only statuses (no balance, model down) must never be ok.
@@ -72,6 +73,8 @@ class CredentialResult:
     model: Optional[str] = None
     detail: Optional[str] = None
     cached: bool = False
+    #: ``detail`` in Chinese, where the check wrote it.
+    detail_zh: Optional[str] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -87,20 +90,24 @@ class CredentialResult:
         d["status"] = self.status
         if self.status == VALID_MODEL_UNAVAILABLE and self.detail:
             d["note"] = self.detail
+            if self.detail_zh:
+                d["note_zh"] = self.detail_zh
         if not self.ok:
             d["error"] = self.detail or (f"HTTP {self.http_status}" if self.http_status else "failed")
+            if self.detail_zh:
+                d["error_zh"] = self.detail_zh
         return d
 
 
 def _result(
     provider_id: str, status: str, *, kind: str, via: str | None = None,
     http_status: int | None = None, latency_ms: int | None = None,
-    model: str | None = None, detail: str | None = None, cached: bool = False,
+    model: str | None = None, detail: str | None = None, cached: bool = False, zh: str | None = None,
 ) -> CredentialResult:
     return CredentialResult(
         provider_id=provider_id, status=status, ok=status in _OK_STATUSES,
         kind=kind, via=via, http_status=http_status, latency_ms=latency_ms,
-        model=model, detail=detail, cached=cached,
+        model=model, detail=detail, cached=cached, detail_zh=zh,
     )
 
 
@@ -152,6 +159,7 @@ def _is_not_available(status: int, body: str) -> bool:
 
 
 _NOT_AVAILABLE_DETAIL = "Not available in your region or plan (HTTP 403)."
+_NOT_AVAILABLE_DETAIL_ZH = "在你的地区或套餐中不可用（HTTP 403）。"
 
 
 _SECRET_LIKE = re.compile(r"(sk|pk|rk|key|tok)[-_][A-Za-z0-9*_\-.]{4,}|[A-Za-z0-9*_\-]{24,}", re.I)
@@ -293,6 +301,7 @@ def _interpret(
             provider_id, UNKNOWN, kind=kind, via=via,
             detail=(f"Couldn't reach {provider_id} to verify (network/timeout). "
                     "Saved anyway; it'll be validated on first use."),
+            zh=f"无法连接 {provider_id} 进行验证（网络错误或超时）。密钥仍会保存，并在第一次使用时验证。",
         )
     status, body, latency = res
     if status == 200:
@@ -304,17 +313,20 @@ def _interpret(
                 if is_local_provider(provider_id):
                     rows = data.get("data") if isinstance(data, dict) and "data" in data else data.get("models") if isinstance(data, dict) else None
                     if not isinstance(rows, list) or "error" in data:
-                        return _result(provider_id, UNKNOWN, kind=kind, via=via, http_status=200, latency_ms=latency, detail="Endpoint returned an invalid model listing.")
+                        return _result(provider_id, UNKNOWN, kind=kind, via=via, http_status=200, latency_ms=latency, detail="Endpoint returned an invalid model listing.",
+                                       zh="端点返回的模型列表无效。")
             except (TypeError, ValueError):
                 return _result(
                     provider_id, UNKNOWN, kind=kind, via=via,
                     http_status=200, latency_ms=latency,
                     detail="Endpoint returned non-JSON content.",
+                    zh="端点返回的内容不是 JSON。",
                 )
         if balance_body and _openrouter_exhausted(body):
             return _result(provider_id, VALID_NO_BALANCE, kind=kind, via=via,
                            http_status=200, latency_ms=latency,
-                           detail="Key works — credit limit is used up. Add funds in the OpenRouter dashboard.")
+                           detail="Key works — credit limit is used up. Add funds in the OpenRouter dashboard.",
+                           zh="密钥有效，但额度上限已用完。请在 OpenRouter 控制台充值。")
         # 200 on a non-billing endpoint is still a probe ``valid`` (auth
         # accepted). Callers must not persist that as usable ``valid`` unless
         # this is OpenRouter ``GET /key`` (``balance_body=True``, remaining > 0)
@@ -323,16 +335,18 @@ def _interpret(
     if _is_no_balance(status, body):
         return _result(provider_id, VALID_NO_BALANCE, kind=kind, via=via,
                        http_status=status, latency_ms=latency,
-                       detail="Key works — account has no balance/credits. Add funds to use it.")
+                       detail="Key works — account has no balance/credits. Add funds to use it.",
+                       zh="密钥有效，但账号没有余额或额度点数。请充值后使用。")
     if _is_not_available(status, body):
         return _result(provider_id, NOT_AVAILABLE, kind=kind, via=via, http_status=status,
-                       latency_ms=latency, detail=_NOT_AVAILABLE_DETAIL)
+                       latency_ms=latency, detail=_NOT_AVAILABLE_DETAIL, zh=_NOT_AVAILABLE_DETAIL_ZH)
     if _is_refused(status, body):
         # The provider's own reason ("This API key has expired") says more
         # than the status does.
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via=via,
                        http_status=status, latency_ms=latency,
-                       detail=_with_reason(f"Key rejected (HTTP {status}).", body))
+                       detail=_with_reason(f"Key rejected (HTTP {status}).", body),
+                       zh=_with_reason(f"密钥被拒绝（HTTP {status}）。", body))
     # 404/400/5xx on the *auth* endpoint is ambiguous for key validity — don't
     # brand the key bad; report unknown so a save still succeeds.
     return _result(provider_id, UNKNOWN, kind=kind, via=via, http_status=status,
@@ -397,27 +411,31 @@ def _layer2_response(
         except (TypeError, ValueError):
             valid = False
         if not valid:
-            return _result(provider_id, UNKNOWN, kind=kind, via=via, http_status=200, latency_ms=latency, model=model, detail="Endpoint returned an invalid chat completion.")
+            return _result(provider_id, UNKNOWN, kind=kind, via=via, http_status=200, latency_ms=latency, model=model, detail="Endpoint returned an invalid chat completion.",
+                           zh="端点返回的对话补全结果无效。")
     if status == 200:
         return _result(provider_id, VALID, kind=kind, via=via,
                        http_status=200, latency_ms=latency, model=model)
     if _is_no_balance(status, text):
         return _result(provider_id, VALID_NO_BALANCE, kind=kind, via=via,
                        http_status=status, latency_ms=latency, model=model,
-                       detail="Key works — account has no balance/credits.")
+                       detail="Key works — account has no balance/credits.",
+                       zh="密钥有效，但账号没有余额或额度点数。")
     if _is_model_unavailable(status, text):
         return _result(provider_id, VALID_MODEL_UNAVAILABLE, kind=kind,
                        via=via, http_status=status, latency_ms=latency,
                        model=model,
                        detail=(f"Key authenticated. Model {model} is unavailable right now "
-                               f"(HTTP {status})."))
+                               f"(HTTP {status})."),
+                       zh=f"密钥已通过验证。模型 {model} 现在不可用（HTTP {status}）。")
     if _is_not_available(status, text):
         return _result(provider_id, NOT_AVAILABLE, kind=kind, via=via, http_status=status,
-                       latency_ms=latency, model=model, detail=_NOT_AVAILABLE_DETAIL)
+                       latency_ms=latency, model=model, detail=_NOT_AVAILABLE_DETAIL, zh=_NOT_AVAILABLE_DETAIL_ZH)
     if _is_refused(status, text):
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via=via,
                        http_status=status, latency_ms=latency, model=model,
-                       detail=_with_reason(f"Key rejected (HTTP {status}).", text))
+                       detail=_with_reason(f"Key rejected (HTTP {status}).", text),
+                       zh=_with_reason(f"密钥被拒绝（HTTP {status}）。", text))
     return _result(provider_id, UNKNOWN, kind=kind, via=via, http_status=status,
                    latency_ms=latency, model=model, detail=_with_reason(f"HTTP {status}.", text))
 
@@ -466,7 +484,7 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
     if kind in ("openai_bearer", "openrouter_key"):
         if not base:
             return _result(provider_id, UNKNOWN, kind=kind, model=model,
-                           detail=NO_BASE_URL)
+                           detail=NO_BASE_URL, zh=NO_BASE_URL_ZH)
         if _provider_api(provider_id) == "openai-responses":
             # A Responses provider's models refuse ``max_tokens`` on chat
             # completions; ask the way its requests are sent.
@@ -492,6 +510,7 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
             return _result(
                 provider_id, UNKNOWN, kind=kind, model=model,
                 detail=f"Request failed for {normalize_origin(url)}",
+                zh=f"对 {normalize_origin(url)} 的请求失败",
             )
         status, text, latency = res
         return _layer2_response(
@@ -505,7 +524,7 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
         else:
             if not base:
                 return _result(provider_id, UNKNOWN, kind=kind, model=model,
-                               detail=NO_BASE_URL)
+                               detail=NO_BASE_URL, zh=NO_BASE_URL_ZH)
             url = base.rstrip("/") + "/v1/messages"
             configured_url = base
         res = _layer2_post(
@@ -527,6 +546,7 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
             return _result(
                 provider_id, UNKNOWN, kind=kind, model=model,
                 detail=f"Request failed for {normalize_origin(url)}",
+                zh=f"对 {normalize_origin(url)} 的请求失败",
             )
         status, text, latency = res
         return _layer2_response(
@@ -559,6 +579,7 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
             return _result(
                 provider_id, UNKNOWN, kind=kind, model=model,
                 detail=f"Request failed for {normalize_origin(url)}",
+                zh=f"对 {normalize_origin(url)} 的请求失败",
             )
         status, text, latency = res
         return _layer2_response(
@@ -569,6 +590,7 @@ def _layer2_ping(provider_id: str, kind: str, api_key: str, base: str | None,
     return _result(
         provider_id, UNKNOWN, kind=kind, model=model,
         detail=f"No safe completion ping for {kind}; usability not confirmed.",
+        zh=f"{kind} 没有可以安全使用的测试消息，未能确认密钥可用。",
     )
 
 
@@ -617,22 +639,25 @@ def _oauth_check(provider_id: str, kind: str, cred=None) -> CredentialResult:
         return _result(provider_id, INVALID_CREDENTIAL if "refresh" in str(exc).lower() else UNKNOWN,
                        kind=kind, via="CredentialProvider",
                        detail=(f"Not signed in, or the sign-in could not be read — run "
-                               f"`openprogram providers keys {provider_id} add`."))
+                               f"`openprogram providers keys {provider_id} add`."),
+                       zh=f"没有登录，或无法读取登录信息；请运行 openprogram providers keys {provider_id} add。")
     st = getattr(cred, "status", None)
     token = _oauth_token(cred)
     if st == "needs_login":
         return _result(provider_id, INVALID_CREDENTIAL, kind=kind, via="CredentialProvider",
-                       detail=f"Sign-in expired — run `openprogram providers keys {provider_id} add`.")
+                       detail=f"Sign-in expired — run `openprogram providers keys {provider_id} add`.",
+                       zh=f"登录已过期；请运行 openprogram providers keys {provider_id} add。")
     if not token:
         return _result(provider_id, UNKNOWN, kind=kind, via="CredentialProvider",
-                       detail="Sign-in state unknown.")
+                       detail="Sign-in state unknown.",
+                       zh="登录状态未知。")
     if provider_id == "xai-subscription":
         live = _xai_subscription_probe(provider_id, kind, token)
         # Transport failure: still treat the stored login as valid so Check
         # does not bounce back to "unknown" after a flaky proxy hop.
         if live.http_status is not None or live.status != UNKNOWN:
             return live
-    return _result(provider_id, VALID, kind=kind, via="CredentialProvider", detail="Signed in.")
+    return _result(provider_id, VALID, kind=kind, via="CredentialProvider", detail="Signed in.", zh="已登录。")
 
 
 def check_credential(provider_id: str, cred, *, timeout: float = 15.0) -> CredentialResult:
@@ -646,10 +671,11 @@ def check_credential(provider_id: str, cred, *, timeout: float = 15.0) -> Creden
         conn = resolve_connection(cred)
     except Exception as exc:
         return _result(provider_id, INVALID_CREDENTIAL, kind=_kind_for(provider_id),
-                       detail=str(exc)[:200])
+                       detail=str(exc)[:200], zh=getattr(exc, "zh", "")[:200])
     if conn is None:
         return _result(provider_id, MISSING, kind=_kind_for(provider_id),
-                       detail="This credential has no key to send.")
+                       detail="This credential has no key to send.",
+                       zh="这个凭据没有可以发送的密钥。")
     return validate_credential(provider_id, api_key=conn.auth_value, base_url=conn.base_url,
                                timeout=timeout, use_cache=False, prove_usable=True)
 
@@ -784,6 +810,7 @@ def _maybe_layer2_usable(
             http_status=layer1.http_status, latency_ms=layer1.latency_ms,
             detail=("Key accepted, but no model is configured or listed to "
                     "confirm it is usable."),
+            zh="密钥已被接受，但没有配置或列出模型，无法确认它可用。",
         )
     ping = _layer2_ping(provider_id, kind, api_key, base, model, timeout)
     if ping.status == UNKNOWN and ping.http_status is not None and 400 <= ping.http_status < 500:
@@ -794,6 +821,7 @@ def _maybe_layer2_usable(
             provider_id, VALID_MODEL_UNAVAILABLE, kind=kind, via=ping.via,
             http_status=ping.http_status, latency_ms=ping.latency_ms, model=model,
             detail=f"Key accepted; the test message failed: {ping.detail}",
+            zh=f"密钥已被接受；测试消息失败：{ping.detail_zh or ping.detail}",
         )
     return ping
 
@@ -897,6 +925,7 @@ def _probe_vertex_candidates(
             return _result(
                 provider_id, UNKNOWN, kind="google_vertex",
                 detail=f"Request failed for {normalize_origin(url)}",
+                zh=f"对 {normalize_origin(url)} 的请求失败",
             )
         status, text, latency = res
         if status == 404 and idx + 1 < len(candidates):
@@ -911,9 +940,10 @@ def _probe_vertex_candidates(
                 latency_ms=latency,
                 model=ping_model,
                 detail=_with_reason(f"Key accepted; model {ping_model} not found on Vertex (HTTP 404).", text),
+                zh=_with_reason(f"密钥已被接受；Vertex 上没有模型 {ping_model}（HTTP 404）。", text),
             )
         return _layer2_response(provider_id, "google_vertex", via, ping_model, status, text, latency)
-    return _result(provider_id, UNKNOWN, kind="google_vertex", detail="No Vertex probe model available.")
+    return _result(provider_id, UNKNOWN, kind="google_vertex", detail="No Vertex probe model available.", zh="没有可用于测试 Vertex 的模型。")
 
 
 def _vertex_adc_token() -> tuple[str | None, str | None]:
@@ -993,12 +1023,14 @@ def _validate_google_vertex(
             return _result(
                 provider_id, MISSING, kind="google_vertex",
                 detail="Set GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI ADC.",
+                zh="使用 Vertex AI ADC 需要设置 GOOGLE_CLOUD_PROJECT 和 GOOGLE_CLOUD_LOCATION。",
             )
         bearer, err = _vertex_adc_token()
         if not bearer:
             return _result(
                 provider_id, INVALID_CREDENTIAL, kind="google_vertex",
                 detail=f"Google ADC authentication failed: {err or 'no token'}",
+                zh=f"Google ADC 认证失败：{err or '没有令牌'}",
             )
         version = "v1" if provider_id == "google-vertex-anthropic" else "v1beta1"
         if base:
@@ -1038,11 +1070,14 @@ def _validate_google_vertex(
     if provider_id == "google-vertex-anthropic":
         detail = ("No GCP ADC configured — set GOOGLE_CLOUD_PROJECT, "
                   "GOOGLE_CLOUD_LOCATION and run `gcloud auth application-default login`.")
+        zh = "没有配置 GCP ADC：请设置 GOOGLE_CLOUD_PROJECT 和 GOOGLE_CLOUD_LOCATION，并运行 gcloud auth application-default login。"
     else:
         detail = ("No Vertex AI API key or GCP ADC configured — add a Vertex API key, "
                   "or set GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_LOCATION and run "
                   "`gcloud auth application-default login`.")
-    return _result(provider_id, MISSING, kind="google_vertex", detail=detail)
+        zh = ("没有配置 Vertex AI API 密钥或 GCP ADC：请添加 Vertex API 密钥，或设置 GOOGLE_CLOUD_PROJECT 和 "
+              "GOOGLE_CLOUD_LOCATION，并运行 gcloud auth application-default login。")
+    return _result(provider_id, MISSING, kind="google_vertex", detail=detail, zh=zh)
 
 
 # public API
@@ -1059,9 +1094,9 @@ def validate_credential(
     auth-only layer-1 200 it runs a cheap layer-2 ping so ``valid`` means
     usable now. On-mount checks must leave this False.
     """
-    from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED
+    from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED, API_KEY_REQUIRED_ZH
     if provider_id in UNSUPPORTED_PROVIDERS:
-        return _result(provider_id, INVALID_CREDENTIAL, kind="unsupported", detail=API_KEY_REQUIRED)
+        return _result(provider_id, INVALID_CREDENTIAL, kind="unsupported", detail=API_KEY_REQUIRED, zh=API_KEY_REQUIRED_ZH)
     kind = _kind_for(provider_id)
 
     if kind == "oauth":
@@ -1073,7 +1108,8 @@ def validate_credential(
     if kind == "cloud":
         return _result(provider_id, NOT_APPLICABLE, kind=kind,
                        detail=("Cloud credential (SigV4 / ADC / deployment-keyed) — not "
-                               "covered by the generic auth probe; verified at first use."))
+                               "covered by the generic auth probe; verified at first use."),
+                       zh="云凭据（SigV4、ADC 或按部署设置的密钥）：通用的认证检查不支持它，将在第一次使用时验证。")
 
     # Resolve the key if the caller didn't hand one in (save-verify passes it).
     if api_key is None:
@@ -1084,10 +1120,11 @@ def validate_credential(
         api_key = ""
     elif not api_key:
         return _result(provider_id, MISSING, kind=kind,
-                       detail=f"No API key — add one with: openprogram providers keys {provider_id} add")
+                       detail=f"No API key — add one with: openprogram providers keys {provider_id} add",
+                       zh=f"没有 API 密钥；请运行 openprogram providers keys {provider_id} add 添加")
 
     if "sk-ant-oat" in api_key:
-        return _result(provider_id, INVALID_CREDENTIAL, kind=kind, detail=API_KEY_REQUIRED)
+        return _result(provider_id, INVALID_CREDENTIAL, kind=kind, detail=API_KEY_REQUIRED, zh=API_KEY_REQUIRED_ZH)
 
     token = _KEY_IN_CHECK.set(api_key)
     try:
@@ -1118,7 +1155,7 @@ def _validate_key(provider_id: str, kind: str, api_key: str, *, model: str | Non
         from openprogram.models.providers.settings.storage import _resolve_base_url
         base = base_url or _resolve_base_url(provider_id)
         if not base and kind != "google_query":
-            return _result(provider_id, UNKNOWN, kind=kind, detail=NO_BASE_URL)
+            return _result(provider_id, UNKNOWN, kind=kind, detail=NO_BASE_URL, zh=NO_BASE_URL_ZH)
 
     if model is not None:
         return _layer2_ping(provider_id, kind, api_key, base, model, timeout)

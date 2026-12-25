@@ -101,5 +101,9 @@ class QwenCliSource:
                 executable=False,
                 kind="external_cli",
                 target=path,
+                description_zh=(
+                    f"运行 `qwen logout` 以删除 {path}。这个文件属于 Qwen CLI，OpenProgram 不会删除它。"
+                    "如果跳过这一步，下次重启时会重新导入这个凭据。"
+                ),
             )
         ]

@@ -33,6 +33,8 @@ import sys
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from openprogram.host._platform.language import said
+
 _log = logging.getLogger(__name__)
 _STREAM_KEEPALIVE_SECONDS = 30.0
 NOT_ENABLED = {"error": "Live Control is not enabled.", "reason_code": "live_control_not_enabled"}
@@ -314,7 +316,7 @@ def register(app):
         try:
             transcribed = await asyncio.to_thread(voice.transcribe, audio)
         except voice.VoiceError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=422)
+            return JSONResponse({"error": said(exc)}, status_code=422)
         text = str(transcribed.get("text") or "").strip()
         if not text:
             return JSONResponse({"text": "", "accepted": False})

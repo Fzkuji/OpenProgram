@@ -68,9 +68,11 @@ def _diarize(instance: dict, params: dict) -> dict:
     try:
         turns = speech_link.diarize(files)
     except speech_link.DiarizationUnavailable as exc:
-        return {"available": False, "reason": exc.reason, "message": str(exc), "turns": []}
+        return {"available": False, "reason": exc.reason, "message": str(exc),
+                "message_zh": exc.zh, "turns": []}
     except speech_link.TranscriptionError as exc:
-        return {"available": False, "reason": "not_installed", "message": str(exc), "turns": []}
+        return {"available": False, "reason": "not_installed", "message": str(exc),
+                "message_zh": exc.zh, "turns": []}
     return {"available": True, "reason": "", "message": "",
             "turns": [{"start_ms": int(a), "end_ms": int(b), "speaker": int(c)} for a, b, c in turns]}
 

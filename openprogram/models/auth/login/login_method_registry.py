@@ -247,8 +247,8 @@ def default_method(provider: str) -> str:
     methods = login_method_list(provider)
     if not methods:
         from openprogram.models.auth.types import AuthConfigError
-        from openprogram.models.auth.provider_policy import API_KEY_REQUIRED
-        raise AuthConfigError(API_KEY_REQUIRED)
+        from openprogram.models.auth.provider_policy import API_KEY_REQUIRED, API_KEY_REQUIRED_ZH
+        raise AuthConfigError(API_KEY_REQUIRED, zh=API_KEY_REQUIRED_ZH)
     return methods[0].id
 
 

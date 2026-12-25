@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
+from ..edit import Explained
 from . import local_api
 from .base import Agent, App, Field, Live, Wiring
 from .model_rows import listed, listed_field
@@ -59,6 +60,7 @@ PROBE = 1.5
 WAIT = 30.0
 
 DOWN = "Kun adds and changes model providers only while it runs: open Kun, then try again"
+DOWN_ZH = "Kun 只在运行时才能添加和更改模型服务商：请打开 Kun，然后重试"
 #: Kun's app (magpie desktopapp.go): Kun.app; on Windows a per-user
 #: assisted NSIS installer under %LOCALAPPDATA%\\Programs or a folder the
 #: user picks, registered under the guid of its appId; on Linux its deb's
@@ -67,6 +69,7 @@ APP = App("com.xingyuzhong.deepseekgui", ("Kun.app",), win="Kun/Kun.exe",
           guid="af3c880c-15f8-5a1f-a7e8-6e299ab90803", linux_dirs=("/opt/Kun",), linux_exe="kun-gui",
           linux_name="Kun", linux_scheme="kun")
 NO_PROVIDER = "Kun has no provider of its own to use {} with: add one in Kun's Settings > Providers"
+NO_PROVIDER_ZH = "Kun 没有自己的服务商可以使用 {}：请在 Kun 的 Settings > Providers 中添加"
 
 
 # Loopback helpers (magpie kunLoopback, onAnotherMachine, sameGateway, avibeMoved)
@@ -191,7 +194,7 @@ class Client:
         }) or {}
         pid = preview.get("previewId") if isinstance(preview, dict) else None
         if not pid:
-            raise KunError(f"Kun: no preview of removing {cid}")
+            raise KunError(f"Kun: no preview of removing {cid}", zh=f"Kun：没有移除 {cid} 的预览")
         self.do("POST", "/v1/provider-config/transactions/commit", {
             "expectedRevision": preview.get("expectedRevision"), "previewId": pid,
             "idempotencyKey": f"openprogram:remove:{cid}:{pid}",
@@ -199,7 +202,7 @@ class Client:
         return self.snapshot()
 
 
-class KunError(Exception):
+class KunError(Explained):
     pass
 
 
@@ -342,7 +345,7 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
     from .engine import AgentConfigError
     c = live_client(data_dir())
     if c is None:
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         return _wire(c, c.snapshot(), at, at.model, kept, keep=at.same_pick)
     except KunError as exc:
@@ -360,7 +363,7 @@ def _disconnect(kept: dict[str, Any]) -> None:
             return
         if ours(known, kept, v1) is None:
             return
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         s = c.snapshot()
         mine = ours(s, kept, v1)
@@ -483,7 +486,7 @@ def _is_own(value: str) -> bool:
         return True
     c = live_client(folder)
     if c is None:
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         s = c.snapshot()
     except KunError as exc:
@@ -492,7 +495,8 @@ def _is_own(value: str) -> bool:
     prev = (kept.get("prev") or {}).get("provider") or ""
     if mine is not None and (not _provider(s, prev) or prev == mine.get("id")):
         raise AgentConfigError(f"Kun had no provider of its own to use {value} with: "
-                               "add one in Kun's Settings > Providers")
+                               "add one in Kun's Settings > Providers",
+                               zh=f"Kun 没有自己的服务商可以使用 {value}：请在 Kun 的 Settings > Providers 中添加")
     return True
 
 
@@ -508,13 +512,13 @@ def _set_own(value: str) -> None:
     if c is None:
         if s is None:
             return
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         s = c.snapshot()
         if value == s.get("defaultModel"):
             return
         if not s.get("defaultProviderId"):
-            raise AgentConfigError(NO_PROVIDER.format(value))
+            raise AgentConfigError(NO_PROVIDER.format(value), zh=NO_PROVIDER_ZH.format(value))
         c.select(s, s["defaultProviderId"], value)
     except KunError as exc:
         raise _err(exc) from exc

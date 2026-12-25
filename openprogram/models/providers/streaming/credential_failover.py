@@ -966,7 +966,8 @@ class _Run:
         from openprogram.models.auth.held_accounts import effort_error
         cred, takes, vendor = self.effort_refusal or (None, [], "")
         label = cred.display_label() if cred is not None else self.provider
-        return LLMError(message=effort_error(label, self.effort, self.model_id, takes, vendor.strip()[:500]),
+        message, zh = effort_error(label, self.effort, self.model_id, takes, vendor.strip()[:500])
+        return LLMError(message=message, zh=zh,
                         reason=ErrorReason.INVALID_REQUEST, retryable=False, provider=self.provider,
                         model=self.model_id)
 

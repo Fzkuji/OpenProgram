@@ -38,6 +38,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
 from .base import ROOT, Agent, Field, Wiring, Write, find_tool
 from .opencode_format import LEGACY_KEY, PROVIDER_ID, config_home, kept, provider_block, read_doc, ref
 
@@ -134,12 +136,14 @@ def air_wire(acp: Path, more: Optional[Callable[[Wiring], dict[str, Any]]] = Non
     return wire
 
 
-def air_notice(acp: Path, done: str) -> Callable[[], str]:
+def air_notice(acp: Path, done: str, done_zh: str) -> Callable[[], str]:
     def notice() -> str:
         if not air_opencode():
-            return ("Air runs OpenProgram's models through OpenCode's ACP server, and OpenCode isn't installed here: "
-                    f"install OpenCode ({INSTALL}), then pick OpenProgram in a new Air task.")
-        return done
+            return tr("Air runs OpenProgram's models through OpenCode's ACP server, and OpenCode isn't installed here: "
+                      f"install OpenCode ({INSTALL}), then pick OpenProgram in a new Air task.",
+                      f"Air 通过 OpenCode 的 ACP 服务使用 OpenProgram 的模型，但这里没有安装 OpenCode："
+                      f"请安装 OpenCode（{INSTALL}），然后在新的 Air 任务中选择 OpenProgram。")
+        return tr(done, done_zh)
     return notice
 
 
@@ -153,5 +157,6 @@ def agent() -> Agent:
         # its OpenCode config is a file others may read: a key that names it
         named_key=True,
         notice=air_notice(config_path(), "In Air, start a new task and pick OpenProgram in its agent menu: "
-                                         "OpenProgram's models are in its model menu."),
+                                         "OpenProgram's models are in its model menu.",
+                          "在 Air 中新建任务，并在 Agent 菜单中选择 OpenProgram：模型菜单里有 OpenProgram 的模型。"),
     )

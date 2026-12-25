@@ -55,6 +55,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
+from ..edit import Explained
 from .base import Agent, Field, Wiring, Write
 
 _log = logging.getLogger(__name__)
@@ -171,7 +174,7 @@ class Status:
         return self.daemon.get("launch_context") in ("launchd", "systemd")
 
 
-class ScienceError(Exception):
+class ScienceError(Explained):
     pass
 
 
@@ -334,7 +337,8 @@ class Host:
             except ScienceError:
                 pass
             if time.monotonic() > deadline:
-                raise ScienceError("claude-science serve: its daemon isn't running (see claude-science logs)")
+                raise ScienceError("claude-science serve: its daemon isn't running (see claude-science logs)",
+                                   zh="claude-science serve：它的守护进程没有运行（请查看 claude-science logs）")
             time.sleep(WAIT / 60)
 
     def on(self, connected: bool, gw: str = "") -> None:
@@ -352,7 +356,7 @@ class Host:
                     self.unready()
                 return
             if not bin_:
-                raise ScienceError(f"{NAME} isn't installed (no claude-science found)")
+                raise ScienceError(f"{NAME} isn't installed (no claude-science found)", zh=f"没有安装 {NAME}（找不到 claude-science）")
             # the daemon OpenProgram started, on this gateway, is left running
             note = self.read_daemon()
             status = self.state(bin_)
@@ -375,11 +379,14 @@ class Host:
         if running is None:
             return ""
         if running.pid != note.get("pid"):
-            return (f"{NAME}'s daemon (pid {running.pid}) was started without OpenProgram's gateway (its window "
-                    "starts its own when none runs); OpenProgram starts its own in its place once no session runs in it")
+            return tr(f"{NAME}'s daemon (pid {running.pid}) was started without OpenProgram's gateway (its window "
+                      "starts its own when none runs); OpenProgram starts its own in its place once no session runs in it",
+                      f"{NAME} 的守护进程（PID {running.pid}）启动时没有使用 OpenProgram 的网关（没有守护进程运行时，它的窗口会自行启动一个）；"
+                      "其中没有对话运行后，OpenProgram 会启动自己的守护进程来替换它")
         if note.get("url") != gw:
             # the address carries the agent's key: it is never shown
-            return f"{NAME}'s daemon was started for the gateway at {shown(str(note.get('url') or ''))}"
+            return tr(f"{NAME}'s daemon was started for the gateway at {shown(str(note.get('url') or ''))}",
+                      f"{NAME} 的守护进程启动时使用的网关是 {shown(str(note.get('url') or ''))}")
         return ""
 
     # the keeper
@@ -566,7 +573,7 @@ def wire_for(host: Host, address: Callable[[Wiring], str]) -> Callable[[Wiring],
     def wire(at: Wiring) -> list[Write]:
         if not host.bin():
             from .engine import AgentConfigError
-            raise AgentConfigError(f"{NAME} isn't installed (no claude-science found)")
+            raise AgentConfigError(f"{NAME} isn't installed (no claude-science found)", zh=f"没有安装 {NAME}（找不到 claude-science）")
         return [Write(host.mark(), "json", sets={"url": address(at)})]
     return wire
 
@@ -587,10 +594,13 @@ def notice_for(host: Host) -> Callable[[], str]:
         why = host.check()
         if why:
             return why
-        return (f"OpenProgram restarted {NAME}'s daemon with {VAR} set to its gateway (a session running in it "
-                f"was cut off): open {NAME} again (reload its window if it is open). It still needs you signed in "
-                "with your Claude account, which OpenProgram never sends on; pick a model of OpenProgram's in its "
-                "model menu (the models picked in its row's Models, every enabled one while none is).")
+        return tr(f"OpenProgram restarted {NAME}'s daemon with {VAR} set to its gateway (a session running in it "
+                  f"was cut off): open {NAME} again (reload its window if it is open). It still needs you signed in "
+                  "with your Claude account, which OpenProgram never sends on; pick a model of OpenProgram's in its "
+                  "model menu (the models picked in its row's Models, every enabled one while none is).",
+                  f"OpenProgram 已重启 {NAME} 的守护进程，并把 {VAR} 设为自己的网关（其中正在运行的对话已中断）：请重新打开 {NAME}"
+                  "（如果它的窗口已打开，请重新加载）。它仍需要登录你的 Claude 账号，OpenProgram 从不发送该登录信息；"
+                  "请在它的模型菜单中选择 OpenProgram 的模型（即它在这里的“Models”中选择的模型；没有选择时是所有已启用的模型）。")
     return notice
 
 
@@ -603,6 +613,7 @@ def _launch(at: Wiring) -> str:
 #: What connecting it does, on its provider choice (magpie's ``Option.Note``).
 PROVIDER_NOTE = ("OpenProgram restarts its daemon with ANTHROPIC_BASE_URL set to the gateway; "
                  "a session running in it is cut off")
+PROVIDER_NOTE_ZH = "OpenProgram 会重启它的守护进程，并把 ANTHROPIC_BASE_URL 设为网关；其中正在运行的对话会中断"
 
 
 def agent() -> Agent:
@@ -615,7 +626,7 @@ def agent() -> Agent:
         # (gateway/science.py): the models picked in Models, which the row's
         # Models button picks (magpie ListsModels); the model picked here is
         # the one it is served until it picks one itself
-        fields=[Field("model", "Model"), listed_field(), provider_field(PROVIDER_NOTE)],
+        fields=[Field("model", "Model"), listed_field(), provider_field(PROVIDER_NOTE, PROVIDER_NOTE_ZH)],
         named_key=True, path_keyed=True, wire=wire_for(host, lambda at: at.base("anthropic")),
         on_route=route_for(host), notice=notice_for(host), keep=keep_once, launch=_launch,
     )

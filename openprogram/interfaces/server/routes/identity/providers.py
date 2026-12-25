@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.interfaces.server.rbac import (
     require_owner_route,
     require_route_scope,
@@ -638,7 +639,7 @@ def register(app):
         try:
             return JSONResponse(content=provider_usage(name, days=days, group=group))
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
 
     @app.post("/api/providers/{name}/validate")
     def api_validate_provider(name: str, body: Any = Body(default=None), request: Request = None):

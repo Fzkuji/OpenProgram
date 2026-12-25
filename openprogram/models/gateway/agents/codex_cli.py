@@ -5,6 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE, make_staging_directory, remove_tree
 from . import codex, shellfn
 from .base import Agent, Field, Wiring, Write, find_tool
@@ -30,7 +31,8 @@ def _seed() -> None:
     from .engine import AgentConfigError, _ours
     folder = home()
     if folder.is_symlink() or (folder.exists() and not (folder / ".openprogram-cli").is_file()):
-        raise AgentConfigError(f"Codex CLI could not use {folder}: the path is already in use")
+        raise AgentConfigError(f"Codex CLI could not use {folder}: the path is already in use",
+                               zh=f"Codex CLI 无法使用 {folder}：该路径已被占用")
     source = codex.config_path()
     record = stash.entry("codex") or {}
     if folder.exists() and (record or stash.entry("codex_cli")):
@@ -108,18 +110,22 @@ def start_notice(settings: str, aim: str) -> str:
         return ""
     windows = sys.platform == "win32"
     if windows and shellfn.shell_function_in("codex"):
-        there = " and ".join(_missing_from())
-        return (f"OpenProgram's codex function is not in the profile of {there} (the execution policy may forbid "
-                f"running one), so typing codex there uses {settings}. {aim}, in {there} run {command}")
-    why = " (PowerShell's execution policy may forbid running one)" if windows else ""
-    return (f"OpenProgram's codex function is in no shell profile{why}, so typing codex uses {settings}. "
-            f"{aim}, in {'PowerShell' if windows else 'a terminal'} run {command}")
+        there = tr(" and ", " 和 ").join(_missing_from())
+        return tr(f"OpenProgram's codex function is not in the profile of {there} (the execution policy may forbid "
+                  f"running one), so typing codex there uses {settings}. {aim}, in {there} run {command}",
+                  f"{there} 的配置文件中没有 OpenProgram 的 codex 函数（执行策略可能禁止运行配置文件），因此在那里输入 codex 会使用{settings}。"
+                  f"{aim}，请在 {there} 中运行 {command}")
+    why = tr(" (PowerShell's execution policy may forbid running one)", "（PowerShell 的执行策略可能禁止运行配置文件）") if windows else ""
+    return tr(f"OpenProgram's codex function is in no shell profile{why}, so typing codex uses {settings}. "
+              f"{aim}, in {'PowerShell' if windows else 'a terminal'} run {command}",
+              f"没有一个 Shell 配置文件包含 OpenProgram 的 codex 函数{why}，因此输入 codex 会使用{settings}。"
+              f"{aim}，请在{' PowerShell ' if windows else '终端'}中运行 {command}")
 
 
 def _start_notice() -> str:
     from .. import stash
-    plain = "the Codex app's settings" if stash.entry("codex") else "Codex's own settings"
-    return start_notice(plain, "For the settings chosen here")
+    plain = tr("the Codex app's settings", "Codex 应用的设置") if stash.entry("codex") else tr("Codex's own settings", "Codex 自己的设置")
+    return start_notice(plain, tr("For the settings chosen here", "要使用这里选择的设置"))
 
 
 def restore_function() -> None:
@@ -191,7 +197,8 @@ def ensure_split() -> None:
         if shellfn.shell_function("codex", _function):
             _waiting().unlink(missing_ok=True)
         elif shellfn.home_profiles():
-            raise AgentConfigError("Could not configure Codex CLI in a supported terminal shell profile")
+            raise AgentConfigError("Could not configure Codex CLI in a supported terminal shell profile",
+                                   zh="无法在支持的终端 Shell 配置文件中配置 Codex CLI")
         else:
             _waiting().touch(mode=0o600)
         _markers()

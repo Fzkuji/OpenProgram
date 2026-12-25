@@ -51,7 +51,8 @@ def resolve_connection(cred: Credential) -> Optional[ResolvedConnection]:
         auth_value = token_for_payload(p.data, scope=f"{cred.provider_id}/{cred.id}")
     elif payload_kind == "sso":
         raise AuthConfigError("enterprise SSO credentials are not implemented",
-                              provider_id=cred.provider_id)
+                              provider_id=cred.provider_id,
+                              zh="企业 SSO 凭据尚未实现")
     if not auth_value or "sk-ant-oat" in auth_value:
         return None
     return ResolvedConnection(kind=cred.kind, auth_value=auth_value,

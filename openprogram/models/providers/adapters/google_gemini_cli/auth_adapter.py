@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import explained
 from openprogram.host._platform.filesystem import replace_file, restrict_descriptor_to_user
 from openprogram.models.auth.credential_provider import (
     ProviderAuthConfig,
@@ -113,7 +114,8 @@ def build_pkce_config():
     client_id = _client_id()
     if not client_id:
         raise AuthConfigError(
-            "Gemini CLI OAuth client ID not found. Install @google/gemini-cli or set GOOGLE_GEMINI_CLI_CLIENT_ID."
+            "Gemini CLI OAuth client ID not found. Install @google/gemini-cli or set GOOGLE_GEMINI_CLI_CLIENT_ID.",
+            zh="找不到 Gemini CLI 的 OAuth 客户端 ID。请安装 @google/gemini-cli，或设置 GOOGLE_GEMINI_CLI_CLIENT_ID。",
         )
     secret = _client_secret()
     extra_token = {"client_secret": secret} if secret else {}
@@ -147,6 +149,7 @@ def _gemini_refresh(cred: Credential) -> Credential:
         raise AuthNeedsReauthError(
             "Google sign-in has no refresh token. Sign in again.",
             provider_id=PROVIDER_ID,
+            zh="Google 登录没有刷新令牌。请重新登录。",
         )
 
     client_id = payload.data.get("client_id") or _client_id()
@@ -180,13 +183,14 @@ def _gemini_refresh(cred: Credential) -> Credential:
             raise AuthNeedsReauthError(
                 "Google sign-in expired or was revoked. Sign in again.",
                 provider_id=PROVIDER_ID,
+                zh="Google 登录已过期或已被撤销。请重新登录。",
             )
-        raise RuntimeError(f"OAuth refresh failed {response.status_code}")
+        raise explained(RuntimeError(f"OAuth refresh failed {response.status_code}"), f"续期登录失败：{response.status_code}")
     if response.status_code != 200:
-        raise RuntimeError(f"OAuth refresh failed {response.status_code}")
+        raise explained(RuntimeError(f"OAuth refresh failed {response.status_code}"), f"续期登录失败：{response.status_code}")
     data = response.json()
     if "access_token" not in data:
-        raise RuntimeError("OAuth refresh response missing 'access_token'")
+        raise explained(RuntimeError("OAuth refresh response missing 'access_token'"), "续期登录的响应缺少 access_token")
 
     expires_at_ms = int(time.time() * 1000) + int(data.get("expires_in") or 3600) * 1000
     new_refresh = data.get("refresh_token") or refresh_token
@@ -412,21 +416,25 @@ def _post_google_token_refresh(refresh_token: str, client_id: str, client_secret
             raise AuthNeedsReauthError(
                 "Google sign-in expired or was revoked. Sign in again.",
                 provider_id=PROVIDER_ID,
+                zh="Google 登录已过期或已被撤销。请重新登录。",
             )
         raise AuthRefreshError(
             f"OAuth refresh failed {response.status_code}",
             provider_id=PROVIDER_ID,
+            zh=f"续期登录失败：{response.status_code}",
         )
     if response.status_code != 200:
         raise AuthRefreshError(
             f"OAuth refresh failed {response.status_code}",
             provider_id=PROVIDER_ID,
+            zh=f"续期登录失败：{response.status_code}",
         )
     data = response.json()
     if not isinstance(data, dict) or "access_token" not in data:
         raise AuthRefreshError(
             "OAuth refresh response missing 'access_token'",
             provider_id=PROVIDER_ID,
+            zh="续期登录的响应缺少 access_token",
         )
     return data
 
@@ -462,6 +470,7 @@ def _gemini_view(cred: Credential, *, force_refresh: bool = False) -> Credential
             f"{target} holds no Gemini CLI OAuth login. "
             "Sign in with Google, or run `gemini` to populate it.",
             provider_id=PROVIDER_ID,
+            zh=f"{target} 中没有 Gemini CLI 的 OAuth 登录。请使用 Google 登录，或运行 gemini 写入登录信息。",
         )
 
     now_ms = int(time.time() * 1000)
@@ -500,7 +509,8 @@ def _gemini_view(cred: Credential, *, force_refresh: bool = False) -> Credential
         if not refresh_token:
             msg = f"The Google sign-in in {target} expired and has no refresh_token. Run `gemini` to sign in again."
             _update_delegated_state(cred, spent="", detail=msg)
-            raise AuthNeedsReauthError(msg, provider_id=PROVIDER_ID)
+            raise AuthNeedsReauthError(msg, provider_id=PROVIDER_ID,
+                                       zh=f"{target} 中的 Google 登录已过期，并且没有刷新令牌。请运行 gemini 重新登录。")
 
         digest = _refresh_token_digest(refresh_token)
         recorded_spent = str((cred.metadata or {}).get(_SPENT_KEY) or "")
@@ -508,6 +518,7 @@ def _gemini_view(cred: Credential, *, force_refresh: bool = False) -> Credential
             raise AuthNeedsReauthError(
                 f"The Google sign-in in {target} expired or was revoked. Run `gemini` to sign in again.",
                 provider_id=PROVIDER_ID,
+                zh=f"{target} 中的 Google 登录已过期或已被撤销。请运行 gemini 重新登录。",
             )
 
         client_id = str(latest.get("client_id") or "").strip() or _client_id()
@@ -524,7 +535,8 @@ def _gemini_view(cred: Credential, *, force_refresh: bool = False) -> Credential
                 "or set GOOGLE_GEMINI_CLI_CLIENT_ID."
             )
             _update_delegated_state(cred, spent="", detail=msg)
-            raise AuthNeedsReauthError(msg, provider_id=PROVIDER_ID)
+            raise AuthNeedsReauthError(msg, provider_id=PROVIDER_ID,
+                                       zh=f"{target} 中的 Google 登录已过期；请运行 gemini 续期，或设置 GOOGLE_GEMINI_CLI_CLIENT_ID。")
 
         try:
             refreshed = _post_google_token_refresh(refresh_token, client_id, client_secret)

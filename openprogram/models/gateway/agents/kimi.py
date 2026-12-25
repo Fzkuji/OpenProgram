@@ -40,6 +40,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from . import telemetry
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import (PROVIDER_ID, absent_before, choice, dotted, efforts, images, max_tokens, name, picked,
@@ -390,9 +392,11 @@ def _notice() -> str:
     if not any_running(r"(^|/)kimi( |$)", r"(^|/)kimi-cli( |$)"):
         return ""
     if kimi_dir()[1]:
-        return "Kimi Code reads its settings at start-up — restart open kimi sessions to use this."
-    return ("Kimi Code reads this as it runs; in its web or desktop app, reopen Settings › Providers "
-            "or reload the page to see new models.")
+        return tr("Kimi Code reads its settings at start-up — restart open kimi sessions to use this.",
+                  "Kimi Code 在启动时读取设置；请重启已打开的 kimi 对话。")
+    return tr("Kimi Code reads this as it runs; in its web or desktop app, reopen Settings › Providers "
+              "or reload the page to see new models.",
+              "Kimi Code 在运行时读取这项设置；在它的 Web 或桌面应用中，请重新打开 Settings › Providers 或重新加载页面以查看新模型。")
 
 
 def agent() -> Agent:

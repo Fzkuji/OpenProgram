@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from openprogram.host._platform.language import explained
 from openprogram.host import web_preview
 from openprogram.host.web_preview import NotStarted
 from openprogram.state.store.project import command_settings
@@ -406,7 +407,8 @@ def set_preparation(folder: str | os.PathLike, **changes: Any) -> None:
         command = changes["prepare"] = offer.command if offer else None
     if on and not (isinstance(command, str) and command.strip()):
         if changes.get("prepare_new") is True:
-            raise ValueError("nothing prepares this project: no command is set, and its files name none; set one first")
+            raise explained(ValueError("nothing prepares this project: no command is set, and its files name none; set one first"),
+                            "没有准备这个项目的命令：没有设置命令，项目文件中也没有；请先设置一条")
         changes["prepare_new"] = False
     command_settings.set_folder(folder, **changes)
 
@@ -423,9 +425,10 @@ def _launch(root: Path, name: str, command: str, folder: str, *, title: str, env
 
     if get_active_backend().backend_id != "local":
         raise NotStarted("The commands of a project run on this computer, and this conversation's commands run on "
-                         "another machine.", "other_machine")
+                         "another machine.", "other_machine",
+                         zh="项目的命令在本机运行，而这个对话的命令在另一台机器上运行。")
     if not os.path.isdir(folder):
-        raise NotStarted(f"The folder {folder} does not exist.", "folder_missing", folder)
+        raise NotStarted(f"The folder {folder} does not exist.", "folder_missing", folder, zh=f"文件夹 {folder} 不存在。")
     session_id, _execution, _call = current_owner()
     with _starting:
         store = ProcessStore()
@@ -436,7 +439,8 @@ def _launch(root: Path, name: str, command: str, folder: str, *, title: str, env
         try:
             record = start(command, folder, store=store, env={"PYTHONUNBUFFERED": "1", **env})
         except (OSError, ValueError, RuntimeError) as exc:
-            raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc)) from exc
+            raise NotStarted(f"The command could not be started: {exc}", "command_failed", str(exc),
+                             zh=f"无法启动命令：{getattr(exc, 'zh', '') or exc}") from exc
         # The person sees its end where they started it; no turn is started for it.
         store.update(record["id"], background=True, reported=True, title=title[:120],
                      project_command={"name": name, "folder": str(root)})
@@ -457,7 +461,7 @@ def run(folder: str | os.PathLike, name: str, *, install: bool = False) -> dict[
         return prepare(root)
     found = next((item for item in commands(root) if item.name == name), None)
     if found is None:
-        raise NotStarted(f"The project has no command called {name}.", "not_found", name)
+        raise NotStarted(f"The project has no command called {name}.", "not_found", name, zh=f"项目没有名为 {name} 的命令。")
     page = next((item for item in web_preview.detect(root)
                  if item.command == found.command and os.path.normcase(item.folder) == os.path.normcase(found.folder)),
                 None) if found.kind == "start" else None
@@ -482,7 +486,8 @@ def prepare(folder: str | os.PathLike, command: str | None = None) -> dict[str, 
         offer = offered_preparation(root) if kept is None else None
         command = kept or (offer.command if offer else "")
     if not command:
-        raise NotStarted("Nothing prepares this project: no command is set, and its files name none.", "not_found", PREPARE)
+        raise NotStarted("Nothing prepares this project: no command is set, and its files name none.", "not_found", PREPARE,
+                         zh="没有准备这个项目的命令：没有设置命令，项目文件中也没有。")
     return _launch(root, PREPARE, command, str(root), title="Prepare the folder", env=_source_folder(root))
 
 

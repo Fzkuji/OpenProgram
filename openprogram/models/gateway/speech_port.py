@@ -14,12 +14,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Optional
 
+from .edit import Explained
+
 _behaviours: dict[str, Callable[..., Any]] = {}
 
 BEHAVIOURS = frozenset({"speak", "transcribe"})
 
 
-class Unavailable(Exception):
+class Unavailable(Explained):
     """No engine is set up for it."""
 
 
@@ -36,7 +38,8 @@ def speak(text: str, voice: str = "") -> bytes:
     found = _behaviours.get("speak")
     said: Optional[bytes] = found(text, voice) if found else None
     if not said:
-        raise Unavailable("no text-to-speech engine is set up: choose one in OpenProgram's Settings → Voice")
+        raise Unavailable("no text-to-speech engine is set up: choose one in OpenProgram's Settings → Voice",
+                          zh="没有设置语音合成引擎：请在 OpenProgram 的“设置 → 语音”中选择")
     return said
 
 
@@ -44,7 +47,8 @@ def transcribe(audio: bytes, mime: str, language: str = "") -> str:
     """What ``audio`` (``mime``: webm, ogg, mp4 or wav) says, else :class:`Unavailable`."""
     found = _behaviours.get("transcribe")
     if found is None:
-        raise Unavailable("no speech-to-text engine is set up: choose one in OpenProgram's Settings → Voice")
+        raise Unavailable("no speech-to-text engine is set up: choose one in OpenProgram's Settings → Voice",
+                          zh="没有设置语音识别引擎：请在 OpenProgram 的“设置 → 语音”中选择")
     return found(audio, mime, language)
 
 

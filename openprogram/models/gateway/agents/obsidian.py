@@ -57,6 +57,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Members, Wiring, Write
 from .model_rows import efforts, listed, listed_field
 
@@ -186,12 +188,13 @@ def _vault_write(at: Wiring, vault: Path) -> Write:
     now = int(time.time() * 1000)
     providers = doc.get("providers") or {}
     if not isinstance(providers, dict):
-        raise AgentConfigError(f"{path}: providers is not an object")
+        raise AgentConfigError(f"{path}: providers is not an object", zh=f"{path}：providers 不是对象")
     old = providers.get(PROVIDER)
     first = old is None
     if not first and not ours(old):
         raise AgentConfigError(f"{path}: Copilot has a provider of its own named openprogram, at another address "
-                               "— rename it in Copilot's settings, and OpenProgram adds its own")
+                               "— rename it in Copilot's settings, and OpenProgram adds its own",
+                               zh=f"{path}：Copilot 已有一个名为 openprogram、使用其他地址的服务商；请在 Copilot 的设置中为它改名，OpenProgram 再添加自己的服务商")
     provider: dict[str, Any] = {"providerId": PROVIDER, "providerType": "openai-compatible",
                                 "displayName": "OpenProgram", "baseUrl": at.base("openai-chat"),
                                 "enableCors": False, "apiKeyKeychainId": None, "requiresApiKey": False,
@@ -206,11 +209,12 @@ def _vault_write(at: Wiring, vault: Path) -> Write:
 
     entries = doc.get("configuredModels") or []
     if not isinstance(entries, list):
-        raise AgentConfigError(f"{path}: configuredModels is not a list")
+        raise AgentConfigError(f"{path}: configuredModels is not a list", zh=f"{path}：configuredModels 不是列表")
     had = {e.get("configuredModelId"): e for e in entries if isinstance(e, dict) and e.get("providerId") == PROVIDER}
     models = configured(listed(at.values, at.models), now, had)
     if not models:
-        raise AgentConfigError("OpenProgram has no models to give Copilot for Obsidian: enable a model first")
+        raise AgentConfigError("OpenProgram has no models to give Copilot for Obsidian: enable a model first",
+                               zh="OpenProgram 没有可以提供给 Copilot for Obsidian 的模型：请先启用一个模型")
     mine = {m["configuredModelId"] for m in models}
 
     # each backend's enabled models: the user's as they were, OpenProgram's
@@ -223,13 +227,14 @@ def _vault_write(at: Wiring, vault: Path) -> Write:
     match = {"": {"in": sorted(set(had) | mine)}}
     backends = doc.get("backends") or {}
     if not isinstance(backends, dict):
-        raise AgentConfigError(f"{path}: backends is not an object")
+        raise AgentConfigError(f"{path}: backends is not an object", zh=f"{path}：backends 不是对象")
     for name, backend in backends.items():
         ids = backend.get("enabledModels") if isinstance(backend, dict) else None
         if ids is None and name != "chat":
             continue
         if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
-            raise AgentConfigError(f"{path}: backends.{name}: enabledModels is not a list of ids")
+            raise AgentConfigError(f"{path}: backends.{name}: enabledModels is not a list of ids",
+                                   zh=f"{path}：backends.{name}：enabledModels 不是 ID 列表")
         on = [i for i in ids or [] if i in mine]
         if name == "chat":
             on += [m["configuredModelId"] for m in models
@@ -255,7 +260,7 @@ def _vault_write(at: Wiring, vault: Path) -> Write:
 
 def _wire(at: Wiring) -> list[Write]:
     from .engine import AgentConfigError
-    writes, errors = [], []
+    writes, errors, errors_zh = [], [], []
     for vault in vaults():
         if not here(vault):
             continue
@@ -263,11 +268,14 @@ def _wire(at: Wiring) -> list[Write]:
         if 0 < version < 4:
             errors.append(f"{plugin_dir(vault)} is Copilot {version}: OpenProgram sets Copilot for Obsidian 4 "
                           "and later — update it in Obsidian's Settings › Community plugins")
+            errors_zh.append(f"{plugin_dir(vault)} 是 Copilot {version}：OpenProgram 支持 Copilot for Obsidian 4 及更高版本；"
+                             "请在 Obsidian 的 Settings › Community plugins 中更新")
             continue
         writes.append(_vault_write(at, vault))
     if not writes:
         raise AgentConfigError("; ".join(errors) or "no Obsidian vault here has Copilot for Obsidian: install "
-                               "Copilot from Obsidian's Settings › Community plugins first")
+                               "Copilot from Obsidian's Settings › Community plugins first",
+                               zh="；".join(errors_zh) or "这里没有一个 Obsidian 库安装了 Copilot for Obsidian：请先在 Obsidian 的 Settings › Community plugins 中安装 Copilot")
     return writes
 
 
@@ -303,8 +311,9 @@ def _unwire(record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)(Obsidian|obsidian)( |$)"):
-        return ("Obsidian holds Copilot's settings while it runs — reload Copilot in Settings › Community plugins "
-                "(or restart Obsidian) to see OpenProgram's models, before changing Copilot's settings there.")
+        return tr("Obsidian holds Copilot's settings while it runs — reload Copilot in Settings › Community plugins "
+                  "(or restart Obsidian) to see OpenProgram's models, before changing Copilot's settings there.",
+                  "Obsidian 运行时保留 Copilot 的设置；请在 Settings › Community plugins 中重新加载 Copilot（或重启 Obsidian）以查看 OpenProgram 的模型，然后再更改 Copilot 的设置。")
     return ""
 
 

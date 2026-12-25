@@ -33,12 +33,12 @@ def yaml_load(text: str, where: str = "config") -> dict[str, Any]:
     try:
         docs = [doc for doc in yaml.safe_load_all(text)]
     except yaml.YAMLError as exc:
-        raise ConfigUnreadable(f"{where} is not valid YAML: {exc}") from exc
+        raise ConfigUnreadable(f"{where} is not valid YAML: {exc}", zh=f"{where} 不是有效的 YAML：{exc}") from exc
     first = docs[0] if docs else None
     if first is None:
         return {}
     if not isinstance(first, dict):
-        raise ConfigUnreadable(f"{where}: top level is not a YAML mapping")
+        raise ConfigUnreadable(f"{where}: top level is not a YAML mapping", zh=f"{where}：顶层不是 YAML 映射")
     return first
 
 
@@ -70,28 +70,31 @@ def _root(text: str, where: str):
     try:
         nodes = list(yaml.compose_all(text))
     except yaml.YAMLError as exc:
-        raise ConfigUnreadable(f"{where} is not valid YAML: {exc}") from exc
+        raise ConfigUnreadable(f"{where} is not valid YAML: {exc}", zh=f"{where} 不是有效的 YAML：{exc}") from exc
     root = nodes[0] if nodes else None
     if root is None or (isinstance(root, yaml.ScalarNode) and root.tag.endswith(":null") and not root.value):
         return None
     if not isinstance(root, yaml.MappingNode):
-        raise ConfigUnreadable(f"{where}: top level is not a YAML mapping")
+        raise ConfigUnreadable(f"{where}: top level is not a YAML mapping", zh=f"{where}：顶层不是 YAML 映射")
     return root
 
 
 def _entries(lines: list[str], mapping: yaml.MappingNode, limit: int, where: str):
     """``[(key, from_line, to_line, value_node)]`` of a block mapping, ``limit`` the line it ends by."""
     if mapping.flow_style:
-        raise ConfigUnreadable(f"{where}: line {mapping.start_mark.line + 1} is a flow mapping")
+        raise ConfigUnreadable(f"{where}: line {mapping.start_mark.line + 1} is a flow mapping",
+                               zh=f"{where}：第 {mapping.start_mark.line + 1} 行是行内映射")
     out = []
     pairs = mapping.value
     for index, (key, value) in enumerate(pairs):
         if not isinstance(key, yaml.ScalarNode):
-            raise ConfigUnreadable(f"{where}: line {key.start_mark.line + 1} has a complex key")
+            raise ConfigUnreadable(f"{where}: line {key.start_mark.line + 1} has a complex key",
+                                   zh=f"{where}：第 {key.start_mark.line + 1} 行的键不是标量")
         start = key.start_mark.line
         prefix = lines[start][:key.start_mark.column] if start < len(lines) else ""
         if prefix.strip():
-            raise ConfigUnreadable(f"{where}: line {start + 1} has its key after other text")
+            raise ConfigUnreadable(f"{where}: line {start + 1} has its key after other text",
+                                   zh=f"{where}：第 {start + 1} 行的键前面有其他文字")
         end = pairs[index + 1][0].start_mark.line if index + 1 < len(pairs) else limit
         # trailing comments and blank lines stay where they are
         while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
@@ -188,5 +191,5 @@ def yaml_edit(text: str, *, sets: dict[str, Any] | None = None, deletes: list[st
         set_path(expected, dotted, value)
     out = keep_crlf("".join(lines), text)
     if yaml_load(out, where) != expected:
-        raise ConfigUnreadable(f"{where} could not be edited without changing other settings")
+        raise ConfigUnreadable(f"{where} could not be edited without changing other settings", zh=f"无法在不改动其他设置的情况下编辑 {where}")
     return out

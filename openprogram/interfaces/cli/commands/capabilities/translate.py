@@ -63,14 +63,16 @@ def _place(made: str, target: str, language: str, source: str, chosen: bool) -> 
 
 def _report_zh(result: Any, target: str) -> str:
     """``report`` in Chinese; that one is also what a model reads."""
+    from openprogram.programs.tools.files._translation import reason_zh
+
     by = f"（使用 {'、'.join(result.models)}）" if result.models else ""
     lines = [f"已将 {result.texts} 段文字翻译成 {result.language}{by}：{target}"]
     if result.terms:
         lines.append("全文统一使用的术语：" + "；".join(f"{term} = {new}" for term, new in list(result.terms.items())[:20]))
     if result.left:
-        shown = [f"{text[:120]!r}（{why}）" for text, why in list(result.left.items())[:10]]
+        shown = [f"{text[:120]!r}（{reason_zh(why)}）" for text, why in list(result.left.items())[:10]]
         lines.append(f"{len(result.left)} 段文字没有翻译：" + "；".join(shown))
-    return "\n".join(lines + result.remarks)
+    return "\n".join(lines + result.remarks_zh)
 
 
 def cmd_translate(args: Any) -> int:
@@ -90,8 +92,7 @@ def cmd_translate(args: Any) -> int:
         engine.language_of(language)
         if not os.path.isfile(filesystem_path(source)):
             raise engine.TranslationError(tr(f"There is no file {source}.", f"没有文件 {source}。"))
-        if why := engine.unsupported(source):
-            raise engine.TranslationError(why)
+        engine.require_supported(source)
         usual = engine.new_name(source, language, lambda path: os.path.lexists(filesystem_path(path)))
         target = os.path.abspath(os.path.expanduser(args.output)) if args.output else usual
         if os.path.splitext(target)[1].lower() != os.path.splitext(usual)[1].lower():

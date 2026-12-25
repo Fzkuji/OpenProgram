@@ -44,6 +44,8 @@ from typing import Any
 from fastapi import Body
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
+
 
 def _agents():
     from openprogram.models.gateway.agents import all_agents
@@ -59,7 +61,7 @@ def _row(agent) -> dict[str, Any]:
                "harness": agent.harness, "installed": True, "cliGone": False, "appVersion": "", "values": {}, "notice": "",
                "restart": False, "fields": [], "gateway": agent.gateway, "launch": "",
                "switch": agent.switch, "link": agent.link is not None,
-               "config": {"path": "", "applied": False, "drift": [], "error": str(exc)}}
+               "config": {"path": "", "applied": False, "drift": [], "error": said(exc)}}
     tiers = [f.key for f in agent.fields if f.quiet]
     # This page edits the installed client. Conversation harness preferences
     # live separately, including when the client is Claude Code.
@@ -129,7 +131,7 @@ def _register_agy_accounts(app) -> None:
         try:
             return JSONResponse(agy_signin.start(open_browser=wants_open))
         except OSError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=409)
+            return JSONResponse({"error": said(exc)}, status_code=409)
 
     @app.get("/api/harnesses/agy/sign-in/{flow_id}")
     def api_agy_sign_in_status(flow_id: str):
@@ -146,7 +148,7 @@ def _register_agy_accounts(app) -> None:
         try:
             return JSONResponse(agy_signin.paste(flow_id, address))
         except agy_accounts.SwitchRefused as exc:
-            return JSONResponse({"error": str(exc)}, status_code=409)
+            return JSONResponse({"error": said(exc)}, status_code=409)
 
     @app.delete("/api/harnesses/agy/sign-in/{flow_id}")
     def api_agy_sign_in_cancel(flow_id: str):
@@ -206,7 +208,7 @@ def register(app) -> None:
             try:
                 cli_follow.set_follow(agent.id, enabled)
             except Exception as exc:  # noqa: BLE001 - return the reason and leave the flag unchanged
-                return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+                return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
             return JSONResponse(_row(agent))
         from openprogram.models.gateway.agents import cli_follow
         if body.get("restore_sign_in") is True:
@@ -216,7 +218,7 @@ def register(app) -> None:
                 cli_follow.leave(agent.id)
                 disconnect(agent.id)
             except AgentConfigError as exc:
-                return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+                return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
             cli_follow.sync_source(agent.id)
             return JSONResponse(_row(agent))
         current = _row(agent)
@@ -242,7 +244,7 @@ def register(app) -> None:
                 elif current["config"].get("applied") or current["config"].get("error"):
                     disconnect(agent.id)
             except AgentConfigError as exc:
-                return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+                return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
             return JSONResponse(_row(agent))
         terminal = body.get("terminal", bool(model)) if agent.id == "claude_code" else bool(model)
         tiers = body.get("tiers", current.get("tiers"))
@@ -269,7 +271,7 @@ def register(app) -> None:
                 # (agy's fast tools); a connect above has kept them already
                 set_kept(agent.id, body["tiers"])
         except AgentConfigError as exc:
-            return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+            return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
         if "model" in body or "terminal" in body:
             cli_follow.sync_source(agent.id)
         if following_cli and isinstance(body.get("tiers"), dict):
@@ -288,7 +290,7 @@ def register(app) -> None:
         try:
             at = changed_at(agent.id)
         except stash.StashUnreadable as exc:
-            return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+            return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
         problem = restart_app(agent, at)
         if problem:
             return JSONResponse({"error": problem, **_row(agent)}, status_code=409)
@@ -325,5 +327,5 @@ def register(app) -> None:
             else:
                 opener(link)
         except (AgentConfigError, applink.NoLinkHandler, OSError) as exc:
-            return JSONResponse({"error": str(exc), **_row(agent)}, status_code=409)
+            return JSONResponse({"error": said(exc), **_row(agent)}, status_code=409)
         return JSONResponse(_row(agent))

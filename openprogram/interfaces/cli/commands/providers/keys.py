@@ -14,7 +14,7 @@ import logging
 import sys
 from typing import Optional
 
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import read, said, tr
 from openprogram.interfaces.cli.terminal import cells, fit, is_tty, read_all, read_secret
 from openprogram.models.listing import manage
 from openprogram.models.auth.account.aliases import resolve as _canonical
@@ -80,7 +80,7 @@ def _used(at: Optional[float]) -> str:
     import time
     from openprogram.models.auth.summary import format_duration
     age = format_duration(int(max(0.0, time.time() - at) * 1000))
-    return tr(f"used {age} ago", f"{age} 前使用过")
+    return tr(f"used {age} ago", f"{age}前使用过")
 
 
 def _order(strategy: str) -> str:
@@ -112,7 +112,7 @@ def _print_list(provider: str) -> None:
         print(f" {mark}{i:>2}. {_column(name, width)}  {row['kind']:<18}  "
               f"{_column(origin, 10)}  {_column(state, 19)}  {_used(row['last_used_at'])}")
         if row["last_error"] and row["status"] != "ready":
-            print(f"       {row['last_error'].get('message', '')}")
+            print(f"       {read(row['last_error'], 'message') or ''}")
     print(tr("\n * is the one a new conversation uses now.", "\n带 * 的是新对话现在使用的。"))
 
 
@@ -213,7 +213,7 @@ def _verdict(check: Optional[dict]) -> str:
     words = _words(_CHECK, result)
     detail = (check.get("detail") or "").strip()
     if detail and (result in _SAY_WHY or (result == "works" and detail.startswith("Key accepted;"))):
-        return tr(f"{words} ({detail})", f"{words}（{detail}）")
+        return tr(f"{words} ({detail})", f"{words}（{(read(check, 'detail') or '').strip()}）")
     return words
 
 
@@ -264,7 +264,7 @@ def _cmd_add(provider: str, *, name: str = "", method: Optional[str] = None,
     except AuthError as exc:
         return _err(tr(f"Sign-in failed: {exc}", f"登录失败：{said(exc)}"))
     except Exception as exc:
-        return _err(tr(f"Sign-in failed: {exc.__class__.__name__}: {exc}", f"登录失败：{exc.__class__.__name__}: {exc}"))
+        return _err(tr(f"Sign-in failed: {exc.__class__.__name__}: {exc}", f"登录失败：{getattr(exc, 'zh', '') or f'{exc.__class__.__name__}: {exc}'}"))
     from openprogram.models.auth.login.login_driver import persist
     kept = persist(cred)
     if name:

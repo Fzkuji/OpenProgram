@@ -29,6 +29,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, App, Wiring, Write
 from .workbuddy import buddy_write
 
@@ -52,7 +54,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)(codebuddy|cbc|codebuddy-code)( |$)"):
-        return "CodeBuddy Code reads its model when a session starts — restart open codebuddy sessions, or run /clear in them, to use this."
+        return tr("CodeBuddy Code reads its model when a session starts — restart open codebuddy sessions, or run /clear in them, to use this.",
+                  "CodeBuddy Code 在对话开始时读取模型；请重启已打开的 codebuddy 对话，或在其中运行 /clear。")
     return ""
 
 

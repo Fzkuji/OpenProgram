@@ -118,7 +118,8 @@ def switch(agent_id: str, writes: Callable[[], list[Write]]) -> dict[str, Any]:
                     _unset(agent_id)
             except (ConfigUnreadable, OSError) as exc:
                 from .engine import AgentConfigError
-                raise AgentConfigError(f"{exc}; telemetry was left as it was") from exc
+                raise AgentConfigError(f"{exc}; telemetry was left as it was",
+                                       zh=f"{getattr(exc, 'zh', '') or exc}；遥测设置保持不变") from exc
 
     def after(written: bool, record: dict[str, Any]) -> None:
         if written:

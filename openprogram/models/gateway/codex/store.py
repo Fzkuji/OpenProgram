@@ -21,6 +21,7 @@ as Codex takes the file away when it saves elsewhere.
 The sign-in is never logged.
 """
 from __future__ import annotations
+from ..edit import Explained
 
 import json
 import sys
@@ -33,7 +34,7 @@ class SignedOut(Exception):
     """No sign-in where Codex keeps it: signed out."""
 
 
-class StoreError(Exception):
+class StoreError(Explained):
     """Codex keeps its sign-in where it isn't read, so whether it is signed
     in, and to whom, isn't known (magpie ``codexStoreError``)."""
 
@@ -63,12 +64,13 @@ def setting(home: Path) -> Setting:
     except FileNotFoundError:
         return Setting("file", encrypted)
     except (OSError, ValueError) as exc:
-        raise StoreError(f"{path} doesn't read as TOML") from exc
+        raise StoreError(f"{path} doesn't read as TOML", zh=f"{path} 不是有效的 TOML") from exc
     features = doc.get("features") if isinstance(doc.get("features"), dict) else {}
     secrets = features.get("secret_auth_storage")
     mode = str(doc.get("cli_auth_credentials_store") or "file")
     if mode not in ("file", "keyring", "auto", "ephemeral"):
-        raise StoreError(f"cli_auth_credentials_store = {mode!r} in {path} isn't one Codex knows")
+        raise StoreError(f"cli_auth_credentials_store = {mode!r} in {path} isn't one Codex knows",
+                         zh=f"{path} 中的 cli_auth_credentials_store = {mode!r} 不是 Codex 支持的值")
     return Setting(mode, secrets if isinstance(secrets, bool) else encrypted)
 
 
@@ -87,10 +89,13 @@ def _store_error(s: Setting, home: Path) -> StoreError:
     config = home / "config.toml"
     if s.mode == "ephemeral":
         return StoreError(f"Codex keeps its sign-in in its own memory (cli_auth_credentials_store = \"ephemeral\" "
-                          f"in {config}), which no other program can read")
+                          f"in {config}), which no other program can read",
+                          zh=f"Codex 把登录信息保存在自己的内存中（{config} 中 cli_auth_credentials_store = \"ephemeral\"），其他程序无法读取")
     return StoreError(f"Codex keeps its sign-in in {s.where()} (cli_auth_credentials_store = \"{s.mode}\" in "
                       f"{config}), which OpenProgram doesn't read; for OpenProgram to use it, set "
-                      f"cli_auth_credentials_store = \"file\" there and run codex login")
+                      f"cli_auth_credentials_store = \"file\" there and run codex login",
+                      zh=(f"Codex 把登录信息保存在 {s.where()}（{config} 中 cli_auth_credentials_store = \"{s.mode}\"），OpenProgram 不读取它；"
+                          "要让 OpenProgram 使用它，请在那里设置 cli_auth_credentials_store = \"file\"，然后运行 codex login"))
 
 
 def _file(home: Path) -> bytes:
@@ -140,7 +145,8 @@ def save(home: Path, data: bytes) -> None:
     try:
         s = setting(home)
     except StoreError as exc:
-        raise StoreError(f"where Codex keeps its sign-in isn't known ({exc}); nothing was changed") from exc
+        raise StoreError(f"where Codex keeps its sign-in isn't known ({exc}); nothing was changed",
+                         zh=f"不知道 Codex 把登录信息保存在哪里（{exc.zh or exc}）；未作更改") from exc
     if s.mode in ("ephemeral", "keyring") or s.mode == "auto" and not (home / "auth.json").exists():
         raise _store_error(s, home)
     home.mkdir(parents=True, exist_ok=True)

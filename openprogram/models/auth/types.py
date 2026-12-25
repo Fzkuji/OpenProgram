@@ -273,6 +273,7 @@ class CredentialPool:
             raise AuthCorruptCredentialError(
                 f"credential file schema v={d.get('v')!r} not understood",
                 provider_id=str(d.get("provider_id") or ""),
+                zh=f"无法识别凭据文件的结构版本 v={d.get('v')!r}",
             )
         strategy = d.get("strategy")
         rows: list[Credential] = []
@@ -344,9 +345,10 @@ class AuthError(Exception):
 
     provider_id: str = ""
 
-    def __init__(self, message: str, *, provider_id: str = "") -> None:
+    def __init__(self, message: str, *, provider_id: str = "", zh: str = "") -> None:
         super().__init__(message)
         self.provider_id = provider_id
+        self.zh = zh  # the same in Chinese (``host/_platform/language.py`` ``said``)
 
 
 class AuthConfigError(AuthError):
@@ -420,6 +422,7 @@ class RemovalStep:
     # Free-form for the UI: "file", "env", "external_cli", "registry"
     kind: str = "file"
     target: str = ""                    # path / env var name / CLI name
+    description_zh: str = ""            # ``description`` in Chinese
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ from typing import Any
 # Generic OpenAI-compatible /v1/models fetcher — the fallback for every
 # provider that DOESN'T ship its own list_models.py. It belongs to no single
 # provider, so it stays here rather than in a provider directory.
+from openprogram.host._platform.language import tr
 from openprogram.models.usage.probe_log import KIND_MODEL_LIST, probe
 from .openai_compat import _fetch_openai_compat
 import logging
@@ -98,9 +99,9 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
     Returns ``{"models": [...]}`` on success or ``{"error": "..."}`` on
     failure. Never persists.
     """
-    from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED
+    from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED, API_KEY_REQUIRED_ZH
     if provider_id in UNSUPPORTED_PROVIDERS:
-        return {"error": API_KEY_REQUIRED}
+        return {"error": tr(API_KEY_REQUIRED, API_KEY_REQUIRED_ZH)}
     from openprogram.models.providers.settings.thinking_spec import derive_thinking_fields
 
     from openprogram.models.providers.catalog.metadata import FETCH_MODELS_PROVIDERS, default_api_for, label_for
@@ -137,8 +138,9 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
             fetcher = _fetch_openai_compat
     if fetcher is None:
         return {"error": (
-            f"{label_for(provider_id)} has no list-models API available. "
-            "Models are curated manually for this provider."
+            tr(f"{label_for(provider_id)} has no list-models API available. "
+               "Models are curated manually for this provider.",
+               f"{label_for(provider_id)} 没有列出模型的 API，它的模型由人工维护。")
         )}
 
     raw = fetcher(provider_id, timeout)
@@ -162,7 +164,7 @@ def fetch_and_normalize(provider_id: str, timeout: float = 15.0) -> dict[str, An
         from openprogram.models.providers.catalog.local import is_local_provider
         if is_local_provider(provider_id) and isinstance(raw, list):
             return {"models": []}
-        return {"error": "No models returned"}
+        return {"error": tr("No models returned", "没有返回模型")}
 
     models: list[dict[str, Any]] = []
     for it in items:

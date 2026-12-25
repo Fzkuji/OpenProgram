@@ -32,6 +32,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Literal
 
+from openprogram.host._platform.language import explained, tr
+
 from ..types import (
     AuthCredentialProcessError,
     Credential,
@@ -89,13 +91,13 @@ class CredentialProcessMethod(LoginMethod):
         # at their first API call that their helper doesn't work. We
         # don't keep the output — just check exit code + that it's
         # non-empty.
-        await ui.show_progress(f"Running helper: {' '.join(self._cfg.command)} …")
+        await ui.show_progress(tr(f"Running helper: {' '.join(self._cfg.command)} …", f"正在运行辅助命令：{' '.join(self._cfg.command)} …"))
         try:
             output = await _run_helper(self._cfg)
         except Exception as e:
-            raise RuntimeError(f"helper failed during login smoke test: {e}") from e
+            raise explained(RuntimeError(f"helper failed during login smoke test: {e}"), f"登录时测试辅助命令失败：{getattr(e, 'zh', '') or e}") from e
         if not output.strip():
-            raise RuntimeError("helper returned empty output during login smoke test")
+            raise explained(RuntimeError("helper returned empty output during login smoke test"), "登录时测试辅助命令，它的输出为空")
 
         return Credential(
             provider_id=self.provider_id,
@@ -123,7 +125,7 @@ def config_from_payload(data: dict) -> CredentialProcessConfig:
     """
     command = list(data.get("command") or [])
     if not command:
-        raise AuthCredentialProcessError("credential_process credential has no command")
+        raise AuthCredentialProcessError("credential_process credential has no command", zh="credential_process 凭据没有命令")
     defaults = CredentialProcessConfig(command=command)
     return CredentialProcessConfig(
         command=command,
@@ -142,15 +144,16 @@ def _parse_output(cfg: CredentialProcessConfig, output: str) -> str:
     try:
         node: object = json.loads(output)
     except json.JSONDecodeError as e:
-        raise AuthCredentialProcessError(f"helper output is not valid JSON: {e}") from e
+        raise AuthCredentialProcessError(f"helper output is not valid JSON: {e}", zh=f"辅助命令的输出不是有效的 JSON：{e}") from e
     for key in cfg.json_key_path:
         if not isinstance(node, dict) or key not in node:
             raise AuthCredentialProcessError(
-                f"helper JSON has no key path {'.'.join(cfg.json_key_path)!r}"
+                f"helper JSON has no key path {'.'.join(cfg.json_key_path)!r}",
+                zh=f"辅助命令输出的 JSON 中没有键 {'.'.join(cfg.json_key_path)}",
             )
         node = node[key]
     if not isinstance(node, str) or not node:
-        raise AuthCredentialProcessError("helper JSON key path did not yield a non-empty string")
+        raise AuthCredentialProcessError("helper JSON key path did not yield a non-empty string", zh="辅助命令输出的 JSON 中，该键的值不是非空文本")
     return node
 
 
@@ -188,7 +191,7 @@ def token_for_payload(data: dict, *, scope: str = "") -> str:
     except AuthCredentialProcessError:
         raise
     except Exception as e:  # noqa: BLE001 — normalize to our error type
-        raise AuthCredentialProcessError(str(e)) from e
+        raise AuthCredentialProcessError(str(e), zh=getattr(e, "zh", "")) from e
     token = _parse_output(cfg, output)
     if cfg.cache_seconds > 0:
         with _cache_lock:
@@ -282,16 +285,15 @@ async def _run_helper(cfg: CredentialProcessConfig) -> str:
         )
     except asyncio.TimeoutError:
         await end()
-        raise RuntimeError(f"helper timed out after {cfg.timeout_seconds}s")
+        raise explained(RuntimeError(f"helper timed out after {cfg.timeout_seconds}s"), f"辅助命令在 {cfg.timeout_seconds} 秒内没有完成")
     except asyncio.CancelledError:
         await end()
         raise
     if tree is not None:
         tree.release()
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"helper exited {proc.returncode}: {_redacted_stderr(stderr)}"
-        )
+        raise explained(RuntimeError(f"helper exited {proc.returncode}: {_redacted_stderr(stderr)}"),
+                        f"辅助命令以退出码 {proc.returncode} 结束：{_redacted_stderr(stderr)}")
     try:
         return stdout.decode("utf-8-sig")
     except UnicodeDecodeError:

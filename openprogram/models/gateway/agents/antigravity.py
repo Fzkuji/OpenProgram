@@ -49,6 +49,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from ..agent_effort import effort_options
@@ -190,33 +192,38 @@ def _check() -> str:
     an organisation's gateway, or one in its environment."""
     url = str(edit.get_path(_load(admin_path()), "gateway.url")[1] or "")
     if url:
-        return (f"Antigravity's {admin_path()} sets a gateway of its own, which wins over its settings, "
-                "so it doesn't reach OpenProgram")
+        return tr(f"Antigravity's {admin_path()} sets a gateway of its own, which wins over its settings, "
+                  "so it doesn't reach OpenProgram",
+                  f"Antigravity 的 {admin_path()} 指定了自己的网关，优先于它的设置，因此它没有连接到 OpenProgram")
     env = os.environ.get("AGY_LLM_GATEWAY_URL") or ""
     if env:
         from . import find
         from .base import picked
         from .engine import wiring
         if env != gateway_url(wiring(find("antigravity"), picked("antigravity"))):
-            return (f"AGY_LLM_GATEWAY_URL is set to {env}, which wins over its settings, so Antigravity started "
-                    "with it doesn't reach OpenProgram")
+            return tr(f"AGY_LLM_GATEWAY_URL is set to {env}, which wins over its settings, so Antigravity started "
+                      "with it doesn't reach OpenProgram",
+                      f"AGY_LLM_GATEWAY_URL 设为 {env}，优先于 Antigravity 的设置，因此这样启动的 Antigravity 没有连接到 OpenProgram")
     return ""
 
 
 def _notice() -> str:
-    return ("Antigravity reads its gateway at start-up — restart Antigravity to use OpenProgram's models. On a "
-            "gateway it uses no Google sign-in, so what Google turns on for your account (its experiments, and "
-            "commands such as /boost, /teamwork, /plugin and /generative_ui) is gone while it's on OpenProgram; "
-            "turning it off here gives that back. An agy not connected on its own row follows it too. "
-            + _notice_own())
+    return tr("Antigravity reads its gateway at start-up — restart Antigravity to use OpenProgram's models. On a "
+              "gateway it uses no Google sign-in, so what Google turns on for your account (its experiments, and "
+              "commands such as /boost, /teamwork, /plugin and /generative_ui) is gone while it's on OpenProgram; "
+              "turning it off here gives that back. An agy not connected on its own row follows it too. ",
+              "Antigravity 在启动时读取网关；请重启 Antigravity 以使用 OpenProgram 的模型。使用网关时它不使用 Google 登录，"
+              "因此 Google 为你的账号开启的功能（实验功能，以及 /boost、/teamwork、/plugin、/generative_ui 等命令）"
+              "在使用 OpenProgram 期间不可用；在这里停用后会恢复。没有单独连接的 agy 也会随它一起使用 OpenProgram。") + _notice_own()
 
 
 def _notice_own() -> str:
     # magpie's second line names its agy-cli plugin, which serves the account's
     # own models beside the gateway's; OpenProgram has none, so they come back
     # only with the app off it
-    return ("The models your own Google sign-in gives Antigravity leave its list too; they come back when it's "
-            "turned off here.")
+    return tr("The models your own Google sign-in gives Antigravity leave its list too; they come back when it's "
+              "turned off here.",
+              "你自己的 Google 登录提供给 Antigravity 的模型也会从列表中移除；在这里停用后会恢复。")
 
 
 def agent() -> Agent:

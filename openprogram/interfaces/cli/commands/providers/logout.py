@@ -40,7 +40,7 @@ def _cmd_logout(provider: str, *, skip_confirm: bool) -> int:
     if manual:
         print(tr("\nStill to do by hand:", "\n还需要手动完成："))
         for step in manual:
-            print(f"  - {step.description}")
+            print(f"  - {tr(step.description, step.description_zh or step.description)}")
     return 0
 
 

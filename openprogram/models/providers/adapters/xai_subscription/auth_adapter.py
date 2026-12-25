@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import time
 
+from openprogram.host._platform.language import explained
 from openprogram.models.auth.credential_provider import (
     ProviderAuthConfig,
     register_provider_config,
@@ -67,7 +68,7 @@ def _xai_refresh(cred: Credential) -> Credential:
         )
     refresh_token = payload.data.get("refresh_token", "")
     if not refresh_token:
-        raise RuntimeError("xai-subscription credential has no refresh_token")
+        raise explained(RuntimeError("xai-subscription credential has no refresh_token"), "Grok 订阅的登录没有刷新令牌")
 
     from openprogram.host.security.safe_http import safe_client
 
@@ -83,10 +84,10 @@ def _xai_refresh(cred: Credential) -> Credential:
             timeout=30.0,
         )
     if response.status_code != 200:
-        raise RuntimeError(f"OAuth refresh failed {response.status_code}")
+        raise explained(RuntimeError(f"OAuth refresh failed {response.status_code}"), f"续期登录失败：{response.status_code}")
     data = response.json()
     if "access_token" not in data:
-        raise RuntimeError("OAuth refresh response missing 'access_token'")
+        raise explained(RuntimeError("OAuth refresh response missing 'access_token'"), "续期登录的响应缺少 access_token")
 
     expires_at_ms = int(time.time() * 1000) + int(data.get("expires_in") or 3600) * 1000
     new_refresh = data.get("refresh_token") or refresh_token
@@ -205,7 +206,7 @@ def import_pasted_token(token: str) -> Credential:
     """Store a pasted SuperGrok access token, or exchange a refresh token."""
     token = (token or "").strip()
     if not token:
-        raise RuntimeError("no access token pasted")
+        raise explained(RuntimeError("no access token pasted"), "没有粘贴访问令牌")
     # A pasted refresh token is short and not a JWT. Exchange it.
     if token.count(".") != 2 and len(token) < 200:
         stub = Credential(
