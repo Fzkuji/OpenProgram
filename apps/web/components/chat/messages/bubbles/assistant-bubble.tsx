@@ -66,6 +66,7 @@ import { PendingSteers } from "./pending-steers";
 import { CitationSources } from "./web-sources";
 import { isProviderSearch } from "@/lib/chat/transcript/web-sources";
 import { blockIds, ownedChildren, spawnFacts } from "@/lib/chat/transcript/owned-children";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { isAgentRunning, isLive, isSettled, isStopped } from "@/lib/chat/transcript/model/row-status";
 import { isRawToolSchemaError } from "@/lib/chat/transcript/tool-schema-error";
 import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/chat/transcript/restart-continuation";
@@ -604,9 +605,10 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
           {streaming && !embedded && bubbleSessionId && msg.id
             ? <PendingSteers sessionId={bubbleSessionId} replyId={msg.id} />
             : null}
-          {waitingApproval ? (
+          {/* Only while no call of the reply says it: an outside agent's can read as running (harness-engines.html). */}
+          {waitingApproval && !effBlocks?.some((block) => block.state === "waiting") ? (
             <div className="pending-body" role="status">
-              <span className="pending-label">{text("Waiting for approval", "等待审批")}</span>
+              <span className="pending-label">{waitWords("approval", text)}</span>
             </div>
           ) : null}
           {verdict ? (

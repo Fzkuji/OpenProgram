@@ -8,7 +8,7 @@ import type { AssistantBlock, TurnFileSummary } from "../../../../lib/chat/trans
 import { SPAWNING_TOOL_NAMES } from "../../../../lib/chat/transcript/owned-children.ts";
 import { isTaskTool } from "../../../../lib/chat/transcript/task-blocks.ts";
 import { isAgentLive } from "../../../../lib/chat/transcript/model/row-status.ts";
-import { callWords, type CallWords } from "../../../../lib/chat/transcript/model/call-state.ts";
+import { callWords, headingOf, type CallWords } from "../../../../lib/chat/transcript/model/call-state.ts";
 import { parseToolArgs, presentTool } from "./tool-presentation.ts";
 import { GUI_TOOL_NAMES, isGuiToolCall } from "./gui-tool-view.ts";
 import { USER_BROWSERS } from "../../../../lib/computer-use/browsers.ts";
@@ -669,7 +669,7 @@ export function summarizeToolGroup(all: AssistantBlock[], options: ToolGroupOpti
   const { text, plain, active = false, spawnStates = [], turnFiles } = options;
   const { blocks, turn, ordered, live, notRun, thinking, failed } = groupFacts(all, options);
   const phrases = ordered.filter((b) => b !== live).map((b) => pastPhrase(b, text, plain));
-  for (const [words, count] of notRun) phrases.push(text(...words.heading!(count)));
+  for (const [words, count] of notRun) phrases.push(headingOf(words.heading!, count, text));
   if (live) phrases.push(presentPhrase(live, text, plain) + "…");
   let label: string;
   if (phrases.length > 0) label = capitalise(phrases.join(text(", ", "，")));

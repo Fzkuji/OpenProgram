@@ -4,6 +4,7 @@ import { processIsActive, type ActiveToolCall, type ManagedProcess } from "@/lib
 import { type ExecutionSnapshot } from "@/lib/execution/execution-debugger";
 import { executionPending } from "@/lib/execution/activity-model";
 import { presentTool } from "@/components/chat/messages/execution/tool-presentation";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { type ConversationWork, type Routine, type RoutineRun, type TaskRunOutcome, type TaskRunSummary } from "@/lib/chat/conversation-work";
 import { outcomeLabel } from "@/components/agents/always-on-labels";
 import { eventWords } from "@/components/scheduler/event-task-model";
@@ -49,7 +50,7 @@ export function executionTone(item: ExecutionSnapshot): Tone {
 
 export function executionState(item: ExecutionSnapshot, text: Text): string {
   if (item.reason_code === "wait_declined") return text("Declined", "已拒绝");
-  if (item.status === "paused" && item.reason_code === "wait_open") return text("Waiting for your answer", "等你回答");
+  if (item.status === "paused" && item.reason_code === "wait_open") return waitWords("answer", text);
   return text(...({
     queued: ["Waiting to start", "等待开始"], running: ["Running", "正在运行"], pausing: ["Pausing", "正在暂停"],
     paused: ["Paused", "已暂停"], cancelling: ["Stopping", "正在停止"],

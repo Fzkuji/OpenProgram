@@ -24,6 +24,7 @@ import { parseToolArgs, presentProviderSearch, presentTool, summarizeResult, typ
 import { parseSearchSources, searchQuery } from "@/lib/chat/transcript/web-sources";
 import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
+import { doingOf, doingWords } from "./doing";
 import { basename, capitalise, livePhrase, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { ShowAllDetails } from "@/components/interface-view/show-all-details";
@@ -959,22 +960,10 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const targetSessionId = attach.session_id || "";
   const targetHead = attach.head_id || "";
   const chatKey = targetSessionId ? subAgentChatKey(targetSessionId, subAgentKey(card)) : "";
-  const liveActivity = useSessionStore((state) => {
+  const doing = useSessionStore((state) => {
     if (!running || !chatKey) return "";
-    const order = state.messageOrder[chatKey];
-    if (!order || order.length === 0) return "";
-    const last = state.rowsByView[chatKey]?.[order[order.length - 1]];
-    if (!last) return "";
-    const blocks = last.blocks;
-    if (Array.isArray(blocks) && blocks.length > 0) {
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i];
-        if (b?.type === "tool" && b.tool) {
-          return presentTool(b.tool, typeof b.input === "string" ? b.input : undefined, text).title || b.tool;
-        }
-      }
-    }
-    return oneLineSummary(last.content || "", 64);
+    const reply = state.rowsByView[chatKey]?.[state.messageOrder[chatKey]?.at(-1) ?? ""];
+    return reply ? doingWords(doingOf(reply.blocks ?? [], { retry: reply.retryStatus }), text) : "";
   });
   const startedAtMs = subAgentStartedAtMs(card);
   const nowMs = useNow(running && startedAtMs !== null ? ELAPSED_CADENCE : null, startedAtMs ?? 0);
@@ -985,7 +974,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const statusNote: React.ReactNode = cancelling
     ? text("cancelling…", "正在取消")
     : running
-      ? <ShimmerText className="tl-agent-shimmer" text={liveActivity || text("running…", "运行中…")} />
+      ? <ShimmerText className="tl-agent-shimmer" text={doing || text("running…", "运行中…")} />
       : isCancelled
         ? text("cancelled", "已取消")
         : isError

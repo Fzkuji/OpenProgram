@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/tooltip";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { formatTokens } from "@/lib/chat/context-occupancy";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import type { RosterStatus } from "@/lib/execution/agent-roster";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import { AgentGlyph, Status, type Text } from "./running-rows";
@@ -22,8 +23,8 @@ export type OutgoingOrRosterStatus = RosterStatus | "relaying";
 export function rosterBadgeWords(status: OutgoingOrRosterStatus, text: Text): string {
   switch (status) {
     case "running": return text("Running", "正在运行");
-    case "approval": return text("Needs approval", "等你授权");
-    case "input": return text("Needs input", "等你回答");
+    case "approval": return waitWords("approval", text);
+    case "input": return waitWords("answer", text);
     case "stalled": return text("Stalled", "无进展");
     case "failed": return text("Failed", "失败");
     case "waiting": return text("Waiting", "等待中");

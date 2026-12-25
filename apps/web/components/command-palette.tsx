@@ -4,7 +4,7 @@
 // built exclusively from OpenProgram's Radix-Nova UI kit primitives.
 
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from "react";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { useRunningConversations } from "@/lib/chat/run/running-conversations";
 import {
   ArchiveRestore,
   Bug,
@@ -56,8 +56,9 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { MENU_TAG } from "@/components/ui/menu/menu-styles";
-import { activityState, type ActivityState } from "@/components/sidebar/sessions/activity";
-import { activityTs, displayTitle, type LegacyConv } from "@/components/sidebar/sessions/helpers";
+import { activityTs, displayTitle } from "@/components/sidebar/sessions/helpers";
+import type { MarkedState } from "@/components/sidebar/sessions/state-dot";
+import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
@@ -139,7 +140,7 @@ function cleanPreviewText(raw: string | null | undefined): string {
   return raw ? stripPreviewMarkdown(decodeHtmlEntities(raw)) : "";
 }
 
-const INDICATOR_DOT_CLASS: Record<ActivityState, string> = {
+const INDICATOR_DOT_CLASS: Record<MarkedState, string> = {
   working: "indicator-dot sm --ok pulse-opacity",
   needs_input: "indicator-dot sm --warn",
   failed: "indicator-dot sm --err",
@@ -218,8 +219,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
 
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const chatCounts = useSessionStore((s) => s.counts?.projects);
-  const runningTasks = useSessionStore((s) => s.runningTasks);
-  const appActive = useAppActivity((s) => s.bySession);
+  const running = useRunningConversations();
   const functions = useFunctions((s) => s.functions);
 
   const handleOpenChange = (next: boolean) => {
@@ -545,13 +545,6 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const sessionSelected = selectedValue.startsWith("session:");
   const projectSelected = selectedValue.startsWith("project:");
 
-  const statusLabel = (tone: ActivityState | null): string | null => {
-    if (tone === "working") return text("Running", "运行中");
-    if (tone === "needs_input") return text("Needs input", "待输入");
-    if (tone === "failed") return text("Failed", "失败");
-    return null;
-  };
-
   const visibleProjectLabel = (project?: string): string | undefined =>
     project && project !== defaultProject?.name ? project : undefined;
 
@@ -639,9 +632,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             >
               {sessions.map((conv) => {
                 const title = displayTitle(conv) || text("Untitled", "未命名");
-                const running = Boolean(runningTasks[conv.id] || appActive[conv.id]);
-                const tone = activityState(conv as LegacyConv, running);
-                const statusWord = statusLabel(tone);
+                const state = conversationState(conv, running.has(conv.id));
                 const projectLabel = visibleProjectLabel(conv.project);
                 const harnessLabel = agentName(conv.harness);
                 const revealMsgId =
@@ -698,11 +689,11 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                       })()}
                     </span>
                     <CommandShortcut className="inline-flex shrink-0 items-center gap-1.5 tracking-normal">
-                      {tone ? (
-                        <span className={INDICATOR_DOT_CLASS[tone]} aria-hidden="true" />
+                      {state !== "idle" ? (
+                        <span className={INDICATOR_DOT_CLASS[state]} aria-hidden="true" />
                       ) : null}
                       <span>
-                        {statusWord ?? agoText(text, activityTs(conv))}
+                        {state === "idle" || state === "unread" ? agoText(text, activityTs(conv)) : stateWords(state, text)}
                       </span>
                     </CommandShortcut>
                   </CommandItem>

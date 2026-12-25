@@ -15,7 +15,7 @@ await build({
   absWorkingDir: web, entryPoints: ['components/chat/messages/bubbles/assistant-bubble.tsx'],
   external: ['react'], bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic', outfile: file,
   plugins: [{ name: 'bubble-services', setup(b) {
-    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
+    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/model/call-state','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
       a.path.includes('pending-steers') ? 'export const PendingSteers=()=>null;' :
@@ -54,19 +54,22 @@ await build({
 const { AssistantBubble } = await import(pathToFileURL(file));
 const decision = { kind:'approval', sessionId:'s1', executionId:'e1' };
 const order = { sessionId:'s1', messageIds:['m1'], terminal:false };
-function render(decisions, orders, sessionId='s1', messageId='m1') {
+function render(decisions, orders, sessionId='s1', messageId='m1', blocks) {
   globalThis.approvalState={currentSessionId:sessionId,pendingDecisions:decisions,executionUpdateOrders:orders};
-  return renderToStaticMarkup(createElement(AssistantBubble,{msg:{id:messageId,content:'',status:'running'},sessionIdOverride:sessionId}));
+  return renderToStaticMarkup(createElement(AssistantBubble,{msg:{id:messageId,content:'',status:'running',blocks},sessionIdOverride:sessionId}));
 }
 test('only the canonical approval owner shows a waiting status, removed on resolution', () => {
-  assert.match(render([decision],{e1:order}), /Waiting for approval/);
-  assert.doesNotMatch(render([],{e1:order}), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:order},'s1','old-message'), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:order},'s2'), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:{...order,sessionId:'s2'}}), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:{...order,terminal:true}}), /Waiting for approval/);
-  assert.doesNotMatch(render([{...decision,kind:'ask'}],{e1:order}), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{}), /Waiting for approval/);
+  assert.match(render([decision],{e1:order}), /Waits for approval/);
+  assert.doesNotMatch(render([],{e1:order}), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:order},'s1','old-message'), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:order},'s2'), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:{...order,sessionId:'s2'}}), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:{...order,terminal:true}}), /Waits for approval/);
+  assert.doesNotMatch(render([{...decision,kind:'ask'}],{e1:order}), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{}), /Waits for approval/);
+  // A call of the reply that waits says it itself.
+  assert.doesNotMatch(render([decision],{e1:order},'s1','m1',[{type:'tool',tool:'bash',tool_call_id:'c',state:'waiting',reason:'approval'}]), /Waits for approval/);
+  assert.match(render([decision],{e1:order},'s1','m1',[{type:'tool',tool:'bash',tool_call_id:'c',state:'running'}]), /Waits for approval/);
 });
 
 test('a failed assistant retains the streamed text alongside the error notice', () => {

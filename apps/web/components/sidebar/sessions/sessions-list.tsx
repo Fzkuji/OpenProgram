@@ -37,7 +37,8 @@ import { afterNextPaint } from "@/lib/nav/after-paint";
 import { MINUTES, useNow } from "@/lib/clock/use-now";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
-import { conversationTotals, needsAttention } from "@/lib/session-store/conversation-views";
+import { conversationState, needsUser } from "@/lib/session-store/conversation-state";
+import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
@@ -587,8 +588,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     groupBy: view.groupBy, sortDirection: view.sortDirection, today, text,
     labels: {
       pinned: t("sidebar.pinned"), recents: t("sidebar.recents"), today: t("sidebar.today"),
-      past7: lastDays(text, 7), working: t("sidebar.working"), completed: t("sidebar.completed"),
-      waiting: text("Waiting for you", "等你确认"), failed: t("sidebar.failed"),
+      past7: lastDays(text, 7), completed: t("sidebar.completed"),
     },
   }), [projectMode, list, view.groupBy, view.sortDirection, today, t, text]);
 
@@ -734,12 +734,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       .reduce((sum, project) => sum + chatsOf({ project, groupKey: project.id }), 0));
   /** What goes on among the pinned things, as a computer's heading tells it of its own (use-machine-load.ts). */
   const pinnedLoad = (section: ProjectSection) => {
-    const marked = [list.groups.get(PINNED_CHATS), ...inOrder([section]).flatMap(({ members }) => members.map(({ groupKey }) => list.groups.get(groupKey)))]
-      .flatMap((group) => group?.marked ?? []);
-    return {
-      attention: marked.filter(needsAttention).length,
-      running: marked.filter((row) => running.has(row.id) && row.status !== "needs_input").length,
-    };
+    const states = [list.groups.get(PINNED_CHATS), ...inOrder([section]).flatMap(({ members }) => members.map(({ groupKey }) => list.groups.get(groupKey)))]
+      .flatMap((group) => group?.marked ?? []).map((row) => conversationState(row, running.has(row.id)));
+    return { attention: states.filter(needsUser).length, running: states.filter((state) => state === "working").length };
   };
 
   /** One section of project mode: the pinned things, a computer, one of the user's.

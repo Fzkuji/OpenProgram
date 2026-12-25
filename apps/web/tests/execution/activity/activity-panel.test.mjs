@@ -223,7 +223,7 @@ test("a sub-agent the server says is waiting for approval has the red count and 
   try {
     await mounted([run("live", "completed", now - 120, { terminal_at: now - 80 }), helper("j_wait", "running", "Explorer"), helper("j_slow", "running", "Scout")], async host => {
       await settle();
-      assert.equal(glyph(host, "Explorer").getAttribute("aria-label"), "Explorer · Needs approval · $0.02 · 1.0k tokens · 1 tool call");
+      assert.equal(glyph(host, "Explorer").getAttribute("aria-label"), "Explorer · Waits for approval · $0.02 · 1.0k tokens · 1 tool call");
       assert.equal(glyph(host, "Main agent").getAttribute("aria-label"), "Main agent · 1 waiting for you · sub-agents $0.02");
       // No progress is said, and is not a thing to answer.
       assert.equal(glyph(host, "Scout").getAttribute("aria-label"), "Scout · Stalled");
@@ -665,7 +665,7 @@ test("a waiting run opens itself, shows the question last and goes to the chat's
     await mounted([run("turn", "paused", now - 60)], async (host, click) => {
       await openMain(host, click);
       await settle();
-      assert.match(host.textContent, /Which one\?Waiting for your answer/);
+      assert.match(host.textContent, /Which one\?Waits for an answer/);
       assert.match(host.textContent, /Answer in chat/);
       await click("Which one?");
       assert.match(host.textContent, /Choices.*left · right/s);

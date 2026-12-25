@@ -1631,7 +1631,9 @@ def register(app) -> None:
             if not until_asked:
                 return {}
             glance = await asyncio.to_thread(session_glance, db, session_id)
-            return {"tool": glance["tool"], "steps": glance["steps"]}
+            running = [block for block in glance["now"] or () if block.get("state") == "running"]
+            return {"tool": {"name": running[-1]["tool"], "input": running[-1]["input"]} if running else None,
+                    "steps": glance["steps"]}
 
         from openprogram.runtime.context.session_database import default_db
 

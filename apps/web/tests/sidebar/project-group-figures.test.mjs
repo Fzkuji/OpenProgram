@@ -84,7 +84,7 @@ test("groupCounts counts running and needs_input chats while leaving failed/unre
     { id: "a1", title: "a1", status: "needs_input", archived: true },
   ];
   const running = new Set(["r1", "r2", "w1", "a1"]);
-  // w1 is both running and needs_input: activityState ranks needs_input above working.
+  // w1 is both running and needs_input: conversationState ranks needs_input above working.
   assert.deepEqual(groupCounts(rows, running), { running: 2, attention: 2 });
   assert.deepEqual(groupCounts([{ id: "f1", title: "f1", status: "failed", unread: true }], new Set()), { running: 0, attention: 0 });
 });
@@ -167,7 +167,7 @@ test("ProjectGroupHeader shows 7px failed/unread dot when running and attention 
     assert.ok(dot, "failed dot renders when running and attention are 0");
     assert.equal(dot.style.width, "7px");
     assert.equal(dot.style.height, "7px");
-    assert.equal(dot.getAttribute("aria-label"), "sidebar.failed");
+    assert.equal(dot.getAttribute("aria-label"), "Failed");
     assert.equal(end.querySelector("[data-project-count]").textContent, "5");
     assert.equal(end.style.opacity, "");
 
@@ -186,7 +186,7 @@ test("ProjectGroupHeader shows 7px failed/unread dot when running and attention 
     assert.ok(dot, "unread dot renders when running and attention are 0");
     assert.equal(dot.style.width, "7px");
     assert.equal(dot.style.height, "7px");
-    assert.equal(dot.getAttribute("aria-label"), "sidebar.unread");
+    assert.equal(dot.getAttribute("aria-label"), "Unread");
     assert.equal(end.style.opacity, "0");
 
     await act(async () => {

@@ -41,6 +41,7 @@ import { navigate } from "@/lib/nav/navigate";
 import { showToast } from "@/lib/format-utils/toast";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { costOf } from "@/lib/chat/transcript/agent-card";
+import { waitWords } from "@/lib/chat/transcript/model/call-state";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { switchBranch } from "@/lib/runtime-bridge/session/checkout";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
@@ -361,11 +362,11 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
         answerLabel: approval ? text("Review in chat", "去聊天里授权") : text("Answer in chat", "去聊天里回答"),
         question: decision.prompt || decision.questions?.[0]?.prompt || "",
         choices: decision.options?.length ? decision.options : decision.questions?.[0]?.options ?? [],
-        waitLabel: approval ? text("Waiting for approval", "等你授权") : text("Waiting for your answer", "等你回答"),
+        waitLabel: waitWords(approval ? "approval" : "answer", text),
         approval,
       };
     }
-    if (item.status === "paused" && item.reason_code === "wait_open") return { answerLabel: "", question: "", choices: [], waitLabel: text("Waiting for your answer", "等你回答") };
+    if (item.status === "paused" && item.reason_code === "wait_open") return { answerLabel: "", question: "", choices: [], waitLabel: waitWords("answer", text) };
     return null;
   };
   const context: ActivityPanelContext = {

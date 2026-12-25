@@ -18,6 +18,7 @@ from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.commands.conversations import session_receipts
 from openprogram.interfaces.cli.commands.conversations.targets import short_ids
+from openprogram.state.messages.conversation_state import NEEDS_USER
 
 #: Rows without ``--all`` or ``--limit``.
 RECENT = 10
@@ -84,11 +85,11 @@ def _rows(scope: str, harness: str | None, status: str | None, query: str | None
 def _counts(rows: list[dict]) -> dict[str, int]:
     states = [row["state"] for row in rows]
     return {"total": len(rows), "running": states.count("working"),
-            "attention": states.count("needs_input") + states.count("failed")}
+            "attention": sum(map(states.count, NEEDS_USER))}
 
 
 def _kept(rows: list[dict], show: str) -> list[dict]:
-    wanted = {"running": ("working",), "attention": ("needs_input", "failed")}.get(show)
+    wanted = {"running": ("working",), "attention": NEEDS_USER}.get(show)
     return rows if wanted is None else [row for row in rows if row["state"] in wanted]
 
 
@@ -128,7 +129,7 @@ class Sheet:
             about = [row["title"], row["project"], last, f"id {sid}", tr("archived", "已归档") if row.get("archived") else ""]
             return f"{pen.mark(row['state'])} " + ", ".join(part for part in about if part)
         line = self._line(pen.mark(row["state"]), row["title"], row["project"], agent_name(row.get("agent")), last, sid,
-                          bold=row["state"] in ("needs_input", "failed"))
+                          bold=row["state"] in NEEDS_USER)
         # In a pipe the short id stays the last word of the line.
         return line + (pen.dim(tr("  archived", "  已归档")) if row.get("archived") and not self.piped else "")
 

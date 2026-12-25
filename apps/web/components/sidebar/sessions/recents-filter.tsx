@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { lastDays } from "@/lib/i18n/format";
 import { useSessionStore } from "@/lib/session-store";
+import { stateWords } from "@/lib/session-store/conversation-state";
 import { GalleryVerticalEndIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { HEADER_ACTION_BUTTON } from "./activity-header";
 import {
@@ -157,9 +158,9 @@ export function RecentsFilter({
           value={view.show}
           options={[
             ["all", t("sidebar.filter_all")],
-            ["running", t("sidebar.running")],
-            ["attention", text("Needs you", "需要处理")],
-            ["unread", t("sidebar.unread")],
+            ["running", stateWords("working", text)],
+            ["attention", text("Needs you", "需要你处理")],
+            ["unread", stateWords("unread", text)],
           ]}
           onPick={(show) => setRecentsView({ show })}
         />

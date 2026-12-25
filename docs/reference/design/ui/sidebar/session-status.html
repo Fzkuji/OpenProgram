@@ -1,18 +1,20 @@
 <title>Sidebar session status</title>
-<meta name="description" content="Which marker a sidebar conversation row shows, and when the running sweep appears.">
+<meta name="description" content="The state of a conversation, its marker and words, and what a running conversation is said to be doing.">
 <meta name="covers" content="apps/web/components/sidebar/">
 <h1>Sidebar session status</h1>
 
 <table class="stack">
 <thead><tr><th scope="col">Priority</th><th scope="col">State</th><th scope="col">Marker</th><th scope="col">Background</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>Needs input</td><td>Amber</td><td>None</td></tr>
+<tr><th scope="row">1</th><td>Waiting for you</td><td>Amber</td><td>None</td></tr>
 <tr><th scope="row">2</th><td>Running</td><td>Rotating progress ring, including when pinned</td><td>Sweep on the selected row only</td></tr>
-<tr><th scope="row">3</th><td>Unread</td><td>Red dot after a failed turn, blue otherwise</td><td>None</td></tr>
+<tr><th scope="row">3</th><td>Failed or Unread, when nobody has read the result</td><td>Red dot after a failed turn, blue otherwise</td><td>None</td></tr>
 <tr><th scope="row">4</th><td>Idle</td><td>Gray dot</td><td>None</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">activityState</code> (<code translate="no">activity.ts</code>) resolves the state, for the sidebar, the command palette and the phone; <code translate="no">StatusMarker</code> draws it. Selection is <code translate="no">aria-current="true"</code>. CSS suppresses running and finishing pseudo-elements on unselected rows.</p>
+<p>The rule stands twice, in <code translate="no">openprogram/state/messages/conversation_state.py</code> for the command line and in <code translate="no">apps/web/lib/session-store/conversation-state.ts</code> for the web page, the phone and the terminal interface, because only a client knows what runs in its window. Every list, button, figure and heading asks there. An archived conversation is idle.</p>
+<p>The states, their words in English and Chinese and the order in which one speaks for a group (waiting, failed, running, unread, idle) stand in the Python file alone; <code translate="no">scripts/generators/wire_types.py</code> writes them for the clients.</p>
+<p class="note"><code translate="no">StatusMarker</code> draws the mark. Selection is <code translate="no">aria-current="true"</code>. CSS suppresses running and finishing pseudo-elements on unselected rows.</p>
 <p class="note">The <a href="activity-view.html">state buttons</a> over the list show the conversations of one state: running, needs you (waiting or failed), or unread.</p>
 
 <h2 id="what-counts-as-running">What counts as running</h2>
@@ -36,6 +38,23 @@
 <tr><th scope="row">Tests</th><td><code translate="no">apps/web/tests/chat/run/running-sessions.test.mjs</code>, <code translate="no">tests/component/runtime/test_owner_turn_run_slot.py</code></td></tr>
 </tbody>
 </table>
+
+<h2 id="what-it-is-doing">What a running conversation is doing</h2>
+<p>The details at the foot of the sidebar say beside "Running" what the reply is doing. Only a conversation in the state Running is doing something: one that waits shows its state and the question it asks.</p>
+<table class="stack">
+<thead><tr><th scope="col">First that holds</th><th scope="col">Words</th></tr></thead>
+<tbody>
+<tr><th scope="row">The context is being compacted</th><td>Compacting the context</td></tr>
+<tr><th scope="row">The reply waits for another attempt</th><td>Retrying (2/3)</td></tr>
+<tr><th scope="row">Its last block is text, also after a call that is still marked running</th><td>Writing the reply</td></tr>
+<tr><th scope="row">A call runs: the newest</th><td>Running npm test; Editing app.tsx, as the <a href="../chat/tool-group-summary.html">heading of a group</a> says it</td></tr>
+<tr><th scope="row">A call waits: the newest</th><td>Waits for approval, as its row says it</td></tr>
+<tr><th scope="row">Else</th><td>Thinking</td></tr>
+</tbody>
+</table>
+<p><code translate="no">doingOf</code> and <code translate="no">doingWords</code> in <code translate="no">components/chat/messages/execution/doing.ts</code> decide and word it, for the details, a <a href="../chat/sub-agent-row.html">sub-agent's row</a> and the <a href="../chat/activity-chart-messages.html">work chart</a>, from the <a href="../../runtime/session/conversation-record.html#parts-of-a-message">state of each call</a> that the server sends.</p>
+<p><code translate="no">get_session_glance</code> brings the details: <code translate="no">now</code> has the calls of the selected branch's reply that are not over and its last block, or is null when that reply is not being written, as when only another branch runs: then "Running" stands alone.</p>
+<p class="note">For a conversation that is answered in its own app, what the app tells is read as one such call.</p>
 
 <h2 id="read-marks">When a conversation is read</h2>
 <p>What marks a conversation unread, the end of a turn nobody watched, a report of an always-on conversation, a failed run or the person, writes the moment too: <code translate="no">unread_at</code>, by the clock of the computer that holds the conversation.</p>

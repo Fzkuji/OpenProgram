@@ -11,6 +11,7 @@
  * when the table is another one, when the log no longer reaches back to
  * where the view was, or when its time is up (`until`).
  */
+import { conversationState, needsUser } from "./conversation-state";
 import { conversationChanges, tableVersion, type ConversationTable } from "./conversation-table";
 import type { ConvSummary } from "./types";
 
@@ -259,18 +260,11 @@ export function recentConversations(table: ConversationTable): readonly ConvSumm
   return recent.sync(table).groups.get("active")?.rows ?? EMPTY;
 }
 
-/** Waiting for the user, or failed and not looked at since. */
-export function needsAttention(row: ConvSummary): boolean {
-  return !row.archived && (row.status === "needs_input" || (row.status === "failed" && !!row.unread));
-}
-
 /** What the whole list adds up to. Every field keeps its identity until it changes. */
 export interface ConversationTotals {
   count: number;
   archived: number;
-  /** Conversations (not archived) that wait for the user. */
-  needsInput: number;
-  /** Conversations that wait for the user, or failed and were not looked at since. */
+  /** Conversations that need the user, whether or not something runs in them. */
   attention: ReadonlySet<string>;
   /** Conversations (not archived) with a result nobody has read. */
   unread: ReadonlySet<string>;
@@ -285,14 +279,14 @@ const totals = new class {
   private seen = 0;
   private named = new Map<string, number>();
   private hosted = new Map<string, number>();
-  value: ConversationTotals = { count: 0, archived: 0, needsInput: 0, attention: new Set(), unread: new Set(), groups: [], machines: new Set() };
+  value: ConversationTotals = { count: 0, archived: 0, attention: new Set(), unread: new Set(), groups: [], machines: new Set() };
 
   sync(table: ConversationTable): ConversationTotals {
     let changes = table === this.table ? conversationChanges(table, this.seen) : null;
     if (!changes) {
       this.named.clear();
       this.hosted.clear();
-      this.value = { count: 0, archived: 0, needsInput: 0, attention: new Set(), unread: new Set(), groups: [], machines: new Set() };
+      this.value = { count: 0, archived: 0, attention: new Set(), unread: new Set(), groups: [], machines: new Set() };
       changes = Object.entries(table).map(([id, after]) => ({ id, after }));
     }
     this.table = table;
@@ -309,9 +303,7 @@ const totals = new class {
       const [before, after] = [listed(change.before), listed(change.after)];
       next.count += Number(!!after) - Number(!!before);
       next.archived += Number(!!after?.archived) - Number(!!before?.archived);
-      const waits = (row?: ConvSummary) => Number(!!row && !row.archived && row.status === "needs_input");
-      next.needsInput += waits(after) - waits(before);
-      const needs = !!after && needsAttention(after);
+      const needs = !!after && needsUser(conversationState(after, false));
       if (needs !== (attention ?? next.attention).has(id)) {
         attention ??= new Set(next.attention);
         if (needs) attention.add(id);

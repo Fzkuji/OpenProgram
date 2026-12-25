@@ -76,7 +76,7 @@ export function SubAgentRow({ id, event, events, context, axis, runStart, indent
       </ActivityRow> : null}
       {event.children.map((child, index) => <SubAgentRow key={child.job_id ?? index} id={`${id}:child:${child.job_id ?? index}`} event={child} events={events} context={context} axis={axis} runStart={runStart} indent={inner} />)}
       {wait ? <>
-        {wait.question ? <ActivityRow id={`${id}:waiting`} title={wait.question} status={text("Waiting for your answer", "等你回答")} tone="warn" indent={inner} /> : null}
+        {wait.question ? <ActivityRow id={`${id}:waiting`} title={wait.question} status={wait.waitLabel} tone="warn" indent={inner} /> : null}
         {wait.answerLabel ? <ActivityActionRow icon={MessageSquareText} label={wait.answerLabel} note={text("Goes to its card in the chat", "转到聊天里的卡片")} indent={inner} onClick={() => context.answerInChat(snapshot!)} /> : null}
       </> : null}
       {event.conversation && event.job_id ? <ActivityActionRow icon={MessageSquareText} label={text("Open its conversation", "打开它的对话")} note={text("Replaces the chat in the middle", "替换中间的聊天")} indent={inner} onClick={() => (context.openAgentConversation as (jobId: string, headId?: string | null, targetSessionId?: string | null) => void)(event.job_id!, event.conversation!.head_id, event.conversation!.session_id)} /> : null}

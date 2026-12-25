@@ -7,11 +7,9 @@ import { SolarIcon } from "@/components/solar-icons";
 import { MachineIcon } from "@/components/machines/machine-icon";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { activateOnKey } from "@/lib/utils";
-import { useTranslation } from "@/lib/i18n";
 import { keyFocus, sidebarNavIconClass, sidebarNavItemClass, sidebarProjectActionClass, SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
-import type { ActivityState } from "./activity";
-import { GROUP_FIGURES_CLASS, GroupFigures } from "./state-dot";
+import { GROUP_FIGURES_CLASS, GroupFigures, type MarkedState } from "./state-dot";
 
 /* ---- project group header (Group-by → Project mode) --------------
  * The EXACT nav-row recipe the Functions/Chats links use: `ui-list-item`
@@ -66,15 +64,11 @@ export function ProjectGroupHeader({
   running?: number;
   attention?: number;
   /** The state that speaks for them, as a chat's own mark shows it. */
-  state?: ActivityState;
+  state?: MarkedState;
   /** The project menu is open: the name fades early (list-row.css) and
    *  the + stays shown, as on hover. */
   menuOpen?: boolean;
 }) {
-  const { t } = useTranslation();
-  const stateWord: Record<ActivityState, string> = {
-    needs_input: t("sidebar.needs_input"), working: t("sidebar.running"), failed: t("sidebar.failed"), unread: t("sidebar.unread"),
-  };
   const hasFallbackState = !attention && !running && (state === "failed" || state === "unread");
   const showFigures = Boolean(attention || running || hasFallbackState || count);
   const remote = !!machineId && machineId !== LOCAL_ID;
@@ -155,7 +149,6 @@ export function ProjectGroupHeader({
             attention={attention}
             running={running}
             state={state}
-            stateLabel={state ? stateWord[state] : undefined}
             attrPrefix="project"
           />
           {count ? <span data-project-count="">{count}</span> : null}

@@ -10,24 +10,12 @@ from __future__ import annotations
 import time
 from typing import Any, Collection, Iterable
 
+from openprogram.state.messages.conversation_state import NEEDS_USER, WORDS, state_of_row
+
 LOCAL = "local"
 GROUPS = ("computer", "state", "date")
 SHOWS = ("all", "running", "attention")
-#: The states a conversation can be in, the one that speaks for a group first.
-STATES = ("needs_input", "failed", "working", "unread", "idle")
 _DAY = 86400.0
-
-
-def state_of_row(row: dict, running: Collection[str]) -> str:
-    """The state the conversation's mark shows in every client: waiting for the
-    user outranks running, and running an unread result."""
-    if row.get("status") == "needs_input":
-        return "needs_input"
-    if row.get("id") in running or row.get("app_activity"):
-        return "working"
-    if row.get("unread"):
-        return "failed" if row.get("status") == "failed" else "unread"
-    return "idle"
 
 
 def _updated(row: dict) -> float:
@@ -36,14 +24,14 @@ def _updated(row: dict) -> float:
 
 def _counts(rows: Iterable[dict]) -> dict[str, int]:
     states = [row["state"] for row in rows]
-    return {"running": states.count("working"), "attention": states.count("needs_input") + states.count("failed")}
+    return {"running": states.count("working"), "attention": sum(map(states.count, NEEDS_USER))}
 
 
 def _shown(rows: list[dict], limit: int) -> list[dict]:
     """The first ``limit`` rows, and past them the ones that run or need the user."""
     if limit <= 0:
         return rows
-    return rows[:limit] + [row for row in rows[limit:] if row["state"] in ("needs_input", "failed", "working")]
+    return rows[:limit] + [row for row in rows[limit:] if row["state"] in (*NEEDS_USER, "working")]
 
 
 def _day_key(updated: float, midnight: float) -> str:
@@ -80,7 +68,7 @@ def overview(
         found.append({
             "id": row["id"],
             "title": " ".join(str(row.get("title") or row.get("preview") or row["id"]).split()),
-            "state": state_of_row(row, running),
+            "state": state_of_row(row, row["id"] in running or bool(row.get("app_activity"))),
             "updated_at": _updated(row),
             "pinned": bool(row.get("pinned")),
             "agent": row.get("harness") or None,
@@ -93,7 +81,7 @@ def overview(
     if show == "running":
         found = [row for row in found if row["state"] == "working"]
     elif show == "attention":
-        found = [row for row in found if row["state"] in ("needs_input", "failed")]
+        found = [row for row in found if row["state"] in NEEDS_USER]
 
     def part(items: list[dict]) -> dict:
         return {"count": len(items), **_counts(items)}
@@ -119,7 +107,7 @@ def overview(
             })
     else:
         if group == "state":
-            keys, key_of = STATES, lambda row: row["state"]
+            keys, key_of = tuple(WORDS), lambda row: row["state"]
         else:
             at = time.localtime(time.time() if now is None else now)
             midnight = time.mktime((at.tm_year, at.tm_mon, at.tm_mday, 0, 0, 0, 0, 0, -1))

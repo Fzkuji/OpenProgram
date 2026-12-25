@@ -4,6 +4,7 @@ import { decodeHTMLStrict } from "entities";
 import type { ActivityAttemptEvent, ActivityRun, ActivityRunEvent } from "../../../../lib/net/execution/activity-runs-client";
 import type { ActivityTone, Translate } from "./activity-page-types";
 import { browserTitle, presentTool } from "../../../chat/messages/execution/tool-presentation.ts";
+import { waitWords } from "../../../../lib/chat/transcript/model/call-state.ts";
 import { callStep, callTarget } from "../../../../lib/computer-use/computer-use-call.ts";
 import { readableRequest } from "../../debugger/debugger-presentation.ts";
 import { formatElapsed } from "../../../../lib/format-utils/elapsed-text.ts";
@@ -104,7 +105,7 @@ export function runStatusLine(run: ActivityRun, outcome: ActivityRunOutcome, opt
   const start = run.started_at ?? run.ended_at;
   const hour = start !== null ? clockTime(start) : "";
   if (run.is_report) return look([`${text("Report", "报告")} · ${hour}`, run.reply.trim() ? "" : text("no text saved", "没有保存内容")].filter(Boolean).join(" · "));
-  if (outcome === "waiting") return look(options.waitingLabel ?? text("Waiting for your answer", "等你回答"), "warn");
+  if (outcome === "waiting") return look(options.waitingLabel ?? waitWords("answer", text), "warn");
   if (outcome === "running") return look([options.doing ?? text("Running", "正在运行"), run.started_at !== null ? formatElapsed(now - run.started_at, text) : ""].filter(Boolean).join(" · "), "run");
   if (run.task_outcome === "result" && (!run.reply.trim() || run.message_status === "paused")) return look(`${text("Sent you a message", "已发消息")} · ${text("no text saved", "没有保存内容")}`);
   const took = run.started_at !== null && run.ended_at !== null ? formatElapsed(run.ended_at - run.started_at, text) : "";
