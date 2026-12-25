@@ -34,9 +34,6 @@ const { createElement } = await import("react");
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
 const { isTextBlob } = await import("../../../lib/files/document/document-types.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
-const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-setDraftStoreAdapterForTests(new MemoryDraftStore());
 
 const TEXT = "name: \u4f60\u597d\r\n";
 class Records { async get() { return null; } async put() { return 1; } async delete() {} }

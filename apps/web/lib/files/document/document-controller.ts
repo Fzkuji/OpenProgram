@@ -1,8 +1,7 @@
 import { IndexedDbDocumentDraftStore, type DocumentDraftPending, type DocumentDraftRecord } from "../drafts/file-draft-store";
-import { discardFileDraft, loadFileDraft } from "../drafts/file-drafts";
 import { invalidateFileRead } from "../files-shared";
 import { readLocal, removeLocal, writeLocal } from "@/lib/storage/local-storage";
-import { isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
+import { documentIdentityKey, isTextBlob, TEXT_TYPE, type DocumentControllerOptions, type DocumentHistoryPage, type DocumentIdentity, type DocumentSnapshot, type RichDocumentEditor } from "./document-types";
 import { documentControllers as controllers } from "./document-controller-registry";
 import { describeFileFormat } from "@/lib/documents/file-formats";
 import { translateText as text } from "@/lib/i18n";
@@ -48,8 +47,6 @@ function identityFor(options: DocumentControllerOptions): DocumentIdentity {
     throw new Error("A project and a relative document path are required.");
   return { kind: "project", projectId: options.projectId, path };
 }
-export const documentIdentityKey = (identity: DocumentIdentity) => identity.kind === "project"
-  ? `project:${identity.projectId}:${identity.path}` : `attachment:${identity.sessionId}:${identity.path}`;
 
 /** Text typed just before the page went. IndexedDB does not finish a write
  *  begun then; localStorage does. The next page moves it to the draft store. */
@@ -83,7 +80,6 @@ export class DocumentController {
   private pending: DocumentDraftPending | undefined;
   private closeRequested = false;
   private persistenceError: string | null = null;
-  private legacyDraft = false;
   private richEditor: RichDocumentEditor | null = null;
   private richGeneration = 0;
   private richDirty = false;
@@ -203,18 +199,6 @@ export class DocumentController {
       this.storageVersion = record.storageVersion ?? 0;
       this.pending = record.pending;
       this.setState({ draft: record.latestDraft, generation: record.generation, status: "dirty" });
-    } else {
-      const legacy = await loadFileDraft(this.identity.projectId, this.identity.path);
-      if (legacy) {
-        // Older drafts retain the original text even when they lack a digest.
-        // Hash that original text, never the current disk contents.
-        const digest = legacy.baselineRevision ? null : await crypto.subtle.digest(
-          "SHA-256", new TextEncoder().encode(legacy.baselineContent));
-        this.baselineRevision = legacy.baselineRevision ?? Array.from(new Uint8Array(digest!),
-          (byte) => byte.toString(16).padStart(2, "0")).join("");
-        this.legacyDraft = true;
-        this.setState({ draft: blobOf(legacy.draft), generation: 1, status: "dirty" });
-      }
     }
     const left = readLeftDraft(this.identity);
     // Another window's draft, or a later one, is not replaced.
@@ -393,11 +377,6 @@ export class DocumentController {
           draft: newer ? this.state.draft : null, status: newer ? "dirty" : "idle", error: null });
         if (this.identity.kind === "project") invalidateFileRead(this.identity.projectId, this.identity.path);
         await this.persistCurrent();
-        if (this.legacyDraft && this.identity.kind === "project") {
-          const discarded = await discardFileDraft(this.identity.projectId, this.identity.path);
-          if (!discarded.ok) throw new Error(discarded.message ?? "Unable to clear the migrated draft.");
-          this.legacyDraft = false;
-        }
       }
     }).catch((error) => {
       if (this.state.status !== "conflict") this.fail(error);
@@ -572,16 +551,11 @@ export class DocumentController {
     if (this.restoreTask) await this.restoreTask.catch(() => undefined);
     if (this.request) await this.request.catch(() => undefined);
     await this.storageQueue;
-    if (this.identity.kind === "project") {
-      await this.store.delete(documentIdentityKey(this.identity), this.storageVersion);
-      const legacy = await discardFileDraft(this.identity.projectId, this.identity.path);
-      if (this.legacyDraft && !legacy.ok) throw new Error(legacy.message ?? "Unable to discard legacy draft.");
-    }
+    if (this.identity.kind === "project") await this.store.delete(documentIdentityKey(this.identity), this.storageVersion);
     this.storageVersion = 0;
     this.pending = undefined;
     this.dropLeftDraft();
     this.persistenceError = null;
-    this.legacyDraft = false;
     this.richDirty = false;
     this.setState({ draft: null, status: "idle", error: null });
   }

@@ -71,8 +71,8 @@
 <tbody>
 <tr><th scope="row">Tab kinds</th><td>Session, file, web, new-tab page, application, built-in page</td></tr>
 <tr><th scope="row">Position</th><td>Group id, member index and order, visible members, focused member, canvas layout</td></tr>
-<tr><th scope="row">Also carried</th><td>Unsaved file drafts; per chat: composer draft and settings, pending project, channel choice, whether active; each tab's page history</td></tr>
-<tr><th scope="row">Limits</th><td>Payload 20 MiB; file drafts 3 per transfer, 2 MiB each, 6 MiB total; strings and nested values bounded. A malformed payload gets no token.</td></tr>
+<tr><th scope="row">Also carried</th><td>Per chat: composer draft and settings, pending project, channel choice, whether active; each tab's page history. Unsaved changes of a file stay in the draft store all windows share.</td></tr>
+<tr><th scope="row">Limits</th><td>Payload 20 MiB; strings and nested values bounded. A malformed payload gets no token.</td></tr>
 </tbody>
 </table>
 
@@ -82,7 +82,7 @@
 
 <h2 id="journals-and-recovery">Journals and recovery</h2>
 <ol>
-<li>Before changing its tab store, each renderer writes a journal to window-keyed local storage (<code translate="no" data-claim="example">openprogram.tabTransferJournal:&lt;windowId&gt;</code>): before and after layout, session state, file drafts, native-view bookkeeping.</li>
+<li>Before changing its tab store, each renderer writes a journal to window-keyed local storage (<code translate="no" data-claim="example">openprogram.tabTransferJournal:&lt;windowId&gt;</code>): before and after layout, session state, native-view bookkeeping.</li>
 <li>The main process records which roles opened a journal; the durable decision lists them as required.</li>
 <li>After a reload a renderer asks for pending decisions, applies <code translate="no">committed</code> or <code translate="no">rolled-back</code>, and finalizes its role.</li>
 <li>A window gone: another live window adopts the orphaned role.</li>

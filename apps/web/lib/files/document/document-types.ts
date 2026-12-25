@@ -2,6 +2,9 @@ import type { IndexedDbDocumentDraftStore } from "../drafts/file-draft-store";
 export type DocumentIdentity =
   | { kind: "project"; projectId: string; path: string }
   | { kind: "attachment"; sessionId: string; path: string; readOnly: true };
+/** The key of a document among the open ones, and of its stored draft. */
+export const documentIdentityKey = (identity: DocumentIdentity) => identity.kind === "project"
+  ? `project:${identity.projectId}:${identity.path}` : `attachment:${identity.sessionId}:${identity.path}`;
 
 /** The type of a Blob that holds a text: what the Worker gave as one, and what
  *  an editor hands over as a string. It is UTF-8, whatever the file is in. */

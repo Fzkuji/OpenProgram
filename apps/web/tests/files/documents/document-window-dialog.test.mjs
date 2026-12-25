@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { installLoader } from "../../_support/load.mjs";
 import { installDom, render } from "../../_support/dom.mjs";
+import { fakeDatabase } from "./_fake-indexeddb.mjs";
 
 const dialogStub = `
 import { createElement as h } from "react";
@@ -182,29 +183,9 @@ test("an image opened as a file is named to the chat after its edits are saved",
   documentControllers.delete(key);
 });
 
-/** An IndexedDB with what the draft store asks of it. */
-function fakeDatabase() {
-  const stores = {};
-  const answer = (result) => { const request = { result }; queueMicrotask(() => request.onsuccess?.()); return request; };
-  const db = { transaction() {
-    let aborted = false;
-    const tx = { abort() { aborted = true; }, objectStore(name) {
-      const rows = stores[name] ??= new Map();
-      return { get: (key) => answer(rows.get(key)), getAll: () => answer([...rows.values()]),
-        put: (row) => answer(void rows.set(row.key, row)), delete: (key) => answer(void rows.delete(key)) };
-    } };
-    setTimeout(() => (aborted ? tx.onabort : tx.oncomplete)?.());
-    return tx;
-  } };
-  return { stores, open: () => answer(db) };
-}
-
 test("a text of 6 MB is saved, and a draft that is in conflict can be saved as a copy", async () => {
   const { createHash } = await import("node:crypto");
-  const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-  const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
   const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
-  setDraftStoreAdapterForTests(new MemoryDraftStore());
   const database = globalThis.indexedDB = fakeDatabase();
   const files = new Map([["notes/a.txt", "old"]]);
   const revision = (path) => files.has(path) ? createHash("sha256").update(files.get(path)).digest("hex") : "absent";

@@ -52,9 +52,6 @@ const { DocumentWindow } = await import("../../../components/files/surfaces/docu
 const { getOrCreateDocumentController } = await import("../../../lib/files/document/document-controller.ts");
 const { follow } = await import("../../../lib/files/document/asked-change.ts");
 const { offeredLanguage, canTranslate } = await import("../../../lib/documents/translation.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
-const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-setDraftStoreAdapterForTests(new MemoryDraftStore());
 
 /** The Worker: one file whose text is a paragraph of a document, and every save of it. */
 function worker(first) {

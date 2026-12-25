@@ -6,7 +6,6 @@ import {
 } from "@/lib/tabs/transfer/pending-transfer-projection";
 import type { PendingChannelChoice } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import type { ComposerSettings } from "@/lib/session-store/types";
-import type { FileDraft } from "@/lib/files/files-shared";
 import { rebaseCenterTabsPayload } from "@/lib/tabs/center-tabs-store";
 import type {
   CenterTab,
@@ -36,7 +35,6 @@ export interface ChatTransferState {
 export interface DesktopTransferPayload {
   tabs: CenterTab[];
   source: TransferSourcePosition;
-  fileDrafts: Array<{ key: string; value: FileDraft }>;
   chats: ChatTransferState[];
 }
 
@@ -82,8 +80,6 @@ export interface TransferJournalEntry {
   afterCenterTabs: CenterTabsPersistedPayload;
   beforeSession: SessionTransferSnapshot;
   afterSession: SessionTransferSnapshot;
-  beforeFileDrafts: Array<{ key: string; existed: boolean; value?: FileDraft }>;
-  afterFileDrafts: Array<{ key: string; existed: boolean; value?: FileDraft }>;
   beforeBridge: SerializedWebViewBookkeeping;
   afterBridge: SerializedWebViewBookkeeping;
 }
@@ -211,9 +207,6 @@ export interface TransferRecoveryHandlers {
     snapshot: SessionTransferSnapshot,
     options: { persist: boolean },
   ): boolean;
-  applyFileDrafts(
-    snapshot: Array<{ key: string; existed: boolean; value?: FileDraft }>,
-  ): void;
   applyBridge(snapshot: SerializedWebViewBookkeeping): void;
   rebuildAccepted?(entry: TransferJournalEntry): boolean | void;
   resumeSourceRemoved?(entry: TransferJournalEntry): boolean | void;
@@ -280,9 +273,6 @@ function applyRecoverySnapshot(
     ? rebaseSessionSnapshot(handlers.snapshotSession(), entry, target)
     : target === "after" ? entry.afterSession : entry.beforeSession;
   if (!handlers.applySession(session, { persist })) return false;
-  handlers.applyFileDrafts(
-    target === "after" ? entry.afterFileDrafts : entry.beforeFileDrafts,
-  );
   handlers.applyBridge(
     target === "after" ? entry.afterBridge : entry.beforeBridge,
   );

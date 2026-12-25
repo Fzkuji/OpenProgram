@@ -1,6 +1,6 @@
 import { idempotencyKeyFor, MutationRegistryCapacityError, wsMutationRequest } from "@/lib/net/ws/ws-request";
 /** Structured result helpers for FileTree mutations. */
-import { invalidateFileRead, type ServerRenameResult } from "@/lib/files/files-shared";
+import { invalidateFileRead } from "@/lib/files/files-shared";
 import { showToast } from "@/lib/format-utils/toast";
 
 export interface FileOperationResult {
@@ -13,25 +13,8 @@ export interface FileOperationResult {
   idempotency_key?: string;
   operation_id?: string;
 }
-export function asServerRenameResult(
-  result: FileOperationResult,
-  failureStatus: "error" | "recovery_required" = "error",
-): ServerRenameResult {
-  return {
-    status: result.status === "ready"
-      ? "ready"
-      : result.status === "recovery_required"
-        ? "recovery_required"
-        : failureStatus,
-    error_code: result.error_code,
-    error: result.error,
-    idempotency_key: result.idempotency_key,
-    operation_id: result.operation_id,
-  };
-}
-
 export type FileOperation = (
-  op: "create" | "rename" | "copy" | "delete" | "write" | "reveal",
+  op: "create" | "rename" | "copy" | "delete" | "reveal",
   payload: Record<string, unknown>, refreshDirs: string[],
 ) => Promise<FileOperationResult>;
 export type FileQuery = <T>(
@@ -51,7 +34,7 @@ interface FileOperationContext {
 
 export async function runFileOperation(
   context: FileOperationContext,
-    op: "create" | "rename" | "copy" | "delete" | "write" | "reveal",
+    op: "create" | "rename" | "copy" | "delete" | "reveal",
     payload: Record<string, unknown>,
     refreshDirs: string[],
   ): Promise<FileOperationResult> {
@@ -122,7 +105,7 @@ export async function runFileOperation(
     if (op === "rename") {
       invalidateFileRead(projectId, String(payload.path ?? ""));
       invalidateFileRead(projectId, String(payload.new_path ?? ""));
-    } else if (op === "delete" || op === "write") {
+    } else if (op === "delete") {
       invalidateFileRead(projectId, String(payload.path ?? ""));
     }
     window.dispatchEvent(new CustomEvent("project-files-changed", {

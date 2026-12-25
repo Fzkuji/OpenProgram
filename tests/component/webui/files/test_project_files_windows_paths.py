@@ -21,6 +21,7 @@ from openprogram.interfaces.server.websocket_actions import files as ws_files
 from openprogram.interfaces.server.websocket_actions.files import metadata, mutations, shared
 from openprogram.state import attachments
 from openprogram.runtime.permissions.file_safety import check_path_safety
+from openprogram.state.store.document_history import DocumentHistory
 from openprogram.state.store.project import project_store
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows file names")
@@ -81,7 +82,7 @@ def test_files_past_the_path_limit_are_listed_read_saved_renamed_and_copied(tmp_
     assert metadata.file_info("p1", f"{folder}/a.txt")["size"] == 3
     read = mutations._read_file("p1", f"{folder}/a.txt")
     assert read["content"] == "one"
-    saved = mutations._write_file("p1", f"{folder}/a.txt", "two", None, read["revision"])
+    saved = DocumentHistory().publish("p1", f"{folder}/a.txt", "two", baseline_revision=read["revision"])
     assert saved["ok"] and (native / "a.txt").read_bytes() == b"two"
     target, _ = documents.resolve_document("p1", f"{folder}/a.txt")
     assert documents._current_content("p1", f"{folder}/a.txt").body == b"two" and documents.disk_version(target)
@@ -118,8 +119,6 @@ def test_a_document_is_not_saved_under_a_name_windows_would_change(tmp_path, pro
     root = project(tmp_path / "project")
     (root / "folder").mkdir(parents=True)
     (root / "trail").write_bytes(b"another file")
-    answer = mutations._write_file("p1", name, "text", None, "absent")
-    assert answer.get("error") and "ok" not in answer and answer.get("error_code") in {None, "INVALID_REQUEST"}, answer
     app = FastAPI()
     documents.register(app)
     with TestClient(app) as client:
@@ -159,7 +158,7 @@ def test_utf16_text_is_shown_as_text_and_saved_in_its_encoding(tmp_path, project
     read = mutations._read_file("p1", "a.reg")
     assert read["content"] == "Windows Registry Editor\r\n第二行" and "binary" not in read
     assert mutations._read_file("p1", "data.bin")["binary"] is True
-    saved = mutations._write_file("p1", "a.reg", "changed 改", None, read["revision"])
+    saved = DocumentHistory().publish("p1", "a.reg", "changed 改", baseline_revision=read["revision"])
     assert saved["ok"]
     assert (root / "a.reg").read_bytes() == codecs.BOM_UTF16_LE + "changed 改".encode("utf-16-le")
 
@@ -335,7 +334,6 @@ def test_an_action_on_a_name_does_not_reach_its_neighbour(tmp_path, project, mon
             _ask(ws_files.handle_project_file_copy, path="b.txt", new_path=f"{name}/b.txt"),
             _ask(ws_files.handle_project_file_create, path=f"{name}/new.txt", kind="file"),
             _ask(ws_files.handle_project_file_read, path=f"{name}/kept.txt"),
-            _ask(ws_files.handle_project_file_write, path=f"{name}/kept.txt", content="changed"),
         ]
         for answer in answers:
             assert "invalid file name" in answer["error"] and answer["error_code"] == "INVALID_REQUEST", answer

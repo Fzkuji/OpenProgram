@@ -71,74 +71,38 @@ def test_dispatch_requires_uuid_and_idempotency_key():
     with pytest.raises(OperationError):
         server._validate_file_request({"request_id": "request-1"}, "project_file_read")
     with pytest.raises(OperationError):
-        server._validate_file_request({"request_id": str(uuid.uuid4())}, "project_file_write")
+        server._validate_file_request({"request_id": str(uuid.uuid4())}, "project_file_copy")
     with pytest.raises(OperationError):
         server._validate_file_request({
             "request_id": str(uuid.uuid4()), "idempotency_key": "human-key",
-        }, "project_file_write")
+        }, "project_file_copy")
 
 
-def test_file_write_replay_collision_and_restart(project):
-    from openprogram.state.store.file_operations import default_file_operation_store
+def test_replay_collision_and_restart(project):
+    from openprogram.state.store.file_operations import default_file_operation_store, fingerprint
 
-    request_id = str(uuid.uuid4())
     command = {
-        "project_id": "p1", "path": "source.txt", "content": "after",
-        "expected_mtime": (project / "source.txt").stat().st_mtime,
-        "idempotency_key": "write-once",
-        "request_id": request_id,
+        "project_id": "p1", "path": "source.txt", "new_path": "copy.txt",
+        "idempotency_key": "copy-once", "request_id": str(uuid.uuid4()),
     }
-    first = run(files.handle_project_file_write, command)["data"]
+    first = run(files.handle_project_file_copy, command)["data"]
     assert first["ok"] is True
-    mtime = (project / "source.txt").stat().st_mtime
-    store = default_file_operation_store()
-    payload = json.loads(store.get(first["operation_id"])["payload_json"])
-    assert "content" not in payload
-    assert payload["content_sha256"] == files._canonical_mutation_payload({"content": "after"})["content_sha256"]
-    assert payload["content_byte_length"] == len("after".encode("utf-8"))
+    changed = (project / "copy.txt").stat().st_mtime_ns
 
-    replay = run(files.handle_project_file_write, command)["data"]
+    replay = run(files.handle_project_file_copy, command)["data"]
     assert replay["operation_id"] == first["operation_id"]
-    assert (project / "source.txt").stat().st_mtime == mtime
-
-    collision = run(files.handle_project_file_write, {
-        **command, "path": "other.txt",
-    })["data"]
-    assert collision["error_code"] == "IDEMPOTENCY_KEY_CONFLICT"
-    content_collision = run(files.handle_project_file_write, {
-        **command, "content": "different",
-    })["data"]
-    assert content_collision["error_code"] == "IDEMPOTENCY_KEY_CONFLICT"
+    assert (project / "copy.txt").stat().st_mtime_ns == changed
+    for other in ({"path": "other.txt"}, {"new_path": "other.txt"}):
+        collision = run(files.handle_project_file_copy, {**command, **other})["data"]
+        assert collision["error_code"] == "IDEMPOTENCY_KEY_CONFLICT"
 
     # A fresh store handle observes the same durable completed record.
-    from openprogram.state.store.file_operations import fingerprint
+    store = default_file_operation_store()
     row, owner = store.begin(
-        "p1", "project_file_write", "write-once",
-        fingerprint(files._canonical_mutation_payload({
-            "path": "source.txt", "content": "after",
-            "expected_mtime": command["expected_mtime"],
-        })),
+        "p1", "project_file_copy", "copy-once",
+        fingerprint(files._canonical_mutation_payload({"path": "source.txt", "new_path": "copy.txt"})),
     )
     assert not owner and store.replay(row)["operation_id"] == first["operation_id"]
-
-
-def test_file_write_baseline_revision_is_part_of_durable_identity(project):
-    read = run(files.handle_project_file_read, {
-        "project_id": "p1", "path": "source.txt",
-    })["data"]
-    command = {
-        "project_id": "p1", "path": "source.txt", "content": "after-revision",
-        "expected_mtime": read["mtime"], "baseline_revision": read["revision"],
-        "idempotency_key": "write-revision", "request_id": str(uuid.uuid4()),
-    }
-    first = run(files.handle_project_file_write, command)["data"]
-    assert first["status"] == "ready"
-    collision = run(files.handle_project_file_write, {
-        **command, "baseline_revision": "0" * 64,
-        "request_id": str(uuid.uuid4()),
-    })["data"]
-    assert collision["status"] == "conflict"
-    assert collision["error_code"] == "IDEMPOTENCY_KEY_CONFLICT"
 
 
 def test_copy_replay_and_terminal_recovery_are_durable(project, tmp_path):
@@ -180,21 +144,21 @@ def test_copy_replay_and_terminal_recovery_are_durable(project, tmp_path):
 def test_inflight_after_image_is_not_assumed_to_be_our_write(project):
     from openprogram.state.store.file_operations import default_file_operation_store, fingerprint
 
-    payload = {"path": "source.txt", "content": "same", "expected_mtime": None}
+    payload = {"path": "source.txt", "new_path": "copy.txt"}
     canonical = files._canonical_mutation_payload(payload)
-    before, after = files._mutation_states("p1", "project_file_write", canonical)
+    before, after = files._mutation_states("p1", "project_file_copy", canonical)
     store = default_file_operation_store()
     row, owner = store.begin(
-        "p1", "project_file_write", "crashed-write", fingerprint(canonical),
+        "p1", "project_file_copy", "crashed-copy", fingerprint(canonical),
         payload=canonical, before=before, after=after,
     )
     assert owner
     # An unrelated writer produces the same bytes after the intent was
     # persisted.  There is no durable apply token, so retry must stop.
-    (project / "source.txt").write_text("same", encoding="utf-8")
-    result = run(files.handle_project_file_write, {
+    (project / "copy.txt").write_text("before", encoding="utf-8")
+    result = run(files.handle_project_file_copy, {
         "project_id": "p1", **payload,
-        "idempotency_key": "crashed-write", "request_id": str(uuid.uuid4()),
+        "idempotency_key": "crashed-copy", "request_id": str(uuid.uuid4()),
     })["data"]
     assert result["status"] == "recovery_required"
     assert result["error_code"] == "RECOVERY_REQUIRED"
@@ -204,22 +168,22 @@ def test_inflight_after_image_is_not_assumed_to_be_our_write(project):
 def test_inflight_before_image_is_retried_under_the_lock(project):
     from openprogram.state.store.file_operations import default_file_operation_store, fingerprint
 
-    payload = {"path": "source.txt", "content": "retry", "expected_mtime": None}
+    payload = {"path": "source.txt", "new_path": "copy.txt"}
     canonical = files._canonical_mutation_payload(payload)
-    before, after = files._mutation_states("p1", "project_file_write", canonical)
+    before, after = files._mutation_states("p1", "project_file_copy", canonical)
     store = default_file_operation_store()
     row, owner = store.begin(
-        "p1", "project_file_write", "retry-write", fingerprint(canonical),
+        "p1", "project_file_copy", "retry-copy", fingerprint(canonical),
         payload=canonical, before=before, after=after,
     )
     assert owner
-    result = run(files.handle_project_file_write, {
+    result = run(files.handle_project_file_copy, {
         "project_id": "p1", **payload,
-        "idempotency_key": "retry-write", "request_id": str(uuid.uuid4()),
+        "idempotency_key": "retry-copy", "request_id": str(uuid.uuid4()),
     })["data"]
     assert result["status"] == "ready"
     assert result["operation_id"] == row["operation_id"]
-    assert (project / "source.txt").read_text(encoding="utf-8") == "retry"
+    assert (project / "copy.txt").read_text(encoding="utf-8") == "before"
 
 
 def test_operation_status_reconciles_inflight_to_terminal(project):
@@ -227,13 +191,13 @@ def test_operation_status_reconciles_inflight_to_terminal(project):
 
     store = default_file_operation_store()
     row, owner = store.begin(
-        "p1", "project_file_write", "status-key", fingerprint({"path": "source.txt"}),
+        "p1", "project_file_copy", "status-key", fingerprint({"path": "source.txt"}),
         payload={"path": "source.txt"},
     )
     assert owner
     request_id = str(uuid.uuid4())
     pending = run(files.handle_project_file_operation_status, {
-        "project_id": "p1", "operation_action": "project_file_write",
+        "project_id": "p1", "operation_action": "project_file_copy",
         "idempotency_key": "status-key", "operation_id": row["operation_id"],
         "request_id": request_id,
     })["data"]
@@ -241,7 +205,7 @@ def test_operation_status_reconciles_inflight_to_terminal(project):
     assert pending["operation_id"] == row["operation_id"]
     store.finish(row["operation_id"], {"status": "ready"})
     terminal = run(files.handle_project_file_operation_status, {
-        "project_id": "p1", "operation_action": "project_file_write",
+        "project_id": "p1", "operation_action": "project_file_copy",
         "idempotency_key": "status-key", "operation_id": row["operation_id"],
         "request_id": str(uuid.uuid4()),
     })["data"]
@@ -524,15 +488,14 @@ def test_owner_process_start_identity_rejects_pid_reuse(project):
 
 def test_idempotency_fingerprint_normalizes_alias_paths(project):
     key = str(uuid.uuid4())
-    mtime = (project / "source.txt").stat().st_mtime
-    first = run(files.handle_project_file_write, {
-        "project_id": "p1", "path": "./source.txt", "content": "alias",
-        "expected_mtime": mtime, "idempotency_key": key,
+    first = run(files.handle_project_file_copy, {
+        "project_id": "p1", "path": "./source.txt", "new_path": "copy.txt",
+        "idempotency_key": key,
         "request_id": str(uuid.uuid4()),
     })["data"]
-    replay = run(files.handle_project_file_write, {
-        "project_id": "p1", "path": "source.txt", "content": "alias",
-        "expected_mtime": mtime, "idempotency_key": key,
+    replay = run(files.handle_project_file_copy, {
+        "project_id": "p1", "path": "source.txt", "new_path": "copy.txt",
+        "idempotency_key": key,
         "request_id": str(uuid.uuid4()),
     })["data"]
     assert replay["operation_id"] == first["operation_id"]
@@ -544,7 +507,7 @@ def test_active_same_key_retry_returns_in_progress_without_waiting(project):
     started = threading.Event()
     release = threading.Event()
     key = str(uuid.uuid4())
-    payload = {"path": "source.txt", "content": "held", "expected_mtime": None}
+    payload = {"path": "source.txt", "new_path": "copy.txt"}
 
     def held():
         started.set()
@@ -552,10 +515,10 @@ def test_active_same_key_retry_returns_in_progress_without_waiting(project):
         return {"ok": True}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(_durable_file_action, "p1", "project_file_write",
+        future = pool.submit(_durable_file_action, "p1", "project_file_copy",
                              key, payload, held)
         assert started.wait(timeout=30)
-        retry = _durable_file_action("p1", "project_file_write", key, payload,
+        retry = _durable_file_action("p1", "project_file_copy", key, payload,
                                      lambda: {"ok": True})
         assert retry["status"] == "in_progress"
         release.set()

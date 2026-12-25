@@ -579,7 +579,7 @@ const CORRELATED_ACTIONS = new Set([
     "project_file_info", "project_folder_size",
   "project_file_operation_status",
   "turn_operation_status",
-  "project_file_write", "project_file_create", "project_file_rename",
+  "project_file_create", "project_file_rename",
   "project_file_copy", "project_file_delete", "project_file_reveal",
   "review_scope", "review_file_diff",
   "turn_history_state", "revert_turn", "reapply_turn",

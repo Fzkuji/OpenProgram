@@ -5,7 +5,6 @@ import hashlib
 import os
 import shutil
 import subprocess
-from collections.abc import Callable
 
 from openprogram.host._platform.filesystem import (
     copy_junction, copy_tree, filesystem_path, is_directory_link, remove_file, remove_tree, resolved_path,
@@ -14,7 +13,6 @@ from openprogram.host._platform.filesystem import (
 from openprogram.state.files.text_encoding import HEAD_BYTES, holds_text, shown_text
 
 from .shared import _READ_MAX_BYTES
-from .shared import _WRITE_MAX_BYTES
 from .shared import _inside
 from .shared import _open
 from .shared import _resolve_entry
@@ -53,49 +51,6 @@ def _read_file(project_id: str, path: str) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
     result["content"] = shown_text(raw)[0]
     result["revision"] = hashlib.sha256(raw).hexdigest()
-    return result
-
-
-def _write_file(project_id: str, path: str, content: str | bytes,
-                expected_mtime: float | None,
-                expected_revision: str | None = None,
-                idempotency_key: str | None = None,
-                editor_id: str = "manual") -> dict:
-    """Save a whole new text (``str``) or a finished file, on the computer that keeps the project's folder."""
-    try:
-        size = len(content.encode("utf-8") if isinstance(content, str) else content)
-    except UnicodeEncodeError as exc:
-        return {"error": f"content: {exc}"}
-    if size > _WRITE_MAX_BYTES:
-        return {"error": "content exceeds 5 MB"}
-    remote = _remote.target(project_id)
-    if remote is not None:
-        return _saved(lambda: _remote.replace(remote, path, content, expected_revision))
-    _target, error = _resolve(project_id, path)
-    if error:
-        return {"error": error}
-    from openprogram.state.store.document_history import DocumentHistory
-    return _saved(lambda: DocumentHistory().publish(
-        project_id, path, content, baseline_revision=expected_revision,
-        expected_mtime=expected_mtime, idempotency_key=idempotency_key,
-        editor_id=editor_id,
-    ))
-
-
-def _saved(save: Callable[[], dict]) -> dict:
-    """The answer of a mutation for what ``save`` did: ``DocumentHistory.publish``, or ``remote.replace``."""
-    from openprogram.state.store.document_history import DocumentHistoryError
-    try:
-        result = save()
-    except DocumentHistoryError as exc:
-        if exc.code == "CONFLICT":
-            return {"conflict": True, "error_code": "CONFLICT"}
-        return {"error": str(exc), "error_code": exc.code}
-    except (OSError, RuntimeError, ValueError):
-        return {"status": "recovery_required", "error_code": "RECOVERY_REQUIRED",
-                "error": "document publication could not be confirmed"}
-    if result.get("status") == "committed":
-        return {**result, "ok": True, "status": "ready"}
     return result
 
 

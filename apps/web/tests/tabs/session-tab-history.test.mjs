@@ -417,37 +417,26 @@ test("renaming a file preserves its launcher history and another same-target tab
   assert.equal(active().path, "b.ts");
 });
 
-test("transfers include historical file drafts and preserve keys still used by another tab", async () => {
+test("a file tab leaves with its history while another tab keeps the same file", async () => {
   window.location = { pathname: "/chat" };
   const { buildTransferPayload, handleRemoveSource } = await import("../../lib/desktop/bridge/bridge-transfer.ts");
-  const { fileDrafts, fileDraftKey } = await import("../../lib/files/files-shared.ts");
   const { createRequire } = await import("node:module");
   const { validateTransferPayload } = createRequire(import.meta.url)("../../../desktop/main/web-views/tab-transfer-validation.js");
   reset(); state().openNewTabPage();
-  const keys = [];
-  for (const path of ["a.ts", "b.ts", "c.ts", "d.ts"]) {
-    state().openFileTab("p", path);
-    const key = fileDraftKey("p", path); keys.push(key);
-    fileDrafts.set(key, {draft: `unsaved ${path}`, baselineContent: "before", baselineMtime: 1});
-  }
+  for (const path of ["a.ts", "b.ts", "c.ts", "d.ts"]) state().openFileTab("p", path);
   const moving = active().id;
   state().openNewTabPage(); state().openFileTab("p", "a.ts");
   const remaining = structuredClone(active());
   const payload = buildTransferPayload({kind: "tab", tabIds:[moving]}, "source");
-  assert.deepEqual(payload.fileDrafts.map(draft => draft.key), keys);
-  const normalized = validateTransferPayload({id:"source"}, payload).payload;
-  assert.deepEqual(normalized.fileDrafts, payload.fileDrafts);
+  assert.ok(validateTransferPayload({id:"source"}, payload));
   const receipts = [];
   await handleRemoveSource({webTab:{syncVisible:async () => true}, tabTransfer:{
     journalOpened: async () => true,
     sourceRemoved: async (...args) => { receipts.push(args); return true; },
     journalFinalized: async () => true,
-  }}, {token:"historical-file-drafts", payload});
+  }}, {token:"historical-files", payload});
   assert.ok(receipts.some(([, ok]) => ok));
   assert.deepEqual(active(), remaining);
-  assert.equal(fileDrafts.get(keys[0]).draft, "unsaved a.ts");
-  for (const key of keys.slice(1)) assert.equal(fileDrafts.has(key), false);
-  for (const key of keys) fileDrafts.delete(key);
 });
 
 

@@ -190,8 +190,7 @@ def test_a_document_with_a_long_path_of_its_own_is_saved_and_restored(tmp_path, 
     history = DocumentHistory(tmp_path / "history")
     revision = lambda raw: hashlib.sha256(raw).hexdigest()
 
-    saved = history.publish("p1", relative, b"second", baseline_revision=revision(b"first"),
-                            expected_mtime=target.stat().st_mtime)
+    saved = history.publish("p1", relative, b"second", baseline_revision=revision(b"first"))
     assert (saved["status"], target.read_bytes()) == ("committed", b"second")
     assert saved["mtime"] == target.stat().st_mtime
     with pytest.raises(DocumentHistoryError, match="baseline"):

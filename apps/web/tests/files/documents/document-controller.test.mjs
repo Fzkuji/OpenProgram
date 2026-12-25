@@ -15,9 +15,6 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 } });
 const { DocumentController, getOrCreateDocumentController, documentControllers } = await import("../../../lib/files/document/document-controller.ts");
 const { isTextBlob } = await import("../../../lib/files/document/document-types.ts");
-const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
-setDraftStoreAdapterForTests(new MemoryDraftStore());
 const a="a".repeat(64), b="b".repeat(64), c="c".repeat(64);
 const committed = revision => new Response(JSON.stringify({ok:true,status:"committed",revision}));
 class Records {

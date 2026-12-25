@@ -106,10 +106,6 @@ async function checkTransferPreparationValidationAndAuthorization() {
     },
     {
       ...testContext.webTransferPayload(["a"]),
-      fileDrafts: [{ key: "draft:a", value: "x".repeat(2 * 1024 * 1024 + 1) }],
-    },
-    {
-      ...testContext.webTransferPayload(["a"]),
       chats: [{
         chatKey: "chat:a",
         pendingProjectId: "x".repeat(16 * 1024 + 1),
@@ -151,10 +147,6 @@ async function checkTransferPreparationValidationAndAuthorization() {
   }
 
   const boundaryPayload = testContext.webTransferPayload(["draft-boundary"]);
-  boundaryPayload.fileDrafts = [{
-    key: "draft:boundary",
-    value: "x".repeat(2 * 1024 * 1024),
-  }];
   boundaryPayload.chats = [{
     chatKey: "chat:boundary",
     composerDraft: "x".repeat(2 * 1024 * 1024),
@@ -175,16 +167,7 @@ async function checkTransferPreparationValidationAndAuthorization() {
     extraTab: manyUnknownFields,
   };
   whitelistedPayload.source.extraSource = manyUnknownFields;
-  whitelistedPayload.fileDrafts = [{
-    key: "project:file.txt",
-    extraEntry: manyUnknownFields,
-    value: {
-      draft: "edited",
-      baselineContent: "base",
-      baselineMtime: 4,
-      extraFileDraft: manyUnknownFields,
-    },
-  }];
+  whitelistedPayload.fileDrafts = [{ key: "project:file.txt", value: "of a page of version 1.16.1" }];
   whitelistedPayload.chats = [{
     chatKey: "local_whitelist",
     composerDraft: "draft",
@@ -224,14 +207,7 @@ async function checkTransferPreparationValidationAndAuthorization() {
       windowId: sourceCtx.id,
       kind: "tab",
     },
-    fileDrafts: [{
-      key: "project:file.txt",
-      value: {
-        draft: "edited",
-        baselineContent: "base",
-        baselineMtime: 4,
-      },
-    }],
+    fileDrafts: [],
     chats: [{
       chatKey: "local_whitelist",
       composerDraft: "draft",
@@ -251,20 +227,6 @@ async function checkTransferPreparationValidationAndAuthorization() {
     }],
   });
   testContext.assert.equal(testContext.hooks.tabTransfers.cancel(sourceCtx, whitelistedToken), true);
-
-  const tooManyFileDrafts = testContext.webTransferPayload(["too-many-file-drafts"]);
-  tooManyFileDrafts.fileDrafts = Array.from({ length: 4 }, (_, index) => ({
-    key: `draft:${index}`,
-    value: "value",
-  }));
-  testContext.assert.equal(testContext.prepareThroughIpc(sourceWin, tooManyFileDrafts), null);
-
-  const excessiveFileDraftBytes = testContext.webTransferPayload(["file-draft-total"]);
-  excessiveFileDraftBytes.fileDrafts = Array.from({ length: 3 }, (_, index) => ({
-    key: `draft:${index}`,
-    value: "x".repeat(2 * 1024 * 1024),
-  }));
-  testContext.assert.equal(testContext.prepareThroughIpc(sourceWin, excessiveFileDraftBytes), null);
 
   const excessiveRawPayload = testContext.webTransferPayload(["raw-payload-limit"]);
   excessiveRawPayload.extraRoot = "x".repeat(20 * 1024 * 1024 + 1);

@@ -315,8 +315,7 @@ class DocumentHistory:
 
     def publish(self, project_id: str, relative: str, content: bytes | str, *, editor_id: str = "manual",
                 baseline_revision: str | None = None, idempotency_key: str | None = None,
-                expected_mtime: float | None = None, close: bool = False,
-                restored_from: dict | None = None) -> dict:
+                close: bool = False, restored_from: dict | None = None) -> dict:
         """Replace the file with ``content``: a finished file, or as ``str`` a whole new text, which gets the
         form of the text it replaces."""
         _owner(project_id)
@@ -329,7 +328,7 @@ class DocumentHistory:
         if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key or len(idempotency_key) > 128):
             raise DocumentHistoryError("invalid idempotency key", "INVALID_REQUEST")
         key = idempotency_key or str(uuid.uuid4())
-        fingerprint = _digest(json.dumps({"revision": baseline_revision, "mtime": expected_mtime,
+        fingerprint = _digest(json.dumps({"revision": baseline_revision, "mtime": None,
                             "digest": _digest(sent), "editor": editor_id, "close": close, "restored_from": restored_from},
                             sort_keys=True).encode())
         with self._database() as db:
@@ -356,9 +355,6 @@ class DocumentHistory:
                 current, current_revision = b"", "absent"
             if baseline_revision is not None and baseline_revision != current_revision:
                 raise DocumentHistoryError("baseline revision does not match", "CONFLICT")
-            if expected_mtime is not None and (
-                    not os.path.exists(native) or os.stat(native).st_mtime != expected_mtime):
-                raise DocumentHistoryError("document changed on disk", "CONFLICT")
             if current_revision != "absent" and os.lstat(native).st_nlink != 1:
                 raise DocumentHistoryError(tr(
                     "This file has another name on this disk (a hard link), as files installed by pnpm have. Saving would "
@@ -396,7 +392,7 @@ class DocumentHistory:
                     os.fsync(handle.fileno())
                 self._store(project_id, relative).publish_document(
                     operation_id, str(target), str(source), expected_revision=current_revision,
-                    expected_mtime=expected_mtime, fingerprint=fingerprint,
+                    fingerprint=fingerprint,
                     make_below=str(target.parents[len(Path(relative).parts) - 1]) if restored_from else None,
                     metadata={"project_id": project_id, "path": relative, "actor": "user", "restored_from": restored_from})
             receipt = self._receipt(project_id, relative, operation_id)

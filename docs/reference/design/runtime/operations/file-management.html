@@ -309,7 +309,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Contract</th></tr></thead>
 <tbody>
-<tr><th scope="row">Shared path</th><td>Human and model writes share version validation, complete-file publication and immutable before and after. <code translate="no">project_file_write</code> idempotency records hold results and fingerprints, not versions.</td></tr>
+<tr><th scope="row">Shared path</th><td>Human and model writes share version validation, complete-file publication and immutable before and after.</td></tr>
 <tr><th scope="row">Attribution</th><td>Human records use <code translate="no">actor=user</code>; model records link the real session and turn. No fabricated chat turns; human history never becomes a sidebar session. History aggregates by file; turn Review keeps attribution.</td></tr>
 <tr><th scope="row">Retention</th><td>Human project edits belong to projects, model records to sessions. Aggregate indexes reference versions without copies. Archived sessions stay readable. Permanent deletion removes owned versions and caches must not redisplay them; Memory sources show “Original session deleted” or lose links. Project files and human history survive chat deletion. Moved projects recover by current location; offline access is read-only. Legacy history backfills in bounded batches; unverifiable ownership is unavailable.</td></tr>
 <tr><th scope="row">Autosave</th><td>Editor undo handles immediate changes. Drafts persist first; files publish after a short coalescing window, never waiting for a history period. Each publication validates the read revision; retries are idempotent; late responses cannot overwrite newer drafts. Failures keep drafts with a retryable error and do not close tabs.</td></tr>
@@ -586,8 +586,7 @@
 <thead><tr><th scope="col">Store</th><th scope="col">Limit</th><th scope="col">Rules</th></tr></thead>
 <tbody>
 <tr><th scope="row">Read cache</th><td>64 entries, 16 MiB, LRU; keyed project, path, revision</td><td>Successful complete reads only; no dirty text</td></tr>
-<tr><th scope="row">Drafts of the earlier text editor</th><td>32 entries, 8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">drafts</code>, <code translate="no">project_index</code>; never evicted by LRU</td></tr>
-<tr><th scope="row">Document drafts, text included</th><td>32 entries, 64 MiB each, 256 MiB total; the draft and its save under way both count towards the total</td><td>Stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs</td></tr>
+<tr><th scope="row">Document drafts, text included</th><td>32 entries, 64 MiB each, 256 MiB total; the draft and its save under way both count towards the total</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>, stores <code translate="no">document_drafts</code>, <code translate="no">document_draft_metadata</code>; per-file Blobs, never evicted by LRU</td></tr>
 </tbody>
 </table>
 <details>
@@ -596,13 +595,14 @@
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Key</th><td>Project plus canonical path; never shared across projects</td></tr>
-<tr><th scope="row">Contents</th><td>UTF-8 text, baseline bytes, revision, mtime, update order. Quotas count <code translate="no">TextEncoder</code> bytes of draft, baseline and metadata.</td></tr>
+<tr><th scope="row">Contents</th><td>The bytes of a file, or UTF-8 text; the version they were made from; a save or restore under way. Quotas count the bytes of the Blobs.</td></tr>
 <tr><th scope="row">Kept</th><td>Reload, unmount, project switch and cache eviction keep dirty drafts. Server changes keep them in conflict state, saving against the original baseline.</td></tr>
 <tr><th scope="row">Never resets buffers</th><td>Tree refresh, Review changes, registry gaps, background responses</td></tr>
-<tr><th scope="row">Create, update, rename, discard</th><td>Draft and index in one transaction</td></tr>
-<tr><th scope="row">Quota</th><td>Over quota: no writes. Budget is checked before accepting input; full storage offers save, revert, export or discard. On <code translate="no">QuotaExceededError</code> the last durable version stays and growth pauses.</td></tr>
-<tr><th scope="row">Rename, copy, delete</th><td>Rename moves keys atomically; copy shares none; failed operations change nothing. Deleting a file with a draft requires save, export or discard.</td></tr>
-<tr><th scope="row">Project cleanup</th><td>Waits for an explicit command, which does not exist yet; absence from <code translate="no">list_projects</code> is not authorization. Startup rebuilds a missing index by scanning, without deletion.</td></tr>
+<tr><th scope="row">Create, update, discard</th><td>Draft and metadata in one transaction</td></tr>
+<tr><th scope="row">Quota</th><td>Over quota the last stored draft stays, the document window shows the error, and the text stays in the open document.</td></tr>
+<tr><th scope="row">Rename, copy, delete</th><td>A file or folder with a draft at its old or new path is not renamed, and one with a draft is not deleted: the draft is saved or discarded in the document window first. During a rename the open documents take no input. Copy shares none.</td></tr>
+<tr><th scope="row">Project cleanup</th><td>Waits for an explicit command, which does not exist yet; absence from <code translate="no">list_projects</code> is not authorization.</td></tr>
+<tr><th scope="row">Drafts of the earlier text editor</th><td>Stores <code translate="no">drafts</code>, <code translate="no">project_index</code>. The first use of the database after a start moves them in one transaction, whatever the quota: their bytes are in this database already. One that cannot be moved stays for the next start. A document that has a draft keeps that one, because it was begun from the earlier one. Both stores stay in the database, because version 1.16.1 opens them.</td></tr>
 <tr><th scope="row">Privacy</th><td>This origin's IndexedDB only, outside logs, telemetry, model context, WebSocket and sync. Recovery never uploads automatically.</td></tr>
 </tbody>
 </table>
@@ -632,7 +632,7 @@
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review scopes, filtered pages, snapshot-bound diffs</td><td>Project search</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>, <code translate="no">rewind.py</code></th><td>Single-turn and multi-turn transactions</td><td>Git reset or revert; those keep separate entries</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>Request ids, pending registry, timeouts, response checks</td><td>Match by type</td></tr>
-<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>Bounded read cache, drafts, invalidation</td><td>Review pages, socket listeners</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>Bounded read cache, invalidation</td><td>Review pages, socket listeners</td></tr>
 <tr><th scope="row"><code translate="no">FileTree</code>, <code translate="no">FilesPage</code></th><td>Server pages and search results</td><td>Scan loaded nodes as search</td></tr>
 <tr><th scope="row"><code translate="no">ReviewTabPane</code></th><td>Scope, filter, snapshot, cursor, selection</td><td>Current-page filtering</td></tr>
 <tr><th scope="row"><code translate="no">FileTabPane</code></th><td>Buffers, conflicts, draft lifecycle</td><td>Direct turn diffs; comparisons open in Review</td></tr>
@@ -669,7 +669,7 @@
 <tr><th scope="row">Shared workspace, ownership</th><td>Checkout, active-lineage fold, ownership</td><td>Switching permits normal work on current files, with rereads before edits. Running owned children block parent restore; finished ones join. Peers and worktrees untouched.</td><td>Workspace cloning</td></tr>
 <tr><th scope="row">Query snapshots</th><td><code translate="no">files/</code> query, <code translate="no">FileTree</code></td><td>Search finds unexpanded files. Directory changes after page one cannot enter old cursors; cross-project cursors rejected. Concurrent create or rename restarts in stable order.</td><td>Full-text search, layout</td></tr>
 <tr><th scope="row">Request identity</th><td>File dispatch, <code translate="no">ws-request.ts</code>, idempotency</td><td>Out-of-order responses reach the right caller. Missing <code translate="no">request_id</code> rejected. Retries replay; different fingerprints conflict.</td><td>Non-file protocols</td></tr>
-<tr><th scope="row">Cache, drafts</th><td><code translate="no">files-shared.ts</code>, IndexedDB, tab lifecycle</td><td>Only clean LRU entries evicted. Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
+<tr><th scope="row">Cache, drafts</th><td><code translate="no">files-shared.ts</code>, <code translate="no">file-draft-store.ts</code>, IndexedDB, tab lifecycle</td><td>Only clean LRU entries evicted. Dirty drafts survive reload, tab and project changes. Quota failure keeps old drafts atomically and shows a notice.</td><td>Collaboration, remote sync</td></tr>
 <tr><th scope="row">Filtered Review</th><td><code translate="no">turn_files/</code>, <code translate="no">ReviewTabPane</code></td><td>Categories cover all pages. Changes invalidate cursors and diffs. Later index or worktree changes report stale.</td><td>New fact sources</td></tr>
 <tr><th scope="row">Single entry path</th><td>File module call graph</td><td>No global queues, id-less actions, direct <code translate="no">turn_file_diff</code> UI calls or legacy fallbacks</td><td>Hidden compatibility switches</td></tr>
 <tr><th scope="row">Documents</th><td><code translate="no">write</code>, sessions, history</td><td>DOCX and PPTX versioned; byte-identical undo and reapply; external changes conflict; failed writes keep targets; text writes still valid</td><td>Differences of the look</td></tr>

@@ -310,7 +310,6 @@ async function main() {
       const payload = {
         tabs: [{ id: tabId, kind: 'ntp', title: 'New tab' }],
         source: { windowId: bridge.windowId, kind: 'tab' },
-        fileDrafts: [],
         chats: [],
       };
       const token = bridge.tabTransfer.prepare(payload);

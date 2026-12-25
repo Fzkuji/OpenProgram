@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable
 
 from openprogram.host.machines.remote import TooLarge
 from openprogram.state.files.text_encoding import UndecodableText, UnwritableText, holds_text
+from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError
 
 from .diff_shared import _reviewed
 
@@ -108,7 +109,7 @@ def _project_holding(target: Path) -> tuple[Any, Path] | None:
 def _reverted(read: Callable[[], bytes], save: Callable[[bytes, str], dict],
               reverse: Callable[[str], tuple[str, dict] | None]) -> dict:
     """The answer for a file, here or on a machine, after ``reverse`` changed its text and ``save`` wrote the
-    new bytes if the file still has the version that was read."""
+    new bytes if the file still has the version that was read, or raised DocumentHistoryError."""
     try:
         raw = read()
     except FileNotFoundError:
@@ -127,7 +128,15 @@ def _reverted(read: Callable[[], bytes], save: Callable[[bytes, str], dict],
         after = before.encoded(reverted[0])
     except (UndecodableText, UnwritableText) as exc:
         return {"status": "error", "error_code": "NOT_STORABLE", "error": f"the file {exc}"}
-    result = save(after if isinstance(after, bytes) else after.encode("utf-8"), hashlib.sha256(raw).hexdigest())
+    try:
+        result = save(after if isinstance(after, bytes) else after.encode("utf-8"), hashlib.sha256(raw).hexdigest())
+    except DocumentHistoryError as exc:
+        if exc.code == "CONFLICT":
+            return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
+        return {"status": "error", "error_code": exc.code, "error": str(exc)}
+    except (OSError, RuntimeError, ValueError):
+        return {"status": "error", "error_code": "RECOVERY_REQUIRED",
+                "error": "document publication could not be confirmed"}
     if result.get("conflict"):
         return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
     if result.get("ok"):
@@ -140,7 +149,6 @@ def _revert_on_machine(session_id: str, project: Any, path: str, folders: Iterab
                        reverse: Callable[[str], tuple[str, dict] | None]) -> dict:
     """:func:`revert_review_hunk` for a file on the machine that keeps the project's folder."""
     from ..files import remote
-    from ..files.mutations import _saved
     from .machine_folder import MachineFolder, project_folder
 
     if path.startswith("machine://"):
@@ -156,7 +164,7 @@ def _revert_on_machine(session_id: str, project: Any, path: str, folders: Iterab
     there = remote.Remote(replace(project, path=str(holding)), root.fs)
     name = str(target.relative_to(holding))
     return _reverted(lambda: remote.content(there, name)[0],
-                     lambda raw, revision: _saved(lambda: remote.replace(there, name, raw, revision)), reverse)
+                     lambda raw, revision: remote.replace(there, name, raw, revision), reverse)
 
 
 def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: str | None,
@@ -192,13 +200,12 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
         project, root = _project_holding(target) or (project, root)
     if not target.is_relative_to(root) or target == root:
         return {"status": "error", "error_code": "OUTSIDE_PROJECT", "error": "the file is outside the project folder"}
-    from ..files.mutations import _write_file
 
     def read() -> bytes:
         if target.stat().st_size > _MAX_FILE_BYTES:
             raise TooLarge(target)
         return target.read_bytes()
 
-    return _reverted(read, lambda raw, revision: _write_file(
-        project.id, target.relative_to(root).as_posix(), raw, None, expected_revision=revision,
+    return _reverted(read, lambda raw, revision: DocumentHistory().publish(
+        project.id, target.relative_to(root).as_posix(), raw, baseline_revision=revision,
         idempotency_key=idempotency_key, editor_id="review-hunk"), reverse)

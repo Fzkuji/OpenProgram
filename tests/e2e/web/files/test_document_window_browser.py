@@ -181,7 +181,7 @@ def test_document_concurrent_flush_and_invalid_response_preserve_draft(browser_p
     assert errors == []
 
 
-def test_document_blob_store_keeps_binary_bytes_and_enforces_text_limit(browser_page):
+def test_document_blob_store_keeps_binary_bytes_and_enforces_its_limit(browser_page):
     page, _state, errors = browser_page
     page.goto("https://document.test/controller")
     result = page.evaluate("""async () => {
@@ -193,11 +193,11 @@ def test_document_blob_store_keeps_binary_bytes_and_enforces_text_limit(browser_
       const bytes=Array.from(new Uint8Array(await (await store.get(record.key)).latestDraft.arrayBuffer()));
       let rejected=false;
       try {await store.put({...record,storageVersion:version,
-        latestDraft:new Blob([new Uint8Array(8*1024*1024+1)],{type:'text/plain'})});}
+        latestDraft:new Blob([new Uint8Array(64*1024*1024+1)],{type:'text/plain'})});}
       catch(error){rejected=error.name==='QuotaExceededError';}
       const retained=Array.from(new Uint8Array(await (await store.get(record.key)).latestDraft.arrayBuffer()));
       await store.delete(record.key,version);
-      return {bytes,rejected,retained,remaining:await store.list('quota')};
+      return {bytes,rejected,retained,remaining:await store.list('quota','a.bin')};
     }""")
     assert result == {"bytes": [0, 255, 128, 1], "rejected": True,
                       "retained": [0, 255, 128, 1], "remaining": []}
@@ -213,12 +213,12 @@ def test_unmounted_blob_draft_blocks_rename_and_flushes_before_close(browser_pag
         latestDraft:new Blob([new Uint8Array([0,255,128,1])]),baselineRevision:'a'.repeat(64),
         generation:1,editorId:'editor',updatedAt:Date.now(),storageVersion:0};
       await store.put(record);
-      const dirty=await documentDraftLifecycle.hasDirtyDraftsForPath('inactive','a.bin');
+      const dirty=await documentDraftLifecycle.hasDocumentDraftsForPath('inactive','a.bin');
       let calls=0;
-      const renamed=await documentDraftLifecycle.runServerRenameWithDrafts('inactive','a.bin','b.bin',
-        async()=>{calls++;return {status:'ready'}},async()=>({status:'ready'}));
+      const renamed=await documentDraftLifecycle.renameWithoutDrafts('inactive','a.bin','b.bin',
+        async()=>{calls++;return {status:'ready'}});
       const closed=await documentDraftLifecycle.flushFileDocumentsBeforeClose([{projectId:'inactive',path:'a.bin'}]);
-      return {dirty,calls,renamed:renamed.ok,closed,remaining:await store.list('inactive')};
+      return {dirty,calls,renamed:renamed.ok,closed,remaining:await store.list('inactive','a.bin')};
     }""")
     assert result == {"dirty": True, "calls": 0, "renamed": False, "closed": True, "remaining": []}
     assert state["writes"] == [bytes([0, 255, 128, 1])]
@@ -256,9 +256,8 @@ def test_rename_temporarily_disables_editor_and_failure_reenables_it(browser_pag
     editor = page.locator("textarea:visible")
     expect(editor).to_have_value("old")
     page.evaluate("""() => {
-      window.pendingRename=documentDraftLifecycle.runServerRenameWithDrafts('p','notes.md','renamed.md',
-        () => new Promise(resolve => {window.finishRename=()=>resolve({status:'error',error:'denied'})}),
-        async()=>({status:'ready'}));
+      window.pendingRename=documentDraftLifecycle.renameWithoutDrafts('p','notes.md','renamed.md',
+        () => new Promise(resolve => {window.finishRename=()=>resolve({status:'error',error:'denied'})}));
     }""")
     expect(editor).to_be_disabled()
     page.wait_for_function("typeof window.finishRename === 'function'")

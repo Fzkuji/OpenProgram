@@ -55,9 +55,6 @@ const { PersistentFilePanes } = await import("../../../components/center-tabs/fi
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
 const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
-const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-after(() => setDraftStoreAdapterForTests(null));
 const props = { projectId: "p", path: "docs/a.md" };
 function reset() { tabs.setState({ tabs: [], activeId: null, groups: [], splitWebTabId: null, fileSectionRequests: {} }); }
 function request(id = tabs.getState().activeId) { return tabs.getState().fileSectionRequests[id]; }
@@ -145,7 +142,7 @@ function documentRecords() {
 function navigation(id) { const current = request(id); return current ? { request: current, consume: sequence => tabs.getState().consumeFileSection(id, sequence) } : undefined; }
 
 test("delayed real document load consumes only after current text renders and repeated intent scrolls again", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   let release;
   const response = new Promise(resolve => { release = resolve; });
   const controller = new DocumentController({ projectId: "p", path: "delayed.md", draftStore: documentRecords(), fetchImpl: () => response });
@@ -163,7 +160,7 @@ test("delayed real document load consumes only after current text renders and re
 });
 
 test("requested active alias keeps one real controller and dirty editor bytes while showing preview", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const controller = new DocumentController({ projectId: "p", path: "dirty.md", draftStore: documentRecords(), debounceMs: 60000, maxDebounceMs: 60000 });
   await controller.hydrate({ bytes: "# Disk", revision: "a".repeat(64) }); controller.update("# Unsaved\n\n[local](#unsaved)");
   const aliases = [{ id: "alias-a", kind: "file", projectId: "p", path: "dirty.md" }, { id: "f:p:dirty.md", kind: "file", projectId: "p", path: "dirty.md" }];
@@ -204,7 +201,7 @@ test("a duplicate document opened through page history binds the actual independ
 });
 
 test("retained version local navigation uses that version and cross-file links open current target", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const seen = [];
   const controller = new DocumentController({ projectId: "p", path: "history.md", draftStore: documentRecords(), fetchImpl: async url => {
     seen.push(String(url));
@@ -228,7 +225,7 @@ test("retained version local navigation uses that version and cross-file links o
 });
 
 test("a section request for a non-Markdown target terminates with visible status", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const controller = new DocumentController({ projectId: "p", path: "plain.txt", draftStore: documentRecords() });
   await controller.hydrate({ bytes: "plain", revision: "a".repeat(64) });
   tabs.getState().openFileTab("p", "plain.txt", { section: "#missing" }); const id = tabs.getState().activeId;
@@ -241,7 +238,7 @@ test("a section request for a non-Markdown target terminates with visible status
 });
 
 test("failed document load reports failure and consumes pending intent", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const controller = new DocumentController({ projectId: "p", path: "failed.md", draftStore: documentRecords(), fetchImpl: async () => { throw new Error("Synthetic read failure"); } });
   tabs.getState().openFileTab("p", "failed.md", { section: "#missing" }); const id = tabs.getState().activeId;
   try {
@@ -254,7 +251,7 @@ test("failed document load reports failure and consumes pending intent", async (
 
 for (const delayed of [false, true]) {
   test(`binary Markdown ${delayed ? "loaded asynchronously" : "already loaded"} consumes section intent with visible status`, async () => {
-    reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+    reset();
     let release;
     const response = new Promise(resolve => { release = resolve; });
     const path = delayed ? "delayed-binary.md" : "binary.md";

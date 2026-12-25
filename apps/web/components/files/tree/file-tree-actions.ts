@@ -1,13 +1,12 @@
 "use client";
 import type { Dispatch, SetStateAction } from "react";
-import { hasDocumentDraftsForPath } from "@/lib/files/drafts/file-drafts";
-import { clearFileDraftsForPath, loadFileDraftsForPath, runServerRenameWithDrafts, type ServerRenameResult } from "@/lib/files/files-shared";
+import { hasDocumentDraftsForPath, renameWithoutDrafts } from "@/lib/files/drafts/file-drafts";
 import { absolutePathIn } from "@/lib/files/prose-file-paths";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { treeClipboard } from "../explorer/tree-context-menu";
 import { copyText } from "../explorer/explorer-header";
 import { baseOf, joinPath, parentOf, projectAbsPath } from "./file-tree-query";
-import { asServerRenameResult, type FileOperation } from "./file-tree-operation";
+import type { FileOperation } from "./file-tree-operation";
 import { showToast } from "@/lib/format-utils/toast";
 
 type Selection = { path: string; type: "file" | "dir" } | null;
@@ -93,15 +92,9 @@ export function createFileTreeActions({
     if (root) copyText(absolutePathIn(root, rel));
   }
 
-  /** Move one entry on the server, carrying unsaved drafts and open tabs. */
+  /** Move one entry on the server, and the open tabs with it. */
   async function moveOne(from: string, to: string, refresh: string[]): Promise<boolean> {
-    const result = await runServerRenameWithDrafts(
-      projectId,
-      from,
-      to,
-      async (): Promise<ServerRenameResult> => asServerRenameResult(await fileOp("rename", { path: from, new_path: to }, refresh)),
-      async (): Promise<ServerRenameResult> => asServerRenameResult(await fileOp("rename", { path: to, new_path: from }, refresh), "recovery_required"),
-    );
+    const result = await renameWithoutDrafts(projectId, from, to, () => fileOp("rename", { path: from, new_path: to }, refresh));
     if (result.ok) retargetOpenTabs(from, to);
     else if (result.message) showToast(result.message, { tone: "error" });
     return result.ok;
@@ -163,56 +156,10 @@ export function createFileTreeActions({
       ), { tone: "error" });
       return;
     }
-    const drafts = await loadFileDraftsForPath(projectId, path);
-    const hasDraft = drafts.length > 0;
-    let retainDrafts = false;
-    if (hasDraft) {
-      const choice = window.prompt(text(
-        "Unsaved changes: type save, export, or discard to continue deleting.",
-        "存在未保存修改：请输入 save（保存）、export（导出保留）或 discard（丢弃）后继续删除。",
-      ), "discard")?.trim().toLowerCase();
-      if (choice === "save") {
-        for (const entry of drafts) {
-          const saved = await fileOp("write", {
-            path: entry.path,
-            content: entry.draft.draft,
-            expected_mtime: entry.draft.baselineMtime,
-            baseline_revision: entry.draft.baselineRevision,
-          }, [parentOf(entry.path)]);
-          if (saved.status !== "ready") return;
-        }
-      } else if (choice === "export") {
-        // Browsers do not confirm download completion. Keep the durable copy.
-        retainDrafts = true;
-        try {
-          for (const entry of drafts) {
-            const blob = new Blob([entry.draft.draft], { type: "text/plain;charset=utf-8" });
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement("a");
-            anchor.href = url;
-            anchor.download = entry.path.replaceAll("/", "__");
-            anchor.click();
-            URL.revokeObjectURL(url);
-          }
-        } catch {
-          showToast(text("Unable to export every local draft; deletion was cancelled.", "无法导出全部本地草稿；已取消删除。"), { tone: "error" });
-          return;
-        }
-      } else if (choice !== "discard") {
-        return;
-      }
-    }
     const deleted = await fileOp("delete", { path }, [parentOf(path)]);
     if (deleted.status !== "ready") return;
     setSelected(current => current && (current.path === path || current.path.startsWith(path + "/")) ? { path: parentOf(path), type: "dir" } : current);
     setDetailsPath(current => current && (current === path || current.startsWith(path + "/")) ? null : current);
-    if (hasDraft && !retainDrafts) {
-      const cleared = await clearFileDraftsForPath(projectId, path);
-      if (!cleared.ok) {
-        showToast(cleared.message ?? text("Unable to discard the local draft; tabs remain open.", "无法丢弃本地草稿；文件标签仍保持打开。"), { tone: "error" });
-        return;
-      }
-    }
     // Close any center tab now pointing at a deleted file (the path
     // itself, or anything under a deleted dir).
     const s = useCenterTabs.getState();

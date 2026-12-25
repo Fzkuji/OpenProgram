@@ -2307,19 +2307,19 @@ class CheckpointStore:
 
     def publish_document(
         self, operation_id: str, target_path: str | Path, source_path: str | Path,
-        *, expected_revision: str | None = None, expected_mtime: int | float | None = None,
+        *, expected_revision: str | None = None,
         fingerprint: str, metadata: dict | None = None, make_below: str | None = None,
     ) -> dict:
         with self._manual_operation_lock(operation_id):
             return self._publish_document_locked(
                 operation_id, target_path, source_path,
-                expected_revision=expected_revision, expected_mtime=expected_mtime,
+                expected_revision=expected_revision,
                 fingerprint=fingerprint, metadata=metadata, make_below=make_below,
             )
 
     def _publish_document_locked(
         self, operation_id: str, target_path: str | Path, source_path: str | Path,
-        *, expected_revision: str | None = None, expected_mtime: int | float | None = None,
+        *, expected_revision: str | None = None,
         fingerprint: str, metadata: dict | None = None, make_below: str | None = None,
     ) -> dict:
         """Durably publish one bounded ordinary file and return its receipt.
@@ -2362,8 +2362,6 @@ class CheckpointStore:
         current_revision = before.get("sha256") if before["kind"] == "regular" else "absent"
         if expected_revision is not None and expected_revision != current_revision:
             raise MutationJournalError("document baseline does not match")
-        if expected_mtime is not None and target_info is not None and target_info.st_mtime != expected_mtime:
-            raise MutationJournalError("document mtime does not match")
         parent_chain = self._capture_parent_chain(str(target), make_below=make_below)
         if before.get("kind") == "regular":
             before["blob_path"] = str(operation_dir / before["blob_ref"])
@@ -2375,7 +2373,7 @@ class CheckpointStore:
             "version": 1, "status": "prepared", "operation_id": operation_id,
             "transaction_id": f"document_{uuid.uuid4().hex}", "fingerprint": fingerprint,
             "metadata": metadata or {}, "expected_revision": expected_revision,
-            "expected_mtime": expected_mtime, "target_path": str(target),
+            "target_path": str(target),
             "actions": [{"path": str(target), "expected_current": before_state,
                           "target": target_state, "rollback": before_state, "state": "pending", "error": None}],
             "before": self._manual_descriptor(before), "after": self._manual_descriptor(candidate),

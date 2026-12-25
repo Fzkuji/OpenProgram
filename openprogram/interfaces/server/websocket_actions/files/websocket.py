@@ -15,7 +15,6 @@ from .mutations import _delete_entry
 from .mutations import _read_file
 from .mutations import _rename_entry
 from .mutations import _reveal_entry
-from .mutations import _write_file
 from .query import _query_error
 from .query import _search_query
 from .query import _tree_query
@@ -134,7 +133,7 @@ async def handle_project_file_operation_status(ws, cmd: dict) -> None:
         result = {"status": "error", "error_code": "INVALID_REQUEST",
                   "error": "project_id, operation_action, and idempotency_key are required"}
     elif operation_action not in {
-        "project_file_write", "project_file_create", "project_file_rename",
+        "project_file_create", "project_file_rename",
         "project_file_copy", "project_file_delete",
     }:
         result = {"status": "error", "error_code": "INVALID_REQUEST",
@@ -167,43 +166,6 @@ async def handle_project_file_operation_status(ws, cmd: dict) -> None:
     }
     await ws.send_text(json.dumps({
         "type": "project_file_operation_status_result", "data": payload,
-    }, default=str))
-
-
-async def handle_project_file_write(ws, cmd: dict) -> None:
-    project_id = (cmd.get("project_id") or "").strip()
-    path = cmd.get("path") or ""  # no .strip() — see handle_project_file_tree
-    content = cmd.get("content")
-    expected_mtime = cmd.get("expected_mtime")
-    if not isinstance(expected_mtime, (int, float)):
-        expected_mtime = None
-    expected_revision = cmd.get("baseline_revision")
-    if not isinstance(expected_revision, str) or not expected_revision:
-        expected_revision = None
-    if not isinstance(content, str):
-        result: dict = {"error": "content must be a string"}
-    else:
-        loop = asyncio.get_event_loop()
-        mutation_payload = {"path": path, "content": content,
-                            "expected_mtime": expected_mtime}
-        if expected_revision is not None:
-            mutation_payload["baseline_revision"] = expected_revision
-        result = await loop.run_in_executor(
-            None, lambda: _durable_file_action(
-                project_id, "project_file_write", cmd.get("idempotency_key"),
-                mutation_payload,
-                lambda: _write_file(
-                    project_id, path, content, expected_mtime, expected_revision,
-                    cmd.get("idempotency_key"), cmd.get("editor_id", "manual"),
-                ),
-            ),
-        )
-    payload = {"project_id": project_id, "path": path,
-               "action": "project_file_write", "request_id": _request_id(cmd)}
-    payload.update(reply(_normalise_mutation_result(result)))
-    await ws.send_text(json.dumps({
-        "type": "project_file_write_result",
-        "data": payload,
     }, default=str))
 
 
@@ -331,7 +293,6 @@ ACTIONS = {
     "project_text_search": handle_project_text_search,
     "project_file_read": handle_project_file_read,
     "project_file_operation_status": handle_project_file_operation_status,
-    "project_file_write": handle_project_file_write,
     "project_file_create": handle_project_file_create,
     "project_file_rename": handle_project_file_rename,
     "project_file_copy": handle_project_file_copy,

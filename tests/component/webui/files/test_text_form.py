@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import codecs
 import hashlib
-import json
 import uuid
 from types import SimpleNamespace
 
@@ -12,8 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from openprogram.host.machines.remote import ABSENT, ChangedThere, RemoteStat
-from openprogram.interfaces.server.websocket_actions import files as ws_files
-from openprogram.interfaces.server.websocket_actions.files import mutations, remote
+from openprogram.interfaces.server.websocket_actions.files import remote
 from openprogram.interfaces.server.websocket_actions.turn_files import hunk as review
 from openprogram.programs._host.runtime import get as get_tool
 from openprogram.programs.tools.files import _remote as machine_tools
@@ -109,15 +107,6 @@ def place(request, tmp_path, monkeypatch, web_app, as_owner):
     def write(text: str) -> str:
         return tool("write", content=text)
 
-    def websocket(text: str, revision: str) -> dict:
-        sent = []
-
-        async def send_text(said):
-            sent.append(json.loads(said)["data"])
-        asyncio.run(ws_files.handle_project_file_write(SimpleNamespace(send_text=send_text), {
-            "project_id": "p1", "path": "f.txt", "content": text, "baseline_revision": revision}))
-        return sent[0]
-
     def document(text: str, revision: str, key: str = ""):
         return client.put("/api/documents/content", params={"project_id": "p1", "path": "f.txt"}, content=text.encode(),
                           headers={"X-Baseline-Revision": revision, "Idempotency-Key": key or uuid.uuid4().hex, "X-Document-Text": "true"})
@@ -127,12 +116,12 @@ def place(request, tmp_path, monkeypatch, web_app, as_owner):
             return review.revert_review_hunk("s1", str(file), hunk, None)
         return review._reverted(
             lambda: machine.read_bytes("/p/f.txt"),
-            lambda raw, revision: mutations._saved(lambda: remote.replace(there, "f.txt", raw, revision)),
+            lambda raw, revision: remote.replace(there, "f.txt", raw, revision),
             lambda text: (found, {}) if (found := review.reverse_hunk(
                 text, hunk["old_lines"], hunk["new_lines"], hunk["new_start"])) is not None else None)
 
     yield SimpleNamespace(put=put, get=lambda: file.read_bytes() if machine is None else machine.files["/p/f.txt"],
-                          write=write, tool=tool, websocket=websocket, document=document, revert=revert, client=client)
+                          write=write, tool=tool, document=document, revert=revert, client=client)
     client.close()
 
 
@@ -145,9 +134,6 @@ def test_a_new_text_changes_nothing_but_its_lines(place, monkeypatch, kind):
     assert shown.headers["X-Document-Encoding"] and shown.headers["X-Document-Revision"] == digest(raw)
     text = shown.content.decode("utf-8").replace("\r\n", "\n").replace("value = 1", "value = 2")
 
-    assert place.websocket(text, digest(raw))["ok"]
-    assert place.get() == changed(raw)
-    place.put(raw)
     key = uuid.uuid4().hex
     for _ in range(2):  # An answer that was lost: the same save comes again.
         saved = place.document(text, digest(raw), key)
@@ -185,10 +171,8 @@ def test_a_file_in_an_unknown_encoding(place, monkeypatch):
     place.put(raw)
     refused = place.document("x\n", digest(raw))
     assert refused.status_code == 422 and refused.json()["error"] == "NOT_STORABLE"
-    assert place.websocket("x\n", digest(raw))["error_code"] == "NOT_STORABLE"
     # Another program changed it: that is what the answer says, not the encoding.
     assert place.document("x\n", digest(b"earlier")).status_code == 409
-    assert place.websocket("x\n", digest(b"earlier"))["error_code"] == "CONFLICT"
     assert place.get() == raw
     assert "in UTF-8" in place.write("é\n")
 
