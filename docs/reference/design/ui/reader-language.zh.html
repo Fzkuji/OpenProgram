@@ -1,6 +1,6 @@
 <title>OpenProgram 自身文字的语言：设计</title>
 <meta name="description" content="Worker、命令行和聊天渠道如何得知读者的语言，以及哪些文字从不随语言改变。">
-<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs apps/web/scripts/lint/rules/one-language.mjs apps/web/scripts/lint/texts.mjs apps/desktop/main/app-language.js apps/desktop/main/menu-language.js apps/desktop/tests/check-texts.js apps/cli/tests/rendering/translation.test.ts">
+<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs apps/web/scripts/lint/rules/one-language.mjs apps/web/scripts/lint/texts.mjs apps/desktop/main/app-language.js apps/desktop/main/menu-language.js apps/desktop/tests/check-texts.js apps/cli/tests/rendering/translation.test.ts tests/contracts/repository/test_terms.py">
 <h1>OpenProgram 自身文字的语言：设计</h1>
 <p>Worker 的每句话都在使用它的地方写成英文和中文：<code translate="no">tr("Stopped.", "已停止。")</code>。输出哪一种取决于提出请求的人，而不是进程。</p>
 
@@ -45,6 +45,24 @@
 <li>三者使用同一个查找程序 <code translate="no">apps/web/scripts/lint/texts.mjs</code>。中文是下一个参数或列表元素、条件的另一个分支，或同一对象的 <code translate="no">zh</code> 时，视为写在该文字旁边。</li>
 <li>网页和桌面 App 只在文字确定会显示给人时报告：元素的文字、标签、标题、提示、占位文字、说明、消息或错误，以及显示文字的调用的参数。终端界面对每个句子都报告，例外列在它的测试中。</li>
 <li>在所有语言中都相同的文字，在同一行或上一行用注释写明原因：<code translate="no">// one language: a product's name</code>。整个文件都是这类文字时，写一次 <code translate="no">// one language in this file: names of browsers</code>。</li>
+</ul>
+
+<h2 id="terms">一个事物一个中文词</h2>
+<p>英文里 session 和 conversation 指同一个事物，中文统一写<code translate="no">对话</code>。<code translate="no">tests/contracts/repository/test_terms.py</code> 读取这张表，并检查网页、桌面 App、终端界面、手机 App、Worker 和命令行帮助里的每一对文字。</p>
+<table class="stack fixed" id="terms-table">
+<thead><tr><th scope="col">英文</th><th scope="col">中文</th><th scope="col">不用</th></tr></thead>
+<tbody>
+<tr><th scope="row">conversation, chat, session</th><td><code translate="no">对话</code></td><td><code translate="no">会话</code></td></tr>
+<tr><th scope="row">agent</th><td>Agent</td><td><code translate="no">智能体</code>, <code translate="no">代理</code></td></tr>
+<tr><th scope="row">sub-agent, subagent</th><td><code translate="no">子 Agent</code></td><td><code translate="no">子智能体</code>, <code translate="no">子代理</code></td></tr>
+<tr><th scope="row">waiting for approval, waiting for an approval, asks for approval, ask for approval, approval required, pending approval, requires approval, requests approval</th><td><code translate="no">审批</code></td><td><code translate="no">批准</code></td></tr>
+<tr><th scope="row">thinking effort, reasoning effort</th><td><code translate="no">思考强度</code></td><td><code translate="no">思考力度</code>, <code translate="no">推理强度</code>, <code translate="no">推理力度</code></td></tr>
+<tr><th scope="row">need you, needs you, waiting for you</th><td><code translate="no">需要你处理</code></td><td><code translate="no">等待你处理</code>, <code translate="no">等你处理</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>不同的事物保留自己的词：proxy 是<code translate="no">代理</code>，approve 是<code translate="no">批准</code>；登录、桌面和终端的 session 分别是<code translate="no">登录会话</code>、<code translate="no">桌面会话</code>和<code translate="no">终端会话</code>。</li>
+<li>供搜索用的词（命令面板和设置）也列出其他说法，因为有人会这样输入。</li>
 </ul>
 
 <h2>命令行的帮助</h2>

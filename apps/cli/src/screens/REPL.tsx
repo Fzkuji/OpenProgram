@@ -360,7 +360,7 @@ export const REPL: React.FC<REPLProps> = ({
     if (ended) {
       // Nothing of it is handed to another conversation, and it ends here.
       if (left) turn.finish();
-      void privateChat.end(ended).then(outcome => pushSystem(outcome === 'deleted' ? tr('The private chat was deleted.', '私密会话已删除。') : outcome ? PRIVATE_ELSEWHERE() : PRIVATE_LEFT_OVER()));
+      void privateChat.end(ended).then(outcome => pushSystem(outcome === 'deleted' ? tr('The private chat was deleted.', '私密对话已删除。') : outcome ? PRIVATE_ELSEWHERE() : PRIVATE_LEFT_OVER()));
     } else if (left && selectedId.current === unstoredRef.current) {
       // No list names this conversation unless the Worker has stored it, so
       // its queue may never be seen again.
@@ -466,7 +466,7 @@ export const REPL: React.FC<REPLProps> = ({
     },
     setThinkingEffort, restorePermission,
     learnPrivate: id => {
-      if (privateChat.learn(id)) pushSystem(tr('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.', '私密会话。它是在其他位置开始的，在这里离开不会删除它；/delete 可删除。'));
+      if (privateChat.learn(id)) pushSystem(tr('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.', '私密对话。它是在其他位置开始的，在这里离开不会删除它；/delete 可删除。'));
     },
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
@@ -521,7 +521,7 @@ export const REPL: React.FC<REPLProps> = ({
     if (privateChat.isPrivate) {
       typedTextRef.current = '';
       if (!privateChat.owns(conversationId)) { app.exit(); return; }
-      pushSystem(tr('Deleting the private chat…', '正在删除私密会话…'));
+      pushSystem(tr('Deleting the private chat…', '正在删除私密对话…'));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const limitReached = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 5000); });
       void Promise.race([privateChat.endAll(), limitReached]).then(isDeleted => {
@@ -645,7 +645,7 @@ export const REPL: React.FC<REPLProps> = ({
       const expectedBranch = queue.expectedBranch();
       if (expectedBranch === undefined) {
         park(chatText, placed);
-        pushSystem(tr('Message queued until the conversation’s branch loads.', '消息已排队，等待会话分支加载。'));
+        pushSystem(tr('Message queued until the conversation’s branch loads.', '消息已排队，等待对话分支加载。'));
         return;
       }
       // `@path` to an image or PDF attaches it, like a pasted path.
@@ -759,7 +759,7 @@ export const REPL: React.FC<REPLProps> = ({
           });
       };
       if (privateChat.isPrivate && /^\/(rename|export|e)(\s|$)/i.test(text)) {
-        pushSystem(/^\/rename/i.test(text) ? tr('A private chat has no title to change.', '私密会话没有可更改的标题。') : tr('A private chat is not exported. /copy copies the last reply.', '私密会话不能导出。/copy 可复制最近一条回复。'));
+        pushSystem(/^\/rename/i.test(text) ? tr('A private chat has no title to change.', '私密对话没有可更改的标题。') : tr('A private chat is not exported. /copy copies the last reply.', '私密对话不能导出。/copy 可复制最近一条回复。'));
         return;
       }
       const isWork = handleWorkSlash(text, {
@@ -789,7 +789,7 @@ export const REPL: React.FC<REPLProps> = ({
           }
           if (!conversationId || selectedId.current !== conversationId || !queue.stillSelected()
             || queue.expectedBranch() === undefined || turn.waitingForView || client.getState() !== 'connected') {
-            pushSystem(tr('Goal command not sent. Wait for this conversation to load and try again.', '目标命令未发送。请等待此会话加载后重试。'));
+            pushSystem(tr('Goal command not sent. Wait for this conversation to load and try again.', '目标命令未发送。请等待此对话加载后重试。'));
             return;
           }
           turn.submitControl(conversationId, id => client.sendNow({
@@ -832,7 +832,7 @@ export const REPL: React.FC<REPLProps> = ({
           }
           const lines = [
             `OpenProgram · ${stats.agent?.name ?? '—'} · ${stats.agent?.model ?? '—'}`,
-            tr(`${stats.programs_count ?? 0} programs · ${stats.skills_count ?? 0} skills · ${stats.agents_count ?? 0} agents · ${stats.conversations_count ?? 0} sessions`, `${stats.programs_count ?? 0} 个程序 · ${stats.skills_count ?? 0} 个技能 · ${stats.agents_count ?? 0} 个 Agent · ${stats.conversations_count ?? 0} 个会话`),
+            tr(`${stats.programs_count ?? 0} programs · ${stats.skills_count ?? 0} skills · ${stats.agents_count ?? 0} agents · ${stats.conversations_count ?? 0} sessions`, `${stats.programs_count ?? 0} 个程序 · ${stats.skills_count ?? 0} 个技能 · ${stats.agents_count ?? 0} 个 Agent · ${stats.conversations_count ?? 0} 个对话`),
           ];
           if (stats.top_programs?.length) {
             lines.push(`${tr('programs:', '程序：')} ${stats.top_programs.map((p) => p.name).filter(Boolean).join(' · ')}`);
@@ -876,7 +876,7 @@ export const REPL: React.FC<REPLProps> = ({
             if (!await reads.older() || selectedId.current !== conversationId) throw new Error(tr('the older messages could not be read', '未能读取更早的消息'));
           }
           const lines: string[] = [
-            tr(`# OpenProgram session ${conversationId ?? '(unsaved)'}`, `# OpenProgram 会话 ${conversationId ?? '(unsaved)'}`),
+            tr(`# OpenProgram session ${conversationId ?? '(unsaved)'}`, `# OpenProgram 对话 ${conversationId ?? '(unsaved)'}`),
             `agent: ${agent ?? '—'}`,
             `model: ${model ?? '—'}`,
             '',

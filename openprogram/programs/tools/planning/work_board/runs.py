@@ -349,10 +349,10 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
             db.delete_session(session_id)
             if outside is None:
                 raise BoardError("agent_missing", f"There is no agent {agent!r} any more. Choose another one for this task.",
-                                 f"已没有智能体“{agent}”，请为这个任务选择另一个。")
+                                 f"已没有 Agent“{agent}”，请为这个任务选择另一个。")
             raise BoardError("agent_missing", outside.removeprefix("[agent error]").replace(
                 "Until then, pick another agent or do the work yourself.", "Or choose another agent for this task.").strip(),
-                f"“{agent}”在项目所在的设备上不可用，请先安装它，或为这个任务选择另一个智能体。")
+                f"“{agent}”在项目所在的设备上不可用，请先安装它，或为这个任务选择另一个 Agent。")
         provider, model = split_ref(outside)
         harness = HARNESS_IDS.get(provider)
         values = {"provider_override": provider, "harness": harness, "model_override": model or "default"}
@@ -377,7 +377,7 @@ def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent
                                         automation=AUTOMATION)
     except BranchTaken as exc:
         raise BoardError("busy", "Its conversation is answering now; wait for the reply or stop it first.",
-                         "它的会话正在回复。请等待回复结束，或先停止它。") from exc
+                         "它的对话正在回复。请等待回复结束，或先停止它。") from exc
     _watch_spending(project_id, board, execution_id)
     return execution_id
 
@@ -837,7 +837,7 @@ def plan(project_id: str, goal: str, agent: str = "") -> str:
     if agent and outside_helper(agent) is not None:
         raise BoardError("agent_unsuited", "An outside agent cannot use the board. Choose one of the Agents here; it can "
                                            "give tasks to outside agents.",
-                         "外部智能体无法使用看板。请选择这里的智能体，它可以把任务交给外部智能体。")
+                         "外部 Agent 无法使用看板。请选择这里的 Agent，它可以把任务交给外部 Agent。")
     project = tasks.require_project(project_id)
     with lock_of(project_id):  # two windows do not open two coordinators
         return _plan(project, tasks.board_of(project_id), goal, agent)
@@ -853,7 +853,7 @@ def _plan(project: Any, board: ProjectWorkBoard, goal: str, agent: str) -> str:
     if now and conversation_exists(now):
         if Running().sessions.get(now):
             raise BoardError("busy", "The coordinator is answering now; write to it in its conversation or wait.",
-                             "协调智能体正在回复。请等待，或在它的会话中写消息。")
+                             "协调 Agent 正在回复。请等待，或在它的对话中写消息。")
     else:
         now = ""
     if now and not agent:
@@ -920,7 +920,7 @@ def accept(project_id: str, item_id: str, *, merge: bool = True, by_agent: bool 
     if by_agent and not board.settings().get("agent_accepts"):
         raise BoardError("person_accepts", "On this board the person accepts finished tasks.")
     if Running().of(item):
-        raise BoardError("running", "Its conversation is working again; wait for it to finish.", "它的会话又在工作，请等待结束。")
+        raise BoardError("running", "Its conversation is working again; wait for it to finish.", "它的对话又在工作，请等待结束。")
     with lock_of(project_id):
         item = tasks.item_of(board, item.item_id)
         if item.status != "review":

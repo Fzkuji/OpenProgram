@@ -9,23 +9,23 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>打开对话。直接运行时先询问终端界面或网页界面，没有 worker 时自动启动。</td></tr>
-<tr><th scope="row"><code translate="no">--print PROMPT</code></th><td>一次性提示：打印回复后退出。在当前目录工作，一直运行到模型给出回答；失败时错误写到 stderr，以非零码退出。在自己的进程里运行时，除这一轮外不发任何模型请求，记忆留给下一个 worker：会话标题就用从提示截出的那一个</td></tr>
-<tr><th scope="row"><code translate="no">--print</code>，被停止</th><td>Ctrl-C 或 SIGTERM 会请求停止回合。CLI 最多等待 30 秒，若再次收到信号，等待上限改为从发出取消请求起算 2 秒。CLI 写入指定的用量和记录文件，并按首次信号退出（Ctrl-C 为 130，SIGTERM 为 143，SIGHUP 为 129）。若 Worker 未确认停止，请先核对会话再重新发送。</td></tr>
+<tr><th scope="row"><code translate="no">--print PROMPT</code></th><td>一次性提示：打印回复后退出。在当前目录工作，一直运行到模型给出回答；失败时错误写到 stderr，以非零码退出。在自己的进程里运行时，除这一轮外不发任何模型请求，记忆留给下一个 worker：对话标题就用从提示截出的那一个</td></tr>
+<tr><th scope="row"><code translate="no">--print</code>，被停止</th><td>Ctrl-C 或 SIGTERM 会请求停止回合。CLI 最多等待 30 秒，若再次收到信号，等待上限改为从发出取消请求起算 2 秒。CLI 写入指定的用量和记录文件，并按首次信号退出（Ctrl-C 为 130，SIGTERM 为 143，SIGHUP 为 129）。若 Worker 未确认停止，请先核对对话再重新发送。</td></tr>
 <tr><th scope="row"><code translate="no">-p</code>、<code translate="no">--print -</code></th><td><code translate="no">-p</code> 即 <code translate="no">--print</code>。不给提示或给 <code translate="no">-</code> 时从 stdin 读提示；给了提示又有管道输入时，输入作为 <code translate="no">&lt;stdin&gt;</code> 块附上。提示为空时以 2 退出</td></tr>
 <tr><th scope="row"><code translate="no">--output-format FORMAT</code></th><td><code translate="no">--print</code> 写到 stdout 的内容：<code translate="no">text</code>（回复）、<code translate="no">json</code>（一条运行结束记录）或 <code translate="no">stream-json</code>（每行一个事件，init 在前、result 在后）；<code translate="no">--include-partial-messages</code> 在流里加上文字和推理的增量</td></tr>
 <tr><th scope="row"><code translate="no">--permission-mode MODE</code></th><td>只用于这一次 <code translate="no">--print</code> 的权限模式：<code translate="no">ask</code>、<code translate="no">acceptEdits</code>、<code translate="no">plan</code>、<code translate="no">auto</code>、<code translate="no">bypass</code>。需要询问的调用直接被拒绝，因为没人能回答；拒绝写到 stderr，运行仍以 0 退出</td></tr>
-<tr><th scope="row"><code translate="no">--continue</code>、<code translate="no">--session-id ID</code>、<code translate="no">--at REF</code></th><td><code translate="no">--continue</code>（<code translate="no">-c</code>）在这个文件夹最近的会话上运行；<code translate="no">--session-id</code> 用这个 id 开新会话，已存在则失败；<code translate="no">--at</code> 配合 <code translate="no">--resume</code> 或 <code translate="no">--continue</code>，选定分支或在某条消息之后运行</td></tr>
-<tr><th scope="row"><code translate="no">--standalone</code>、<code translate="no">--no-project-binding</code>、<code translate="no">--no-web</code></th><td>在本进程运行而不是交给 App 的 Worker；新会话保存在 profile 里，不往文件夹写任何东西；这一轮不用网页工具，也不用 Provider 自带的搜索</td></tr>
+<tr><th scope="row"><code translate="no">--continue</code>、<code translate="no">--session-id ID</code>、<code translate="no">--at REF</code></th><td><code translate="no">--continue</code>（<code translate="no">-c</code>）在这个文件夹最近的对话上运行；<code translate="no">--session-id</code> 用这个 id 开新对话，已存在则失败；<code translate="no">--at</code> 配合 <code translate="no">--resume</code> 或 <code translate="no">--continue</code>，选定分支或在某条消息之后运行</td></tr>
+<tr><th scope="row"><code translate="no">--standalone</code>、<code translate="no">--no-project-binding</code>、<code translate="no">--no-web</code></th><td>在本进程运行而不是交给 App 的 Worker；新对话保存在 profile 里，不往文件夹写任何东西；这一轮不用网页工具，也不用 Provider 自带的搜索</td></tr>
 <tr><th scope="row"><code translate="no">--json-schema PATH</code></th><td>要求 <code translate="no">--print</code> 按 JSON Schema 输出；<code translate="no">-</code> 从 stdin 读</td></tr>
-<tr><th scope="row"><code translate="no">--model PROVIDER/MODEL</code></th><td><code translate="no">--print</code> 在新会话里用的模型；提供商需要先用 <code translate="no">providers login &lt;provider&gt; --api-key-stdin</code> 存好密钥</td></tr>
-<tr><th scope="row"><code translate="no">--effort LEVEL</code></th><td>只用于这一次 <code translate="no">--print</code> 的推理强度：<code translate="no">off</code>（或 <code translate="no">none</code>）、<code translate="no">minimal</code>、<code translate="no">low</code>、<code translate="no">medium</code>、<code translate="no">high</code>、<code translate="no">xhigh</code>、<code translate="no">max</code>。不保存；不给时用 Agent 自己的强度</td></tr>
+<tr><th scope="row"><code translate="no">--model PROVIDER/MODEL</code></th><td><code translate="no">--print</code> 在新对话里用的模型；提供商需要先用 <code translate="no">providers login &lt;provider&gt; --api-key-stdin</code> 存好密钥</td></tr>
+<tr><th scope="row"><code translate="no">--effort LEVEL</code></th><td>只用于这一次 <code translate="no">--print</code> 的思考强度：<code translate="no">off</code>（或 <code translate="no">none</code>）、<code translate="no">minimal</code>、<code translate="no">low</code>、<code translate="no">medium</code>、<code translate="no">high</code>、<code translate="no">xhigh</code>、<code translate="no">max</code>。不保存；不给时用 Agent 自己的强度</td></tr>
 <tr><th scope="row"><code translate="no">--usage-file PATH</code></th><td><code translate="no">--print</code> 结束后，把 token、费用、模型、轮数和结束方式以 JSON 写到 <code translate="no">PATH</code></td></tr>
 <tr><th scope="row"><code translate="no">--transcript-file PATH</code></th><td><code translate="no">--print</code> 结束后，把这一轮按 JSON lines 写到 <code translate="no">PATH</code>：每次模型请求及其 token、回复文字、每个工具调用的参数和结果，按先后顺序，带时间</td></tr>
-<tr><th scope="row"><code translate="no">--resume SESSION_ID</code></th><td>恢复会话；id 见 <code translate="no">openprogram sessions list</code> 或 Web UI 侧栏。配合 <code translate="no">--print</code> 时，id 不存在就以 1 退出</td></tr>
+<tr><th scope="row"><code translate="no">--resume SESSION_ID</code></th><td>恢复对话；id 见 <code translate="no">openprogram sessions list</code> 或 Web UI 侧栏。配合 <code translate="no">--print</code> 时，id 不存在就以 1 退出</td></tr>
 <tr><th scope="row"><code translate="no">--profile PROFILE</code></th><td>状态目录 <code translate="no">~/.openprogram-&lt;name&gt;/</code>，等同 <code translate="no">OPENPROGRAM_PROFILE</code></td></tr>
 <tr><th scope="row"><code translate="no">--no-alt-screen</code></th><td>内联 TUI，保留终端回滚</td></tr>
 <tr><th scope="row"><code translate="no">--screen-reader</code></th><td>内联辅助技术模式，无鼠标跟踪</td></tr>
-<tr><th scope="row"><code translate="no">--private</code></th><td>以<a href="../interfaces/tui.zh.html#private-chat">私密对话</a>开始终端聊天。与 <code translate="no">--print</code> 一起使用时，写出输出和文件后删除这次调用的会话；没有确认删除时在 stderr 说明。不能与 <code translate="no">--resume</code> 或 <code translate="no">--continue</code> 一起使用</td></tr>
+<tr><th scope="row"><code translate="no">--private</code></th><td>以<a href="../interfaces/tui.zh.html#private-chat">私密对话</a>开始终端聊天。与 <code translate="no">--print</code> 一起使用时，写出输出和文件后删除这次调用的对话；没有确认删除时在 stderr 说明。不能与 <code translate="no">--resume</code> 或 <code translate="no">--continue</code> 一起使用</td></tr>
 <tr><th scope="row"><code translate="no">--version</code></th><td>打印版本</td></tr>
 </tbody>
 </table>
@@ -42,7 +42,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">status</code></th><td>是否运行、在哪里打开、有多少会话在运行或在等你、日志位置；没在运行时退出码为 1</td></tr>
+<tr><th scope="row"><code translate="no">status</code></th><td>是否运行、在哪里打开、有多少对话在运行或在等你、日志位置；没在运行时退出码为 1</td></tr>
 <tr><th scope="row"><code translate="no">stop</code></th><td>停止</td></tr>
 <tr><th scope="row"><code translate="no">restart</code></th><td>代码或配置改动后重启</td></tr>
 <tr><th scope="row"><code translate="no">upgrade</code></th><td>更新代码，确认可用才重启。<code translate="no">--check</code>、<code translate="no">--dry-run</code>、<code translate="no">--channel</code>、<code translate="no">--no-restart</code>、<code translate="no">--yes</code>、<code translate="no">--json</code>；<code translate="no">upgrade status</code>。</td></tr>
@@ -69,7 +69,7 @@
 <tr><th scope="row"><code translate="no">ports</code></th><td>查看或保存唯一的 Web UI 端口。<code translate="no">--port PORT</code>，默认 18100。</td></tr>
 <tr><th scope="row"><code translate="no">completion</code></th><td>打印 shell 补全脚本：<code translate="no">bash</code>、<code translate="no">zsh</code>、<code translate="no">powershell</code>、<code translate="no">pwsh</code></td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>录制和回放 provider 调用：<code translate="no">status</code>、<code translate="no">record</code>、<code translate="no">replay</code>、<code translate="no">off</code>、<code translate="no">list</code>、<code translate="no">show</code>、<code translate="no">delete</code>、<code translate="no">prune</code></td></tr>
-<tr><th scope="row"><code translate="no">computers</code></th><td>在<a href="../interfaces/your-computers.html#commands">你的多台电脑</a>上保持相同配置，并在它们之间移动会话：<code translate="no">list</code>、<code translate="no">compare</code>、<code translate="no">share</code>、<code translate="no">sync</code>、<code translate="no">off</code>、<code translate="no">undo</code>、<code translate="no">move</code>、<code translate="no">fetch</code>、<code translate="no">again</code>、<code translate="no">cancel</code>、<code translate="no">stay</code></td></tr>
+<tr><th scope="row"><code translate="no">computers</code></th><td>在<a href="../interfaces/your-computers.html#commands">你的多台电脑</a>上保持相同配置，并在它们之间移动对话：<code translate="no">list</code>、<code translate="no">compare</code>、<code translate="no">share</code>、<code translate="no">sync</code>、<code translate="no">off</code>、<code translate="no">undo</code>、<code translate="no">move</code>、<code translate="no">fetch</code>、<code translate="no">again</code>、<code translate="no">cancel</code>、<code translate="no">stay</code></td></tr>
 <tr><th scope="row"><code translate="no">machines</code></th><td>OpenProgram 能连到的机器，即项目文件夹所在的地方：<code translate="no">list</code>、<code translate="no">add</code>、<code translate="no">remove</code>、<code translate="no">enable</code>、<code translate="no">disable</code>、<code translate="no">test</code></td></tr>
 <tr><th scope="row"><code translate="no">permissions</code></th><td><code translate="no">check</code> 解释一次操作，<code translate="no">test</code> 校验预期的规则决定</td></tr>
 </tbody>
@@ -118,7 +118,7 @@ openprogram mcp serve</code></pre>
 <thead class="sr"><tr><th scope="col">子命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">list</code>, <code translate="no">show</code>, <code translate="no">add</code></th><td>列出、查看、创建</td></tr>
-<tr><th scope="row"><code translate="no">rm</code></th><td>删除 agent 及其全部会话</td></tr>
+<tr><th scope="row"><code translate="no">rm</code></th><td>删除 agent 及其全部对话</td></tr>
 <tr><th scope="row"><code translate="no">set-default</code></th><td>设为默认 agent</td></tr>
 </tbody>
 </table>
@@ -126,14 +126,14 @@ openprogram mcp serve</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">子命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">list</code></th><td>终端里列最近 10 个会话，管道里列全部。<code translate="no">--all</code>、<code translate="no">--running</code>、<code translate="no">--attention</code>、<code translate="no">--archived</code>、<code translate="no">--limit N</code>、<code translate="no">--json</code></td></tr>
+<tr><th scope="row"><code translate="no">list</code></th><td>终端里列最近 10 个对话，管道里列全部。<code translate="no">--all</code>、<code translate="no">--running</code>、<code translate="no">--attention</code>、<code translate="no">--archived</code>、<code translate="no">--limit N</code>、<code translate="no">--json</code></td></tr>
 <tr><th scope="row"><code translate="no">overview</code></th><td>按电脑和项目排列；<code translate="no">--watch</code> 会持续更新</td></tr>
-<tr><th scope="row"><code translate="no">watch</code>, <code translate="no">send</code></th><td>等待一个会话；给它发消息。需要你回答时 <code translate="no">watch</code> 以 3 退出</td></tr>
+<tr><th scope="row"><code translate="no">watch</code>, <code translate="no">send</code></th><td>等待一个对话；给它发消息。需要你回答时 <code translate="no">watch</code> 以 3 退出</td></tr>
 <tr><th scope="row"><code translate="no">delete</code></th><td>先询问再永久删除；<code translate="no">--yes</code> 表示事先同意</td></tr>
 <tr><th scope="row"><code translate="no">archive</code>, <code translate="no">unarchive</code></th><td>从默认列表隐藏或恢复，不删除</td></tr>
-<tr><th scope="row"><code translate="no">resume</code></th><td>回答等待中的会话</td></tr>
-<tr><th scope="row"><code translate="no">attach</code>, <code translate="no">detach</code></th><td>把渠道用户路由到会话或移除。必需 <code translate="no">--channel</code>、<code translate="no">--peer</code>；可选 <code translate="no">--account</code>、<code translate="no">--peer-kind</code>。</td></tr>
-<tr><th scope="row"><code translate="no">aliases</code></th><td>所有会话与渠道用户的别名</td></tr>
+<tr><th scope="row"><code translate="no">resume</code></th><td>回答等待中的对话</td></tr>
+<tr><th scope="row"><code translate="no">attach</code>, <code translate="no">detach</code></th><td>把渠道用户路由到对话或移除。必需 <code translate="no">--channel</code>、<code translate="no">--peer</code>；可选 <code translate="no">--account</code>、<code translate="no">--peer-kind</code>。</td></tr>
+<tr><th scope="row"><code translate="no">aliases</code></th><td>所有对话与渠道用户的别名</td></tr>
 <tr><th scope="row"><code translate="no">export</code></th><td>导出 Markdown、HTML 或 PDF：<code translate="no">--format</code>、<code translate="no">--output</code></td></tr>
 <tr><th scope="row"><code translate="no">import</code></th><td>导入 Claude Code 和 Codex 对话；重复运行只增加新内容</td></tr>
 </tbody>
@@ -142,9 +142,9 @@ openprogram mcp serve</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">子命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">spawn</code></th><td>在会话中新建分支。必需 <code translate="no">--session</code>、<code translate="no">--prompt</code>；<code translate="no">--parent-msg</code>、<code translate="no">--label</code>、<code translate="no">--agent</code>（默认 <code translate="no">main</code>）、<code translate="no">--context inherit|clean</code> 或 <code translate="no">--clean</code>、<code translate="no">--no-json</code>。</td></tr>
+<tr><th scope="row"><code translate="no">spawn</code></th><td>在对话中新建分支。必需 <code translate="no">--session</code>、<code translate="no">--prompt</code>；<code translate="no">--parent-msg</code>、<code translate="no">--label</code>、<code translate="no">--agent</code>（默认 <code translate="no">main</code>）、<code translate="no">--context inherit|clean</code> 或 <code translate="no">--clean</code>、<code translate="no">--no-json</code>。</td></tr>
 <tr><th scope="row"><code translate="no">merge</code></th><td>以新回合合并到目标。必需 <code translate="no">--target</code>、可重复的 <code translate="no">--branch SID</code>；<code translate="no">--message</code>、<code translate="no">--agent</code>、<code translate="no">--base N</code>、<code translate="no">--no-json</code>。</td></tr>
-<tr><th scope="row"><code translate="no">list</code>, <code translate="no">show</code></th><td>会话内的 Job 资源视图</td></tr>
+<tr><th scope="row"><code translate="no">list</code>, <code translate="no">show</code></th><td>对话内的 Job 资源视图</td></tr>
 </tbody>
 </table>
 <h3 id="programs">programs</h3>
@@ -230,11 +230,11 @@ openprogram mcp serve</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>端到端健康检查。<code translate="no">--json</code>、<code translate="no">credentials</code>。</td></tr>
 <tr><th scope="row"><code translate="no">features</code></th><td><code translate="no">list</code>（<code translate="no">--json</code>）、<code translate="no">install &lt;id&gt;</code>、<code translate="no">uninstall &lt;id&gt;</code>：在终端里管理设置 &gt; 功能里按需下载的部分</td></tr>
-<tr><th scope="row"><code translate="no">storage</code></th><td><a href="../server/storage.zh.html">磁盘</a>占用（<code translate="no">--measure</code>、<code translate="no">--json</code>）；<code translate="no">conversations</code> 按大小列出会话，<code translate="no">clear NAME</code> 确认后删除一类数据</td></tr>
+<tr><th scope="row"><code translate="no">storage</code></th><td><a href="../server/storage.zh.html">磁盘</a>占用（<code translate="no">--measure</code>、<code translate="no">--json</code>）；<code translate="no">conversations</code> 按大小列出对话，<code translate="no">clear NAME</code> 确认后删除一类数据</td></tr>
 <tr><th scope="row"><code translate="no">uninstall</code></th><td><a href="../install/install.zh.html#data-and-removal">移除</a>终端安装，并询问是否保留数据。<code translate="no">--keep-data</code>、<code translate="no">--remove-data</code>、<code translate="no">--yes</code></td></tr>
 <tr><th scope="row"><code translate="no">rescue</code></th><td>诊断问题，打印修复命令</td></tr>
 <tr><th scope="row"><code translate="no">diagnostics</code></th><td>脱敏的支持 zip。<code translate="no">--output PATH</code>，默认 <code translate="no">./openprogram-diagnostics-&lt;date&gt;.zip</code>。见<a href="diagnostics.zh.html">诊断包</a>。</td></tr>
-<tr><th scope="row"><code translate="no">performance</code></th><td><code translate="no">report</code> 汇总 <code translate="no">logs/performance.jsonl</code> 中的长帧、Worker 事件循环延迟、慢回复、会话各阶段耗时和 Worker 自行做的工作。默认统计最近七天，可用 <code translate="no">--days N</code> 和 <code translate="no">--top N</code> 调整。<code translate="no">--execution ID</code> 仅显示与执行 ID 或其本地摘要匹配的会话耗时。</td></tr>
+<tr><th scope="row"><code translate="no">performance</code></th><td><code translate="no">report</code> 汇总 <code translate="no">logs/performance.jsonl</code> 中的长帧、Worker 事件循环延迟、慢回复、对话各阶段耗时和 Worker 自行做的工作。默认统计最近七天，可用 <code translate="no">--days N</code> 和 <code translate="no">--top N</code> 调整。<code translate="no">--execution ID</code> 仅显示与执行 ID 或其本地摘要匹配的对话耗时。</td></tr>
 <tr><th scope="row"><code translate="no">logs</code></th><td><code translate="no">list</code>；<code translate="no">tail [name]</code> 带 <code translate="no">-n</code>、<code translate="no">-f</code>；<code translate="no">path [name]</code>。名称：worker（默认）、runtime、ink。</td></tr>
 <tr><th scope="row"><code translate="no">self-update</code></th><td><code translate="no">status</code>、<code translate="no">repair</code>：查看或恢复对话内 App 更新。见<a href="../install/upgrade.zh.html#conversational-self-update">升级</a>。</td></tr>
 <tr><th scope="row"><code translate="no">dev</code></th><td><code translate="no">status</code>、<code translate="no">deploy</code>、<code translate="no">open</code>、<code translate="no">copy-models</code>、<code translate="no">auth-url</code>。见<a href="../install/upgrade.zh.html#development-checkout">升级</a>。</td></tr>

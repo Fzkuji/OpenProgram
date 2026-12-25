@@ -59,7 +59,7 @@ export function SavedRecordingsSection({ unused = false, onChanged }: { unused?:
       title: text("Delete this recording?", "删除这次录制？"),
       description: row.shown
         ? text("Its steps and pictures are deleted from this computer, also for the conversations that show it. This cannot be undone.",
-          "它的步骤和截图会从这台电脑上删除，显示它的会话也将无法再查看。此操作无法撤销。")
+          "它的步骤和截图会从这台电脑上删除，显示它的对话也将无法再查看。此操作无法撤销。")
         : text("Its steps and pictures are deleted from this computer. This cannot be undone.", "它的步骤和截图会从这台电脑上删除。此操作无法撤销。"),
       confirmLabel: text("Delete", "删除"),
       destructive: true,
@@ -85,8 +85,8 @@ export function SavedRecordingsSection({ unused = false, onChanged }: { unused?:
       title={unused ? text("Recordings you have not used", "尚未使用的录制") : text("Recordings of tasks", "任务录制")}
       description={unused
         ? text("Recorded, but never sent in a conversation, for example because the App ended. Use one to make a routine or a workflow of it.",
-          "已录制，但没有在任何会话里发送过，例如 App 在录制时退出。可以用它们生成 routine 或 workflow。")
-        : text("A recording is deleted with the last conversation that shows it.", "录制会随最后一个显示它的会话一起删除。")}
+          "已录制，但没有在任何对话里发送过，例如 App 在录制时退出。可以用它们生成 routine 或 workflow。")
+        : text("A recording is deleted with the last conversation that shows it.", "录制会随最后一个显示它的对话一起删除。")}
     >
       {error ? (
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
@@ -136,8 +136,8 @@ function RecordingRow({ row, usable, busy, deleting, onDelete }: {
                   <Link className="underline-offset-2 hover:underline" href={`/s/${encodeURIComponent(one.id)}`}>{one.title || text("Untitled", "未命名")}</Link>
                 </span>
               ))}
-              {more && row.conversations.length ? text(` and ${more} more`, ` 等 ${row.shown} 个会话`)
-                : more ? text(more === 1 ? "1 conversation" : `${more} conversations`, `${more} 个会话`) : null}
+              {more && row.conversations.length ? text(` and ${more} more`, ` 等 ${row.shown} 个对话`)
+                : more ? text(more === 1 ? "1 conversation" : `${more} conversations`, `${more} 个对话`) : null}
             </p>
           ) : null}
         </div>

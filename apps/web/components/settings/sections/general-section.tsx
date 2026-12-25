@@ -182,7 +182,7 @@ export function GeneralSection() {
 
       <SchemaSettings group="Projects" title={text("Projects", "项目")} />
 
-      <SchemaSettings group="Sessions" title={text("Sessions", "会话")} />
+      <SchemaSettings group="Sessions" title={text("Sessions", "对话")} />
 
       <SchemaSettings group="Documents" title={text("Documents", "文档")} />
 

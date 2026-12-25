@@ -137,23 +137,23 @@ class Sheet:
 def _head(pen: terminal.Style, counts: dict[str, int], show: str, narrow: bool, live: bool) -> list[str]:
     running = f"{pen.mark('working')} {counts['running']}" + ("" if narrow else tr(" running", " 个正在运行"))
     needy = f"{pen.mark('needs_input')} {counts['attention']}" + (
-        "" if narrow else tr(" need you" if counts["attention"] != 1 else " needs you", " 个等待你处理"))
+        "" if narrow else tr(" need you" if counts["attention"] != 1 else " needs you", " 个需要你处理"))
     if pen.words:
         return [tr(f"{counts['total']} conversations, {counts['running']} running, {counts['attention']} need you.",
-                   f"{counts['total']} 个会话，{counts['running']} 个正在运行，{counts['attention']} 个等待你处理。")]
+                   f"{counts['total']} 个对话，{counts['running']} 个正在运行，{counts['attention']} 个需要你处理。")]
     if show == "running":
         head = [f"{pen.mark('working')} {counts['running']}{tr(' running', ' 个正在运行')}"]
     elif show == "attention":
-        head = [needy if not narrow else f"{pen.mark('needs_input')} {counts['attention']}{tr(' need you', ' 个等待你处理')}"]
+        head = [needy if not narrow else f"{pen.mark('needs_input')} {counts['attention']}{tr(' need you', ' 个需要你处理')}"]
     else:
-        noun = tr("chats" if narrow else "conversation" if counts["total"] == 1 else "conversations", "个会话")
+        noun = tr("chats" if narrow else "conversation" if counts["total"] == 1 else "conversations", "个对话")
         head = [f"{pen.bold(str(counts['total']))} {noun}"]
         head += [running] if counts["running"] else []
         head += [needy] if counts["attention"] else []
     lines = [("  " if narrow else "   ").join(head)]
     if not live:
         lines.append(pen.dim(tr("OpenProgram is not running: what runs now is not known.",
-                                "OpenProgram 未运行：不知道现在有哪些会话在运行。")))
+                                "OpenProgram 未运行：不知道现在有哪些对话在运行。")))
     return lines
 
 
@@ -239,17 +239,17 @@ def _shorts(shown: list[str]) -> dict[str, str]:
 def _nothing(scope: str, show: str, query: str | None, filtered: bool) -> None:
     pen = terminal.style(sys.stdout)
     if query:
-        print(tr(f'No conversation matches "{query}".', f"没有会话匹配“{query}”。"))
+        print(tr(f'No conversation matches "{query}".', f"没有对话匹配“{query}”。"))
     elif show == "running":
-        print(tr("Nothing is running.", "没有正在运行的会话。"))
+        print(tr("Nothing is running.", "没有正在运行的对话。"))
     elif show == "attention":
-        print(tr("Nothing needs you.", "没有等待你处理的会话。"))
+        print(tr("Nothing needs you.", "没有需要你处理的对话。"))
     elif scope == "archived":
-        print(tr("No archived conversations.", "没有已归档的会话。"))
+        print(tr("No archived conversations.", "没有已归档的对话。"))
     elif filtered:
-        print(tr("No conversation matches.", "没有匹配的会话。"))
+        print(tr("No conversation matches.", "没有匹配的对话。"))
     else:
-        print(tr("No conversations yet.", "还没有会话。"))
+        print(tr("No conversations yet.", "还没有对话。"))
         print(pen.hint(tr('openprogram -p "What does this project do?"', 'openprogram -p "这个项目是做什么的？"')))
 
 

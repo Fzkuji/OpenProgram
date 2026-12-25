@@ -54,7 +54,7 @@ export async function copyConversation(sessionId: string, text: Text, msgId?: st
   } catch (err: unknown) {
     const reason = err instanceof Error ? err.message : String(err);
     showToast(
-      text(`Could not copy the conversation: ${reason}`, `未能复制会话：${reason}`),
+      text(`Could not copy the conversation: ${reason}`, `未能复制对话：${reason}`),
       { tone: "error" },
     );
     return null;

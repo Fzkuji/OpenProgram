@@ -1,5 +1,5 @@
 <title>使用 CLI</title>
-<meta name="description" content="一次性提问、恢复会话、隔离配置和可脚本化的 OpenProgram 命令。">
+<meta name="description" content="一次性提问、恢复对话、隔离配置和可脚本化的 OpenProgram 命令。">
 <span id="cli"></span>
 <h1>使用 CLI</h1>
 <pre translate="no"><code>openprogram --print "总结这个目录下的 python 文件做了什么"</code></pre>
@@ -7,7 +7,7 @@
 <table class="stack">
 <thead><tr><th scope="col">该 profile 的 Worker</th><th scope="col">运行位置</th><th scope="col">具备</th></tr></thead>
 <tbody>
-<tr><th scope="row">运行中（桌面 App、<code translate="no">openprogram worker start</code>、前台 <code translate="no">openprogram web</code>）</th><td>该 Worker，在对应的 Web UI 会话里实时显示</td><td>内置浏览器、频道桥接、会话设置</td></tr>
+<tr><th scope="row">运行中（桌面 App、<code translate="no">openprogram worker start</code>、前台 <code translate="no">openprogram web</code>）</th><td>该 Worker，在对应的 Web UI 对话里实时显示</td><td>内置浏览器、频道桥接、对话设置</td></tr>
 <tr><th scope="row">没有，或用了 <code translate="no">--standalone</code>（<code translate="no">OPENPROGRAM_PRINT_IN_PROCESS=1</code>）</th><td>当前进程</td><td>没有浏览器和频道</td></tr>
 <tr><th scope="row">无法验证 Worker</th><td>未提交回合</td><td>以状态码 1 退出，错误类型为 <code translate="no">worker_unverified</code>。请核对当前 profile 及 <code translate="no">openprogram worker status</code> 的结果。</td></tr>
 </tbody>
@@ -17,11 +17,11 @@
 <tbody>
 <tr><th scope="row">提问或审批</th><td>立即拒绝：无论有没有终端，<code translate="no">--print</code> 运行都没有人作答</td></tr>
 <tr><th scope="row">Ctrl-C 或 SIGTERM</th><td>像 Web UI 的停止键一样在 Worker 上停止这一轮，最多等 30 秒让它结束（再来一个信号后等 2 秒）；退出码 130，SIGTERM 为 143。等待中 Worker 重启也不会丢掉这次停止：命令重新连接，在回来的 Worker 上停止这一轮。Worker 没有确认停止时，stderr 会说明这一轮可能仍在运行</td></tr>
-<tr><th scope="row">在 Web UI 里停止</th><td>stderr 打印 <code translate="no">[cancelled]</code>，退出码 130；已输出的部分回复留在会话里</td></tr>
+<tr><th scope="row">在 Web UI 里停止</th><td>stderr 打印 <code translate="no">[cancelled]</code>，退出码 130；已输出的部分回复留在对话里</td></tr>
 <tr><th scope="row">Worker 报错</th><td>打印到 stderr，退出码 1</td></tr>
 <tr><th scope="row">这一轮的结束写不进去（磁盘已满）</th><td>30 秒后把原因写到 stderr，退出码 1；worker 继续重试</td></tr>
 <tr><th scope="row">Worker 重启（部署、更新）</th><td>命令重新连接，跟随同一轮次直到结束</td></tr>
-<tr><th scope="row">三分钟内没有 Worker 回来，或轮次已被中断</th><td>命令会说明；Web UI 会话显示停在哪里</td></tr>
+<tr><th scope="row">三分钟内没有 Worker 回来，或轮次已被中断</th><td>命令会说明；Web UI 对话显示停在哪里</td></tr>
 </tbody>
 </table>
 <p>管道输入作为 <code translate="no">&lt;stdin&gt;</code> 块随提示一起发送；<code translate="no">-p</code> 是 <code translate="no">--print</code> 的简写，不给提示时提示本身从 stdin 读：</p>
@@ -40,21 +40,21 @@ Get-Content -Raw -Encoding UTF8 &lt;file&gt; | openprogram -p "审查这段代�
 <tr><th scope="row"><code translate="no">✓ Read 3 files   1s</code></th><td>做完的一步，留在屏幕上</td></tr>
 <tr><th scope="row"><code translate="no">! Not allowed: …</code></th><td>被拒绝的调用，以及允许它的选项</td></tr>
 <tr><th scope="row"><code translate="no">· Switched to …</code></th><td>换了另一把密钥或另一个账号继续</td></tr>
-<tr><th scope="row"><code translate="no">✓ Done in 1m 12s · …</code></th><td>用时、编辑的文件数、token 和会话的短编号</td></tr>
+<tr><th scope="row"><code translate="no">✓ Done in 1m 12s · …</code></th><td>用时、编辑的文件数、token 和对话的短编号</td></tr>
 </tbody>
 </table>
 <p class="note">stderr 不是终端、设置了 <code translate="no">TERM=dumb</code> 或 <code translate="no">CI</code>，或用了 <code translate="no">--screen-reader</code> 时，不写进度。<code translate="no">openprogram -p "…" &gt; reply.txt</code> 得到的文件里只有回复。</p>
-<h2>恢复会话</h2>
+<h2>恢复对话</h2>
 <pre translate="no"><code>openprogram sessions list
 openprogram --resume &lt;session-id&gt; --print "基于上次的结论，下一步是什么"</code></pre>
-<p>不带 <code translate="no">--print</code> 时，<code translate="no">--resume</code> 在 <a href="tui.zh.html">TUI</a> 里打开该会话。</p>
-<h2 id="conversations">找到、等待和回答一个会话</h2>
+<p>不带 <code translate="no">--print</code> 时，<code translate="no">--resume</code> 在 <a href="tui.zh.html">TUI</a> 里打开该对话。</p>
+<h2 id="conversations">找到、等待和回答一个对话</h2>
 <pre translate="no"><code>openprogram sessions list --attention
 openprogram sessions watch a41c
 openprogram sessions send a41c "use the new one"</code></pre>
-<p>列表每行的最后是短编号。凡是要指定会话的命令都接受它，也接受完整编号和标题。</p>
+<p>列表每行的最后是短编号。凡是要指定对话的命令都接受它，也接受完整编号和标题。</p>
 <table class="stack">
-<thead><tr><th scope="col">标记</th><th scope="col">会话的状态</th></tr></thead>
+<thead><tr><th scope="col">标记</th><th scope="col">对话的状态</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">◐</code></th><td>运行中</td></tr>
 <tr><th scope="row"><code translate="no">!</code></th><td>在等你</td></tr>
@@ -64,14 +64,14 @@ openprogram sessions send a41c "use the new one"</code></pre>
 </tbody>
 </table>
 <p><code translate="no">sessions send</code> 默认等待回复。<code translate="no">--timeout</code> 指定等待秒数，须为正整数，默认 300，超过 3600 按 3600 计算。<code translate="no">--output-format stream-json</code> 也使用这个时限。</p>
-<p>超时返回退出码 1。Worker 上的回合可能仍在运行，重发前请先核对会话或执行状态。在独立进程模式下，CLI 只停止本次启动的回合，并留出清理时间。</p>
-<p>用 <code translate="no">sessions send --no-wait</code> 发送消息，Worker 接收后会返回 <code translate="no">execution_id</code>。用 <code translate="no">sessions watch</code> 跟踪这个 ID 对应的运行。如果发送结果无法确认，请先用 <code translate="no">sessions read</code> 检查会话再决定是否重发。Worker 可能已经接收了消息。</p>
+<p>超时返回退出码 1。Worker 上的回合可能仍在运行，重发前请先核对对话或执行状态。在独立进程模式下，CLI 只停止本次启动的回合，并留出清理时间。</p>
+<p>用 <code translate="no">sessions send --no-wait</code> 发送消息，Worker 接收后会返回 <code translate="no">execution_id</code>。用 <code translate="no">sessions watch</code> 跟踪这个 ID 对应的运行。如果发送结果无法确认，请先用 <code translate="no">sessions read</code> 检查对话再决定是否重发。Worker 可能已经接收了消息。</p>
 <p><code translate="no">sessions watch</code> 和 <code translate="no">sessions stop</code> 需要正在运行的 Worker。等待结束时，运行完成返回 0，需要你回答返回 3，超时、失败、取消或结果无法确认返回 1。超时仅结束等待，任务仍可继续运行。</p>
-<p>Worker 已停止时，仍可读取历史记录，也可以向整个会话发送普通消息。用 <code translate="no">--standalone</code> 指定在当前进程中运行。向分支发送消息或使用 <code translate="no">--from</code>、<code translate="no">--steer</code>、<code translate="no">--no-wait</code> 都需要 Worker 的会话命令，不能与 <code translate="no">--standalone</code> 或 <code translate="no">--output-format stream-json</code> 一起使用。</p>
+<p>Worker 已停止时，仍可读取历史记录，也可以向整个对话发送普通消息。用 <code translate="no">--standalone</code> 指定在当前进程中运行。向分支发送消息或使用 <code translate="no">--from</code>、<code translate="no">--steer</code>、<code translate="no">--no-wait</code> 都需要 Worker 的对话命令，不能与 <code translate="no">--standalone</code> 或 <code translate="no">--output-format stream-json</code> 一起使用。</p>
 <p><code translate="no">sessions delete</code> 在永久删除前先询问。脚本里或用 <code translate="no">--json</code> 时要加 <code translate="no">--yes</code>；不加则什么都不删，退出码为 2。</p>
 <h2>隔离环境</h2>
 <pre translate="no"><code>openprogram --profile ci --print "..."</code></pre>
-<p><code translate="no">--profile &lt;name&gt;</code> 把配置、会话和凭据换到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。环境变量：<code translate="no">OPENPROGRAM_PROFILE</code>。</p>
+<p><code translate="no">--profile &lt;name&gt;</code> 把配置、对话和凭据换到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>。环境变量：<code translate="no">OPENPROGRAM_PROFILE</code>。</p>
 <h2 id="language">语言</h2>
 <pre translate="no"><code>openprogram language          # 查看
 openprogram language zh       # auto、en 或 zh

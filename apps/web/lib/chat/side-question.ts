@@ -140,12 +140,12 @@ export function sideQuestionError(code: string | undefined, failure?: { model?: 
   }
   switch (code) {
     case "stopped": return translateText("Stopped before the answer came.", "已在回答前停止。");
-    case "no_conversation": return translateText("There is nothing in this conversation to ask about yet.", "这个会话还没有可以询问的内容。");
-    case "no_model": return translateText("No model is available. Choose one for this conversation first.", "没有可用的模型，请先为这个会话选择模型。");
+    case "no_conversation": return translateText("There is nothing in this conversation to ask about yet.", "这个对话还没有可以询问的内容。");
+    case "no_model": return translateText("No model is available. Choose one for this conversation first.", "没有可用的模型，请先为这个对话选择模型。");
     case "too_long": return translateText("The question is too long.", "问题太长。");
     case "timeout": return translateText("The model did not answer in time.", "模型没有在时限内回答。");
     case "disconnected": return translateText("Not connected to OpenProgram.", "没有连接到 OpenProgram。");
-    case "forbidden": return translateText("You may not write in this conversation.", "你没有在这个会话里提问的权限。");
+    case "forbidden": return translateText("You may not write in this conversation.", "你没有在这个对话里提问的权限。");
     default: return translateText("The model gave no answer. Try again.", "模型没有给出回答，请重试。");
   }
 }

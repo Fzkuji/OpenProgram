@@ -187,7 +187,7 @@ export function BackupSettings() {
       title={t("settings.tab.backup")}
       description={text(
         "One file with your conversations, memory, settings, projects, programs and skills. Restore it here or on another computer.",
-        "用一个文件保存会话、记忆、设置、项目、程序和 Skills，可以在这台或另一台电脑上恢复。",
+        "用一个文件保存对话、记忆、设置、项目、程序和 Skills，可以在这台或另一台电脑上恢复。",
       )}
     >
       <SettingsSection title={text("Create", "创建")}>
@@ -350,7 +350,7 @@ export function BackupSettings() {
           title={text(`Restore the backup of ${when(question.backup)}?`, `恢复 ${when(question.backup)} 的备份？`)}
           description={(running ? text("Running tasks are stopped. ", "正在运行的任务会被停止。") : "") + text(
             "OpenProgram restarts. What the backup holds replaces what is here now; conversations made since then stay. The present state is saved first as a backup of its own.",
-            "OpenProgram 会重启。备份里的内容会替换现在的内容，之后新建的会话会保留。恢复前会先把当前状态另存为一份备份。",
+            "OpenProgram 会重启。备份里的内容会替换现在的内容，之后新建的对话会保留。恢复前会先把当前状态另存为一份备份。",
           )}
           confirmLabel={text("Restore", "恢复")}
           destructive

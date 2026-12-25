@@ -433,11 +433,11 @@ function pastPhrase(bucket: Bucket, text: Text, plain = false): string {
       return text("operated an app", "操作了应用");
     }
     case "agent":
-      return named ? text(`ran sub-agent ${named}`, `运行了子代理 ${named}`)
-        : n === 1 ? text("ran a sub-agent", "运行了 1 个子代理") : text(`ran ${n} sub-agents`, `运行了 ${n} 个子代理`);
+      return named ? text(`ran sub-agent ${named}`, `运行了子 Agent ${named}`)
+        : n === 1 ? text("ran a sub-agent", "运行了 1 个子 Agent") : text(`ran ${n} sub-agents`, `运行了 ${n} 个子 Agent`);
     case "peer":
-      return n === 1 ? text("messaged another conversation", "给另一个会话发了消息")
-        : text(`messaged ${n} conversations`, `给 ${n} 个会话发了消息`);
+      return n === 1 ? text("messaged another conversation", "给另一个对话发了消息")
+        : text(`messaged ${n} conversations`, `给 ${n} 个对话发了消息`);
     case "imagegen":
       return calls === 1 ? text("generated an image", "生成了 1 张图片") : text(`generated ${calls} images`, `生成了 ${calls} 张图片`);
     case "imageanalyze":
@@ -484,8 +484,8 @@ function presentPhrase(bucket: Bucket, text: Text, plain = false): string {
     case "browser": return text("operating the browser", "正在操作浏览器");
     case "gui": return text("running a GUI call", "正在执行 GUI 调用");
     case "computer": return t ? text(`operating ${t}`, `正在操作 ${t}`) : text("operating an app", "正在操作应用");
-    case "agent": return t ? text(`running sub-agent ${t}`, `正在运行子代理 ${t}`) : text("running a sub-agent", "正在运行子代理");
-    case "peer": return text("messaging another conversation", "正在给另一个会话发消息");
+    case "agent": return t ? text(`running sub-agent ${t}`, `正在运行子 Agent ${t}`) : text("running a sub-agent", "正在运行子 Agent");
+    case "peer": return text("messaging another conversation", "正在给另一个对话发消息");
     case "imagegen": return text("generating an image", "正在生成图片");
     case "imageanalyze": return text("analyzing an image", "正在分析图片");
     case "translate": return t ? text(`translating ${t}`, `正在翻译 ${t}`) : text("translating a document", "正在翻译文档");

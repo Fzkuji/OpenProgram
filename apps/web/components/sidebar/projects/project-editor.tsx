@@ -185,7 +185,7 @@ export function ProjectEditor({ project, onClose, onSaved }: {
             <div className={styles.folder}><Folder size={16}/><div className={styles.folderCopy}>{project.path}<div className={styles.hint}>{text("Main folder", "主文件夹")}</div></div></div>
             {folders.map(folder=><div key={folder} className={styles.folder}><Folder size={16}/><span className={styles.folderCopy}>{folder}</span><Button variant="ghost" size="icon-xs" type="button" aria-label={text(`Remove ${folder}`, `移除 ${folder}`)} onClick={()=>setFolders(items=>items.filter(item=>item!==folder))}>×</Button></div>)}
             <Button type="button" variant="elevated" onClick={async()=>{try { const folder=await pickFolder(project.path); if(folder && folder!==project.path) setFolders(items=>[...new Set([...items,folder])]); } catch(err){setError(String(err));}}}><FolderPlus size={16}/>{text("Add folder", "添加文件夹")}</Button>
-            <p className={styles.hint}>{text("Additional folders are defaults for chats without their own folder settings. Removing one here does not delete files.", "额外文件夹用于尚未单独设置目录的会话。从此处移除不会删除文件。")}</p>
+            <p className={styles.hint}>{text("Additional folders are defaults for chats without their own folder settings. Removing one here does not delete files.", "额外文件夹用于尚未单独设置目录的对话。从此处移除不会删除文件。")}</p>
           </fieldset>
           {error && <p role="alert" className="text-fs-base text-destructive">{error}</p>}
           </div>

@@ -122,7 +122,7 @@ export function RewindDialog() {
                 <legend className="pb-1 text-fs-xs text-text-muted">
                   {text(
                     "These files changed while a command or an outside agent ran, maybe by you or another program. They stay as they are unless selected.",
-                    "这些文件在命令或外部智能体运行期间发生了变化，可能是你或其他程序改的。不勾选就保持原样。",
+                    "这些文件在命令或外部 Agent 运行期间发生了变化，可能是你或其他程序改的。不勾选就保持原样。",
                   )}
                 </legend>
                 <div className="grid max-h-40 gap-1 overflow-y-auto">

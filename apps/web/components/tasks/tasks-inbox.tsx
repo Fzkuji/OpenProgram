@@ -95,7 +95,7 @@ export function TasksInbox({
     <ManagePage>
       {header({
         toolbar: items.length > 0
-          ? <ManageSummary>{text(`${items.length} need you`, `${items.length} 项等你处理`)}</ManageSummary>
+          ? <ManageSummary>{text(`${items.length} need you`, `${items.length} 项需要你处理`)}</ManageSummary>
           : undefined,
         actions: onRefresh ? [
           {

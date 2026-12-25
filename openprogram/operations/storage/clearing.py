@@ -142,7 +142,7 @@ def _former() -> tuple[int, int]:
 
     if conversion.waiting(_state()):
         raise ClearError("in_use", tr("Some conversations are still to be converted from these files.",
-                                      "还有会话需要从这些文件转换。"))
+                                      "还有对话需要从这些文件转换。"))
     # Loose files say which projects the old conversations were in, and take no space.
     return _remove([path for path in _children(_state() / FORMER) if path.is_dir()])
 

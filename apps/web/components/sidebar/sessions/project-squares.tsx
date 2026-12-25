@@ -71,7 +71,7 @@ const Squares = memo(function Squares({ rows, pending, current, runs, actions }:
     buttons[targetIdx]?.focus();
   };
   return (
-    <div role="group" aria-label={text("Chats by state", "按状态显示的会话")}
+    <div role="group" aria-label={text("Chats by state", "按状态显示的对话")}
       className={`${styles.squares} grid grid-cols-[repeat(auto-fill,11px)] justify-between gap-[3px] px-[8px] pt-[4px] pb-[8px]`}
       onClick={open} onKeyDown={move}
       onAuxClick={(event) => {

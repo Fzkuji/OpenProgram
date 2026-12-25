@@ -36,7 +36,7 @@ export function when(seconds: number, text: Text): string {
 /** What kind of thing a call is, in the reader's words. */
 export function callKind(call: ActiveToolCall, text: Text): string {
   const tone = presentTool(call.name, undefined, text).tone;
-  if (tone === "agent") return text("Sub-agent", "子代理");
+  if (tone === "agent") return text("Sub-agent", "子 Agent");
   if (tone === "shell") return text("Command", "命令");
   return call.name;
 }
@@ -224,7 +224,7 @@ export function taskOutcomeTone(outcome: TaskRunOutcome): Tone {
 
 export function taskOutcomeWords(outcome: TaskRunOutcome, text: Text): string {
   return text(...({
-    running: ["Running", "正在运行"], waiting: ["Waiting for you", "等你处理"], quiet: ["Nothing new", "无新内容"],
+    running: ["Running", "正在运行"], waiting: ["Waiting for you", "需要你处理"], quiet: ["Nothing new", "无新内容"],
     notified: ["Notified", "已通知"], unable: ["Couldn't check", "没能检查"], failed: ["Failed", "失败"],
     stopped: ["Stopped", "已停止"], interrupted: ["Interrupted", "已中断"],
   }[outcome] as [string, string]));

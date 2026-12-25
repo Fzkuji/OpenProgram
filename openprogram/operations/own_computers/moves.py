@@ -59,7 +59,7 @@ def _notes(leaves: Mapping[str, Any], arrives: Mapping[str, Any], name: str, ope
                            f"项目 {project.get('project')} 在只有 {leaves['computer']} 能连接的另一台机器上，不会移动。"))
     elif kind == "missing":
         found.append(_note("missing", f"The project folder {project.get('folder')} is not there, so no files go along.",
-                           f"项目文件夹 {project.get('folder')} 不存在，因此没有文件随会话移动。"))
+                           f"项目文件夹 {project.get('folder')} 不存在，因此没有文件随对话移动。"))
     elif kind == "no_git" or arrives.get("places") and arrives["places"].get("refused") == "no_git":
         found.append(_note("no_git", "Git is not installed on both computers, so the project's files stay.",
                            "并非两台电脑都安装了 Git，因此项目文件不会移动。"))
@@ -95,19 +95,19 @@ def _notes(leaves: Mapping[str, Any], arrives: Mapping[str, Any], name: str, ope
                            f"仍有 {leaves['background']} 个后台任务在运行，它们留在 {leaves['computer']} 上。"))
     if leaves.get("workdirs"):
         found.append(_note("workdirs", "The further folders of the conversation stay; add them again there.",
-                           "会话的其他工作文件夹不会移动；请在那台电脑上重新添加。"))
+                           "对话的其他工作文件夹不会移动；请在那台电脑上重新添加。"))
     used, lacking = leaves.get("uses") or {}, arrives.get("lacking") or ()
     to = arrives.get("computer") or name
     if "harness" in lacking:
         found.append(_note("harness", f"{used.get('harness')} is not set up on {to}; it goes on with the model chosen there.",
-                           f"{to} 上没有设置 {used.get('harness')}；会话将使用那台电脑上选择的模型继续。"))
+                           f"{to} 上没有设置 {used.get('harness')}；对话将使用那台电脑上选择的模型继续。"))
     if "model" in lacking:
         model = "/".join(part for part in (used.get("provider"), used.get("model")) if part)
         found.append(_note("model", f"{model} is not set up on {to}; it goes on with the model chosen there.",
-                           f"{to} 上没有设置 {model}；会话将使用那台电脑上选择的模型继续。"))
+                           f"{to} 上没有设置 {model}；对话将使用那台电脑上选择的模型继续。"))
     if "agent" in lacking:
         found.append(_note("agent", f"The agent {used.get('agent')} is not on {to}; it goes on with the main agent.",
-                           f"{to} 上没有智能体 {used.get('agent')}；会话将使用主智能体继续。"))
+                           f"{to} 上没有 Agent {used.get('agent')}；对话将使用主 Agent 继续。"))
     if open_way:
         found.append(_note("open_way", "The two are connected without encryption in this network. Switch on Anywhere in Settings > Devices on the other computer for an encrypted connection.",
                            "两台电脑在本网络中的连接没有加密。要使用加密连接，请在另一台电脑的“设置 > 设备”中打开“任何地方”。"))

@@ -336,7 +336,7 @@ export const ControlsCluster = memo(function ControlsCluster({
               {chosenCollections > 0 && (
                 <HoverTip label={<TipBody title={text("Knowledge collections chosen", "已选择知识库")} detail={text(
                   `This conversation searches ${chosenCollections} ${chosenCollections === 1 ? "collection" : "collections"} chosen for it. Click to use the collections of the project and Agent again.`,
-                  `此会话搜索为它选择的 ${chosenCollections} 个知识库。点击后重新跟随项目和智能体。`,
+                  `此对话搜索为它选择的 ${chosenCollections} 个知识库。点击后重新跟随项目和 Agent。`,
                 )} />}>
                   <ToolChip
                     icon={<BookTextIcon size={16} />}
@@ -417,8 +417,8 @@ export const ControlsCluster = memo(function ControlsCluster({
                 label={
                   <TipBody
                     title={thinking
-                      ? text(`Thinking effort: ${formatEffortLabel(thinking)}`, `思考力度：${formatEffortLabel(thinking)}`)
-                      : text("Thinking effort", "思考力度")}
+                      ? text(`Thinking effort: ${formatEffortLabel(thinking)}`, `思考强度：${formatEffortLabel(thinking)}`)
+                      : text("Thinking effort", "思考强度")}
                     detail={text("How long the model thinks before answering. Click to adjust.", "模型回答前思考多久。点击调整。")}
                   />
                 }

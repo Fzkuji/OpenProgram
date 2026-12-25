@@ -96,7 +96,7 @@ researcher = Agent(context=context, tools=[])</code></pre>
 <tr><th scope="row">Workflow 角色调用未设置</th><td>无历史</td></tr>
 </tbody>
 </table>
-<p class="note">这些设置不能扩大工具权限。模型交互保留在执行会话中。</p>
+<p class="note">这些设置不能扩大工具权限。模型交互保留在执行对话中。</p>
 
 <h2 id="explicit-session-lifetime">作用域复用与持久 Trace</h2>
 <p>用 <code translate="no">run_scope</code> 在多次 <code translate="no">Agent</code> 调用之间共享同一个 <code translate="no">Runtime</code>，并将 DAG Trace 落盘到指定目录：</p>
@@ -110,7 +110,7 @@ with run_scope(trace_dir="./traces", session_id="research") as scope:
         context=Context({"previous": first}),
     )</code></pre>
 <ul>
-<li><code translate="no">trace_dir</code> 会把会话 DAG 写入对应目录。省略时，设置了 <code translate="no">$OPENPROGRAM_TRACE_DIR</code> 就写到那里，否则写进外层作用域的存储，或者只留在内存里；传 <code translate="no">False</code> 只留在内存里。<code translate="no">True</code> 没有指明目录，会被拒绝。</li>
+<li><code translate="no">trace_dir</code> 会把对话 DAG 写入对应目录。省略时，设置了 <code translate="no">$OPENPROGRAM_TRACE_DIR</code> 就写到那里，否则写进外层作用域的存储，或者只留在内存里；传 <code translate="no">False</code> 只留在内存里。<code translate="no">True</code> 没有指明目录，会被拒绝。</li>
 <li>退出 <code translate="no">run_scope</code> 时会自动关闭由该作用域创建的 <code translate="no">Runtime</code> 和存储句柄。</li>
 </ul>
 
@@ -144,7 +144,7 @@ answer = researcher.research("A question")
 <tbody>
 <tr><th scope="row"><code translate="no">Agent(model=, instructions=, context=, tools=, runtime=, effort=, **options)</code></th><td>实例设置覆盖类默认值，单次调用选项覆盖实例设置。<code translate="no">**options</code> 接受 <code translate="no">agent()</code> 的关键字选项。</td></tr>
 <tr><th scope="row"><code translate="no">Agent.from_spec(spec, **overrides)</code></th><td>使用 AgentSpec 配置，不创建已保存的 Agent 条目</td></tr>
-<tr><th scope="row">构造</th><td>不发模型请求，不建执行会话</td></tr>
+<tr><th scope="row">构造</th><td>不发模型请求，不建执行对话</td></tr>
 <tr><th scope="row">调用</th><td>继承活动中的执行，否则自有一个独立执行并释放其资源。重用实例不会接续之前的独立对话。</td></tr>
 <tr><th scope="row">方法</th><td>实例、静态和类方法自动获得调用作用域，包括单下划线辅助方法。排除双下划线方法和生成器。记录不会注册模型工具。</td></tr>
 <tr><th scope="row"><code translate="no">choices</code></th><td>结束回复变成<a href="../../capabilities/agentic-programming/choosing-the-next-step/next-step-decision.zh.html">下一步决策</a>，返回解析后的选择</td></tr>
@@ -318,14 +318,14 @@ report = _example_agent.report</code></pre>
 </table>
 <p class="note">包在 <code translate="no">PROGRAM_ENTRIES</code> 中列出公开入口，普通入口可带 <code translate="no">__agent_options__</code> 映射。被捕获的辅助函数不会变成工具。显式方法元数据保留，生成器排除。</p>
 
-<h3 id="session-turns-and-continuation">会话回合与继续</h3>
+<h3 id="session-turns-and-continuation">对话回合与继续</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">名称</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">ChatAgent.run_turn(request, *, context=None, on_event=None, cancel_event=None, execution_context=None)</code></th><td>返回 <code translate="no">TurnResult</code>。全新回合之前应用实例配置。<code translate="no">ChatAgent</code>、<code translate="no">TurnRequest</code> 和 <code translate="no">TurnResult</code> 从 <code translate="no">openprogram.runtime.conversation</code> 导入。<code translate="no">Agent</code> 上的同名方法已弃用，2.0 移除。</td></tr>
 <tr><th scope="row"><code translate="no">arun_turn(request, **options)</code></th><td>同上，异步，支持协作式取消</td></tr>
 <tr><th scope="row"><code translate="no">resume_turn(continuation, **options)</code>, <code translate="no">aresume_turn(...)</code></th><td>复用检查点的请求，不重复准入</td></tr>
-<tr><th scope="row"><code translate="no">Context.for_session(store, session_id, head_id=, blocks=, providers=)</code></th><td>绑定持久 store 和分支。针对其他会话的请求被拒绝。<code translate="no">Context.session_id</code> 暴露图身份。</td></tr>
+<tr><th scope="row"><code translate="no">Context.for_session(store, session_id, head_id=, blocks=, providers=)</code></th><td>绑定持久 store 和分支。针对其他对话的请求被拒绝。<code translate="no">Context.session_id</code> 暴露图身份。</td></tr>
 <tr><th scope="row"><code translate="no">ChatAgent</code></th><td>生产对话类型，继承此契约。覆盖回合入口方法不会把它们包装成辅助调用。</td></tr>
 </tbody>
 </table>

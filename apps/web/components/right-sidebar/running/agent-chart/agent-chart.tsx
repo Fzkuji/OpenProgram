@@ -197,7 +197,7 @@ const Block = memo(function Block({ node, context, executionOf, open, mainShape,
       {node.detail && !open ? <span className={styles.detail}>{node.detail}</span> : null}
       {snapshot ? <RunActions snapshot={snapshot} context={context} /> : null}
       {stop ? <span className="flex pt-1">
-        <Button type="button" variant="ghost" className={styles.action} disabled={stop.busy || !context.connected} onClick={event => { event.stopPropagation(); stop.run(); }}>{context.text("Stop sub-agents", "停止子代理")}</Button>
+        <Button type="button" variant="ghost" className={styles.action} disabled={stop.busy || !context.connected} onClick={event => { event.stopPropagation(); stop.run(); }}>{context.text("Stop sub-agents", "停止子 Agent")}</Button>
       </span> : null}
     </span>{open ? <BlockInsides node={node} context={context} onMeasure={onMeasure} /> : null}</span>
   </div>;

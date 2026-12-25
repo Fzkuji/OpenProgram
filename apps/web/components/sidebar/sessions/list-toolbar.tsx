@@ -73,7 +73,7 @@ export function ListToolbar({ total, found, narrowed, unreadMenu, filter }: {
   return (
     <>
     <i ref={mark} aria-hidden="true" className={styles.stuckMark} />
-    <div className={styles.toolbar} role="toolbar" aria-label={text("Conversation list", "会话列表")} data-list-toolbar="" data-flip="toolbar">
+    <div className={styles.toolbar} role="toolbar" aria-label={text("Conversation list", "对话列表")} data-list-toolbar="" data-flip="toolbar">
       <MovesOn form={[narrowed, show, String(total ?? "").length, String(found).length, running && String(running).length, attention && String(attention).length, unread && String(unread).length].join()} />
         <div className="flex min-w-0 flex-1 items-center gap-[4px]">
           {narrowed ? (

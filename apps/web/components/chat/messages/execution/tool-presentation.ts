@@ -332,7 +332,7 @@ export function presentTool(
     case "mixture_of_agents":
     case "list_agents":
     case "archive_agent":
-      return { icon: "ghost", tone: "agent", title: text("Sub-agent", "子代理"),
+      return { icon: "ghost", tone: "agent", title: text("Sub-agent", "子 Agent"),
         target: firstLine(pick(args, "description", "name", "prompt", "task")) };
     case "send_message":
       return { icon: "plain-2", tone: "agent", title: text("Sent to", "已发给"),

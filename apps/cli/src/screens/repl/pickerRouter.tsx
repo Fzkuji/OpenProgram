@@ -260,7 +260,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const visible = projectsList.filter((p) => !p.hidden);
     return (
       <Picker
-        title={tr("Move Session to Project", '将会话移至项目')}
+        title={tr("Move Session to Project", '将对话移至项目')}
         items={visible.map((p) => ({
           label: p.name + (p.is_default ? ' *' : ''),
           description: p.path || p.id,
@@ -560,7 +560,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     return (
       <LineInput
         label={tr("Search past context", '搜索以往上下文')}
-        hint={tr("Search saved session messages. Pick a result to paste it into the prompt.", '搜索已保存的会话消息。选择一条结果，将其粘贴到输入框。')}
+        hint={tr("Search saved session messages. Pick a result to paste it into the prompt.", '搜索已保存的对话消息。选择一条结果，将其粘贴到输入框。')}
         initial={contextSearchQuery}
         onSubmit={(value) => {
           const query = value.trim();
@@ -585,7 +585,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   if (pickerKind === 'context_search_results') {
     const items: PickerItem<SearchResultRow>[] = searchResults.map((r) => {
       const source = r.session_source ? `[${r.session_source}] ` : '';
-      const title = r.session_title || r.session_id || tr('session', '会话');
+      const title = r.session_title || r.session_id || tr('session', '对话');
       const role = r.role ? `[${r.role}]` : tr('[message]', '[消息]');
       return {
         label: `${role} ${source}${title}`.slice(0, 60),
@@ -648,7 +648,7 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
     const items = conversationItems(conversations, Date.now() / 1000);
     return (
       <Picker
-        title={tr("Resume a session", '恢复会话')}
+        title={tr("Resume a session", '恢复对话')}
         items={items}
         maxVisible={40}
         labelShare={0.6}

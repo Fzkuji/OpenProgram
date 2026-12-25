@@ -40,7 +40,7 @@ export function appendToComposer(sessionId: string, block: string, focus = true)
  *  an entry of the user's own in Settings; the notice takes it back. */
 export async function hideFromProviders(selected: string, text: (en: string, zh: string) => string) {
   try {
-    const { added, enabled } = await changeRedaction("own", { kind: "value", text: selected, name: text("Selected in a chat", "在会话中选取") });
+    const { added, enabled } = await changeRedaction("own", { kind: "value", text: selected, name: text("Selected in a chat", "在对话中选取") });
     const link = { label: text("Settings", "设置"), href: "/settings/providers?show=behavior#request-redaction" };
     showToast(enabled
       ? text("Providers get a placeholder for this text from the next request on.", "从下一个请求起，服务商收到的是这段文字的占位符。")

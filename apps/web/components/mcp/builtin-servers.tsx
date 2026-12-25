@@ -15,7 +15,7 @@ type Server = { name: string; title: string; given: boolean };
 type Agent = { id: string; label: string; servers: Server[] };
 const titles: Record<string, string> = {
   image: "图像生成", browser: "浏览器", "web-search": "网页搜索", vision: "图像识别",
-  memory: "记忆", sessions: "会话", settings: "设置", artifacts: "制品", tools: "工具", hub: "MCP 中心",
+  memory: "记忆", sessions: "对话", settings: "设置", artifacts: "制品", tools: "工具", hub: "MCP 中心",
 };
 
 export function BuiltinServers({ filter }: { filter: string }) {

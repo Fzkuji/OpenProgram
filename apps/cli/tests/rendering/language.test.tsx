@@ -161,7 +161,7 @@ describe('the language of the terminal interface', () => {
 describe('Chinese characters take two cells', () => {
   it('in the columns of a table', async () => {
     setLanguage('zh');
-    expect(stringWidth(padCells('会话', 8))).toBe(8);
+    expect(stringWidth(padCells('对话', 8))).toBe(8);
     expect(padCells('longer than it', 4)).toBe('longer than it');
     vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://worker.invalid');
     vi.stubGlobal('fetch', vi.fn(async () => Response.json([

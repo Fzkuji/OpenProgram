@@ -57,10 +57,10 @@ function ConversationsBySize({ say, close, back }: Pick<PanelProps, 'say' | 'clo
   const [deleting, setDeleting] = useState(false);
   if (!data) {
     return error && !loading
-      ? <PanelNote title={tr("Conversations by size", '按大小排列的会话')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={back} onRetry={reload} />
-      : <PanelNote title={tr("Conversations by size", '按大小排列的会话')} lines={[tr('Loading…', '正在加载…')]} onClose={back} />;
+      ? <PanelNote title={tr("Conversations by size", '按大小排列的对话')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={back} onRetry={reload} />
+      : <PanelNote title={tr("Conversations by size", '按大小排列的对话')} lines={[tr('Loading…', '正在加载…')]} onClose={back} />;
   }
-  if (!data.rows.length) return <PanelNote title={tr("Conversations by size", '按大小排列的会话')} lines={[tr('There are no conversations.', '没有会话。')]} onClose={back} />;
+  if (!data.rows.length) return <PanelNote title={tr("Conversations by size", '按大小排列的对话')} lines={[tr('There are no conversations.', '没有对话。')]} onClose={back} />;
   const nameOf = (one: Conversation) => plainText(one.title, 80) || tr('Untitled', '无标题');
   if (chosen && deleting) {
     return (
@@ -104,7 +104,7 @@ function ConversationsBySize({ say, close, back }: Pick<PanelProps, 'say' | 'clo
   return (
     <Picker
       key="conversations"
-      title={data.total > data.rows.length ? tr(`Conversations by size · the largest ${data.rows.length} of ${data.total}`, `按大小排列的会话 · 最大的 ${data.rows.length} 个，共 ${data.total} 个`) : tr('Conversations by size', '按大小排列的会话')}
+      title={data.total > data.rows.length ? tr(`Conversations by size · the largest ${data.rows.length} of ${data.total}`, `按大小排列的对话 · 最大的 ${data.rows.length} 个，共 ${data.total} 个`) : tr('Conversations by size', '按大小排列的对话')}
       items={data.rows.map((one) => ({
         label: `${sizeText(one.bytes).padStart(9)}  ${nameOf(one)}`, description: one.archived ? tr('archived', '已归档') : '', value: one, keywords: one.id,
       }))}
@@ -188,7 +188,7 @@ export function StoragePanel({ say, close, sendRecording }: PanelProps & { sendR
       description: one.clearable ? tr(`${sizeText(one.clearable)} can be cleared`, `可清除 ${sizeText(one.clearable)}`) : '',
       value: one,
     })),
-    ...(data.conversations ? [{ label: tr('Conversations by size', '按大小排列的会话'), description: tr('archive or delete single ones', '归档或删除单个会话'), value: 'conversations' as const }] : []),
+    ...(data.conversations ? [{ label: tr('Conversations by size', '按大小排列的对话'), description: tr('archive or delete single ones', '归档或删除单个对话'), value: 'conversations' as const }] : []),
     { label: tr('Recordings of tasks', '任务录制'), description: tr('use or delete single ones', '使用或删除单个录制'), value: 'recordings' as const },
     ...(running
       ? [{ label: tr('Stop measuring', '停止统计'), description: measuringText(running), value: 'cancel' as const }]

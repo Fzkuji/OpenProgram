@@ -1,5 +1,5 @@
 <title>日常使用</title>
-<meta name="description" content="入口、恢复和绑定会话，以及 Web UI 中的消息、版本和分支操作。">
+<meta name="description" content="入口、恢复和绑定对话，以及 Web UI 中的消息、版本和分支操作。">
 <h1>日常使用</h1>
 
 <h2 id="entry-points">入口</h2>
@@ -12,19 +12,19 @@
 <tr><th scope="row"><code translate="no">openprogram status</code>、<code translate="no">restart</code>、<code translate="no">stop</code></th><td>后台服务：状态、代码或配置改动后重启、停止</td></tr>
 </tbody>
 </table>
-<p class="note">两个界面共用一份历史，存放在 <code translate="no">~/.openprogram/conversations/&lt;session-id&gt;/</code>。没有项目的会话属于主项目（id 为 <code translate="no">default</code>，以你的主目录命名）。工作文件夹只放项目文件，不放对话。</p>
+<p class="note">两个界面共用一份历史，存放在 <code translate="no">~/.openprogram/conversations/&lt;session-id&gt;/</code>。没有项目的对话属于主项目（id 为 <code translate="no">default</code>，以你的主目录命名）。工作文件夹只放项目文件，不放对话。</p>
 
-<h2 id="sessions">会话</h2>
+<h2 id="sessions">对话</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">openprogram sessions list</code></th><td>终端默认列出最近 10 个未归档会话。加上 <code translate="no">--all</code> 可列出所有会话，包括已归档会话。</td></tr>
-<tr><th scope="row"><code translate="no">openprogram sessions overview</code></th><td>按电脑和项目列出会话及其状态；<code translate="no">--watch</code> 持续刷新</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions list</code></th><td>终端默认列出最近 10 个未归档对话。加上 <code translate="no">--all</code> 可列出所有对话，包括已归档对话。</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions overview</code></th><td>按电脑和项目列出对话及其状态；<code translate="no">--watch</code> 持续刷新</td></tr>
 <tr><th scope="row"><code translate="no">openprogram --resume &lt;session_id&gt;</code></th><td>在终端继续</td></tr>
-<tr><th scope="row"><code translate="no">openprogram sessions resume</code></th><td>回答正在等待输入的会话</td></tr>
-<tr><th scope="row"><code translate="no">openprogram sessions attach</code></th><td>把 channel 用户（Telegram、Discord、Slack、微信）的消息路由到某会话</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions resume</code></th><td>回答正在等待输入的对话</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions attach</code></th><td>把 channel 用户（Telegram、Discord、Slack、微信）的消息路由到某对话</td></tr>
 <tr><th scope="row"><code translate="no">openprogram sessions detach</code></th><td>回到默认路由</td></tr>
-<tr><th scope="row"><code translate="no">openprogram sessions aliases</code></th><td>列出会话与 channel 用户的绑定</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions aliases</code></th><td>列出对话与 channel 用户的绑定</td></tr>
 </tbody>
 </table>
 

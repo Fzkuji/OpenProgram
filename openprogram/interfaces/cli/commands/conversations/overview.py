@@ -87,16 +87,16 @@ class Painter(terminal.Style):
 
     def lines(self, data: dict, *, live: bool, note: str = "") -> list[str]:
         totals = data["totals"]
-        head = [f"{self.paint(str(totals['all']), '1')} {tr('conversations' if self.width >= 60 else 'chats', '个会话')}",
+        head = [f"{self.paint(str(totals['all']), '1')} {tr('conversations' if self.width >= 60 else 'chats', '个对话')}",
                 f"{self.mark('working')} {totals['running']} {tr('running', '个正在运行')}",
-                f"{self.mark('needs_input')} {totals['attention']} {tr('need you', '个等待你处理')}"]
+                f"{self.mark('needs_input')} {totals['attention']} {tr('need you', '个需要你处理')}"]
         out = [("   " if self.width >= 60 else "  ").join(head)]
         if not live:
             out.append(self.paint(note or tr("OpenProgram is not running: what runs now is not known.",
-                                             "OpenProgram 未运行：不知道现在有哪些会话在运行。"), "2"))
+                                             "OpenProgram 未运行：不知道现在有哪些对话在运行。"), "2"))
         if not data["sections"]:
-            return [*out, "", tr("Nothing matches.", "没有匹配的会话。") if data["show"] != "all"
-                    else tr("No conversations yet.", "还没有会话。")]
+            return [*out, "", tr("Nothing matches.", "没有匹配的对话。") if data["show"] != "all"
+                    else tr("No conversations yet.", "还没有对话。")]
         names = data.get("machine_names") or {}
         only_here = data["group"] == "computer" and [s["key"] for s in data["sections"]] == ["local"]
         for section in data["sections"]:
@@ -201,7 +201,7 @@ def _watch_screen(source: Source, names: dict[str, str]) -> None:
             painter = _painter(out)
             painter.frame = None if still or not source.live else frame
             note = source.note or tr("OpenProgram is not running: what runs now is not known. Waiting for it…",
-                                     "OpenProgram 未运行：不知道现在有哪些会话在运行。正在等待它启动…")
+                                     "OpenProgram 未运行：不知道现在有哪些对话在运行。正在等待它启动…")
             lines = painter.lines({**source.data, "machine_names": names}, live=source.live, note=painter.plain(note))
             room = max(1, size.lines - 1)
             if len(lines) > room:

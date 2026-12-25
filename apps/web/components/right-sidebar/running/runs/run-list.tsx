@@ -70,7 +70,7 @@ export function RunList({ source, context, before, renderInside, onAxis, reportN
     const wait = waitOf(run);
     const outcome = runOutcome(run, Boolean(wait));
     const call = outcome === "running" && run.execution_id ? (context.processes.calls ?? []).filter(item => item.execution_id === run.execution_id && item.status === "running").at(-1) : undefined;
-    const doing = call ? (call.name === "agent" ? text("Waiting for a sub-agent", "等待子代理") : `${text("Running", "正在运行")} ${call.description || call.name}`) : undefined;
+    const doing = call ? (call.name === "agent" ? text("Waiting for a sub-agent", "等待子 Agent") : `${text("Running", "正在运行")} ${call.description || call.name}`) : undefined;
     const look = runStatusLine(run, outcome, { now, text, waitingLabel: wait?.waitLabel, doing });
     const mark: ActivityMark = run.is_report || run.started_at === null
       ? { kind: "tick", ...tickOf(0, axis), tone: "muted" }

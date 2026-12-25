@@ -49,7 +49,7 @@ _ERRORS = (
     (r"(--\S+) requires (.*)", "{0} 需要与 {1} 一起使用"),
     (r"--continue and --resume cannot be used together", "--continue 和 --resume 不能同时使用"),
     (r"(--\S+) starts a new conversation: not with --resume or --continue",
-     "{0} 会开始新会话，不能与 --resume 或 --continue 同时使用"),
+     "{0} 会开始新对话，不能与 --resume 或 --continue 同时使用"),
     (r"--private is for the terminal chat and --print", "--private 只用于终端对话和 --print"),
 )
 

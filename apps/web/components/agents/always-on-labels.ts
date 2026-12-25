@@ -11,7 +11,7 @@ export function outcomeLabel(outcome: AlwaysOnWakeOutcome, text: Text): string {
   switch (outcome) {
     case "disabled": return text("Always-on was off", "常驻未开启");
     case "quiet": return text("Skipped: quiet hours", "跳过：安静时段");
-    case "busy": return text("Skipped: a turn was running", "跳过：会话正在运行");
+    case "busy": return text("Skipped: a turn was running", "跳过：对话正在运行");
     case "goal_started": return text("Started the standing goal", "已开始常驻目标");
     case "goal_in_progress": return text("Goal in progress", "目标进行中");
     case "goal_paused": return text("Goal paused", "目标已暂停");
@@ -157,7 +157,7 @@ function deliveryError(error: string | undefined, text: Text): string {
   switch (error) {
     case "auth": return text("the account is not signed in", "账号未登录或凭据失效");
     case "rate_limit": return text("rate limited", "发送过于频繁");
-    case "bad_target": return text("the conversation was not found", "找不到该会话");
+    case "bad_target": return text("the conversation was not found", "找不到该对话");
     case "network": return text("network error", "网络错误");
     case "not_supported": return text("not supported on this channel", "此渠道不支持");
     case "interrupted": return text("cut off by a restart", "被重启中断");

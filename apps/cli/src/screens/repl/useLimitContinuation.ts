@@ -44,7 +44,7 @@ export function limitText(view: LimitContinuation, now: number): string {
   const why = {
     cancelled: tr('automatic continuation cancelled', '已取消自动继续'), off: tr('automatic continuation is off in /config', '自动继续已在 /config 中关闭'),
     stopped: tr(`stopped after ${view.max_in_a_row} automatic continuations in a row`, `连续自动继续 ${view.max_in_a_row} 次后已停止`),
-    expired: tr('the limit reset while OpenProgram was not running', '限制重置时 OpenProgram 未运行'), failed: tr('the conversation could not be continued automatically', '未能自动继续会话'),
+    expired: tr('the limit reset while OpenProgram was not running', '限制重置时 OpenProgram 未运行'), failed: tr('the conversation could not be continued automatically', '未能自动继续对话'),
   }[view.state];
   const then = view.resets_at <= now ? tr('/continue goes on now', '/continue 立即继续') : tr(`/continue goes on at ${untilText(tr, view.resets_at, now)}`, `/continue 于 ${untilText(tr, view.resets_at, now)} 继续`);
   return tr(`Usage limit · ${why} · ${then}`, `用量限制 · ${why} · ${then}`);

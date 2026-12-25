@@ -36,7 +36,7 @@ enum ShareAlert {
         var message: String
         if lan || tailnet {
             message = zh
-                ? "链接打开的是这个会话当前内容的副本，由你的电脑提供。只有电脑开机且 OpenProgram 正在运行时才能打开，内容不会发布到互联网。已知的密钥和密码会从副本中移除。"
+                ? "链接打开的是这个对话当前内容的副本，由你的电脑提供。只有电脑开机且 OpenProgram 正在运行时才能打开，内容不会发布到互联网。已知的密钥和密码会从副本中移除。"
                 : "A link opens a copy of this conversation as it is now, and your computer serves it. It opens only while the computer is on and OpenProgram runs. Nothing is put on the internet. Known keys and passwords are removed from the copy."
             let choices: [(String, [String: Any])] = [
                 (zh ? "仅消息" : "Messages Only", [:]),
@@ -183,7 +183,7 @@ enum ShareAlert {
     }
 
     private static func list(_ links: [[String: Any]], reach: [String: Any], call: @escaping Call) {
-        Self.ask(zh ? "这个会话的链接" : "Links to This Conversation", "", links.map { share in
+        Self.ask(zh ? "这个对话的链接" : "Links to This Conversation", "", links.map { share in
             let views = share["views"] as? Int ?? 0
             let title = Self.until(share) + (zh ? " · 已打开 \(views) 次" : " · opened \(views)×")
             return UIAlertAction(title: title, style: .default) { _ in
@@ -216,7 +216,7 @@ enum ShareAlert {
     static func export(chatId: String, fetch: @escaping Fetch) {
         let formats: [(String, String)] = [("PDF", "pdf"), (zh ? "HTML 网页" : "HTML Page", "html"), ("Markdown", "md")]
         Self.ask(
-            zh ? "导出会话" : "Export the Conversation",
+            zh ? "导出对话" : "Export the Conversation",
             zh ? "包含工具调用，已知的密钥和密码会被移除。" : "With its tool calls, without known keys and passwords.",
             formats.map { title, format in
                 UIAlertAction(title: title, style: .default) { _ in

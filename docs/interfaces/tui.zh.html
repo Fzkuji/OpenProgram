@@ -9,7 +9,7 @@
 <tr><th scope="row"><code translate="no">openprogram tui --no-alt-screen</code></th><td>内联模式，保留终端滚动记录</td></tr>
 <tr><th scope="row"><code translate="no">openprogram tui --screen-reader</code></th><td>内联模式，无鼠标跟踪</td></tr>
 <tr><th scope="row"><code translate="no">openprogram tui --private</code></th><td>以<a href="#private-chat">私密对话</a>开始</td></tr>
-<tr><th scope="row"><code translate="no">openprogram --resume &lt;id&gt;</code></th><td>打开过去的会话；id 来自 <code translate="no">openprogram sessions list</code></td></tr>
+<tr><th scope="row"><code translate="no">openprogram --resume &lt;id&gt;</code></th><td>打开过去的对话；id 来自 <code translate="no">openprogram sessions list</code></td></tr>
 </tbody>
 </table>
 <p class="note">退出：<code translate="no">/quit</code>，或空闲时快速按两次 <code translate="no">Ctrl-C</code>。<a href="../capabilities/permissions.zh.html">工具权限模式与运行中修改</a>。</p>
@@ -31,10 +31,10 @@
 <tr><th scope="row"><code translate="no">Ctrl+W</code></th><td>删除前一个词</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+R</code></th><td>搜索已保存的上下文</td></tr>
 <tr><th scope="row"><code translate="no">Shift+Tab</code></th><td>循环权限模式：Bypass permissions、Auto、Manual、Plan</td></tr>
-<tr><th scope="row">出现批准请求时的 <code translate="no">↑</code> <code translate="no">↓</code> <code translate="no">Enter</code></th><td>允许一次、在本会话允许或在本项目始终允许（以请求提供的选项为准），或者拒绝。输入文字会拒绝请求，并作为理由发给智能体；<code translate="no">Esc</code> 拒绝。其他会话的请求在那个会话里显示</td></tr>
+<tr><th scope="row">出现批准请求时的 <code translate="no">↑</code> <code translate="no">↓</code> <code translate="no">Enter</code></th><td>允许一次、在本对话允许或在本项目始终允许（以请求提供的选项为准），或者拒绝。输入文字会拒绝请求，并作为理由发给 Agent；<code translate="no">Esc</code> 拒绝。其他对话的请求在那个对话里显示</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+K</code></th><td>命令面板，含全部斜杠命令</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+O</code></th><td>完整显示工具输出，再按一次折叠</td></tr>
-<tr><th scope="row"><code translate="no">@</code></th><td>会话所在文件夹里的文件和文件夹；第一条消息之前是终端所在的文件夹。<code translate="no">↑</code> <code translate="no">↓</code> 选择，<code translate="no">Enter</code> 或 <code translate="no">Tab</code> 插入。菜单显示 <em>searching…</em> 时，按 <code translate="no">Enter</code> 会等待文件列出，再按一次 <code translate="no">Enter</code> 则不再等待。选中文件夹后可继续输入路径；含空格的路径写作 <code translate="no">@"My Notes/a.md"</code>。文件夹过大或过慢而未能全部列出，或其所在机器无法连接时，菜单会说明。<a href="../capabilities/tools.zh.html#files-and-code">不列出忽略的文件</a></td></tr>
+<tr><th scope="row"><code translate="no">@</code></th><td>对话所在文件夹里的文件和文件夹；第一条消息之前是终端所在的文件夹。<code translate="no">↑</code> <code translate="no">↓</code> 选择，<code translate="no">Enter</code> 或 <code translate="no">Tab</code> 插入。菜单显示 <em>searching…</em> 时，按 <code translate="no">Enter</code> 会等待文件列出，再按一次 <code translate="no">Enter</code> 则不再等待。选中文件夹后可继续输入路径；含空格的路径写作 <code translate="no">@"My Notes/a.md"</code>。文件夹过大或过慢而未能全部列出，或其所在机器无法连接时，菜单会说明。<a href="../capabilities/tools.zh.html#files-and-code">不列出忽略的文件</a></td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+V</code>（Windows 上 <code translate="no">Alt+V</code>）</th><td>附加剪贴板里的图片。粘贴或拖入图片、PDF 或 Office 文件的路径，或发送指向它们的 <code translate="no">@path</code>，也会附加文件；删掉 <code translate="no">[Image #1]</code> 占位符即取消</td></tr>
 <tr><th scope="row"><code translate="no">PageUp</code> <code translate="no">PageDown</code>、<code translate="no">Ctrl+U</code> <code translate="no">Ctrl+D</code></th><td>按页、按半页滚动</td></tr>
 <tr><th scope="row"><code translate="no">Home</code> <code translate="no">End</code></th><td>顶部、底部</td></tr>
@@ -46,54 +46,54 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">操作</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>命令列表；快捷键列表，按 Enter 改键</td></tr>
-<tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>选择<a href="../models/README.zh.html#auto">自动</a>，或任一供应商已启用的模型。<code translate="no">/model auto</code> 和 <code translate="no">/model provider/model</code> 直接切换。由其他智能体运行的对话列出该智能体的模型。<code translate="no">/fetch-models &lt;provider&gt;</code> 重新拉取模型列表</td></tr>
+<tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>选择<a href="../models/README.zh.html#auto">自动</a>，或任一供应商已启用的模型。<code translate="no">/model auto</code> 和 <code translate="no">/model provider/model</code> 直接切换。由其他 Agent 运行的对话列出该 Agent 的模型。<code translate="no">/fetch-models &lt;provider&gt;</code> 重新拉取模型列表</td></tr>
 <tr><th scope="row"><code translate="no">/effort</code></th><td><a href="../models/thinking-effort.zh.html">思考强度</a></td></tr>
 <tr><th scope="row"><code translate="no">/style</code></th><td>输出风格</td></tr>
 <tr><th scope="row"><code translate="no">/vim [on|off]</code></th><td><a href="vim-mode.zh.html">输入框的 Vim 按键</a>，这里和网页输入框都生效</td></tr>
 <tr><th scope="row"><code translate="no">/simple-view</code> <code translate="no">/hide-personal</code></th><td><a href="simple-view.zh.html">用平常的话说明步骤；在屏幕上遮住姓名和地址</a>，这里和其他所有窗口都生效</td></tr>
-<tr><th scope="row"><code translate="no">/new</code> <code translate="no">/resume</code> <code translate="no">/sessions</code> <code translate="no">/session</code></th><td>新建、恢复、列表、当前会话</td></tr>
+<tr><th scope="row"><code translate="no">/new</code> <code translate="no">/resume</code> <code translate="no">/sessions</code> <code translate="no">/session</code></th><td>新建、恢复、列表、当前对话</td></tr>
 <tr><th scope="row"><code translate="no">/compact</code> <code translate="no">/context</code> <code translate="no">/clear</code></th><td>压缩上下文、查看上下文、清屏</td></tr>
 <tr><th scope="row"><code translate="no">/permissions</code> <code translate="no">/sandbox</code></th><td>权限配置、沙箱</td></tr>
 <tr><th scope="row"><code translate="no">/login &lt;provider&gt;</code> <code translate="no">/logout</code></th><td><a href="../models/auth.zh.html">Provider 登录与登出</a></td></tr>
 <tr><th scope="row"><code translate="no">/agents</code> <code translate="no">/agent</code></th><td>管理、切换 Agent</td></tr>
-<tr><th scope="row"><code translate="no">/btw 问题</code></th><td><a href="web.zh.html#side-question">旁支提问</a>，轮次运行时也可以用。回答显示在输入框的位置，不写入会话；可在那里继续追问，<code translate="no">Esc</code> 关闭，<code translate="no">Ctrl+Y</code> 复制回答，<code translate="no">Ctrl+L</code> 清空，<code translate="no">Ctrl+X</code> 停止正在等待的提问，<code translate="no">Ctrl+R</code> 重新提问没有得到回答的问题。在回答到达前关闭时，回答到达后对话记录里会提示；单独输入 <code translate="no">/btw</code> 查看之前的问答</td></tr>
+<tr><th scope="row"><code translate="no">/btw 问题</code></th><td><a href="web.zh.html#side-question">旁支提问</a>，轮次运行时也可以用。回答显示在输入框的位置，不写入对话；可在那里继续追问，<code translate="no">Esc</code> 关闭，<code translate="no">Ctrl+Y</code> 复制回答，<code translate="no">Ctrl+L</code> 清空，<code translate="no">Ctrl+X</code> 停止正在等待的提问，<code translate="no">Ctrl+R</code> 重新提问没有得到回答的问题。在回答到达前关闭时，回答到达后对话记录里会提示；单独输入 <code translate="no">/btw</code> 查看之前的问答</td></tr>
 <tr><th scope="row"><code translate="no">/compare</code></th><td><a href="../models/compare-models.zh.html">把下一条消息发给两到四个模型</a>，在输入框的位置阅读回复，并从其中一条继续</td></tr>
 <tr><th scope="row"><code translate="no">/research 问题</code></th><td><a href="../capabilities/research.zh.html">深度研究</a>：输入框上方先显示计划，再显示正在搜索和阅读的内容</td></tr>
 <tr><th scope="row"><code translate="no">/private</code></th><td>新建<a href="#private-chat">私密对话</a></td></tr>
-<tr><th scope="row"><code translate="no">/continue</code> <code translate="no">/continue cancel</code></th><td><a href="../models/providers.zh.html">用量限制</a>中断回复后，输入框上方的一行写明会话何时自动继续。<code translate="no">/continue cancel</code> 取消自动继续；<code translate="no">/continue</code> 重新要求自动继续，限制已重置时立即继续</td></tr>
-<tr><th scope="row"><code translate="no">/running</code></th><td>会话在后台运行的命令和 MCP 调用，含用时和进度。按 Enter 查看输出或停止。底栏显示数量</td></tr>
+<tr><th scope="row"><code translate="no">/continue</code> <code translate="no">/continue cancel</code></th><td><a href="../models/providers.zh.html">用量限制</a>中断回复后，输入框上方的一行写明对话何时自动继续。<code translate="no">/continue cancel</code> 取消自动继续；<code translate="no">/continue</code> 重新要求自动继续，限制已重置时立即继续</td></tr>
+<tr><th scope="row"><code translate="no">/running</code></th><td>对话在后台运行的命令和 MCP 调用，含用时和进度。按 Enter 查看输出或停止。底栏显示数量</td></tr>
 <tr><th scope="row"><code translate="no">/rewind</code></th><td>选一条消息，回到它之前：文件和对话、仅对话或仅文件。改动之前会说明哪些文件不恢复以及原因、项目有没有<a href="../server/backup.zh.html#project-snapshots">快照</a>，以及同一时间还有哪段对话在这个文件夹里工作。命令改动的文件勾选后才恢复。这条消息会放回输入框，图片和文件也重新附上。同一个命令也可以撤销上一次回退，文件保持现状</td></tr>
 <tr><th scope="row"><code translate="no">/preview</code></th><td>启动、打开或停止项目的<a href="desktop.zh.html">网页预览</a>，对话中需已有消息</td></tr>
-<tr><th scope="row"><code translate="no">/run</code> <code translate="no">/run test</code></th><td>项目的<a href="../capabilities/project-commands.zh.html">命令</a>：启动、测试、构建、准备 worktree。按 Enter 运行、停止、查看输出，或让智能体处理失败</td></tr>
-<tr><th scope="row"><code translate="no">/trust</code></th><td>查看<a href="../capabilities/folder-trust.zh.html">此文件夹带有的</a>会向智能体下达指令或运行程序的文件</td></tr>
+<tr><th scope="row"><code translate="no">/run</code> <code translate="no">/run test</code></th><td>项目的<a href="../capabilities/project-commands.zh.html">命令</a>：启动、测试、构建、准备 worktree。按 Enter 运行、停止、查看输出，或让 Agent 处理失败</td></tr>
+<tr><th scope="row"><code translate="no">/trust</code></th><td>查看<a href="../capabilities/folder-trust.zh.html">此文件夹带有的</a>会向 Agent 下达指令或运行程序的文件</td></tr>
 <tr><th scope="row"><code translate="no">/pr</code> <code translate="no">/pr 12</code></th><td>项目的 PR，或其中一个：改动、检查、审阅评论、自动修复未通过的检查、冲突、草稿状态、批准、合并、关闭和重新打开。需要 GitHub CLI；GitLab 的合并请求用 <code translate="no">openprogram gitlab sign-in</code> 登录</td></tr>
 <tr><th scope="row"><code translate="no">/jobs</code></th><td>后台 Job 状态</td></tr>
 <tr><th scope="row"><code translate="no">/steer</code></th><td>当前执行支持转向时，提交一条在下一个安全点应用的指令。</td></tr>
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>从检查点分支或重试执行</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/mcp connect</code></th><td><a href="../capabilities/mcp.zh.html">MCP 服务器</a>及其状态；连接服务。服务器等待登录时显示登录页面的地址。<code translate="no">/mcp finish NAME</code> 完成在其他电脑的浏览器中进行的登录，<code translate="no">/mcp cancel NAME</code> 停止等待。<code translate="no">/mcp edit NAME project NAME</code> 把服务器限定给一个项目（<code translate="no">all</code> 表示所有项目），<code translate="no">cwd FOLDER</code> 设置它的启动文件夹</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>与 Web UI 对应页面相同的数据</td></tr>
-<tr><th scope="row"><code translate="no">/redaction</code></th><td>这个会话里没有发给模型服务商的<a href="../models/providers.zh.html#redacting-secrets-in-requests">密钥</a>；<code translate="no">show ID once|project|always</code> 让模型看到其中一个，<code translate="no">hide ID</code> 重新隐去</td></tr>
+<tr><th scope="row"><code translate="no">/redaction</code></th><td>这个对话里没有发给模型服务商的<a href="../models/providers.zh.html#redacting-secrets-in-requests">密钥</a>；<code translate="no">show ID once|project|always</code> 让模型看到其中一个，<code translate="no">hide ID</code> 重新隐去</td></tr>
 <tr><th scope="row"><code translate="no">/cost</code></th><td>与 <code translate="no">/usage</code> 相同</td></tr>
 <tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>查看 token 和调用次数的总计、计费和套餐内用量的费用，以及最多五行模型明细。指定正数天数可限定统计时段。</td></tr>
 <tr><th scope="row"><code translate="no">/references</code></th><td>列出、添加或删除 <code translate="no">@name</code> 指向的文件夹（<a href="../capabilities/references.zh.html">引用</a>）</td></tr>
-<tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>让智能体审查改动里的安全漏洞，或提交、推送并开 PR</td></tr>
+<tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>让 Agent 审查改动里的安全漏洞，或提交、推送并开 PR</td></tr>
 <tr><th scope="row"><code translate="no">/translate [FILE] [LANGUAGE]</code></th><td><a href="../capabilities/documents.zh.html#translate">把 Word、PowerPoint、Excel 或 PDF 文件翻译</a>成一个新文件</td></tr>
 <tr><th scope="row"><code translate="no">/pull-requests [all|mine|review|closed] [words]</code> <code translate="no">/pull-requests N</code> <code translate="no">/pull-requests N repair on|off</code> <code translate="no">/pull-requests N ready|draft|close|reopen</code> <code translate="no">/pull-requests N comment TEXT</code></th><td>列出仓库中打开的拉取请求，显示其中一个的检查和审阅评论，在此对话中开关它的自动修复，标记为可以审阅、转为草稿、关闭、重新打开，或撰写评论（<a href="web.zh.html#pull-requests">拉取请求</a>）</td></tr>
-<tr><th scope="row"><code translate="no">/board</code><span class="arg"><code translate="no">add 标题</code>、<code translate="no">plan 目标</code>、<code translate="no">back 任务 说明</code>、<code translate="no">limit 美元金额</code></span></th><td>项目的<a href="../capabilities/project-board.zh.html">看板</a>：启动、停止、验收或退回任务，打开任务的会话，恢复已移除的任务，修改限制，或让智能体规划</td></tr>
-<tr><th scope="row"><code translate="no">/knowledge</code><span class="arg"><code translate="no">add NAME PATH</code>、<code translate="no">search WORDS</code>、<code translate="no">use NAME</code></span></th><td><a href="../capabilities/knowledge.zh.html">知识库</a>：列出、添加、搜索，并选择此会话使用的知识库</td></tr>
+<tr><th scope="row"><code translate="no">/board</code><span class="arg"><code translate="no">add 标题</code>、<code translate="no">plan 目标</code>、<code translate="no">back 任务 说明</code>、<code translate="no">limit 美元金额</code></span></th><td>项目的<a href="../capabilities/project-board.zh.html">看板</a>：启动、停止、验收或退回任务，打开任务的对话，恢复已移除的任务，修改限制，或让 Agent 规划</td></tr>
+<tr><th scope="row"><code translate="no">/knowledge</code><span class="arg"><code translate="no">add NAME PATH</code>、<code translate="no">search WORDS</code>、<code translate="no">use NAME</code></span></th><td><a href="../capabilities/knowledge.zh.html">知识库</a>：列出、添加、搜索，并选择此对话使用的知识库</td></tr>
 <tr><th scope="row"><code translate="no">/routine</code> <code translate="no">/routine save</code></th><td>把这个对话的工作存成 <a href="../capabilities/routines.zh.html">routine</a>；列出、运行、定时、导出、导入和删除</td></tr>
-<tr><th scope="row"><code translate="no">/import</code> <code translate="no">/backup</code></th><td>导入<a href="../reference/session-import.zh.html">其他智能体应用</a>的配置：<code translate="no">Space</code> 勾选一项，<code translate="no">→</code> 显示它的内容；用 <code translate="no">/import undo</code> 撤销；创建、恢复或删除<a href="../server/backup.zh.html">备份</a>，查看或取消正在进行的备份，查看上次备份失败的原因。恢复会重启 OpenProgram，终端重新连接后说明结果</td></tr>
-<tr><th scope="row"><code translate="no">/computers</code> <code translate="no">/continue-on</code></th><td>在<a href="your-computers.html">你的多台电脑</a>上使用相同配置，撤销一次改动；在另一台电脑上继续此会话，显示移动进度，并可移回</td></tr>
-<tr><th scope="row"><code translate="no">/storage</code></th><td>按类别显示<a href="../server/storage.zh.html">磁盘占用</a>，确认后清除，按大小列出会话，可以归档或删除，并列出你录制的任务，可以发送或删除</td></tr>
+<tr><th scope="row"><code translate="no">/import</code> <code translate="no">/backup</code></th><td>导入<a href="../reference/session-import.zh.html">其他 Agent 应用</a>的配置：<code translate="no">Space</code> 勾选一项，<code translate="no">→</code> 显示它的内容；用 <code translate="no">/import undo</code> 撤销；创建、恢复或删除<a href="../server/backup.zh.html">备份</a>，查看或取消正在进行的备份，查看上次备份失败的原因。恢复会重启 OpenProgram，终端重新连接后说明结果</td></tr>
+<tr><th scope="row"><code translate="no">/computers</code> <code translate="no">/continue-on</code></th><td>在<a href="your-computers.html">你的多台电脑</a>上使用相同配置，撤销一次改动；在另一台电脑上继续此对话，显示移动进度，并可移回</td></tr>
+<tr><th scope="row"><code translate="no">/storage</code></th><td>按类别显示<a href="../server/storage.zh.html">磁盘占用</a>，确认后清除，按大小列出对话，可以归档或删除，并列出你录制的任务，可以发送或删除</td></tr>
 <tr><th scope="row"><code translate="no">/hooks</code> <code translate="no">/hooks on|off|remove N</code></th><td>列出在对话事件中运行的 <a href="../capabilities/hooks.zh.html">hook</a>，启用、停用或移除其中一个</td></tr>
-<tr><th scope="row"><code translate="no">/share</code></th><td>用这台电脑提供的<a href="share-by-link.zh.html">链接</a>分享会话；列出、更新、更改和结束链接</td></tr>
-<tr><th scope="row"><code translate="no">/export [FILE|html|pdf]</code> <code translate="no">/copy</code></th><td>把会话导出为 Markdown，或按名称导出为 HTML、PDF；复制回复</td></tr>
+<tr><th scope="row"><code translate="no">/share</code></th><td>用这台电脑提供的<a href="share-by-link.zh.html">链接</a>分享对话；列出、更新、更改和结束链接</td></tr>
+<tr><th scope="row"><code translate="no">/export [FILE|html|pdf]</code> <code translate="no">/copy</code></th><td>把对话导出为 Markdown，或按名称导出为 HTML、PDF；复制回复</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>设置、主题、提示音</td></tr>
 <tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>终端界面和命令行使用英文或中文。默认的 <code translate="no">auto</code> 跟随电脑的语言。见<a href="#language">语言</a></td></tr>
 <tr><th scope="row"><code translate="no">/scheduler</code> <code translate="no">/scheduler enable|disable ID</code> <code translate="no">/scheduler events|check|run ID</code></th><td><a href="../capabilities/reminders.zh.html">定时任务</a>：列出、启用或停用；对<a href="../capabilities/event-triggers.zh.html#event-tasks">由事件启动</a>的任务，查看由什么启动、立即检查、立即运行</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>健康检查</td></tr>
 <tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>列出这个终端要让 Shift+Enter 换行需要改什么；加 <code translate="no">apply</code> 才真正修改</td></tr>
-<tr><th scope="row"><code translate="no">/channel</code> <code translate="no">/attach</code> <code translate="no">/detach</code> <code translate="no">/connections</code></th><td>聊天频道接入和会话路由</td></tr>
+<tr><th scope="row"><code translate="no">/channel</code> <code translate="no">/attach</code> <code translate="no">/detach</code> <code translate="no">/connections</code></th><td>聊天频道接入和对话路由</td></tr>
 <tr><th scope="row"><code translate="no">/search</code> <code translate="no">/review</code> <code translate="no">/diff</code> <code translate="no">/init</code> <code translate="no">/welcome</code></th><td>也可使用</td></tr>
 <tr><th scope="row"><code translate="no">/quit</code></th><td>退出</td></tr>
 </tbody>
@@ -110,7 +110,7 @@
 <tr><th scope="row">输入的内容</th><td>不写入输入历史，也不写入保存的草稿</td></tr>
 <tr><th scope="row"><code translate="no">/rename</code> <code translate="no">/export</code></th><td>拒绝执行；<code translate="no">/copy</code> 可用</td></tr>
 <tr><th scope="row">在 App 里新建的</th><td>用 id 打开时这里也有标记。在终端里离开不会删除它</td></tr>
-<tr><th scope="row">脚本里的单次提问</th><td><code translate="no">openprogram --print &quot;…&quot; --private</code> 在写出回答后删除它的会话</td></tr>
+<tr><th scope="row">脚本里的单次提问</th><td><code translate="no">openprogram --print &quot;…&quot; --private</code> 在写出回答后删除它的对话</td></tr>
 <tr><th scope="row">不支持完整输入的终端</th><td>纯文本聊天会保存对话，因此 <code translate="no">--private</code> 会停止，而不是改用纯文本聊天</td></tr>
 </tbody>
 </table>
@@ -126,7 +126,7 @@
 <tr><th scope="row">授予系统权限</th><td>输入框上方的一行写明回复在等哪项权限，例如 macOS 的屏幕录制。在运行 OpenProgram 的电脑上，到 App 的 设置 → 权限 里允许，回复随后自动继续</td></tr>
 <tr><th scope="row">网站规则</th><td>关于网站的询问可以在这里回答；规则列表在 Web UI 的设置里（<code translate="no">/web</code>）</td></tr>
 <tr><th scope="row">报告问题</th><td><code translate="no">openprogram diagnostics</code> 生成同样的文件</td></tr>
-<tr><th scope="row">撰写审阅评论</th><td><code translate="no">/pr</code> 显示评论，并可让智能体处理；<code translate="no">/pull-requests N comment TEXT</code> 撰写针对整体的评论；针对某一行的评论请在 App、GitHub 或 GitLab 上撰写</td></tr>
+<tr><th scope="row">撰写审阅评论</th><td><code translate="no">/pr</code> 显示评论，并可让 Agent 处理；<code translate="no">/pull-requests N comment TEXT</code> 撰写针对整体的评论；针对某一行的评论请在 App、GitHub 或 GitLab 上撰写</td></tr>
 </tbody>
 </table>
 <details>
@@ -173,10 +173,10 @@
 <details>
 <summary>压缩</summary>
 <ul>
-<li><code translate="no">/compact</code> 总结较早的完整轮次及其可见工具结果，保留最近轮次。它改变下一次的模型上下文；原始消息仍在会话里。前后 token 数是本地估算。历史太短、总结失败或总结没省空间时，上下文不变。</li>
+<li><code translate="no">/compact</code> 总结较早的完整轮次及其可见工具结果，保留最近轮次。它改变下一次的模型上下文；原始消息仍在对话里。前后 token 数是本地估算。历史太短、总结失败或总结没省空间时，上下文不变。</li>
 <li>工具续跑可在同一条用户消息内压缩已完成的文本结果，无需命令。执行记录保留。</li>
 <li>仍不够时，较早的完整纯文本执行历史可在下一次请求中换成任务摘要。所有用户消息和最新的助手片段保持原文。不适用：未完成的工具组、多模态输入、带签名的推理。只在当前调用内、同一模型且前缀不变时复用；DAG 仍是持久记录。</li>
 <li>摘要请求按有界分块处理长文本，上下文溢出时用更小的分块重试，并共用有限的调用和时间预算。失败时历史不变。摘要失败就跳过，改为缩短或去掉更早的内容让请求放得下；只有最新消息本身超出窗口才失败，并明确说明。</li>
 </ul>
 </details>
-<p class="note">频道消息的用户或助手文本不是字符串时，该字段被忽略；已有的后台会话文本保留。</p>
+<p class="note">频道消息的用户或助手文本不是字符串时，该字段被忽略；已有的后台对话文本保留。</p>

@@ -53,7 +53,7 @@ def test_the_help_is_chinese_and_leaves_the_parser_as_it_was(monkeypatch) -> Non
     language.use_for_process("zh")
     chinese = parser.format_help()
     assert "用法：" in chinese and "选项" in chinese and "open the chat" not in chinese
-    assert "    sessions        管理会话" in chinese, "the names stay in their column"
+    assert "    sessions        管理对话" in chinese, "the names stay in their column"
     assert all(terminal.cells(line) <= 100 for line in chinese.split("命令：")[0].splitlines())
     language.use_for_process("en")
     assert parser.format_help() == english

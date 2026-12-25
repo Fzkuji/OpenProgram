@@ -19,7 +19,7 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
     "desktop attention", "web push", "port", "ports", "server", "web server",
     "host", "origins", "projects", "sessions", "archive", "suggestions",
     "predictions", "code editor", "vs code", "ide", "代码编辑器", "git hosting", "gitlab", "github", "merge requests", "pull requests", "gitlab server", "certificate", "access token", "合并请求", "拉取请求", "访问令牌", "证书", "git 托管服务", "startup", "sign-in", "explorer", "right-click menu", "terminal", "default shell", "powershell", "command prompt", "git bash", "wsl", "keep terminal text", "restart", "add an editor", "windows integration", "open with", "启动", "集成", "用 openprogram 打开", "保留终端文本", "重启", "添加编辑器", "资源管理器", "右键菜单", "终端", "默认 shell", "语言", "头像", "姓名", "通知", "推送", "端口", "网页服务",
-    "项目", "会话", "归档", "建议", "通用",
+    "项目", "会话", "对话", "归档", "建议", "通用",
     "selected text", "selection", "toolbar", "translate", "explain", "rewrite", "选中文字", "工具栏", "翻译", "解释", "改写",
     "documents", "translation", "glossary", "terms", "word", "excel", "powerpoint", "pdf", "文档", "术语表", "译法", "目标语言",
   ],
@@ -60,8 +60,8 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   harnesses: [
     "third-party", "clients", "claude code", "codex", "antigravity", "agy",
     "cursor", "sessions", "gateway", "trash", "acp", "opencode", "grok build", "goose", "copilot",
-    "pi", "agent client protocol", "sign in", "signed in", "environment variables", "登录", "环境变量", "智能体",
-    "gemini cli", "hermes", "deepseek harness", "第三方", "客户端", "会话", "网关",
+    "pi", "agent client protocol", "sign in", "signed in", "environment variables", "登录", "环境变量", "智能体", "Agent",
+    "gemini cli", "hermes", "deepseek harness", "第三方", "客户端", "会话", "对话", "网关",
   ],
   memory: [
     "recall", "writer", "retrieval", "bm25", "embedding", "semantic", "hybrid",
@@ -85,12 +85,12 @@ export const SETTINGS_TAB_KEYWORDS: Record<string, readonly string[]> = {
   machines: [
     "devices", "ssh", "wsl", "docker", "remote", "tailscale", "lan", "wifi", "phone",
     "pairing", "qr", "computer", "设备", "远程", "电脑", "手机", "配对", "局域网",
-    "same setup", "sync", "copy keys", "undo", "continue on another computer", "move a conversation", "相同配置", "同步", "复制密钥", "撤销", "在另一台电脑上继续", "移动会话",
+    "same setup", "sync", "copy keys", "undo", "continue on another computer", "move a conversation", "相同配置", "同步", "复制密钥", "撤销", "在另一台电脑上继续", "移动对话", "移动会话",
   ],
   shares: [
     "share", "link", "links", "shared", "publish", "public", "send", "visitor", "views", "password", "expire", "tailnet", "tailscale", "lan",
     "conversation", "page", "web app", "copy", "end", "stop sharing",
-    "分享", "共享", "链接", "公开", "访问者", "访问次数", "密码", "有效期", "副本", "会话", "页面", "局域网", "结束分享",
+    "分享", "共享", "链接", "公开", "访问者", "访问次数", "密码", "有效期", "副本", "会话", "对话", "页面", "局域网", "结束分享",
   ],
   browser: [
     "bookmarks", "cookies", "history", "extension", "playwright", "clear data",

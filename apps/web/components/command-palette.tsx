@@ -409,7 +409,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   );
 
   const allMatchedNewSession = matchesPaletteTokens(
-    `${t("nav.new_chat")} new chat session 新会话`,
+    `${t("nav.new_chat")} new chat session 新对话 会话`,
     search,
   );
   const allMatchedNewPrivateChat = matchesPaletteTokens("new private chat session incognito 新建私密对话 会话", search);
@@ -498,7 +498,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
 
   const tabLabels: Record<PaletteTab, string> = {
     all: text("All", "全部"),
-    sessions: text("Sessions", "会话"),
+    sessions: text("Sessions", "对话"),
     projects: text("Projects", "项目"),
     programs: text("Programs", "程序"),
     pages: text("Pages", "页面"),
@@ -553,7 +553,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={handleOpenChange}
       title={text("Search", "搜索")}
-      description={text("Search sessions, projects, programs, and pages", "搜索会话、项目、程序和页面")}
+      description={text("Search sessions, projects, programs, and pages", "搜索对话、项目、程序和页面")}
       className="top-1/2 -translate-y-1/2 sm:max-w-[580px]"
     >
       <Command
@@ -571,7 +571,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           aria-label={text("Search", "搜索")}
           placeholder={text(
             "Search sessions, paste a link, projects, programs, or pages…",
-            "搜索会话、粘贴链接、项目、程序或页面…",
+            "搜索对话、粘贴链接、项目、程序或页面…",
           )}
         />
 
@@ -627,7 +627,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
               heading={
                 !trimmedSearch && activeTab === "all"
                   ? text("Recents", "最近")
-                  : text("Sessions", "会话")
+                  : text("Sessions", "对话")
               }
             >
               {sessions.map((conv) => {
@@ -779,7 +779,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                     </span>
                     {typeof count === "number" ? (
                       <CommandShortcut className="shrink-0 tracking-normal">
-                        {text(`${count} chats`, `${count} 个会话`)}
+                        {text(`${count} chats`, `${count} 个对话`)}
                       </CommandShortcut>
                     ) : null}
                   </CommandItem>
@@ -887,7 +887,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
             ) : projectSelected ? (
               <span className="inline-flex items-center gap-1.5">
                 <Kbd>{modEnterCap}</Kbd>
-                <span>{text("New chat", "新建会话")}</span>
+                <span>{text("New chat", "新建对话")}</span>
               </span>
             ) : null}
             <span className="inline-flex items-center gap-1.5">

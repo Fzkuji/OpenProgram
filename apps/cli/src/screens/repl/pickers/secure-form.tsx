@@ -141,8 +141,8 @@ export function SecureFormPicker({ client, decision: q, onResolve }: {
   });
   lines.push('');
   lines.push(...wrap(command
-    ? tr('Goes only into this command, followed by Enter. The agent and this conversation do not get it, and it is not saved.', '只会输入到此命令并按下 Enter。Agent 和此会话不会得到它，也不会保存。')
-    : tr("Goes only into this page's fields. The agent and this conversation do not get it, and it is not saved.", '只会填入此页面的输入框。Agent 和此会话不会得到它，也不会保存。')).map(cM));
+    ? tr('Goes only into this command, followed by Enter. The agent and this conversation do not get it, and it is not saved.', '只会输入到此命令并按下 Enter。Agent 和此对话不会得到它，也不会保存。')
+    : tr("Goes only into this page's fields. The agent and this conversation do not get it, and it is not saved.", '只会填入此页面的输入框。Agent 和此对话不会得到它，也不会保存。')).map(cM));
   if (sending) lines.push(cM(tr('Filling in…', '正在填入…')));
   else if (problem) lines.push(...wrap(problem).map(paint(colors.error)));
   const footer = fields.length > 1 ? tr('↑↓ field · ctrl+u clear · enter fill in · esc cancel', '↑↓ 切换项目 · ctrl+u 清空 · enter 填入 · esc 取消') : tr('ctrl+u clear · enter fill in · esc cancel', 'ctrl+u 清空 · enter 填入 · esc 取消');

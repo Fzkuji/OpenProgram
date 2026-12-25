@@ -137,7 +137,7 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
           collapsed={!expanded}
           onToggle={() => actions.toggle(key)}
           onNewSession={() => actions.newSession(id)}
-          newSessionTitle={text("New session in this project", "在此项目新建会话")}
+          newSessionTitle={text("New session in this project", "在此项目新建对话")}
           count={rows.length + hidden + unloaded}
           running={running}
           attention={attention}

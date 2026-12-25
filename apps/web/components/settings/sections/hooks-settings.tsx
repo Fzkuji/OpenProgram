@@ -79,7 +79,7 @@ export function HooksSettings() {
       title={t("settings.tab.hooks")}
       description={text(
         "Commands that run by themselves at an event, in every conversation OpenProgram answers. They can check or refuse what the agent does, or tell it something. A change applies within seconds.",
-        "在事件发生时自动运行的命令，用于 OpenProgram 回答的每个对话。它们可以检查或拒绝智能体的操作，也可以向它提供信息。更改在几秒内生效。",
+        "在事件发生时自动运行的命令，用于 OpenProgram 回答的每个对话。它们可以检查或拒绝 Agent 的操作，也可以向它提供信息。更改在几秒内生效。",
       )}
     >
       <SettingsSection

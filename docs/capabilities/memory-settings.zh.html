@@ -32,15 +32,15 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>项目记忆</strong></th><td>项目内的会话同时读取 <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>。检索、Memory 工具和核心记忆覆盖两层，项目优先，你自己的偏好和规则在项目里照样生效。默认开启。</td></tr>
-<tr><th scope="row"><strong>写入项目记忆</strong></th><td>项目会话写入项目 Memory 而非个人 Memory。需要开启项目记忆。默认开启。</td></tr>
+<tr><th scope="row"><strong>项目记忆</strong></th><td>项目内的对话同时读取 <code translate="no">~/.openprogram/projects/&lt;project&gt;/memory</code>。检索、Memory 工具和核心记忆覆盖两层，项目优先，你自己的偏好和规则在项目里照样生效。默认开启。</td></tr>
+<tr><th scope="row"><strong>写入项目记忆</strong></th><td>项目对话写入项目 Memory 而非个人 Memory。需要开启项目记忆。默认开启。</td></tr>
 </tbody>
 </table>
 <ul>
-<li>项目之外的会话只读个人 Memory，即 home 项目的 <code translate="no">~/.openprogram/projects/default/memory</code>。</li>
+<li>项目之外的对话只读个人 Memory，即 home 项目的 <code translate="no">~/.openprogram/projects/default/memory</code>。</li>
 <li>项目 Memory 写入内容后才算存在。不会写进项目自己的文件夹。History 中在其 Memory 标签页显示。</li>
 <li>两层都在时，Memory 工具在路径中标明层：<code translate="no">project:topics/api.md</code>。</li>
-<li>一轮只写入一层，切换写入开关不会把会话复制到另一层。移到其他项目的会话只把之后的轮次写过去，已有记录留在原处。</li>
+<li>一轮只写入一层，切换写入开关不会把对话复制到另一层。移到其他项目的对话只把之后的轮次写过去，已有记录留在原处。</li>
 </ul>
 <h2 id="context-and-history">上下文与历史</h2>
 <table class="stack fixed">

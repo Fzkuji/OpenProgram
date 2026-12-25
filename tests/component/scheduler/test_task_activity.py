@@ -138,7 +138,7 @@ def test_an_always_on_agent_is_judged_by_its_last_round():
 def test_why_a_run_did_not_finish_reads_in_both_languages():
     assert failure_reason("failed", "agent_runner_error", 3 * HOUR + 28 * 60) == {
         "en": "The agent runner stopped with an error after 3 h 28 min.",
-        "zh": "智能体运行器出错，运行 3 小时 28 分 后停止。",
+        "zh": "Agent 运行器出错，运行 3 小时 28 分 后停止。",
     }
     assert failure_reason("stopped", "time_limit", 3600)["en"] == "It reached its time limit and was stopped after 1 h."
     assert failure_reason("interrupted", "owner_lost_before_checkpoint", 50)["zh"].startswith("运行中 OpenProgram 停止了")

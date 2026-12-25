@@ -1,5 +1,5 @@
 <title>项目命令</title>
-<meta name="description" content="在任何对话中运行项目的启动、测试和构建命令，让智能体处理失败，并自动准备新的 worktree。">
+<meta name="description" content="在任何对话中运行项目的启动、测试和构建命令，让 Agent 处理失败，并自动准备新的 worktree。">
 <meta name="covers" content="openprogram/host/project_commands.py openprogram/state/store/project/command_settings.py openprogram/interfaces/server/routes/project_folder.py openprogram/interfaces/cli/commands/conversations/project_folder.py apps/web/components/project-commands apps/web/components/projects/commands-section.tsx apps/cli/src/screens/repl/panels/CommandsPanel.tsx">
 <h1>项目命令</h1>
 <p>在处理项目的对话中启动、测试和构建项目，并看到每次运行的状态和输出。无需任何设置：OpenProgram 从项目自己的文件中读取命令。</p>
@@ -22,7 +22,7 @@
 </ul>
 
 <h2 id="failure">命令失败时</h2>
-<p>打开输出并选择<strong>让智能体处理这次失败</strong>。命令、退出码和输出的末尾会放入消息框；可以补充内容，也可以直接发送。终端聊天在 <code translate="no">/run</code> 中提供相同的操作。</p>
+<p>打开输出并选择<strong>让 Agent 处理这次失败</strong>。命令、退出码和输出的末尾会放入消息框；可以补充内容，也可以直接发送。终端聊天在 <code translate="no">/run</code> 中提供相同的操作。</p>
 
 <h2 id="offered">提供哪些命令</h2>
 <table class="stack fixed">
@@ -46,13 +46,13 @@
 </tbody>
 </table>
 <ul>
-<li><strong>在每个新 worktree 中自动运行</strong>会让它自动执行，适用于您创建的、智能体创建的，以及子智能体和看板任务使用的 worktree。默认关闭，由您选择开启。</li>
+<li><strong>在每个新 worktree 中自动运行</strong>会让它自动执行，适用于您创建的、Agent 创建的，以及子 Agent 和看板任务使用的 worktree。默认关闭，由您选择开启。</li>
 <li>保存的是您当时看到的命令。以后项目文件有改动，命令也不会变；设置中会同时显示两者。</li>
-<li>失败时 worktree 会保留，仍可使用。按钮会说明情况，点击即可查看输出，<strong>准备</strong>可以重新运行。智能体会得知软件包可能缺失。</li>
+<li>失败时 worktree 会保留，仍可使用。按钮会说明情况，点击即可查看输出，<strong>准备</strong>可以重新运行。Agent 会得知软件包可能缺失。</li>
 <li>可以在项目设置中设定自己的命令。命令可以从 <code translate="no">OPENPROGRAM_SOURCE_FOLDER</code> 得到主文件夹的位置。</li>
 <li><code translate="no">.env</code> 这类文件不需要命令：把它们列在 <code translate="no">.worktreeinclude</code> 中，就会复制到每个新 worktree。</li>
 </ul>
 
 <h2 id="limits">不适用的情况</h2>
-<p>命令在运行 OpenProgram 的电脑上执行。位于另一台机器或 WSL 发行版中的项目没有这些命令；请让智能体在那里运行。只有电脑的所有者可以运行它们，拥有自己账号的其他人和 API 密钥都不可以。</p>
+<p>命令在运行 OpenProgram 的电脑上执行。位于另一台机器或 WSL 发行版中的项目没有这些命令；请让 Agent 在那里运行。只有电脑的所有者可以运行它们，拥有自己账号的其他人和 API 密钥都不可以。</p>
 <p class="next"><a href="folder-trust.zh.html">文件夹带有的文件</a></p>

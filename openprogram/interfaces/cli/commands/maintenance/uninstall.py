@@ -18,7 +18,7 @@ def _what_is_in(found) -> str:
     """What deleting the data takes away, in words."""
     conversations = _count(found.state / "conversations")
     held = [tr(f"{conversations} conversation{'s' * (conversations != 1)} with {'their' if conversations != 1 else 'its'} files",
-               f"{conversations} 个会话及其文件"),
+               f"{conversations} 个对话及其文件"),
             tr("Memory", "记忆"), tr("settings", "设置"),
             tr("sign-ins and keys", "登录信息和密钥"), tr("installed programs", "已安装的程序"), tr("the backups in it", "其中的备份")]
     worktrees = _count(found.state / "worktrees")

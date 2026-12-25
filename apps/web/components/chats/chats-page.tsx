@@ -568,9 +568,9 @@ export function ChatsPage({
     items: Array<{ id: FilterId; name: string }>;
   }> = [
     {
-      label: text("Library", "会话库"),
+      label: text("Library", "对话库"),
       items: [
-        { id: "all", name: text("All chats", "全部会话") },
+        { id: "all", name: text("All chats", "全部对话") },
       ],
     },
     {
@@ -619,7 +619,7 @@ export function ChatsPage({
       {compactFilters ? (
         <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
           <PopoverTrigger asChild>
-            <Button type="button" variant="elevated" size="sm" aria-label={text("Filter chats", "筛选会话")}>
+            <Button type="button" variant="elevated" size="sm" aria-label={text("Filter chats", "筛选对话")}>
               <SlidersHorizontal size={14} aria-hidden="true" />
               {text("Filters", "筛选")}
               {activeFilterCount > 0 ? <span className="text-text-muted">({activeFilterCount})</span> : null}
@@ -715,7 +715,7 @@ export function ChatsPage({
               {queryProp === undefined && (
                 <SearchInput
                   className="flex-1 max-w-[320px]"
-                  placeholder={text("Search chats...", "搜索会话...")}
+                  placeholder={text("Search chats...", "搜索对话...")}
                   value={query}
                   onChange={setQuery}
                 />
@@ -727,7 +727,7 @@ export function ChatsPage({
 
         <div className={rail ? styles.body : `${styles.body} ${styles.bodyNoRail}`}>
           {rail && (
-          <SecondaryRail label={text("Chat filters", "会话筛选")}>
+          <SecondaryRail label={text("Chat filters", "对话筛选")}>
             {navGroups.map((group) => (
               <div key={group.label}>
                 <RailGroupLabel>{group.label}</RailGroupLabel>
@@ -845,18 +845,18 @@ export function ChatsPage({
                 compact
                 icon={<MessageCircleIcon size={20} />}
                 title={query
-                  ? text("No chats match your search", "没有匹配的会话")
+                  ? text("No chats match your search", "没有匹配的对话")
                   : filter === "all"
                     ? include
-                      ? text("No chats in this project yet", "这个项目还没有会话")
-                      : text("No conversations yet", "还没有会话")
+                      ? text("No chats in this project yet", "这个项目还没有对话")
+                      : text("No conversations yet", "还没有对话")
                     : text("Nothing in this range", "这个时间范围内没有内容")}
                 description={query
                   ? text("Try a different search term or status filter.", "换个关键词或状态筛选试试。")
                   : filter === "all"
                     ? include
-                      ? text("Chats started in this project appear here, grouped by recency.", "在这个项目里开始的会话会按时间分组显示在这里。")
-                      : text(`Use ${t("nav.new_chat")} in the sidebar; conversations appear here grouped by recency.`, `使用侧栏的“${t("nav.new_chat")}”开始；会话会按时间分组显示在这里。`)
+                      ? text("Chats started in this project appear here, grouped by recency.", "在这个项目里开始的对话会按时间分组显示在这里。")
+                      : text(`Use ${t("nav.new_chat")} in the sidebar; conversations appear here grouped by recency.`, `使用侧栏的“${t("nav.new_chat")}”开始；对话会按时间分组显示在这里。`)
                     : text("Pick another range on the left.", "在左侧选择其他时间范围。")}
               />
             ) : grouped ? (
@@ -959,7 +959,7 @@ export function ChatsPage({
             ) : null}
             {searchingServer ? (
               <div className="px-1 text-fs-xs text-text-muted">
-                {text("Searching history & archives…", "正在搜索历史与已归档会话…")}
+                {text("Searching history & archives…", "正在搜索历史与已归档对话…")}
               </div>
             ) : canLoadMoreHits ? (
               <div className="flex justify-center pt-1">
@@ -980,10 +980,10 @@ export function ChatsPage({
         </div>
         {confirmBulkDelete ? (
           <ConfirmDialog
-            title={text("Delete selected chats", "删除所选会话")}
+            title={text("Delete selected chats", "删除所选对话")}
             description={text(
               `Delete ${selectedIds.size} selected conversations permanently? This cannot be undone.`,
-              `确定要永久删除选中的 ${selectedIds.size} 个会话吗？此操作无法撤销。`,
+              `确定要永久删除选中的 ${selectedIds.size} 个对话吗？此操作无法撤销。`,
             )}
             confirmLabel={t("sidebar.delete")}
             destructive
@@ -1173,7 +1173,7 @@ function ChatRow({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label={text("Chat actions", "会话操作")}
+                aria-label={text("Chat actions", "对话操作")}
                 className="text-text-muted opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 max-[760px]:opacity-100"
               >
                 <MoreHorizontal size={14} aria-hidden="true" />

@@ -42,7 +42,7 @@ const SETTINGS: Record<string, string> = {
   get output_style() { return tr('Output style: {}', '输出风格：{}'); }, get active_output_style() { return tr('Use the output style {}', '使用输出风格 {}'); }, get vim_mode() { return tr('Vim mode in the input', '输入框的 Vim 模式'); },
   get permission_deny() { return tr('Commands and tools never allowed', '从不允许的命令和工具'); }, get permission_ask() { return tr('Commands and tools to ask about', '需要询问的命令和工具'); },
   get permission_allow() { return tr('Commands and tools allowed without asking', '无需询问即可使用的命令和工具'); },
-  get permission_mode() { return tr('Default permission mode: {}', '默认权限模式：{}'); }, get model() { return tr('New conversations start on {}', '新会话使用 {}'); },
+  get permission_mode() { return tr('Default permission mode: {}', '默认权限模式：{}'); }, get model() { return tr('New conversations start on {}', '新对话使用 {}'); },
 };
 const LEFT_OUT: Record<string, string> = {
   get hook_kind() { return tr('hooks for events or of types OpenProgram does not have', '事件或类型在 OpenProgram 中不存在的 hook'); },
@@ -184,7 +184,7 @@ export function ImportPanel({ say, close }: PanelProps) {
       <PanelNote
         title={title}
         lines={[data.items.length ? tr('Everything found is here already.', '找到的内容都已在这里。') : tr('None of these apps has anything to bring over.', '这些应用中没有可导入的内容。'),
-          ...unreadable, tr('Conversations: openprogram sessions import', '会话：openprogram sessions import')]}
+          ...unreadable, tr('Conversations: openprogram sessions import', '对话：openprogram sessions import')]}
         onClose={close}
       />
     );

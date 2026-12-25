@@ -1,5 +1,5 @@
 <title>存储</title>
-<meta name="description" content="查看 OpenProgram 在磁盘上保存了什么，清除可以清除的内容，找到最大的会话，并了解磁盘已满时会发生什么。">
+<meta name="description" content="查看 OpenProgram 在磁盘上保存了什么，清除可以清除的内容，找到最大的对话，并了解磁盘已满时会发生什么。">
 <meta name="covers" content="openprogram/operations/storage openprogram/interfaces/server/routes/settings/storage.py openprogram/interfaces/cli/commands/maintenance/storage.py openprogram/interfaces/cli/commands/maintenance/uninstall.py openprogram/state/disk_room.py">
 <h1>存储</h1>
 
@@ -7,10 +7,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">显示的内容</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>设置 → 存储</strong>，在 App、浏览器或手机中</th><td>可用空间、每类数据的大小，以及按大小排列的会话。首次打开时会自动统计；之后立即显示上次的结果，超过一天的结果会重新统计。<strong>取消</strong>会结束统计，保留上次的结果</td></tr>
-<tr><th scope="row"><a href="../interfaces/tui.zh.html">终端对话</a>中的 <code translate="no">/storage</code></th><td>内容相同，可以清除，也可以查看会话</td></tr>
+<tr><th scope="row"><strong>设置 → 存储</strong>，在 App、浏览器或手机中</th><td>可用空间、每类数据的大小，以及按大小排列的对话。首次打开时会自动统计；之后立即显示上次的结果，超过一天的结果会重新统计。<strong>取消</strong>会结束统计，保留上次的结果</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.zh.html">终端对话</a>中的 <code translate="no">/storage</code></th><td>内容相同，可以清除，也可以查看对话</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage</code><span class="arg"><code translate="no">--measure</code> 立即统计</span><span class="arg"><code translate="no">--json</code></span></th><td>以表格显示相同的内容</td></tr>
-<tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>，默认 20</span></th><td>最大的会话。用 <code translate="no">openprogram sessions delete ID</code> 删除其中一个</td></tr>
+<tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>，默认 20</span></th><td>最大的对话。用 <code translate="no">openprogram sessions delete ID</code> 删除其中一个</td></tr>
 <tr><th scope="row"><code translate="no">openprogram storage recordings</code><span class="arg"><code translate="no">--unused</code></span></th><td><a href="#recordings">你录制的任务</a>。后面加 <code translate="no">delete ID</code> 删除其中一个</td></tr>
 </tbody>
 </table>
@@ -23,36 +23,36 @@
 <tbody>
 <tr><th scope="row"><code translate="no">caches</code></th><td>预览图、代码搜索索引，以及构建更新和 MCP 服务器所用的下载内容</td><td>没有。它们会重新生成或下载</td></tr>
 <tr><th scope="row"><code translate="no">logs</code></th><td>OpenProgram 及其后台服务的日志</td><td>问题报告将无法说明此前发生的情况。安全审计日志会保留</td></tr>
-<tr><th scope="row"><code translate="no">trash</code></th><td>智能体和文件页删除的文件，以及已删除的其他智能体的会话。最近十分钟内删除的内容会保留</td><td>将无法再恢复</td></tr>
-<tr><th scope="row"><code translate="no">snapshots</code></th><td>命令前后的<a href="backup.zh.html#project-snapshots">项目文件夹副本</a></td><td>回退将无法恢复命令和智能体到目前为止改动的内容</td></tr>
+<tr><th scope="row"><code translate="no">trash</code></th><td>Agent 和文件页删除的文件，以及已删除的其他 Agent 的对话。最近十分钟内删除的内容会保留</td><td>将无法再恢复</td></tr>
+<tr><th scope="row"><code translate="no">snapshots</code></th><td>命令前后的<a href="backup.zh.html#project-snapshots">项目文件夹副本</a></td><td>回退将无法恢复命令和 Agent 到目前为止改动的内容</td></tr>
 <tr><th scope="row"><code translate="no">backups</code></th><td>自动<a href="backup.zh.html">备份</a>和恢复之前创建的备份，保留其中最新的一份</td><td>这些归档文件。你自己创建或添加的备份不受影响</td></tr>
-<tr><th scope="row"><code translate="no">browser</code></th><td>智能体的屏幕和声音录制</td><td>这些录制。登录信息、历史记录和草稿不受影响，可以在 App 的<strong>设置 → 浏览器</strong>里清除</td></tr>
-<tr><th scope="row"><code translate="no">former</code></th><td>会话转换为当前格式之前的文件</td><td>只有较早的版本才能打开它们。还有会话等待转换时不能清除</td></tr>
+<tr><th scope="row"><code translate="no">browser</code></th><td>Agent 的屏幕和声音录制</td><td>这些录制。登录信息、历史记录和草稿不受影响，可以在 App 的<strong>设置 → 浏览器</strong>里清除</td></tr>
+<tr><th scope="row"><code translate="no">former</code></th><td>对话转换为当前格式之前的文件</td><td>只有较早的版本才能打开它们。还有对话等待转换时不能清除</td></tr>
 </tbody>
 </table>
-<p>以下内容是你的工作成果，或有自己的页面，不在这里清除：会话及其文件、记忆和设置、已安装的程序、Skill 和插件、可选功能（<strong>设置 → 功能</strong>）、保留的版本，以及智能体的 Git worktree，其中的改动可能没有保存在别处（<code translate="no">openprogram worktrees</code>）。</p>
+<p>以下内容是你的工作成果，或有自己的页面，不在这里清除：对话及其文件、记忆和设置、已安装的程序、Skill 和插件、可选功能（<strong>设置 → 功能</strong>）、保留的版本，以及 Agent 的 Git worktree，其中的改动可能没有保存在别处（<code translate="no">openprogram worktrees</code>）。</p>
 
-<h2 id="conversations">按大小排列的会话</h2>
+<h2 id="conversations">按大小排列的对话</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">标题</th><td>打开会话</td></tr>
+<tr><th scope="row">标题</th><td>打开对话</td></tr>
 <tr><th scope="row">归档</th><td>从列表中隐藏。不释放空间，可以撤销</td></tr>
 <tr><th scope="row">删除</th><td>确认后删除其中的消息、文件和任务录制，并停止正在其中运行的任务。删除后无法找回</td></tr>
 </tbody>
 </table>
 
 <h2 id="recordings">任务录制</h2>
-<p>你用<a href="../capabilities/routines.zh.html#show-once">演示一遍</a>或<a href="../capabilities/workflows/recording.zh.html">录制 Workflow</a> 录下的内容，最新的在前，并列出显示它的会话。在终端对话中：<code translate="no">/storage</code>，<strong>任务录制</strong>。</p>
+<p>你用<a href="../capabilities/routines.zh.html#show-once">演示一遍</a>或<a href="../capabilities/workflows/recording.zh.html">录制 Workflow</a> 录下的内容，最新的在前，并列出显示它的对话。在终端对话中：<code translate="no">/storage</code>，<strong>任务录制</strong>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row">日期</th><td>展开步骤及其截图，只能在录制它的电脑上查看</td></tr>
-<tr><th scope="row">在新对话中使用</th><td>录制会放在一个新会话里等待发送。在终端里则随你的下一条消息发送</td></tr>
-<tr><th scope="row">删除</th><td>确认后删除它的步骤和截图。显示它的会话保留其文字</td></tr>
+<tr><th scope="row">在新对话中使用</th><td>录制会放在一个新对话里等待发送。在终端里则随你的下一条消息发送</td></tr>
+<tr><th scope="row">删除</th><td>确认后删除它的步骤和截图。显示它的对话保留其文字</td></tr>
 </tbody>
 </table>
-<p>录制会随最后一个显示它的会话一起删除。从未发送的录制会保留到你删除为止，<strong>Routines</strong> 标签也会列出它们。用 1.15.15 及更早版本发送的录制会列为尚未使用，因为当时没有记下哪个会话显示它。</p>
+<p>录制会随最后一个显示它的对话一起删除。从未发送的录制会保留到你删除为止，<strong>Routines</strong> 标签也会列出它们。用 1.15.15 及更早版本发送的录制会列为尚未使用，因为当时没有记下哪个对话显示它。</p>
 
 <h2 id="limits">自动限制</h2>
 <table class="stack fixed">
@@ -76,10 +76,10 @@
 <tr><th scope="row">不足 50 MB</th><td>任何客户端、消息渠道和定时任务都不会发送消息，因为回复可能已经存不下。消息会说明原因并保留在你这里：释放空间后重新发送。在此之前不会写入任何内容</td></tr>
 <tr><th scope="row">回复期间不足 20 MB</th><td>回复会在下一次模型调用之前结束，此时仍能保存，并说明原因。已完成的部分会保留；有空间后让它继续</td></tr>
 <tr><th scope="row">其他改动无法保存</th><td>客户端会说明磁盘已满，改动不会生效</td></tr>
-<tr><th scope="row">完全没有空间</th><td>仍然可以在页面上和用命令删除会话、清空回收站以及清除数据</td></tr>
+<tr><th scope="row">完全没有空间</th><td>仍然可以在页面上和用命令删除对话、清空回收站以及清除数据</td></tr>
 </tbody>
 </table>
-<p class="note">删除之前会先写下记录，OpenProgram 为此保留 4 MB（其文件夹中的 <code translate="no">disk-reserve</code>）。即使这部分空间也用完了，会话会一步移出原位置，再用它自己占用的空间写下记录。会话要么完整删除，要么完全不变。</p>
+<p class="note">删除之前会先写下记录，OpenProgram 为此保留 4 MB（其文件夹中的 <code translate="no">disk-reserve</code>）。即使这部分空间也用完了，对话会一步移出原位置，再用它自己占用的空间写下记录。对话要么完整删除，要么完全不变。</p>
 
 <h2 id="uninstall">卸载</h2>
 <p><code translate="no">openprogram uninstall</code> 会询问是否保留数据，并写出所在的文件夹。见<a href="../install/install.zh.html#data-and-removal">移除</a>。</p>

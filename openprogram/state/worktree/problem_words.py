@@ -34,7 +34,7 @@ _ZH = {
     "no_branch": "此文件夹停在单个提交上，请先切换到一个分支。",
     "no_remote": "此仓库没有 origin 远端。",
     "no_commits": "此分支没有基础分支之外的提交。",
-    "conversation_missing": "自动修复需要一个会话。请先发送一条消息，再开启它。",
+    "conversation_missing": "自动修复需要一个对话。请先发送一条消息，再开启它。",
     "pull_not_open": "它已不是打开状态。",
     "text_moved": "标题或说明在此期间已被改动。",
     "gl_signed_out": "没有登录 {host}。",

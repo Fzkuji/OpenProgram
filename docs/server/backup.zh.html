@@ -31,14 +31,14 @@
 </table>
 
 <h2 id="project-snapshots">项目快照</h2>
-<p>项目文件夹在以下操作前后的副本：每条命令，外部智能体的每一轮，以及使用了不报告文件改动的工具（例如 MCP 服务器的工具）的每一轮。<a href="../interfaces/web.zh.html">回退</a>从这里恢复文件。备份不包含快照。<strong>设置 → 备份 → 项目快照</strong>：</p>
+<p>项目文件夹在以下操作前后的副本：每条命令，外部 Agent 的每一轮，以及使用了不报告文件改动的工具（例如 MCP 服务器的工具）的每一轮。<a href="../interfaces/web.zh.html">回退</a>从这里恢复文件。备份不包含快照。<strong>设置 → 备份 → 项目快照</strong>：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">行</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row">记录命令前后的文件</th><td><code translate="no">execution.file_snapshots</code>：快照（默认）、只扫描 512 KB 以内的文件，或两种都做并把差异写入日志</td></tr>
 <tr><th scope="row">占用空间</th><td>所有项目合计。超过 5 GB 时删除最早的改动；每项改动在 30 天后删除，仍有对话需要时更晚</td></tr>
 <tr><th scope="row">每个项目</th><td>占用的空间、有多少轮的改动记录、最近一次快照的时间。没有快照的项目会说明原因</td></tr>
-<tr><th scope="row">删除</th><td>确认后删除一个项目的快照。项目里的文件不受影响，但回退将无法恢复命令和智能体到那时为止在其中改动或删除的内容。有命令或智能体在那里工作时拒绝删除。下一条命令会重新做第一次复制</td></tr>
+<tr><th scope="row">删除</th><td>确认后删除一个项目的快照。项目里的文件不受影响，但回退将无法恢复命令和 Agent 到那时为止在其中改动或删除的内容。有命令或 Agent 在那里工作时拒绝删除。下一条命令会重新做第一次复制</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -78,14 +78,14 @@
 <tr><th scope="row"><code translate="no">config.json</code>、<code translate="no">cli-config.json</code></th><td>配置</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>、<code translate="no">agents.json</code></th><td>Agent 定义</td></tr>
 <tr><th scope="row"><code translate="no">programs_meta.json</code>、<code translate="no">functions_meta.json</code>、<code translate="no">program-sources.json</code></th><td>Program 和函数元数据</td></tr>
-<tr><th scope="row"><code translate="no">channels/</code>、<code translate="no">bindings.json</code></th><td>Channel 账户和会话绑定</td></tr>
+<tr><th scope="row"><code translate="no">channels/</code>、<code translate="no">bindings.json</code></th><td>Channel 账户和对话绑定</td></tr>
 <tr><th scope="row"><code translate="no">skills/</code>、<code translate="no">skills.json</code>、<code translate="no">plugins/</code>、<code translate="no">marketplaces.json</code></th><td>Skill 和插件</td></tr>
 <tr><th scope="row"><code translate="no">mcp_servers.json</code>、<code translate="no">models/</code>、<code translate="no">commands/</code></th><td>MCP 服务器、模型覆盖、自定义命令</td></tr>
 <tr><th scope="row"><code translate="no">owner.json</code>、<code translate="no">worktrees.json</code>、<code translate="no">usage.db</code>、<code translate="no">harnesses.db</code></th><td>所有权、worktree、用量历史、Claude Code 和 Codex 的调用</td></tr>
 <tr><th scope="row"><code translate="no">programs/</code>、<code translate="no">workflow_archives/</code>、<code translate="no">recordings/</code></th><td>已安装和你自己的程序及应用保存的内容（包括会议）、归档的 Workflow、录制的演示</td></tr>
 <tr><th scope="row"><code translate="no">scheduler/</code>、<code translate="no">always_on/</code>、<code translate="no">memory-spaces/</code></th><td>定时任务、常驻 Agent、按 Agent 保存的记忆</td></tr>
 <tr><th scope="row"><code translate="no">conversations/</code></th><td>每个对话：记录和它引用的文件取自同一时刻，然后是旁边的其他文件。归档时有人写入的对话也完整归档，写入方不等待，也不丢失内容。见<a href="../reference/design/runtime/session/conversation-record.zh.html#copies">对话记录</a></td></tr>
-<tr><th scope="row"><code translate="no">project-file-history/</code>、<code translate="no">imports/</code></th><td>文档的历史版本；每次<a href="../reference/session-import.zh.html#setup">从其他应用导入</a>时带入和替换的内容；尚未转换的对话由哪些外部会话导入</td></tr>
+<tr><th scope="row"><code translate="no">project-file-history/</code>、<code translate="no">imports/</code></th><td>文档的历史版本；每次<a href="../reference/session-import.zh.html#setup">从其他应用导入</a>时带入和替换的内容；尚未转换的对话由哪些外部对话导入</td></tr>
 <tr><th scope="row"><code translate="no">output-styles/</code>、<code translate="no">plugin-trust.json</code>、<code translate="no">plugins-enabled.json</code>、<code translate="no">AGENTS.md</code></th><td>输出风格、插件信任与启用状态、对所有项目生效的指令</td></tr>
 </tbody>
 </table>

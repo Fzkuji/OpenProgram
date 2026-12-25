@@ -1,8 +1,8 @@
 <title>界面</title>
-<meta name="description" content="同一个本地服务上的四种客户端：打开哪个，以及它们如何共享会话。">
+<meta name="description" content="同一个本地服务上的四种客户端：打开哪个，以及它们如何共享对话。">
 <h1>界面</h1>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 240" role="img" aria-label="桌面 App、Web UI、终端 TUI 和 CLI 单次调用都连接同一个后台服务 worker，端口 18100。worker 托管后端、Web UI 和聊天渠道适配器，所有会话都在 projects 目录下的同一存储里。">
+<svg class="fig-wide" viewBox="0 0 680 240" role="img" aria-label="桌面 App、Web UI、终端 TUI 和 CLI 单次调用都连接同一个后台服务 worker，端口 18100。worker 托管后端、Web UI 和聊天渠道适配器，所有对话都在 projects 目录下的同一存储里。">
   <defs><marker id="if-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="26">桌面 App</text>
   <text class="t-big" x="176" y="26">Web UI</text>
@@ -37,7 +37,7 @@
 <tr><th scope="row"><a href="cli.zh.html">CLI 单次调用</a></th><td><code translate="no">openprogram --print "..."</code></td><td>脚本、被其他程序调用、快速提问</td></tr>
 <tr><th scope="row"><a href="sdk.zh.html">Python SDK</a></th><td><code translate="no">from openprogram.interfaces.sdk import OpenProgram</code></td><td>需要流式读取回复、回答审批、停止一轮或运行 Program 的程序</td></tr>
 </tbody></table>
-<h2 id="four-clients-one-service">换个界面继续会话</h2>
+<h2 id="four-clients-one-service">换个界面继续对话</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">从</th><th scope="col">方式</th></tr></thead>
 <tbody>
@@ -53,4 +53,4 @@
 <tr><th scope="row"><code translate="no">openprogram worker install</code></th><td>登录时启动</td></tr>
 </tbody></table>
 <h2 id="isolated-workspaces">隔离的工作区</h2>
-<p><code translate="no">--profile &lt;name&gt;</code> 或 <code translate="no">OPENPROGRAM_PROFILE</code> 把状态从 <code translate="no">~/.openprogram/</code> 移到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>：配置、会话、日志和凭证都分开，每个 profile 有自己的 worker。</p>
+<p><code translate="no">--profile &lt;name&gt;</code> 或 <code translate="no">OPENPROGRAM_PROFILE</code> 把状态从 <code translate="no">~/.openprogram/</code> 移到 <code translate="no">~/.openprogram-&lt;name&gt;/</code>：配置、对话、日志和凭证都分开，每个 profile 有自己的 worker。</p>

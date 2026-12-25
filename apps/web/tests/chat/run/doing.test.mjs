@@ -34,6 +34,6 @@ test('a call that waits is named only while none runs; a retry and a compaction 
 });
 
 test('a conversation that waits is not one that works, whatever runs in it', () => {
-  assert.equal(stateWords(conversationState({ status: 'needs_input' }, true), zh), '等待你处理');
+  assert.equal(stateWords(conversationState({ status: 'needs_input' }, true), zh), '需要你处理');
   assert.equal(stateWords(conversationState({ status: 'failed', unread: true }, true), en), 'Running');
 });

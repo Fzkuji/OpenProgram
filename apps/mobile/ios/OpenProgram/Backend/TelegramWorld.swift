@@ -491,7 +491,7 @@ final class TelegramWorld {
     private(set) var connected = false
     /// A chat without a name and without a word in it.
     static var unnamed: String {
-        return AppLanguage.isChinese ? "新会话" : "New chat"
+        return AppLanguage.isChinese ? "新对话" : "New chat"
     }
 
     /// Its lists are put together: those kept, or the computer's own.

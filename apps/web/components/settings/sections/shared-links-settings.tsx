@@ -73,7 +73,7 @@ export function SharedLinksSettings() {
       title={t("settings.tab.shares")}
       description={text(
         `Copies of conversations and pages that open by a link. ${ONLY_WHILE_ON.en}`,
-        `可以通过链接打开的会话和页面副本。${ONLY_WHILE_ON.zh}`,
+        `可以通过链接打开的对话和页面副本。${ONLY_WHILE_ON.zh}`,
       )}
       actions={page && page.shares.length > 1 ? (
         <Button variant="elevated" disabled={busy !== ""} onClick={() => void endAll()}>{text("End all", "全部结束")}</Button>
@@ -86,7 +86,7 @@ export function SharedLinksSettings() {
           <p className="py-3 text-fs-base text-text-muted">
             {text(
               "No links yet. Choose Share in a conversation's menu, Share up to here under a reply, or Share above the preview of an HTML file.",
-              "还没有链接。可在会话菜单中选择“分享”，在回复下方选择“分享到此处”，或在 HTML 文件预览上方选择“分享”。",
+              "还没有链接。可在对话菜单中选择“分享”，在回复下方选择“分享到此处”，或在 HTML 文件预览上方选择“分享”。",
             )}
           </p>
         ) : page.shares.map((one) => (
@@ -128,7 +128,7 @@ function LinkRow({ share, busy, onShow, onUpdate, onEnd }: {
       label={(
         <span className="flex min-w-0 flex-wrap items-center gap-2" data-share={share.id}>
           <span className="min-w-0 truncate">{name}</span>
-          <Badge variant="secondary">{share.kind === "page" ? text("Page", "页面") : text("Conversation", "会话")}</Badge>
+          <Badge variant="secondary">{share.kind === "page" ? text("Page", "页面") : text("Conversation", "对话")}</Badge>
           {share.password ? <Badge variant="secondary">{text("Password", "有密码")}</Badge> : null}
           {url ? null : <Badge variant="warning">{text("Not reachable now", "当前无法打开")}</Badge>}
         </span>

@@ -71,14 +71,14 @@ export function blockingText(
   const waiting = blocking.reason_code === "wait_open" || blocking.reason_code === "system_access_required";
   if (blocking.selected) {
     return waiting
-      ? text("A turn on this branch is waiting for an approval. Stop it, then rewind.", "这个分支上有一轮在等待批准。先停止它，再回退。")
+      ? text("A turn on this branch is waiting for an approval. Stop it, then rewind.", "这个分支上有一轮在等待审批。先停止它，再回退。")
       : text("A turn on this branch is paused. Stop it, then rewind.", "这个分支上有一轮已暂停。先停止它，再回退。");
   }
   const name = blocking.branch_name;
   if (waiting) {
     return name
-      ? text(`Branch “${name}” is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.`, `分支“${name}”正在等待批准。现在回退文件可能会撤掉它的工作；先停止它，再回退。`)
-      : text("Another branch is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.", "另一个分支正在等待批准。现在回退文件可能会撤掉它的工作；先停止它，再回退。");
+      ? text(`Branch “${name}” is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.`, `分支“${name}”正在等待审批。现在回退文件可能会撤掉它的工作；先停止它，再回退。`)
+      : text("Another branch is waiting for an approval. Rewinding files now could undo its work; stop it, then rewind.", "另一个分支正在等待审批。现在回退文件可能会撤掉它的工作；先停止它，再回退。");
   }
   return name
     ? text(`Branch “${name}” is running. Rewinding files now could undo its work; stop it, then rewind.`, `分支“${name}”正在运行。现在回退文件可能会撤掉它的工作；先停止它，再回退。`)
@@ -127,7 +127,7 @@ export function disabledCause(state: {
 export function disabledReason(cause: DisabledCause, text: Text): string {
   switch (cause) {
     case "responding":
-      return text("Rewind is unavailable while the agent is working", "智能体运行时无法回退");
+      return text("Rewind is unavailable while the agent is working", "Agent 运行时无法回退");
     case "offline":
       return text("Rewind is unavailable while disconnected from the server", "与服务器断开时无法回退");
     case "uploading":

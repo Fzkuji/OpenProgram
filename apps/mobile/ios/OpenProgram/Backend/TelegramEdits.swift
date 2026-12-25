@@ -32,7 +32,7 @@ extension TelegramWorld {
             return
         }
         guard !chat.runActive else {
-            completion(zh ? "智能体正在回复。请等它结束或停止后再编辑。" : "The agent is replying. Edit the message when it has finished, or stop it first.")
+            completion(zh ? "Agent 正在回复。请等它结束或停止后再编辑。" : "The agent is replying. Edit the message when it has finished, or stop it first.")
             return
         }
         let raw = chat.transcript.turns.lazy.flatMap(\.rows).first(where: { $0.id == row.id })?.content.value ?? ""

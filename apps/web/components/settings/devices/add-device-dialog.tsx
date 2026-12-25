@@ -199,7 +199,7 @@ export function AddDeviceDialog({
     computer: text("Add another computer", "添加另一台电脑"),
     ssh: text("Add a server over SSH", "添加 SSH 服务器"),
     wsl: text("Add a WSL distribution", "添加 WSL 发行版"),
-    agent: text("Let the agent set it up", "交给智能体设置"),
+    agent: text("Let the agent set it up", "交给 Agent 设置"),
   };
 
   return (
@@ -240,7 +240,7 @@ export function AddDeviceDialog({
             ) : null}
             <Choice
               icon={<Sparkles />}
-              title={text("Something else — let the agent set it up", "其他设备，交给智能体")}
+              title={text("Something else — let the agent set it up", "其他设备，交给 Agent")}
               sub={text("A virtual machine, Docker, a remote desktop… describe it.", "虚拟机、Docker、远程桌面……描述一下就行。")}
               onClick={() => setStep("agent")}
             />
@@ -515,14 +515,14 @@ function AskAgent({ onBack, onDone }: { onBack: () => void; onDone: () => void }
           value={description}
           placeholder={text(
             "The Ubuntu VM in UTM on this Mac; I want the agent to use its screen",
-            "这台 Mac 上 UTM 里的 Ubuntu 虚拟机，想让智能体操作它的屏幕",
+            "这台 Mac 上 UTM 里的 Ubuntu 虚拟机，想让 Agent 操作它的屏幕",
           )}
           onChange={(e) => setDescription(e.target.value)}
         />
         <p className="text-fs-sm text-text-muted">
           {text(
             "Opens a new chat with this request. The agent finds the details, asks what it can't find, adds the device and tests it.",
-            "会打开一个新对话并填好请求。智能体自己查参数，查不到的再问你，然后添加并测试。",
+            "会打开一个新对话并填好请求。Agent 自己查参数，查不到的再问你，然后添加并测试。",
           )}
         </p>
       </div>

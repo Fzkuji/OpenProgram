@@ -216,8 +216,8 @@ function ConversationsBySize({ measuredAt }: { measuredAt: number }) {
       await jsonFetch(`/api/sessions/${action}`, { method: "POST", body: JSON.stringify({ session_id: one.id }) });
       if (action === "delete") showToast(text(`Deleted "${nameOf(one)}".`, `已删除“${nameOf(one)}”。`), { tone: "info" });
     } catch (error) {
-      showToast(`${action === "delete" ? text("The conversation was not deleted: ", "未能删除会话：")
-        : text("The conversation was not changed: ", "未能更改会话：")}${saidBy(error)}`, { tone: "error", duration: 8000 });
+      showToast(`${action === "delete" ? text("The conversation was not deleted: ", "未能删除对话：")
+        : text("The conversation was not changed: ", "未能更改对话：")}${saidBy(error)}`, { tone: "error", duration: 8000 });
     }
     await list.refetch();
     if (action === "delete") void refreshSettings(STORAGE_URL);
@@ -228,16 +228,16 @@ function ConversationsBySize({ measuredAt }: { measuredAt: number }) {
   const total = list.data?.pages.at(-1)?.total ?? 0;
   return (
     <SettingsSection
-      title={text("Conversations by size", "按大小排列的会话")}
-      description={text("Archiving hides a conversation and frees no space.", "归档只会隐藏会话，不会释放空间。")}
+      title={text("Conversations by size", "按大小排列的对话")}
+      description={text("Archiving hides a conversation and frees no space.", "归档只会隐藏对话，不会释放空间。")}
     >
       {list.isError && !list.data ? (
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-          <p role="alert" className="text-fs-base text-text-primary">{text("Couldn't read the conversations: ", "无法读取会话：")}{saidBy(list.error)}</p>
+          <p role="alert" className="text-fs-base text-text-primary">{text("Couldn't read the conversations: ", "无法读取对话：")}{saidBy(list.error)}</p>
           <Button variant="elevated" onClick={() => void list.refetch()}>{text("Try again", "重试")}</Button>
         </div>
       ) : !list.data ? <DelayedLoading loading rows={3} />
-        : rows.length === 0 ? <p className="py-3 text-fs-base text-text-muted">{text("No conversations yet.", "还没有会话。")}</p>
+        : rows.length === 0 ? <p className="py-3 text-fs-base text-text-muted">{text("No conversations yet.", "还没有对话。")}</p>
           : rows.map((one) => (
             <SettingsRow
               key={one.id}
@@ -278,7 +278,7 @@ function ConversationsBySize({ measuredAt }: { measuredAt: number }) {
       ) : null}
       {question ? (
         <ConfirmDialog
-          title={text("Delete this conversation?", "删除这个会话？")}
+          title={text("Delete this conversation?", "删除这个对话？")}
           description={text(
             `"${nameOf(question)}" with its messages and files, ${sizeText(question.bytes)}. What runs in it is stopped. It cannot be brought back.`,
             `“${nameOf(question)}”及其消息和文件，${sizeText(question.bytes)}。正在其中运行的任务会被停止。删除后无法找回。`,

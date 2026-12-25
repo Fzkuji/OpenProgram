@@ -130,7 +130,7 @@ export function RunningPanel({ client, sessionId = '', say, close }: PanelProps)
   }
   const items = runningItems(data);
   if (!items.length) {
-    return <PanelNote title={tr("Running", '运行中')} lines={[tr('Nothing runs in the background of this conversation.', '此会话没有后台内容在运行。'), tr('Sub-agents and other jobs: /jobs', '子 Agent 和其他任务：/jobs')]} onClose={close} />;
+    return <PanelNote title={tr("Running", '运行中')} lines={[tr('Nothing runs in the background of this conversation.', '此对话没有后台内容在运行。'), tr('Sub-agents and other jobs: /jobs', '子 Agent 和其他任务：/jobs')]} onClose={close} />;
   }
   return (
     <Picker

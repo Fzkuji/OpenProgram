@@ -39,8 +39,8 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
       const data = await response.json() as Cited & { deleted?: boolean; error?: unknown };
       if (request !== generation.current) return;
       if (data.deleted) {
-        anchor.textContent = text("Original session deleted", "原会话已删除");
-        setSource({ error: text("Original session deleted. The memory remains available.", "原会话已删除，记忆本身仍保留。") });
+        anchor.textContent = text("Original session deleted", "原对话已删除");
+        setSource({ error: text("Original session deleted. The memory remains available.", "原对话已删除，记忆本身仍保留。") });
       } else if (!response.ok) setSource({ error: errorDetailText(data.error, text("Source unavailable", "来源不可用")) });
       else setSource({ ...data, error: undefined, turns: Array.isArray(data.turns) ? data.turns : [] });
     } catch (error) { if (request === generation.current) setSource({ error: String(error) }); }
@@ -89,7 +89,7 @@ export function MemorySourcePreview({ children }: { children: React.ReactNode })
                 openSessionAtMessage(sessionId, messageId);
               }}
             >
-              {text("Open original session", "打开原会话")}
+              {text("Open original session", "打开原对话")}
             </Button>
           )}
         </DialogFooter>

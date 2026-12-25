@@ -67,7 +67,7 @@ test("SHELL-13 & CHAT-05: PhoneDetails tiles, centered Navbar title, disambiguat
   const home = read("components/phone/phone-home.tsx");
   assert.match(home, /projectTitles\(projects, machines\)/);
   assert.match(home, /t\("nav\.agents"\)/);
-  assert.doesNotMatch(home, /text\("Agents",\s*"智能体"\)/);
+  assert.doesNotMatch(home, /text\("Agents",\s*"Agent"\)/);
 
   const details = read("components/phone/phone-details.tsx");
   assert.match(details, /text\("Activity",\s*"运行记录"\)/);

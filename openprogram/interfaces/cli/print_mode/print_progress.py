@@ -381,7 +381,7 @@ class Progress:
                 facts.append(f"{_tokens(tokens)} tokens")
             if self.answer:
                 self.live._write("\n")
-            told = pen.dim(pen.plain(" · ".join([*facts, tr("conversation", "会话")])))
+            told = pen.dim(pen.plain(" · ".join([*facts, tr("conversation", "对话")])))
             self.live._write(f"{pen.mark('done')} {told} {short_id(run.session_id)}\n")
 
     def _spent(self) -> int:

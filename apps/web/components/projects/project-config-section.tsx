@@ -84,7 +84,7 @@ export function ProjectConfigSection({ projectId }: { projectId: string }) {
   return (
     <SettingsSection
       title={text("Default Settings", "默认设置")}
-      description={text("New chats in this project start with these.", "该项目的新会话默认用这些设置。")}
+      description={text("New chats in this project start with these.", "该项目的新对话默认用这些设置。")}
     >
       {rows.map((r) => (
         <SettingsRow key={r.key} label={r.label}>

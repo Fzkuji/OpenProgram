@@ -283,7 +283,7 @@ def _plan_editor(terminal: str, home: Path, env: Mapping[str, str]) -> Plan:
         return Plan(terminal, name, "unsupported",
                     tr(f"This is a remote {name} session; its key bindings live on your own computer. "
                        f"Run this in {name}'s terminal there, or add the binding by hand:",
-                       f"这是远程 {name} 会话，它的快捷键保存在你自己的电脑上。请在那台电脑的 {name} 终端里运行，或手动添加："
+                       f"这是远程 {name} 对话，它的快捷键保存在你自己的电脑上。请在那台电脑的 {name} 终端里运行，或手动添加："
                        ) + f"\n{_EDITOR_ENTRY}")
     path = _editor_keybindings(terminal, home, env)
     text = _read(path)

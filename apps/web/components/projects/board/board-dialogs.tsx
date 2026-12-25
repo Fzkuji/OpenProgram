@@ -78,10 +78,10 @@ function AgentSelect({ id, projectId, value, onChange, outside = true }: {
   const other = outside ? (data ?? []).filter((agent) => agent.kind === "outside").map((agent) => ({ value: agent.id, label: agent.name })) : [];
   const known = !value || [...own, ...other].some((agent) => agent.value === value);
   const options: (SimpleSelectOption | SimpleSelectGroup)[] = [
-    { label: text("Agents", "智能体"), options: [{ value: "", label: text("Default Agent", "默认智能体") }, ...own, ...(known ? [] : [{ value, label: value }])] },
-    ...(other.length ? [{ label: text("Outside agents", "外部智能体"), options: other }] : []),
+    { label: text("Agents", "Agent"), options: [{ value: "", label: text("Default Agent", "默认 Agent") }, ...own, ...(known ? [] : [{ value, label: value }])] },
+    ...(other.length ? [{ label: text("Outside agents", "外部 Agent"), options: other }] : []),
   ];
-  return <SimpleSelect id={id} className="w-full" value={value} onValueChange={onChange} options={options} aria-label={text("Agent", "智能体")} />;
+  return <SimpleSelect id={id} className="w-full" value={value} onValueChange={onChange} options={options} aria-label={text("Agent", "Agent")} />;
 }
 
 export interface TaskFields { title: string; description: string; agent: string; worktree: boolean; depends_on: string[] }
@@ -118,10 +118,10 @@ export function TaskDialog({ board, task, onSave, onClose }: {
       <Field>
         <FieldLabel htmlFor={`${id}-details`}>{text("Details", "说明")}</FieldLabel>
         <Textarea id={`${id}-details`} rows={5} maxLength={20000} value={fields.description} onChange={(event) => set({ description: event.target.value })}
-          placeholder={text("Everything the agent needs to know, and how the result is checked", "智能体需要知道的内容，以及如何检查结果")} />
+          placeholder={text("Everything the agent needs to know, and how the result is checked", "Agent 需要知道的内容，以及如何检查结果")} />
       </Field>
       <Field>
-        <FieldLabel htmlFor={`${id}-agent`}>{text("Agent", "智能体")}</FieldLabel>
+        <FieldLabel htmlFor={`${id}-agent`}>{text("Agent", "Agent")}</FieldLabel>
         <AgentSelect id={`${id}-agent`} projectId={board.project.id} value={fields.agent} onChange={(agent) => set({ agent })} />
       </Field>
       {others.length > 0 && (
@@ -185,11 +185,11 @@ export function PlanDialog({ board, onPlan, onClose }: {
   const { limits } = board;
   return (
     <FormDialog
-      title={text("Plan with an agent", "让智能体规划")}
+      title={text("Plan with an agent", "让 Agent 规划")}
       description={board.coordinator
-        ? text("The agent that coordinates this board gets this too and adds the tasks for it.", "协调这个看板的智能体会收到这些内容，并为它添加任务。")
+        ? text("The agent that coordinates this board gets this too and adds the tasks for it.", "协调这个看板的 Agent 会收到这些内容，并为它添加任务。")
         : text("An agent splits the work into tasks, starts them and follows them in a conversation of its own. You accept the results.",
-          "智能体把工作拆成任务、启动并跟踪它们，有自己的会话。结果由你验收。")}
+          "Agent 把工作拆成任务、启动并跟踪它们，有自己的对话。结果由你验收。")}
       submitLabel={text("Plan", "开始规划")}
       canSubmit={Boolean(goal.trim())}
       onSubmit={() => onPlan(goal.trim(), agent)}
@@ -201,7 +201,7 @@ export function PlanDialog({ board, onPlan, onClose }: {
       </Field>
       {!board.coordinator && (
         <Field>
-          <FieldLabel htmlFor={`${id}-agent`}>{text("Agent", "智能体")}</FieldLabel>
+          <FieldLabel htmlFor={`${id}-agent`}>{text("Agent", "Agent")}</FieldLabel>
           <AgentSelect id={`${id}-agent`} projectId={board.project.id} value={agent} onChange={setAgent} outside={false} />
         </Field>
       )}
@@ -247,19 +247,19 @@ export function LimitsDialog({ limits, onSave, onClose }: {
         <Input id={`${id}-budget`} inputMode="decimal" aria-invalid={budgetWrong} value={budget} placeholder={text("No limit", "不限")} onChange={(event) => setBudget(event.target.value)} />
         <FieldDescription>
           {text("For all runs of this board together. When it is reached, running tasks stop before their next request to the model. Outside agents and plans without a price per request are not counted while they run.",
-            "看板全部运行的总额。达到后，运行中的任务在下一次模型请求前停止。外部智能体和不按请求计价的套餐在运行时不计入。")}
+            "看板全部运行的总额。达到后，运行中的任务在下一次模型请求前停止。外部 Agent 和不按请求计价的套餐在运行时不计入。")}
         </FieldDescription>
       </Field>
       <Field orientation="horizontal">
         <FieldContent>
           <FieldLabel htmlFor={`${id}-auto`}>{text("Start ready tasks by themselves", "自动启动可以开始的任务")}</FieldLabel>
-          <FieldDescription>{text("Also the tasks an agent has added.", "包括智能体添加的任务。")}</FieldDescription>
+          <FieldDescription>{text("Also the tasks an agent has added.", "包括 Agent 添加的任务。")}</FieldDescription>
         </FieldContent>
         <Switch id={`${id}-auto`} checked={autoStart} onCheckedChange={setAutoStart} />
       </Field>
       <Field orientation="horizontal">
         <FieldContent>
-          <FieldLabel htmlFor={`${id}-accepts`}>{text("The coordinating agent accepts results", "由协调智能体验收结果")}</FieldLabel>
+          <FieldLabel htmlFor={`${id}-accepts`}>{text("The coordinating agent accepts results", "由协调 Agent 验收结果")}</FieldLabel>
           <FieldDescription>{text("Off: every result waits for you.", "关闭时，每个结果都等你验收。")}</FieldDescription>
         </FieldContent>
         <Switch id={`${id}-accepts`} checked={agentAccepts} onCheckedChange={setAgentAccepts} />

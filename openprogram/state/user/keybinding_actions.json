@@ -103,7 +103,7 @@
     { "id": "graph.frameSelection", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["shift+2"], "title": { "en": "Fit the selection", "zh": "缩放到所选" } },
     { "id": "graph.zoomIn", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["+", "="], "title": { "en": "Zoom in", "zh": "放大" } },
     { "id": "graph.zoomOut", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["-", "_"], "title": { "en": "Zoom out", "zh": "缩小" } },
-    { "id": "graph.focusAgent", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["f"], "title": { "en": "Follow the working agent", "zh": "跟随正在工作的智能体" } },
+    { "id": "graph.focusAgent", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["f"], "title": { "en": "Follow the working agent", "zh": "跟随正在工作的 Agent" } },
     { "id": "graph.minimap", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["m"], "title": { "en": "Show or hide the minimap", "zh": "显示或隐藏小地图" } },
     { "id": "graph.keySheet", "group": "graph", "context": "graph", "surfaces": ["web"], "keys": ["?"], "title": { "en": "Show or hide the controls", "zh": "显示或隐藏操作说明" } },
 

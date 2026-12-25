@@ -314,7 +314,7 @@ export function SessionActionsMenu({
                 className={cn(itemCls(false), MENU_ITEM_STATES)}
                 onSelect={() => { if (sessionId) void copyConversation(sessionId, text); }}
               >
-                <MenuRow glyph="copy" label={text("Copy conversation", "复制会话")} />
+                <MenuRow glyph="copy" label={text("Copy conversation", "复制对话")} />
               </DropdownMenuItem>
               {conv?.private ? null : (<>
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.s}>

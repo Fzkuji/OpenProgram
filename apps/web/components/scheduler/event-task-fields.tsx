@@ -212,7 +212,7 @@ export function EventTaskFields({ event, cron, sources, failed, onEvent, onCron,
         ) : (
           <label>{text("Mail folder", "邮件文件夹")}<Input value={event.mail_folder ?? ""} placeholder="INBOX" onChange={(e) => change({ mail_folder: e.target.value })} /></label>
         ))}
-        {event.kind === "chat" && <label>{text("Only this chat (its ID)", "仅此会话（会话 ID）")}<Input value={event.chat ?? ""} onChange={(e) => change({ chat: e.target.value })} /></label>}
+        {event.kind === "chat" && <label>{text("Only this chat (its ID)", "仅此对话（对话 ID）")}<Input value={event.chat ?? ""} onChange={(e) => change({ chat: e.target.value })} /></label>}
         {event.kind === "repository" && <>
           <label>{text("Branch, for commits and runs", "分支（用于提交和运行）")}<Input value={event.branch ?? ""} onChange={(e) => change({ branch: e.target.value })} /></label>
           <label>{text("Access token", "访问令牌")}<SimpleSelect label={text("Access token", "访问令牌")} className="w-full max-w-none" value={event.account ?? ""}

@@ -94,7 +94,7 @@ export function ThirdPartyHarnessesSection() {
   return (
     <SettingsPage
       title={text("Third-Party Clients", "第三方客户端")}
-      description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看会话与用量。")}
+      description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看对话与用量。")}
       bodyClassName={usage.usagePage}
       subnav={
         <ToggleGroup type="single" variant="segmented" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
@@ -104,7 +104,7 @@ export function ThirdPartyHarnessesSection() {
             onPointerEnter={() => prefetchSettings(HARNESSES_URL)}
             onFocus={() => prefetchSettings(HARNESSES_URL)}
           >
-            {text("Sessions and Usage", "会话与用量")}
+            {text("Sessions and Usage", "对话与用量")}
           </ToggleGroupItem>
         </ToggleGroup>
       }
@@ -213,8 +213,8 @@ function HarnessHistory() {
       const keys = moved.map((t) => t.key);
       showToast(
         moved.length === 1
-          ? text("Moved 1 session to Trash", "已将 1 个会话移到回收站")
-          : text(`Moved ${moved.length} sessions to Trash`, `已将 ${moved.length} 个会话移到回收站`),
+          ? text("Moved 1 session to Trash", "已将 1 个对话移到回收站")
+          : text(`Moved ${moved.length} sessions to Trash`, `已将 ${moved.length} 个对话移到回收站`),
         { duration: UNDO_MS, action: { label: text("Undo", "撤销"), run: () => void restoreAll(keys) } },
       );
     }
@@ -256,7 +256,7 @@ function HarnessHistory() {
           title={text("Reading is turned off", "已关闭读取")}
           description={text(
             "Turn on reading above to see their sessions here.",
-            "打开上方的读取开关后，这里会显示它们的会话。",
+            "打开上方的读取开关后，这里会显示它们的对话。",
           )}
         />
       )}
@@ -264,10 +264,10 @@ function HarnessHistory() {
         <ManageEmptyState
           compact
           icon={<Blocks />}
-          title={text("No Claude Code, Codex or Antigravity sessions", "没有 Claude Code、Codex 或 Antigravity 会话")}
+          title={text("No Claude Code, Codex or Antigravity sessions", "没有 Claude Code、Codex 或 Antigravity 对话")}
           description={text(
             `Sessions from the last ${DAYS} days in ~/.claude, ~/.codex and ~/.gemini show here.`,
-            `~/.claude、~/.codex 和 ~/.gemini 里最近 ${DAYS} 天的会话会显示在这里。`,
+            `~/.claude、~/.codex 和 ~/.gemini 里最近 ${DAYS} 天的对话会显示在这里。`,
           )}
         />
       )}
@@ -283,7 +283,7 @@ function HarnessHistory() {
                     <div className="flex items-center gap-2">
                       <ProviderIcon id={ICON[a.agent] ?? a.agent} size={20} />
                       <span className={local.agentName}>{a.label}</span>
-                      <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个会话`)}</span>
+                      <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个对话`)}</span>
                     </div>
                     <div className="mt-2 mb-1 flex flex-wrap gap-x-6 gap-y-2">
                       <div><div className={usage.cardValue}>{fmtNum(a.total_tokens)}</div><div className={usage.cardLabel}>{text("Tokens", "Token")}</div></div>
@@ -360,7 +360,7 @@ function HarnessHistory() {
             panelId="harness-sessions"
             end={
               <>
-                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className="w-[220px] max-w-full" />
+                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索对话")} className="w-[220px] max-w-full" />
                 {agent === TRASH ? (
                   <Button variant="ghost" disabled={trashCount === 0} onClick={() => setEmptying(true)}>
                     {text("Empty Trash…", "清空回收站…")}
@@ -375,11 +375,11 @@ function HarnessHistory() {
           />
 
           <div className={usage.section} id="harness-sessions" role="tabpanel">
-            <h3 className={usage.sectionTitle}>{agent === TRASH ? text("Trash", "回收站") : text("Sessions", "会话")}</h3>
+            <h3 className={usage.sectionTitle}>{agent === TRASH ? text("Trash", "回收站") : text("Sessions", "对话")}</h3>
             {agent === TRASH ? (
               <TrashList trash={trash} label={label} onRestore={(t) => void restore(t)} />
             ) : sessions.length === 0 ? (
-              <div className={usage.muted}>{text("No sessions match.", "没有匹配的会话。")}</div>
+              <div className={usage.muted}>{text("No sessions match.", "没有匹配的对话。")}</div>
             ) : (
               <SessionList
                 sessions={sessions}
@@ -404,7 +404,7 @@ function HarnessHistory() {
               title={text("Empty the trash?", "清空回收站？")}
               description={text(
                 `${trashCount} deleted ${trashCount === 1 ? "session is" : "sessions are"} erased for good. This can't be undone.`,
-                `回收站里的 ${trashCount} 个会话会被彻底删除，无法恢复。`,
+                `回收站里的 ${trashCount} 个对话会被彻底删除，无法恢复。`,
               )}
               confirmLabel={text("Empty Trash", "清空回收站")}
               destructive

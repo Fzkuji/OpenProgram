@@ -55,7 +55,7 @@ export function failedText(last: LastBackup | null | undefined): string {
 
 export function restoreText(result: RestoreResult | null, name: string): string {
   if (!result) return tr('The restore gave no result in time. Restart OpenProgram and look at /backup again.', '恢复没有及时返回结果。请重启 OpenProgram，然后再次查看 /backup。');
-  if (result.ok) return tr(`Restored ${name}. The state before it is kept in ${result.safety ?? tr('a backup of its own', '另一个备份')}. Use /resume to open a conversation.`, `已恢复 ${name}。恢复前的状态保存在${result.safety ?? tr('a backup of its own', '另一个备份')}中。用 /resume 打开会话。`);
+  if (result.ok) return tr(`Restored ${name}. The state before it is kept in ${result.safety ?? tr('a backup of its own', '另一个备份')}. Use /resume to open a conversation.`, `已恢复 ${name}。恢复前的状态保存在${result.safety ?? tr('a backup of its own', '另一个备份')}中。用 /resume 打开对话。`);
   const reason = plainText(result.error);
   return result.previous_state === false
     ? tr(`The restore failed and the earlier state could not be put back whole. It is in the backup ${result.safety ?? ''}. ${reason}`, `恢复失败，且之前的状态未能完整还原。它保存在备份 ${result.safety ?? ''} 中。${reason}`)

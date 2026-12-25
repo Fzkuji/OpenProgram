@@ -719,7 +719,7 @@ def limit_line(run: PrintRun) -> str:
 
     if view["state"] == limit_continuation.WAITING:
         return tr(f"The conversation continues by itself in OpenProgram at {at(view['continues_at'])}.",
-                  f"这个会话会在 {at(view['continues_at'])} 在 OpenProgram 中自动继续。")
+                  f"这个对话会在 {at(view['continues_at'])} 在 OpenProgram 中自动继续。")
     if run.private:
         return tr(f"The limit resets at {at(view['resets_at'])}.", f"限制在 {at(view['resets_at'])} 重置。")
     return tr(f"The limit resets at {at(view['resets_at'])}. This run is not continued by itself; after that: "

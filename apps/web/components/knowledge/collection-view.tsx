@@ -92,7 +92,7 @@ export function CollectionView({ collection, keptDays, onChanged, onBack }: {
       <SettingsSection>
         <SettingsRow label={text("Remove this collection", "移除此知识库")} description={text(
           `Conversations stop using it. It can be restored for ${keptDays} days; your files are not touched.`,
-          `会话不再使用它。${keptDays} 天内可以恢复，您的文件不受影响。`,
+          `对话不再使用它。${keptDays} 天内可以恢复，您的文件不受影响。`,
         )}>
           <Button type="button" variant="destructive" onClick={() => void remove()}>{text("Remove", "移除")}</Button>
         </SettingsRow>

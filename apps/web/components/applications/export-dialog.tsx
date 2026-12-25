@@ -123,7 +123,7 @@ export function ExportDialog({ row, onClose, pickFolder }: {
               <DialogTitle>{text(`Install ${row.title} as Desktop App`, `将 ${row.title} 安装为桌面应用`)}</DialogTitle>
               <DialogDescription>{text(
                 "Packages this OpenProgram Application SDK bundle as a standalone desktop app that opens on its own, reusing this computer's model and voice settings with no keys or session data embedded.",
-                "通过 OpenProgram 应用 SDK 打包为可独立启动的桌面应用：无需打开主窗口即可使用，自动沿用本机模型与语音设置，且不包含密钥与会话数据。")}</DialogDescription>
+                "通过 OpenProgram 应用 SDK 打包为可独立启动的桌面应用：无需打开主窗口即可使用，自动沿用本机模型与语音设置，且不包含密钥与对话数据。")}</DialogDescription>
             </DialogHeader>
             <label className={styles.fieldLabel} htmlFor="application-export-folder">{text("Install to", "安装位置")}</label>
             <div className={`${styles.directory} flex gap-[8px]`}>

@@ -557,7 +557,7 @@ final class TelegramWaitItem {
             return zh ? "需要你接手" : "Your Turn on the Computer"
         }
         guard let form = self.secureForm else {
-            return zh ? "智能体提问" : "Agent Question"
+            return zh ? "Agent 提问" : "Agent Question"
         }
         guard let site = form.site, !site.isEmpty else {
             return zh ? "命令需要受保护的输入" : "A Command Asks for Protected Input"

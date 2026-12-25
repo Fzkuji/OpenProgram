@@ -331,7 +331,7 @@ export function TurnFilesChips({
         if (kept) {
           showToast(text(
             `Done, except ${kept} ${kept === 1 ? "file" : "files"} that changed while a command or an outside agent ran and may be your own work`,
-            `已完成，但有 ${kept} 个文件在命令或外部智能体运行期间发生过变化，可能是你自己改的，保持原样`,
+            `已完成，但有 ${kept} 个文件在命令或外部 Agent 运行期间发生过变化，可能是你自己改的，保持原样`,
           ));
           return;
         }
@@ -391,7 +391,7 @@ export function TurnFilesChips({
       ),
       agent_running: text(
         "An agent started from this turn is still running. Undo becomes available when it finishes.",
-        "这一轮启动的智能体还在运行，结束后才能撤回。",
+        "这一轮启动的 Agent 还在运行，结束后才能撤回。",
       ),
       run_active: text(
         "This conversation is still running. Undo becomes available when the run finishes.",

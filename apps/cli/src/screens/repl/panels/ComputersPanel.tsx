@@ -64,7 +64,7 @@ export function moveText(move: Move): string {
   if (move.state === 'done' && move.archived === false) {
     return move.files_changed
       ? tr("done; the project's files changed meanwhile and did not go along, so it is on both computers now", '已完成；期间项目文件又有改动且未随之移动，因此两台电脑上各有一份')
-      : tr('done; it went on where it was meanwhile, so it is on both computers now', '已完成；期间原会话又有新消息，因此两台电脑上各有一份');
+      : tr('done; it went on where it was meanwhile, so it is on both computers now', '已完成；期间原对话又有新消息，因此两台电脑上各有一份');
   }
   return {
     done: tr('done', '已完成'), cancelled: tr('cancelled', '已取消'),
@@ -133,7 +133,7 @@ export function ComputersPanel({ client, sessionId, say, close, moving = false }
         { label: tr('Sync now', '立即同步'), value: 'sync' as const },
         { label: tr('Turn off', '关闭'), description: tr('nothing is removed', '不会移除任何内容'), value: 'off' as const },
       ] : []),
-      ...(sessionId ? [{ label: tr('Continue this conversation there', '在那台电脑上继续此会话'), value: 'move' as const }] : []),
+      ...(sessionId ? [{ label: tr('Continue this conversation there', '在那台电脑上继续此对话'), value: 'move' as const }] : []),
       { label: tr('Back', '返回'), value: 'back' },
     ];
     return (
@@ -242,7 +242,7 @@ export function choiceText(choice: ProjectChoice, name: string): { label: string
     forward: { label: tr(`Into the project ${choice.name}`, `放入项目 ${choice.name}`), description: tr(`${choice.path}, which has no changes of its own`, `${choice.path}，没有自己的改动`) },
     worktree: { label: tr(`In a worktree beside ${choice.name}`, `放在 ${choice.name} 旁的工作树中`), description: tr('the files there stay as they are', '那里的文件保持不变') },
     new: { label: tr('In a new folder', '放入新文件夹'), description: tr(`${choice.path} on ${name}`, `${name} 上的 ${choice.path}`) },
-    none: { label: tr('Only the conversation', '仅移动会话'), description: tr("the project's files stay", '项目文件留在原处') },
+    none: { label: tr('Only the conversation', '仅移动对话'), description: tr("the project's files stay", '项目文件留在原处') },
   }[choice.how];
 }
 
@@ -277,7 +277,7 @@ function MovePlan({ computer, sessionId, way = 'there', back, say, close }: {
       if (value === 'stays' || value === 'ignored') { setView(value); return; }
       post<Move>('/moves', { ...asked, choice: ignored.length && value.how !== 'none' ? { ...value, ignored } : value })
         .then(() => say(way === 'there' ? tr(`Moving to ${computer.name}. /continue-on shows how far it is.`, `正在移动到 ${computer.name}。/continue-on 显示进度。`)
-          : tr(`It is coming from ${computer.name}. It is in the list of conversations when it is here.`, `正在从 ${computer.name} 移过来。完成后会出现在会话列表中。`)))
+          : tr(`It is coming from ${computer.name}. It is in the list of conversations when it is here.`, `正在从 ${computer.name} 移过来。完成后会出现在对话列表中。`)))
         .catch((failure) => say(tr(`Not moved: ${errorText(failure)}`, `未移动：${errorText(failure)}`))).finally(close);
     }} />
   );

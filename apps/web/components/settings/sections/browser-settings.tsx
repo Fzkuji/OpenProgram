@@ -29,7 +29,7 @@ function YourBrowsers() {
       title={text("Your browsers", "你的浏览器")}
       description={text(
         "Browsers found on this computer that the Agent can use with your sign-ins. Chrome and its relatives need the Playwright Extension.",
-        "在这台电脑上检测到、智能体可以带着你的登录状态使用的浏览器。Chrome 及同类浏览器需要安装 Playwright Extension。",
+        "在这台电脑上检测到、Agent 可以带着你的登录状态使用的浏览器。Chrome 及同类浏览器需要安装 Playwright Extension。",
       )}
     >
       {browsers.map((browser) => (
@@ -95,7 +95,7 @@ export function BrowserSettings() {
       title={t("settings.tab.browser")}
       description={text(
         "The built-in browser's bookmarks bar, what the Agent may do on each website, importing and clearing local data, and your own browsers the Agent can use.",
-        "内置浏览器的书签栏、智能体在各个网站上可以做什么、导入和清除本地数据，以及智能体可以使用的你自己的浏览器。",
+        "内置浏览器的书签栏、Agent 在各个网站上可以做什么、导入和清除本地数据，以及 Agent 可以使用的你自己的浏览器。",
       )}
     >
       <SettingsSection title={text("Display", "显示")}>

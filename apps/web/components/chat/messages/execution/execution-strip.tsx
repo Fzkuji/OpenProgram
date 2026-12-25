@@ -950,7 +950,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const attach = card.attach || {};
   const name = (attach.label || "").trim()
     || (attach.head_id || "").slice(0, 8)
-    || text("Sub-agent", "子代理");
+    || text("Sub-agent", "子 Agent");
   const status = attach.status;
   const running = isAgentRunning(status);
   const cancelling = status === "cancelling";
@@ -1017,7 +1017,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const preview = card.content || "";
   const detail: DetailNode = {
     path: `spawn:${targetHead || card.id}`,
-    name: `${text("Sub-agent", "子代理")}: ${name}`,
+    name: `${text("Sub-agent", "子 Agent")}: ${name}`,
     status: status || "completed",
     output: preview || undefined,
     prompt: attach.prompt,
@@ -1026,7 +1026,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
     <StepRow
       icon="subagent"
       expansionId={expansionId ?? `card:${card.id}`}
-      title={`${simple ? text("Another Agent", "另一个 Agent") : text("Sub-agent", "子代理")}: ${name}`}
+      title={`${simple ? text("Another Agent", "另一个 Agent") : text("Sub-agent", "子 Agent")}: ${name}`}
       note={statusNote}
       noteClassName={isCompleted && conclusion ? "is-done" : undefined}
       running={running}

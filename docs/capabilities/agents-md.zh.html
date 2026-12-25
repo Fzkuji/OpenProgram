@@ -22,8 +22,8 @@
 <tr><th scope="row">看起来像提示词注入的内容</th><td>仍会加入，前面带警告</td></tr>
 </tbody>
 </table>
-<h2 id="rule-files">其他智能体的规则文件</h2>
-<p>项目可以使用它的文件夹里为其他智能体准备的规则。<strong>项目</strong> › 选择项目 › <strong>设置</strong> › <strong>其他应用的规则文件</strong>列出它们，每个都有开关；<a href="../reference/session-import.zh.html#setup">导入</a>时也会列出。默认关闭，只对该项目有效，并在原位置读取。</p>
+<h2 id="rule-files">其他 Agent 的规则文件</h2>
+<p>项目可以使用它的文件夹里为其他 Agent 准备的规则。<strong>项目</strong> › 选择项目 › <strong>设置</strong> › <strong>其他应用的规则文件</strong>列出它们，每个都有开关；<a href="../reference/session-import.zh.html#setup">导入</a>时也会列出。默认关闭，只对该项目有效，并在原位置读取。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">应用</th><th scope="col">文件</th></tr></thead>
 <tbody>
@@ -33,7 +33,7 @@
 <tr><th scope="row">Windsurf、Gemini CLI</th><td><code translate="no">.windsurf/rules/**/*.md</code>、<code translate="no">.windsurfrules</code>、<code translate="no">GEMINI.md</code></td></tr>
 </tbody>
 </table>
-<p>文件头部的 front matter 决定规则何时发给模型：始终；写有 <code translate="no">paths</code>、<code translate="no">globs</code> 或 <code translate="no">applyTo</code> 时，在工具第一次打开这类文件时；Cursor、Copilot 或 Windsurf 自己也不会始终应用的规则（只有 <code translate="no">description</code>，或写着 <code translate="no">trigger: manual</code>）在提示词中列出，与任务相符或由您指名时由智能体读取。</p>
+<p>文件头部的 front matter 决定规则何时发给模型：始终；写有 <code translate="no">paths</code>、<code translate="no">globs</code> 或 <code translate="no">applyTo</code> 时，在工具第一次打开这类文件时；Cursor、Copilot 或 Windsurf 自己也不会始终应用的规则（只有 <code translate="no">description</code>，或写着 <code translate="no">trigger: manual</code>）在提示词中列出，与任务相符或由您指名时由 Agent 读取。</p>
 <p>规则与上面的文件共用 32 KB，排在项目的 <code translate="no">AGENTS.md</code> 之后。</p>
 <h2>查看哪些文件生效</h2>
 <p><strong>Agents → 高级 → AGENTS.md</strong> 列出工作目录、全局文件路径（尚未创建时也显示）和下一轮读取的每个项目文件。用<strong>复制路径</strong>在编辑器里打开。</p>

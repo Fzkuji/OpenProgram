@@ -1,7 +1,7 @@
 <title>桌面 App 与内置浏览器</title>
-<meta name="description" content="桌面 App 的窗口、窗格和标签页，内置浏览器，截图，会话资源，重启行为和通知。">
+<meta name="description" content="桌面 App 的窗口、窗格和标签页，内置浏览器，截图，对话资源，重启行为和通知。">
 <h1>桌面 App 与内置浏览器</h1>
-<p>每个窗格可放 Files、聊天、Browser 或 Terminal。窗格可分屏，可在窗口间移动，不改变会话或浏览器标签页。</p>
+<p>每个窗格可放 Files、聊天、Browser 或 Terminal。窗格可分屏，可在窗口间移动，不改变对话或浏览器标签页。</p>
 <table class="stack">
 <thead><tr><th scope="col">平台</th><th scope="col">安装</th><th scope="col">Terminal 窗格</th></tr></thead>
 <tbody>
@@ -27,8 +27,8 @@
 <tr><th scope="row">页面</th><td>全部页面（含设置和管理页）都在所选标签页打开。标签名跟随页面，访问页面不会重命名对话。</td></tr>
 <tr><th scope="row">前进和后退</th><td>按标签页记录，包含初始的新标签页，随标签页保存。切换标签页不增加历史。后退后选新目标只替换该标签页的前进步骤。网页 URL 用 Browser 自己的控件。</td></tr>
 <tr><th scope="row">从另一启动器打开同一目标</th><td>彼此独立的标签页</td></tr>
-<tr><th scope="row">从会话标签页打开对话</th><td>复用该标签页，即使另一标签页也显示它。从其他类型页面可选已有会话标签页或新开。</td></tr>
-<tr><th scope="row">草稿、后台标题更新</th><td>导航和重新加载后保留。已删除的会话从所有历史中移除。</td></tr>
+<tr><th scope="row">从对话标签页打开对话</th><td>复用该标签页，即使另一标签页也显示它。从其他类型页面可选已有对话标签页或新开。</td></tr>
+<tr><th scope="row">草稿、后台标题更新</th><td>导航和重新加载后保留。已删除的对话从所有历史中移除。</td></tr>
 <tr><th scope="row">关闭最后一个标签页</th><td>标签栏和中央保持空白；用加号按钮</td></tr>
 <tr><th scope="row">误关之后</th><td>按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>（Mac 上是 <kbd>Command</kbd>）或选择<strong>文件 → 重新打开关闭的标签页或窗口</strong>，恢复最近关闭的一个。窗口会带着标签页、未发送的文字和原来的位置回来。保留最近关闭的 10 个窗口，重启后也在。</td></tr>
 <tr><th scope="row">退出后重新打开</th><td>拖出的窗口带着标签页回到上次位置，关机或 App 崩溃之后也一样。已关闭的窗口在你重新打开前保持关闭。位置不在任何显示器上时用默认位置。</td></tr>
@@ -165,7 +165,7 @@
 <tbody>
 <tr><th scope="row">历史</th><td>HTTP 和 HTTPS 访问，不超过支持的上限，合并</td></tr>
 <tr><th scope="row">书签</th><td>书签栏、其他、移动设备和嵌套文件夹；过滤无效 URL 和重复项</td></tr>
-<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。Windows 上的 Google Chrome 不允许读取它的 Cookie，所以不会导入它的登录状态：在这里重新登录，或让智能体使用<a href="../capabilities/computer-use.zh.html#your-own-browser">你自己的浏览器</a>。部分网站仍需重新登录。</td></tr>
+<tr><th scope="row">Cookie</th><td>由临时的源浏览器进程解密，校验后通过 Electron API 写入。macOS 上默认不勾选：macOS 可能会要求输入<a href="../capabilities/permissions.zh.html#password-prompts">登录这台 Mac 的密码</a>。Windows 上的 Google Chrome 不允许读取它的 Cookie，所以不会导入它的登录状态：在这里重新登录，或让 Agent 使用<a href="../capabilities/computer-use.zh.html#your-own-browser">你自己的浏览器</a>。部分网站仍需重新登录。</td></tr>
 </tbody>
 </table>
 <p class="note">绝不导入：密码、支付或地址自动填充、下载、缓存、localStorage、Service Worker、扩展及其存储。不修改源资料。</p>
@@ -189,7 +189,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">控件</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>关闭小窗（X）</strong></th><td>隐藏；页面留在<strong>会话资源</strong></td></tr>
+<tr><th scope="row"><strong>关闭小窗（X）</strong></th><td>隐藏；页面留在<strong>对话资源</strong></td></tr>
 <tr><th scope="row"><strong>打开页面</strong></th><td>把同一页面显示为普通标签页，独占控制释放后其他对话可获取。原预览保留。</td></tr>
 <tr><th scope="row"><strong>在标签页打开</strong></th><td>窗口、终端或应用：在单独的标签页里显示同一个对象，不是副本。</td></tr>
 <tr><th scope="row">拖标题栏；边和角</th><td>移动；调整大小。没有可见手柄。底层页面不改变大小。</td></tr>
@@ -207,7 +207,7 @@
 </ul>
 </details>
 <h2 id="project-preview">预览网页项目</h2>
-<p>会话的项目是网页项目时，输入框上方的文件夹旁会出现<strong>预览</strong>。点它并选一条命令：OpenProgram 启动服务器，在对话旁显示页面。</p>
+<p>对话的项目是网页项目时，输入框上方的文件夹旁会出现<strong>预览</strong>。点它并选一条命令：OpenProgram 启动服务器，在对话旁显示页面。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
 <tbody>
@@ -217,11 +217,11 @@
 <tr><th scope="row">运行期间</th><td>可以再次显示页面或停止服务器。它也列在<strong>运行记录</strong>里，带输出，可以在那里显示页面或停止。</td></tr>
 <tr><th scope="row">新对话</th><td>选定项目后，发送第一条消息之前就能使用。发送后服务器继续运行；没有发送就关闭该对话时停止。</td></tr>
 <tr><th scope="row">自行退出时</th><td>显示它输出的最后一行；依赖没有安装时，一并给出安装命令</td></tr>
-<tr><th scope="row">何时停止</th><td>你停止它时、会话被删除或归档时（包括它的子智能体启动的预览）、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
+<tr><th scope="row">何时停止</th><td>你停止它时、对话被删除或归档时（包括它的子 Agent 启动的预览）、启动它的 App 关闭一分钟后，以及 OpenProgram 的后台服务停止时</td></tr>
 <tr><th scope="row">Agent</th><td>你要求时，用 <code translate="no">project_preview</code> 启动同一个预览，按 <code translate="no">bash</code> 的权限规则执行。预览运行期间会提示它检查：重新加载页面，读取截图、控制台错误和失败的请求。</td></tr>
 </tbody>
 </table>
-<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。终端界面使用 <code translate="no">/preview</code>。项目在另一台机器上时没有预览。Claude Code、Codex 和通过 ACP 运行的智能体也有 <code translate="no">project_preview</code>。Cursor、Antigravity、Pi 以及另一台机器上的智能体没有；在它们位于这台电脑的会话里可以用这个按钮。</p>
+<p class="note">在浏览器而不是 App 里使用时，页面在新的浏览器标签页打开，并且只能在运行 OpenProgram 的电脑上打开。终端界面使用 <code translate="no">/preview</code>。项目在另一台机器上时没有预览。Claude Code、Codex 和通过 ACP 运行的 Agent 也有 <code translate="no">project_preview</code>。Cursor、Antigravity、Pi 以及另一台机器上的 Agent 没有；在它们位于这台电脑的对话里可以用这个按钮。</p>
 <h2 id="app-windows">其他应用的窗口</h2>
 <p>标签页里可以放另一个应用的窗口，比如备忘录、Excel 或终端。在新标签页里选 <strong>应用窗口</strong>，再选那个窗口。</p>
 <figure>
@@ -293,17 +293,17 @@
 <tr><th scope="row">窗口的图片</th><td>在 Windows 上，按下图片按钮后附上。发送时截取，被其他窗口遮住的部分也包含。</td></tr>
 </tbody>
 </table>
-<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。翻译或解释选中的文字，见<a href="selection-toolbar.zh.html">选中文字工具栏</a>。从其他程序打开准备好的对话，见<a href="links.zh.html">链接</a>。一边说话或输入，一边让智能体操作屏幕，见<a href="../capabilities/live-control.zh.html">实时控制</a>。</p>
-<h2>会话资源</h2>
-<p>右侧栏的 <strong>资源</strong> 列出所选会话拥有的内容。分屏中点聊天，Files、Activity 和资源都切到它；点网页则保留上次的聊天。</p>
+<p>在任何程序的光标处听写，或改写选中的文字，见<a href="voice-input.zh.html#any-program">语音输入</a>。翻译或解释选中的文字，见<a href="selection-toolbar.zh.html">选中文字工具栏</a>。从其他程序打开准备好的对话，见<a href="links.zh.html">链接</a>。一边说话或输入，一边让 Agent 操作屏幕，见<a href="../capabilities/live-control.zh.html">实时控制</a>。</p>
+<h2>对话资源</h2>
+<p>右侧栏的 <strong>资源</strong> 列出所选对话拥有的内容。分屏中点聊天，Files、Activity 和资源都切到它；点网页则保留上次的聊天。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">分组</th><td>Webpage、Desktop、Machine、Terminal、Application、Other resources。空组隐藏。折叠按会话和类型保存，只隐藏行。分组标题整行可点。</td></tr>
+<tr><th scope="row">分组</th><td>Webpage、Desktop、Machine、Terminal、Application、Other resources。空组隐藏。折叠按对话和类型保存，只隐藏行。分组标题整行可点。</td></tr>
 <tr><th scope="row">列出</th><td>完整的软件或环境对象。命令、脚本和输出属于 Activity，留在后台运行的命令例外，显示为 Background terminal。<code translate="no">computer_use</code> 运行时显示它在这台电脑上操作的窗口、屏幕或浏览器，或在别处操作的机器。文件另列。没有搜索框；没有归属记录的视图和新草稿不显示内容。</td></tr>
 <tr><th scope="row">附加网页</th><td>保持对话可见，把标签页或窗格手柄拖到 <strong>资源</strong>。含多个网页的分屏要拖该网页的手柄。蓝色预览显示 <strong>Release to add to Resources</strong>；失败时显示重试，页面不变。</td></tr>
 <tr><th scope="row">Agent 创建的页面</th><td>不进顶部标签栏，除非固定或分屏。没有归属的页面留在标签栏。</td></tr>
-<tr><th scope="row">关闭</th><td>关闭会话网页的标签页只隐藏视图；<strong>Open in tab</strong> 重新打开。<strong>Close webpage</strong> 才真正关闭，未确认时行恢复。独立网页直接关闭。</td></tr>
+<tr><th scope="row">关闭</th><td>关闭对话网页的标签页只隐藏视图；<strong>Open in tab</strong> 重新打开。<strong>Close webpage</strong> 才真正关闭，未确认时行恢复。独立网页直接关闭。</td></tr>
 <tr><th scope="row">折叠</th><td>资源继续运行</td></tr>
 </tbody>
 </table>
@@ -319,7 +319,7 @@
 <thead class="sr"><tr><th scope="col">控件</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><strong>Terminate terminal</strong></th><td>确认后请求终止；收到确认不代表已退出</td></tr>
-<tr><th scope="row"><strong>Share terminal</strong></th><td>本机其他会话可发现；改回私有会撤销 Agent 绑定</td></tr>
+<tr><th scope="row"><strong>Share terminal</strong></th><td>本机其他对话可发现；改回私有会撤销 Agent 绑定</td></tr>
 <tr><th scope="row"><strong>Reconnect view</strong></th><td>重读输出，不重放输入</td></tr>
 <tr><th scope="row"><strong>Background terminal</strong> 行</th><td>留在后台的 <code translate="no">bash</code> 命令：只读输出和 <strong>Stop</strong>。Agent 用 <code translate="no">write_stdin</code>。</td></tr>
 <tr><th scope="row">终端右键</th><td><strong>复制</strong>、允许输入时<strong>粘贴</strong>、<strong>把选中内容加入对话</strong>（向聚焦的草稿添加代码块）</td></tr>
@@ -344,7 +344,7 @@
 <li>bash-preexec、自定义 DEBUG trap、提示命令、只读提示配置和不兼容的跟踪设置回退到 <code translate="no">unavailable</code>，不动你的钩子。缺失或 <code translate="no">unavailable</code> 表示未知；报告不授予权限，可能过时。</li>
 <li><code translate="no">resource(action="describe")</code> 返回 Provider 和 Schema。<code translate="no">web</code> 和 <code translate="no">terminal</code> 保留原生身份和检查；<code translate="no">observe</code> 返回 generation、binding、输入版本和输出游标。</li>
 <li>Web <code translate="no">release</code> 结束控制并保留 Page；<code translate="no">close</code> 关闭观察到的标签页，报告 <code translate="no">page_closed</code>，未确认时报错。Terminal <code translate="no">release</code> 保留进程；<code translate="no">close</code> 请求终止。本地 Terminal 操作需要发起窗口中的活动执行，不能绕过沙箱。</li>
-<li>受信 Python：<code translate="no">openprogram.host.resources.registry.register(...)</code> 注册 <code translate="no">ResourceProvider</code>，每个操作有 JSON Schema 和适配器，由适配器负责授权和生命周期。重名被拒绝，参数先校验。<code translate="no">openprogram.host.resources.session.resource_use(kind, title, target)</code> 在受信运行时会话内报告使用，退出时释放。URL 身份去掉凭据、查询和片段。命令文本绝不解析成资源。已安装并启用的应用注册 <code translate="no">application.&lt;id&gt;</code>。</li>
+<li>受信 Python：<code translate="no">openprogram.host.resources.registry.register(...)</code> 注册 <code translate="no">ResourceProvider</code>，每个操作有 JSON Schema 和适配器，由适配器负责授权和生命周期。重名被拒绝，参数先校验。<code translate="no">openprogram.host.resources.session.resource_use(kind, title, target)</code> 在受信运行时对话内报告使用，退出时释放。URL 身份去掉凭据、查询和片段。命令文本绝不解析成资源。已安装并启用的应用注册 <code translate="no">application.&lt;id&gt;</code>。</li>
 </ul>
 </details>
 <h2>重启之后</h2>
@@ -353,7 +353,7 @@
 <tbody>
 <tr><th scope="row">运行中的对话</th><td>在原处自动继续，用已记录的输入和结果。不增加消息；一条回复里带 <strong>Worker 已重启，已继续</strong> 步骤。</td></tr>
 <tr><th scope="row">手动暂停、取消、完成的任务；已发送更新消息后被中断的任务；未回答的审批</th><td>保持停止。第二种可从 Activity 继续。</td></tr>
-<tr><th scope="row">未关闭的页面</th><td>在后台恢复，同一保留标签页、会话和分支归属，上次确认的地址和标题，运行在新的活动页面上。站点存储保留；未保存的表单不保留。不开第二份；已关闭页面和隐藏的预览保持原状。</td></tr>
+<tr><th scope="row">未关闭的页面</th><td>在后台恢复，同一保留标签页、对话和分支归属，上次确认的地址和标题，运行在新的活动页面上。站点存储保留；未保存的表单不保留。不开第二份；已关闭页面和隐藏的预览保持原状。</td></tr>
 <tr><th scope="row">关闭标签页或 App 窗口</th><td>Worker 任务继续运行</td></tr>
 </tbody>
 </table>
@@ -385,7 +385,7 @@
 <tbody>
 <tr><th scope="row">App 正在重启</th><td>列出页面最多等 20 秒，然后报告 <code translate="no">desktop_unavailable</code> 并要求重试。窗口已不在时列出其他窗口的页面</td></tr>
 <tr><th scope="row">App 已关闭</th><td>不等待：Agent 打开的页面开在没有窗口的后台浏览器里，没有 App 的登录状态</td></tr>
-<tr><th scope="row">之前的会话或页面 token</th><td>回到同一标签页并给出新观察；不重复操作，不重新打开已关闭的页面</td></tr>
+<tr><th scope="row">之前的对话或页面 token</th><td>回到同一标签页并给出新观察；不重复操作，不重新打开已关闭的页面</td></tr>
 <tr><th scope="row">未知标签页</th><td>返回当前页面及新 token</td></tr>
 <tr><th scope="row">操作后立即截图</th><td>先观察，不会因过期失败</td></tr>
 </tbody>
@@ -409,7 +409,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">任务栏按钮</th><td>这台电脑上有会话运行时显示滚动的进度条，并显示需要你处理的对话数，与侧边栏铃铛上的数字相同。应当发出通知而没有窗口在前台时，按钮会闪烁；关闭通知后不再闪烁。</td></tr>
+<tr><th scope="row">任务栏按钮</th><td>这台电脑上有对话运行时显示滚动的进度条，并显示需要你处理的对话数，与侧边栏铃铛上的数字相同。应当发出通知而没有窗口在前台时，按钮会闪烁；关闭通知后不再闪烁。</td></tr>
 <tr><th scope="row"><strong>用 OpenProgram 打开</strong></th><td>位于资源管理器中文件夹、文件夹空白处、驱动器和文件的右键菜单，每次一项。Windows 11 把它放在<strong>显示更多选项</strong>里。打开文件夹会在该项目中新建对话。打开文件会新建对话，在旁边打开该文件，并把文件写进输入框；对话的项目是包含该文件的项目，没有则不设项目。</td></tr>
 <tr><th scope="row">标签栏右端的图钉按钮</th><td>让该窗口保持在其他程序上方，直到再次点击，App 重启后仍然保持。拖到独立窗口的对话有自己的图钉按钮。</td></tr>
 <tr><th scope="row"><strong>设置 → 通用 → Windows 集成</strong></th><td>显示或隐藏<strong>用 OpenProgram 打开</strong>，以及登录 Windows 时打开 App。登录时打开默认关闭。任务管理器的<strong>启动应用</strong>里禁用了 App 时，这个开关也显示为关闭。</td></tr>
@@ -422,8 +422,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">行为</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">系统通知</th><td>在后台时，轮次完成、出错、提问或审批、等待系统访问时发送。每个事件一次；有窗口在前台或你自己停止时不发。点击打开该会话。</td></tr>
-<tr><th scope="row">防休眠</th><td>有会话运行时阻止空闲休眠；显示器仍可关闭</td></tr>
+<tr><th scope="row">系统通知</th><td>在后台时，轮次完成、出错、提问或审批、等待系统访问时发送。每个事件一次；有窗口在前台或你自己停止时不发。点击打开该对话。</td></tr>
+<tr><th scope="row">防休眠</th><td>有对话运行时阻止空闲休眠；显示器仍可关闭</td></tr>
 <tr><th scope="row"><strong>通知声音</strong></th><td>系统默认、无，或 macOS 系统声音</td></tr>
 </tbody>
 </table>

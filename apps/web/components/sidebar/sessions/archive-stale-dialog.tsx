@@ -68,7 +68,7 @@ export function ArchiveStaleDialog({
             days,
             count: 0,
             protectedCount: 0,
-            error: res?.error || text("Failed to preview chats.", "预览会话失败。"),
+            error: res?.error || text("Failed to preview chats.", "预览对话失败。"),
           });
           return;
         }
@@ -85,7 +85,7 @@ export function ArchiveStaleDialog({
           days,
           count: 0,
           protectedCount: 0,
-          error: err instanceof Error ? err.message : text("Failed to preview chats.", "预览会话失败。"),
+          error: err instanceof Error ? err.message : text("Failed to preview chats.", "预览对话失败。"),
         });
       });
     return () => controller.abort();
@@ -129,11 +129,11 @@ export function ArchiveStaleDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
       <DialogContent className="max-w-[420px]">
         <DialogHeader>
-          <DialogTitle>{text("Archive old chats", "归档旧会话")}</DialogTitle>
+          <DialogTitle>{text("Archive old chats", "归档旧对话")}</DialogTitle>
           <DialogDescription>
             {text(
               "Move inactive conversations out of Recents. You can still search or restore them from History anytime.",
-              "将长期无活动的会话移出侧边栏。仍可随时在“历史记录”中搜索或取消归档。",
+              "将长期无活动的对话移出侧边栏。仍可随时在“历史记录”中搜索或取消归档。",
             )}
           </DialogDescription>
         </DialogHeader>
@@ -163,7 +163,7 @@ export function ArchiveStaleDialog({
           <div className="rounded-md border border-border bg-bg-tertiary px-3 py-2.5 text-fs-xs">
             {previewing ? (
               <span className="text-text-muted">
-                {text("Counting inactive chats…", "正在统计可归档会话…")}
+                {text("Counting inactive chats…", "正在统计可归档对话…")}
               </span>
             ) : error ? (
               <span className="text-destructive" role="alert">{error}</span>
@@ -171,18 +171,18 @@ export function ArchiveStaleDialog({
               <div className="grid gap-1">
                 <div className="text-text-primary font-medium">
                   {count === 0
-                    ? text(`No chats inactive for ${days}+ days.`, `没有超过 ${days} 天无活动的会话。`)
-                    : text(`${count} chats ready to archive`, `有 ${count} 个会话可归档`)}
+                    ? text(`No chats inactive for ${days}+ days.`, `没有超过 ${days} 天无活动的对话。`)
+                    : text(`${count} chats ready to archive`, `有 ${count} 个对话可归档`)}
                 </div>
                 <div className="text-text-muted">
                   {protectedCount > 0
                     ? text(
                         `${protectedCount} pinned, unread, running, or active Goal chats will stay untouched.`,
-                        `已自动保护 ${protectedCount} 个置顶、未读、运行中或含活跃 Goal 的会话。`,
+                        `已自动保护 ${protectedCount} 个置顶、未读、运行中或含活跃 Goal 的对话。`,
                       )
                     : text(
                         "Pinned, unread, running, and active Goal chats are always protected.",
-                        "置顶、未读、运行中及含活跃 Goal 的会话始终受保护。",
+                        "置顶、未读、运行中及含活跃 Goal 的对话始终受保护。",
                       )}
                 </div>
               </div>

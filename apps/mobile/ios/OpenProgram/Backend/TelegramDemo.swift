@@ -88,7 +88,7 @@ extension TelegramWorld {
             Agent(
                 id: "assistant",
                 name: zh ? "智能助手" : "Assistant",
-                about: zh ? "默认编程与研究智能体，支持代码编辑、终端命令与网页检索。" : "Default coding and research agent with file edits, shell tools, and web search.",
+                about: zh ? "默认编程与研究 Agent，支持代码编辑、终端命令与网页检索。" : "Default coding and research agent with file edits, shell tools, and web search.",
                 user: identity.user(computer: computer, agent: "assistant", isBuiltIn: true),
                 alwaysOn: true
             ),

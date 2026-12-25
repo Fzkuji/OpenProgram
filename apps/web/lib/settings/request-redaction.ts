@@ -95,7 +95,7 @@ export function redactionError(error: unknown, text: Words): string {
     case "pattern": return text("A pattern has no spaces, at most 200 characters and at most two *.", "模式不能有空格，最多 200 个字符、两个 *。");
     case "name": return text("The name is shown in lists, so it must not contain the value.", "名称会显示在列表里，不能包含这个值。");
     case "full": return text("At most 500 entries are kept. Remove one first.", "最多保存 500 条，请先删除一条。");
-    case "no_project": return text("This conversation belongs to no project.", "这个会话不属于任何项目。");
+    case "no_project": return text("This conversation belongs to no project.", "这个对话不属于任何项目。");
     case "not_stored": return text(`Not saved: the file of these settings cannot be used. ${(error as HttpError).message}`, `没有保存：无法使用这些设置的文件。${(error as HttpError).message}`);
     case "not_found": return text("This entry is gone.", "这个条目已经不存在。");
     default: return error instanceof Error ? error.message : String(error);

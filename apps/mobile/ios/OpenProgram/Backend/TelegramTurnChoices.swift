@@ -363,7 +363,7 @@ extension TelegramWorld {
             case "forbidden": return zh ? "这台手机没有更改它的权限。" : "This phone has no permission to change it."
             case "not_installed": return zh ? "电脑上没有安装它。" : "It is not installed on the computer."
             case "not_signed_in": return zh ? "它在电脑上没有登录。" : "It is not signed in on the computer."
-            case "always_on_mode_mismatch" where zh: return "已有的对话不能在常驻智能体和普通智能体之间切换。"
+            case "always_on_mode_mismatch" where zh: return "已有的对话不能在常驻 Agent 和普通 Agent 之间切换。"
             default: break
             }
         }

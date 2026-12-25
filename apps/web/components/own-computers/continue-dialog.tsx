@@ -58,7 +58,7 @@ function MoveNotice({ id }: { id: string }) {
     if (!move || !over) return;
     useOwnComputers.setState((s) => ({ followed: s.followed.filter((each) => each !== id) }));
     if (shown || move.state === "cancelled") return;
-    const title = move.title || text("The conversation", "会话");
+    const title = move.title || text("The conversation", "对话");
     if (move.state === "done" && move.new_session_id) {
       const to = move.new_session_id;
       showToast(move.way === "there" ? text(`${title} is on ${move.name}`, `${title} 已在 ${move.name} 上`) : text(`${title} is on this computer`, `${title} 已在这台电脑上`),
@@ -92,7 +92,7 @@ function choiceWords(choice: ProjectChoice, plan: MovePlan, text: Text): { label
   if (choice.how === "new") {
     return { label: text("In a new folder", "放入新文件夹"), about: text(`The project is made on ${where}, with its history.`, `在 ${where} 上创建该项目，包含其历史。`) };
   }
-  return { label: text("Only the conversation", "仅移动会话"), about: text("The project's files stay where they are.", "项目文件留在原处。") };
+  return { label: text("Only the conversation", "仅移动对话"), about: text("The project's files stay where they are.", "项目文件留在原处。") };
 }
 
 function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; machineId?: string; onClose: (onItsWay?: string) => void }) {
@@ -188,8 +188,8 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
             {way === "there"
-              ? text("The conversation moves with its history and attachments. The copy here is archived.", "会话连同历史和附件一起移动。这里的副本会被归档。")
-              : text(`The conversation comes from ${name} with its history and attachments. The copy there is archived.`, `会话连同历史和附件从 ${name} 移过来。那里的副本会被归档。`)}
+              ? text("The conversation moves with its history and attachments. The copy here is archived.", "对话连同历史和附件一起移动。这里的副本会被归档。")
+              : text(`The conversation comes from ${name} with its history and attachments. The copy there is archived.`, `对话连同历史和附件从 ${name} 移过来。那里的副本会被归档。`)}
           </DialogDescription>
         </DialogHeader>
 

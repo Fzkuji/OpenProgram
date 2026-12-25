@@ -329,7 +329,7 @@ SETTINGS: list[SettingSpec] = [
              "Read at the next execution; the display may still sleep. Linux needs systemd-inhibit, "
              "and a suspend you ask for waits for the execution there.",
         label_zh="执行时阻止系统休眠",
-        help_zh="智能体执行期间阻止系统因空闲而休眠。默认关闭。下一次执行时读取；显示器仍可能熄灭。Linux 需要 systemd-inhibit，你主动要求的休眠会等执行结束。",
+        help_zh="Agent 执行期间阻止系统因空闲而休眠。默认关闭。下一次执行时读取；显示器仍可能熄灭。Linux 需要 systemd-inhibit，你主动要求的休眠会等执行结束。",
     ),
     SettingSpec(
         key="execution.instant_steer", path=("execution", "instant_steer"),
@@ -340,7 +340,7 @@ SETTINGS: list[SettingSpec] = [
              "message. Tools that already started still finish first. Off: the message waits until the "
              "current response ends.",
         label_zh="新消息打断当前回复",
-        help_zh="默认开启。智能体回复期间发来的消息会停止正在生成的回复（文字、思考或还没写完的工具调用），接着处理你的消息；已经开始的工具会先完成。关闭：消息等当前回复结束后再处理。",
+        help_zh="默认开启。Agent 回复期间发来的消息会停止正在生成的回复（文字、思考或还没写完的工具调用），接着处理你的消息；已经开始的工具会先完成。关闭：消息等当前回复结束后再处理。",
     ),
     SettingSpec(
         key="execution.code_change_policy", path=("execution", "code_change_policy"),
@@ -376,7 +376,7 @@ SETTINGS: list[SettingSpec] = [
              "brings back, on this computer, in Docker containers and on SSH hosts. On: commands "
              "started from then on delete for good. The sandbox and permission rules are unchanged.",
         label_zh="删除时不经过回收站",
-        help_zh="默认关闭：智能体删除的文件（rm、rmdir、unlink、find -delete、git clean，以及 Python 和 Node 的删除调用）移入回收站，可用 `openprogram trash restore` 恢复，本机、Docker 容器和 SSH 主机上都如此。开启：此后启动的命令会永久删除。沙箱和权限规则不变。",
+        help_zh="默认关闭：Agent 删除的文件（rm、rmdir、unlink、find -delete、git clean，以及 Python 和 Node 的删除调用）移入回收站，可用 `openprogram trash restore` 恢复，本机、Docker 容器和 SSH 主机上都如此。开启：此后启动的命令会永久删除。沙箱和权限规则不变。",
     ),
     SettingSpec(
         key="execution.file_snapshots", path=("execution", "file_snapshots"),
@@ -389,7 +389,7 @@ SETTINGS: list[SettingSpec] = [
              "deletes or overwrites are kept for Rewind. snapshots: a copy of the project folder before and after each command or turn, for 30 days. "
              "scan: only files up to 512 KB, 64 for each command or turn. compare: both, and what only the scan found is written to the log.",
         label_zh="记录命令前后的文件",
-        help_zh="命令、MCP 服务器或插件的工具、外部智能体（例如 Claude Code）删除或覆盖的文件怎样保存，供回退使用。"
+        help_zh="命令、MCP 服务器或插件的工具、外部 Agent（例如 Claude Code）删除或覆盖的文件怎样保存，供回退使用。"
                 "snapshots：每条命令或每一轮前后各保存一份项目文件夹的快照，保留 30 天。"
                 "scan：只保存 512 KB 以内的文件，每条命令或每一轮最多 64 个。compare：两种都做，只有扫描发现的改动写入日志。",
     ),
@@ -511,7 +511,7 @@ SETTINGS: list[SettingSpec] = [
         path=("sessions", "auto_archive_after_days"),
         group="Sessions",
         label="Auto-archive inactive chats (days)",
-        label_zh="自动归档不活跃会话（天数）",
+        label_zh="自动归档不活跃对话（天数）",
         widget="enum",
         apply=APPLY_LIVE,
         default="0",
@@ -523,7 +523,7 @@ SETTINGS: list[SettingSpec] = [
             "90": ("90 days", "90 天"),
         },
         help="Automatically archive inactive chats after this many days (0 turns it off). Pinned, unread, running, and active Always-on Goal sessions are never auto-archived.",
-        help_zh="超过设定天数无活动的会话将自动归档（0 表示关闭）。置顶、未读、运行中及含活跃 Always-on Goal 的会话不会被自动归档。",
+        help_zh="超过设定天数无活动的对话将自动归档（0 表示关闭）。置顶、未读、运行中及含活跃 Always-on Goal 的对话不会被自动归档。",
     ),
     SettingSpec(
         key="sessions.auto_archive_sync_external",
@@ -535,7 +535,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE,
         default=False,
         help="When enabled, background auto-archiving also schedules archive sync for imported external sessions (Claude Code, Codex, etc.). Off by default to avoid background notice noise.",
-        help_zh="开启后，后台自动归档也会同步归档导入的外部会话（Claude Code、Codex 等）。默认关闭以避免后台提示干扰。",
+        help_zh="开启后，后台自动归档也会同步归档导入的外部对话（Claude Code、Codex 等）。默认关闭以避免后台提示干扰。",
     ),
     SettingSpec(
         key="mcp_server.exposed_tools",
@@ -678,7 +678,7 @@ SETTINGS: list[SettingSpec] = [
         help="A conversation that searches a knowledge collection has its files looked at again when the last look is "
              "older than ten minutes, and its web pages fetched again once a day. Off: only the update on the Knowledge "
              "page and openprogram knowledge update read them again.",
-        help_zh="会话搜索知识库时，若距上次检查已超过十分钟，会重新检查其中的文件，网页每天重新抓取一次。关闭后，只有知识库页面上的更新和 "
+        help_zh="对话搜索知识库时，若距上次检查已超过十分钟，会重新检查其中的文件，网页每天重新抓取一次。关闭后，只有知识库页面上的更新和 "
                 "openprogram knowledge update 会重新读取。",
     ),
     SettingSpec(
@@ -757,7 +757,7 @@ SETTINGS: list[SettingSpec] = [
              "operated with your real pointer and keyboard. It works on macOS, Windows 10 version 2004 and "
              "later, and Linux under X11. Off by default: the agent operates one application at a time.",
         label_zh="整个屏幕",
-        help_zh="开启后，computer_use 还提供 type=\"screen\"：用你真实的指针和键盘操作这台电脑的整个显示器。支持 macOS、Windows 10 2004 及以上，以及 X11 下的 Linux。默认关闭：智能体一次只操作一个应用。",
+        help_zh="开启后，computer_use 还提供 type=\"screen\"：用你真实的指针和键盘操作这台电脑的整个显示器。支持 macOS、Windows 10 2004 及以上，以及 X11 下的 Linux。默认关闭：Agent 一次只操作一个应用。",
     ),
     SettingSpec(
         key="computer_use.locked_use", path=("computer_use", "locked_use"),
@@ -879,7 +879,7 @@ SETTINGS: list[SettingSpec] = [
              "Agent's. Set provider/model to use one model for all "
              "background memory writing and organizing.",
         label_zh="记忆写入模型",
-        help_zh="留空：每段对话用它自己聊天的模型写入，整理时用最近使用的模型，再否则用默认智能体的模型。填写 provider/model 则所有后台写入和整理都用这一个模型。",
+        help_zh="留空：每段对话用它自己聊天的模型写入，整理时用最近使用的模型，再否则用默认 Agent 的模型。填写 provider/model 则所有后台写入和整理都用这一个模型。",
     ),
     SettingSpec(
         key="memory.writer.enabled", path=("memory", "writer", "enabled"),
@@ -962,7 +962,7 @@ SETTINGS: list[SettingSpec] = [
              "organizing waits for the next day and resumes where it "
              "stopped; writing is not limited. 0 turns the cap off.",
         label_zh="每日整理上限",
-        help_zh="每份记忆（个人、每个项目、每个智能体）每天整理时最多使用的 token 数。达到后等到第二天从停下的地方继续；写入不受限制。0 表示不设上限。",
+        help_zh="每份记忆（个人、每个项目、每个 Agent）每天整理时最多使用的 token 数。达到后等到第二天从停下的地方继续；写入不受限制。0 表示不设上限。",
     ),
     SettingSpec(
         key="memory.retrieval.method",
@@ -974,7 +974,7 @@ SETTINGS: list[SettingSpec] = [
         label_zh="检索方法",
         help_zh="自动检索和记忆搜索使用的方法。",
         choice_labels={
-            "agent": ("Agent, on demand", "智能体按需查看"),
+            "agent": ("Agent, on demand", "Agent 按需查看"),
             "bm25": ("Keywords (BM25)", "关键词（BM25）"),
             "embedding": ("Meaning (embeddings)", "语义（向量）"),
             "hybrid": ("Hybrid", "混合"),
@@ -1257,8 +1257,8 @@ SETTINGS: list[SettingSpec] = [
         help="Read the session files Claude Code, Codex and Antigravity keep on this computer "
              "and show their sessions, tokens, estimated cost and Codex plan quota "
              "on the Third-Party Clients page. Read only; the files never leave this computer.",
-        label_zh="读取 Claude Code、Codex 和 Antigravity 的会话",
-        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方客户端”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
+        label_zh="读取 Claude Code、Codex 和 Antigravity 的对话",
+        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的对话文件，在“第三方客户端”页显示它们的对话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
     ),
     # The model each harness uses outside a chat (Settings → Third-Party
     # Harnesses → Models; routes/settings/harness_models.py). "" is the
@@ -1280,7 +1280,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Use Codex CLI's model source and default model in Codex App. Chats can still choose another model.",
         label_zh="Codex App 跟随 Codex CLI",
-        help_zh="在 Codex App 中使用 Codex CLI 的模型来源和默认模型。会话仍可单独选择其他模型。",
+        help_zh="在 Codex App 中使用 Codex CLI 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.codex.terminal", path=("harnesses", "codex", "terminal"),
@@ -1303,8 +1303,8 @@ SETTINGS: list[SettingSpec] = [
         help="The model Codex's subagents start on and the one it writes its memories with, each "
              "left out for Codex's own; scope profile wires only `codex -p openprogram`; async turns on "
              "Codex's background compaction, at its own 65% of the window or at the share given.",
-        label_zh="Codex 子智能体与记忆模型、适用范围和后台压缩",
-        help_zh="Codex 的子智能体起始所用的模型和它写记忆所用的模型，省略则用 Codex 自己的；scope 为 profile 时只接入 `codex -p openprogram`；async 开启 Codex 的后台压缩，按它自己的 65% 窗口或给定的比例触发。",
+        label_zh="Codex 子 Agent 与记忆模型、适用范围和后台压缩",
+        help_zh="Codex 的子 Agent 起始所用的模型和它写记忆所用的模型，省略则用 Codex 自己的；scope 为 profile 时只接入 `codex -p openprogram`；async 开启 Codex 的后台压缩，按它自己的 65% 窗口或给定的比例触发。",
     ),
     SettingSpec(
         key="harnesses.claude_code.model", path=("harnesses", "claude_code", "model"),
@@ -1320,7 +1320,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Use Claude Code's model source and default model in Claude Desktop. Chats can still choose another model.",
         label_zh="Claude Desktop 跟随 Claude Code",
-        help_zh="在 Claude Desktop 中使用 Claude Code 的模型来源和默认模型。会话仍可单独选择其他模型。",
+        help_zh="在 Claude Desktop 中使用 Claude Code 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.antigravity.follow_cli_enabled", path=("harnesses", "antigravity", "follow_cli_enabled"),
@@ -1328,7 +1328,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Use Antigravity CLI's model source and default model in Antigravity. Chats can still choose another model.",
         label_zh="Antigravity 跟随 Antigravity CLI",
-        help_zh="在 Antigravity 中使用 Antigravity CLI 的模型来源和默认模型。会话仍可单独选择其他模型。",
+        help_zh="在 Antigravity 中使用 Antigravity CLI 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.claude_code.tiers", path=("harnesses", "claude_code", "tiers"),
@@ -1338,8 +1338,8 @@ SETTINGS: list[SettingSpec] = [
             k in {"opus", "sonnet", "haiku", "subagent"} and not _validate_model_ref(m) for k, m in v.items())
             else "must map opus, sonnet, haiku and subagent to provider/model refs"),
         help="The model each Claude Code tier and its subagents run on; one left out uses the Claude Code model.",
-        label_zh="Claude Code 的 Opus、Sonnet、Haiku 和子智能体模型",
-        help_zh="Claude Code 各档位及其子智能体所用的模型；省略的使用 Claude Code 模型。",
+        label_zh="Claude Code 的 Opus、Sonnet、Haiku 和子 Agent 模型",
+        help_zh="Claude Code 各档位及其子 Agent 所用的模型；省略的使用 Claude Code 模型。",
     ),
     SettingSpec(
         key="harnesses.claude_code.terminal", path=("harnesses", "claude_code", "terminal"),
@@ -1360,8 +1360,8 @@ SETTINGS: list[SettingSpec] = [
         help="Every model's window an outside agent is told is held to this many tokens at most, a model "
              "whose window isn't known included (the agent's own default for one, such as ZCode's 200000). "
              "It only lowers: a shorter window is told as it is. 0 is no cap.",
-        label_zh="告知外部智能体的最大上下文窗口（token）",
-        help_zh="告知外部智能体的每个模型窗口最多为这么多 token，窗口未知的模型也一样（按该智能体自己的默认值，例如 ZCode 的 200000）。只会降低：更短的窗口照原样告知。0 表示不设上限。",
+        label_zh="告知外部 Agent 的最大上下文窗口（token）",
+        help_zh="告知外部 Agent 的每个模型窗口最多为这么多 token，窗口未知的模型也一样（按该 Agent 自己的默认值，例如 ZCode 的 200000）。只会降低：更短的窗口照原样告知。0 表示不设上限。",
     ),
     SettingSpec(
         key="harnesses.sync_archive", path=("harnesses", "sync_archive"),
@@ -1372,7 +1372,7 @@ SETTINGS: list[SettingSpec] = [
              "propagate that state to supported harnesses (Codex, Antigravity App, Claude Desktop, "
              "DeepSeek Harness). Unsupported CLIs and editors stay local-only.",
         help_zh="在 OpenProgram 中归档或取消归档外部同步对话或运行在外部 Harness 的对话时，"
-                "同步更新原应用中对应会话的归档状态（支持 Codex、Antigravity App、Claude Desktop、DeepSeek Harness；"
+                "同步更新原应用中对应对话的归档状态（支持 Codex、Antigravity App、Claude Desktop、DeepSeek Harness；"
                 "不支持归档的 CLI 和编辑器仅保留本地归档）。",
     ),
     SettingSpec(
@@ -1452,8 +1452,8 @@ SETTINGS: list[SettingSpec] = [
              "helper spawn its own helper; 0 = no limit. Only creating an "
              "agent counts, so an agent that reads a helper's result can "
              "still create the next wave.",
-        label_zh="新建智能体的最大层数",
-        help_zh="一条链最多可以创建几代新智能体。1（默认）：主智能体创建助手，助手自己完成工作，没有创建智能体的工具。2 允许助手再创建自己的助手；0 表示不限。只计算创建，读取了助手结果的智能体仍可创建下一批。",
+        label_zh="新建 Agent 的最大层数",
+        help_zh="一条链最多可以创建几代新 Agent。1（默认）：主 Agent 创建助手，助手自己完成工作，没有创建 Agent 的工具。2 允许助手再创建自己的助手；0 表示不限。只计算创建，读取了助手结果的 Agent 仍可创建下一批。",
     ),
     SettingSpec(
         key="agent.max_messages", path=("agent", "max_messages"),
@@ -1464,7 +1464,7 @@ SETTINGS: list[SettingSpec] = [
              "agent.max_sends_per_hour now bound agent-to-agent messages. "
              "0 (default) = no limit.",
         label_zh="每条链的最大消息数",
-        help_zh="较早的限制：一条协作链最多可以传递多少条消息。设置后仍然有效；智能体之间的消息现在由 agent.max_hops 和 agent.max_sends_per_hour 限制。0（默认）表示不限。",
+        help_zh="较早的限制：一条协作链最多可以传递多少条消息。设置后仍然有效；Agent 之间的消息现在由 agent.max_hops 和 agent.max_sends_per_hour 限制。0（默认）表示不限。",
     ),
     SettingSpec(
         key="agent.max_hops", path=("agent", "max_hops"),
@@ -1474,7 +1474,7 @@ SETTINGS: list[SettingSpec] = [
              "another agent with send_message (A to B to C counts 2). A "
              "reply coming back does not count. 4 (default); 0 = no limit.",
         label_zh="消息最大转发次数",
-        help_zh="一条工作链最多可以用 send_message 把消息转给其他智能体多少次（A 到 B 到 C 计为 2 次）。返回的回复不计。默认 4；0 表示不限。",
+        help_zh="一条工作链最多可以用 send_message 把消息转给其他 Agent 多少次（A 到 B 到 C 计为 2 次）。返回的回复不计。默认 4；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_sends_per_hour", path=("agent", "max_sends_per_hour"),
@@ -1482,8 +1482,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=20, validate=_validate_limit,
         help="How many messages one conversation may send to other agents "
              "with send_message in an hour. 20 (default); 0 = no limit.",
-        label_zh="每个智能体每小时最多消息数",
-        help_zh="一个对话每小时最多用 send_message 向其他智能体发送多少条消息。默认 20；0 表示不限。",
+        label_zh="每个 Agent 每小时最多消息数",
+        help_zh="一个对话每小时最多用 send_message 向其他 Agent 发送多少条消息。默认 20；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_running_agents", path=("agent", "max_running_agents"),
@@ -1494,8 +1494,8 @@ SETTINGS: list[SettingSpec] = [
              "worker pool (OPENPROGRAM_JOB_WORKERS, 8 by default) still "
              "bounds all conversations together. 6 (default); 0 = only the "
              "pool bounds it.",
-        label_zh="每个对话同时运行的智能体数",
-        help_zh="一个对话同时运行多少个助手智能体；其余排队，等其他完成后再开始。所有对话合计仍受工作池限制（OPENPROGRAM_JOB_WORKERS，默认 8）。默认 6；0 表示只受工作池限制。",
+        label_zh="每个对话同时运行的 Agent 数",
+        help_zh="一个对话同时运行多少个助手 Agent；其余排队，等其他完成后再开始。所有对话合计仍受工作池限制（OPENPROGRAM_JOB_WORKERS，默认 8）。默认 6；0 表示只受工作池限制。",
     ),
     SettingSpec(
         key="agent.max_tree_usd", path=("agent", "max_tree_usd"),
@@ -1517,7 +1517,7 @@ SETTINGS: list[SettingSpec] = [
              "marked stalled and the conversation that started it is told; it "
              "keeps running. 10 (default); 0 = never.",
         label_zh="判定停滞的时间（分钟）",
-        help_zh="助手智能体这么久没有模型或工具活动时，会被标为停滞并告知启动它的对话；它会继续运行。默认 10；0 表示从不。",
+        help_zh="助手 Agent 这么久没有模型或工具活动时，会被标为停滞并告知启动它的对话；它会继续运行。默认 10；0 表示从不。",
     ),
     SettingSpec(
         key="agent.max_agent_hours", path=("agent", "max_agent_hours"),
@@ -1526,7 +1526,7 @@ SETTINGS: list[SettingSpec] = [
         help="A helper agent still running after this many hours is stopped "
              "and reported as timed out. 2 (default); 0 = no limit.",
         label_zh="助手最长运行时间（小时）",
-        help_zh="助手智能体运行超过这么多小时会被停止，并报告为超时。默认 2；0 表示不限。",
+        help_zh="助手 Agent 运行超过这么多小时会被停止，并报告为超时。默认 2；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_spawn_fanout", path=("agent", "max_spawn_fanout"),
@@ -1538,8 +1538,8 @@ SETTINGS: list[SettingSpec] = [
              "the task pool still bounds how many run at once. A spawn past "
              "the limit is refused and points the agent at the ones it "
              "already has.",
-        label_zh="单个回合最多创建的智能体数",
-        help_zh="一个回合最多可以创建多少个智能体，按（会话，回合）计算。链的限制管的是深度和距离，不是一个回合同时展开多少。0（默认）表示不限；任务池仍限制同时运行的数量。超出时创建会被拒绝，并提示智能体使用已有的那些。",
+        label_zh="单个回合最多创建的 Agent 数",
+        help_zh="一个回合最多可以创建多少个 Agent，按（对话，回合）计算。链的限制管的是深度和距离，不是一个回合同时展开多少。0（默认）表示不限；任务池仍限制同时运行的数量。超出时创建会被拒绝，并提示 Agent 使用已有的那些。",
     ),
     *[
         SettingSpec(
@@ -1558,9 +1558,9 @@ SETTINGS: list[SettingSpec] = [
             help_zh="留空表示继承或不限；填写时必须是正数。",
         )
         for name, label, label_zh in (
-            ("max_live_per_session", "Max live jobs per session", "每个会话的最大运行任务数"),
-            ("max_queued_per_session", "Max queued jobs per session", "每个会话的最大排队任务数"),
-            ("max_jobs_per_session", "Max admitted jobs per session", "每个会话的最大任务总数"),
+            ("max_live_per_session", "Max live jobs per session", "每个对话的最大运行任务数"),
+            ("max_queued_per_session", "Max queued jobs per session", "每个对话的最大排队任务数"),
+            ("max_jobs_per_session", "Max admitted jobs per session", "每个对话的最大任务总数"),
             ("max_total_tokens", "Max total tokens", "最大 token 总数"),
             ("max_cost_usd", "Max cost (USD)", "最大费用（美元）"),
             ("max_runtime_seconds", "Max runtime seconds", "最长运行时间（秒）"),
@@ -1637,9 +1637,9 @@ SETTINGS: list[SettingSpec] = [
              "They stay off until you have seen the list and agreed, and a changed file asks again. "
              "Off: they take effect at once in every folder, except its skills, slash commands and agents, "
              "which wait until you trust them.",
-        help_zh="首次打开的文件夹可能带有给智能体下指令或会运行程序的文件：AGENTS.md、斜杠命令、智能体，"
-                "以及外部智能体的设置、hook 和 MCP 服务器。您查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
-                "关闭后，它们在任何文件夹中都立即生效；但技能、斜杠命令和智能体仍要等您信任之后才生效。",
+        help_zh="首次打开的文件夹可能带有给 Agent 下指令或会运行程序的文件：AGENTS.md、斜杠命令、Agent，"
+                "以及外部 Agent 的设置、hook 和 MCP 服务器。您查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
+                "关闭后，它们在任何文件夹中都立即生效；但技能、斜杠命令和 Agent 仍要等您信任之后才生效。",
     ),
     SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
@@ -1936,7 +1936,7 @@ GROUPS_ZH = {
     "Backup": "备份",
     "Ports": "端口与访问",
     "Projects": "项目",
-    "Sessions": "会话",
+    "Sessions": "对话",
     "MCP server": "MCP 服务器",
     "Security": "安全",
     "Voice": "语音",
@@ -1950,8 +1950,8 @@ GROUPS_ZH = {
     "Models": "模型",
     "Harnesses": "第三方客户端",
     "Harness Models": "第三方客户端的模型",
-    "Agent": "智能体",
-    "Agent resources": "智能体资源",
+    "Agent": "Agent",
+    "Agent resources": "Agent 资源",
     "Hooks": "钩子",
     "Sandbox": "沙箱",
     "Telemetry": "遥测",

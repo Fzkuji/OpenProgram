@@ -285,7 +285,7 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
         </Badge>}
         <div className={styles.badge}>{discussionOpen ? (cur.kind === "approval"
           ? text("Deny with a note", "拒绝并说明") : text("Discuss this request", "讨论这个请求"))
-          : cur.kind === "approval" ? text("Approval required", "需要批准") : cur.prompt}</div>
+          : cur.kind === "approval" ? text("Approval required", "需要审批") : cur.prompt}</div>
         <div className={styles.headerActions}>
           <HoverTip label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}>
             <Button type="button" variant="ghost" size="icon-xs" aria-expanded={!collapsed}

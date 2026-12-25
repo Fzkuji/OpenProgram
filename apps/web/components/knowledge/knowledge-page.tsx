@@ -100,11 +100,11 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
 
   const words = query.trim().toLowerCase();
   const matching = words ? list.collections.filter((item) => `${item.name}\n${item.description}`.toLowerCase().includes(words)) : list.collections;
-  const uses = (item: Collection) => item.everywhere ? text("Every conversation", "所有会话")
+  const uses = (item: Collection) => item.everywhere ? text("Every conversation", "所有对话")
     : [
       item.projects.length && text(`${item.projects.length} ${item.projects.length === 1 ? "project" : "projects"}`, `${item.projects.length} 个项目`),
-      item.agents.length && text(`${item.agents.length} ${item.agents.length === 1 ? "Agent" : "Agents"}`, `${item.agents.length} 个智能体`),
-    ].filter(Boolean).join(text(", ", "，")) || text("Only conversations that choose it", "仅限选择了它的会话");
+      item.agents.length && text(`${item.agents.length} ${item.agents.length === 1 ? "Agent" : "Agents"}`, `${item.agents.length} 个 Agent`),
+    ].filter(Boolean).join(text(", ", "，")) || text("Only conversations that choose it", "仅限选择了它的对话");
   const add = <Button type="button" onClick={() => setCreating(true)}><PlusIcon size={16} />{text("New collection", "新建知识库")}</Button>;
 
   return (
@@ -115,7 +115,7 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-fs-sm text-text-muted">{text(
                 "Files, folders, web pages and notes that your conversations can search.",
-                "会话可以搜索的文件、文件夹、网页和笔记。",
+                "对话可以搜索的文件、文件夹、网页和笔记。",
               )}</p>
               {add}
             </div>
@@ -127,10 +127,10 @@ export function KnowledgePage({ query = "", reloadNonce }: { query?: string; rel
             {matching.length ? null : <ManageEmptyState compact icon={<SearchIcon size={20} />} title={text("No matching collections", "没有匹配的知识库")} />}
           </section>
         ) : (
-          <ManageEmptyState icon={<BookOpenText size={20} />} title={text("Give your conversations something to look up", "让会话可以查阅您的资料")}
+          <ManageEmptyState icon={<BookOpenText size={20} />} title={text("Give your conversations something to look up", "让对话可以查阅您的资料")}
             description={text(
               "A collection holds files, folders, web pages and notes. Conversations search it and link the page, sheet or line an answer comes from.",
-              "知识库包含文件、文件夹、网页和笔记。会话会搜索它，并链接到答案所在的页、工作表或行。",
+              "知识库包含文件、文件夹、网页和笔记。对话会搜索它，并链接到答案所在的页、工作表或行。",
             )} action={add} />
         )}
         {list.unreadable.length ? (

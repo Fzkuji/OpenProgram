@@ -164,7 +164,7 @@ export function NoteDialog({ collection, source, revision = 0, initial = "", uns
         <DialogHeader>
           <DialogTitle>{source ? text("Edit note", "编辑笔记") : collection ? text("New note", "新建笔记") : text("Add to a collection", "添加到知识库")}</DialogTitle>
           <DialogDescription>
-            {collection ? text("Conversations that use the collection find the note as they find its documents.", "使用此知识库的会话会像搜索文档一样搜索笔记。")
+            {collection ? text("Conversations that use the collection find the note as they find its documents.", "使用此知识库的对话会像搜索文档一样搜索笔记。")
               : unsaved ? text("The page of this note closed before it was saved. Choose where to keep it.", "这条笔记尚未保存，所在页面就已关闭。请选择保存位置。")
                 : text("The reply is kept as a note. You can change it first.", "回复会保存为笔记，保存前可以修改。")}
           </DialogDescription>

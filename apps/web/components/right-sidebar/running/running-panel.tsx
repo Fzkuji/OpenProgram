@@ -200,7 +200,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   // What was read draws, and a new read replaces it in place without a word;
   // a read that fails leaves it there and is tried again behind it.
 
-  if (!sessionId) return <SidebarNotice>{text("Select or start a conversation to view what it runs.", "选择或开始一个会话，查看它运行的内容。")}</SidebarNotice>;
+  if (!sessionId) return <SidebarNotice>{text("Select or start a conversation to view what it runs.", "选择或开始一个对话，查看它运行的内容。")}</SidebarNotice>;
 
   const agents = openAgents({
     executions: state.executions, programs: processes.items.filter(programLive), calls: processes.calls ?? [], facts: roster.agents,
@@ -214,7 +214,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     slide.enter();
     setOpened({ sessionId, target });
   };
-  const mainName = text("Main agent", "主代理");
+  const mainName = text("Main agent", "主 Agent");
   // ---- the main agent, one per branch -------------------------------------
   const readerBranches = conversationBranches.filter(branch => !branch.runtimeStarted);
   const scopes: ActivityScope[] = readerBranches.length > 1
@@ -451,8 +451,8 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     return {
       tip: [
         scope.name, scope.head && scope.active ? text("Current", "当前") : "",
-        waiting > 0 ? text(`${waiting} waiting for you`, `${waiting} 项等你处理`) : "",
-        cost !== null ? text(`sub-agents ${fmtUsd(cost, text)}`, `子代理 ${fmtUsd(cost, text)}`) : "",
+        waiting > 0 ? text(`${waiting} waiting for you`, `${waiting} 项需要你处理`) : "",
+        cost !== null ? text(`sub-agents ${fmtUsd(cost, text)}`, `子 Agent ${fmtUsd(cost, text)}`) : "",
         files !== null ? text(`${files} ${files === 1 ? "file" : "files"} in worktree`, `worktree 中 ${files} 个文件`) : "",
       ].filter(Boolean).join(" · "),
       waiting,
@@ -467,7 +467,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     const { waiting, since, call } = holds.get(currentScope.key)!;
     const began = since ?? call?.started_at;
     const doing = !call ? text("Running", "正在运行")
-      : call.name === "agent" ? text("Waiting for a sub-agent", "等待子代理")
+      : call.name === "agent" ? text("Waiting for a sub-agent", "等待子 Agent")
         : `${text("Running", "正在运行")} ${call.description || call.name}`;
     const always = alwaysOn ? alwaysStatus() : null;
     // Resting, it says when it wakes next, else when the conversation was last used.
@@ -481,10 +481,10 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   };
   // Messages are sent from the branch the reader is on.
   const outgoing: OutgoingSend[] = roster.outgoing;
-  return <>{overviewShown ? <section ref={slide.under} className={styles.panel} aria-label={text("Conversation activity", "会话运行记录")} inert={Boolean(page)}>
+  return <>{overviewShown ? <section ref={slide.under} className={styles.panel} aria-label={text("Conversation activity", "对话运行记录")} inert={Boolean(page)}>
     <div ref={levelOneScroll} className={`${styles.scroll} ${hasChart ? "max-h-[50%] flex-none" : "flex-1"} min-h-0 overflow-y-auto p-[0_8px_8px]`}>
       {pendingInbox.items.length > 0 && section("pending",
-        text(`Waiting for you · ${pendingInbox.items.length}`, `等你处理 · ${pendingInbox.items.length}`),
+        text(`Waiting for you · ${pendingInbox.items.length}`, `需要你处理 · ${pendingInbox.items.length}`),
         pendingInOrder(pendingInbox.items).map(pendingRow))}
       {!hasChart && chartRead ? mainRow() : null}
       {outgoing.length > 0 && section("sent", text("Sent messages", "发出的消息"), outgoing.map(send => <RosterRow key={`out:${send.job_id}`} outgoing name={send.to} indent={0} text={text}

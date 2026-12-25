@@ -403,7 +403,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
           </div> : null}
 
 
-          {goal.usage?.accounting_pending ? <p role="status">{text("Usage from the interrupted run has not been reconciled. Unknown is not zero; session totals must not be treated as Goal costs.", "中断执行的用量尚未核对。未知不代表零，不能把整个会话的费用当作此 Goal 费用。")}</p> : null}
+          {goal.usage?.accounting_pending ? <p role="status">{text("Usage from the interrupted run has not been reconciled. Unknown is not zero; session totals must not be treated as Goal costs.", "中断执行的用量尚未核对。未知不代表零，不能把整个对话的费用当作此 Goal 费用。")}</p> : null}
 
           {reason ? <p className={styles.reason}>{reason}</p> : null}
           {checklist.length ? (

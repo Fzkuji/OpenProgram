@@ -79,7 +79,7 @@ export function ComputerUseAppsSection({ projectId }: { projectId: string }) {
           <div className="flex items-center gap-3 py-4 text-fs-base text-text-muted">
             <AppGlyph />
             <span>{text("No apps allowed yet. The first time the agent operates an app, it asks for your approval in the conversation.",
-              "还没有允许的应用。智能体第一次操作某个应用时，会先在对话里请你批准。")}</span>
+              "还没有允许的应用。Agent 第一次操作某个应用时，会先在对话里请你批准。")}</span>
           </div>
         ) : rules.map((rule) => {
           const query = computerUseRuleApp(rule) ?? rule;

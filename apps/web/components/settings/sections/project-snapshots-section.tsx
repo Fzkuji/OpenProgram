@@ -70,7 +70,7 @@ export function ProjectSnapshotsSection() {
         label={text("Record files around commands", "记录命令前后的文件")}
         description={limits ? text(
           `What Rewind restores after a command, a tool or an outside agent changed files. Snapshots keep a copy of projects up to ${countText(text, limits.files)} files and ${sizeText(limits.bytes)} for ${limits.days} days. The scan keeps only files up to 512 KB, 64 for each command.`,
-          `命令、工具或外部智能体改动文件之后，回退从这里恢复。快照为不超过 ${countText(text, limits.files)} 个文件和 ${sizeText(limits.bytes)} 的项目保存副本，保留 ${limits.days} 天。扫描只保存 512 KB 以内的文件，每条命令最多 64 个。`,
+          `命令、工具或外部 Agent 改动文件之后，回退从这里恢复。快照为不超过 ${countText(text, limits.files)} 个文件和 ${sizeText(limits.bytes)} 的项目保存副本，保留 ${limits.days} 天。扫描只保存 512 KB 以内的文件，每条命令最多 64 个。`,
         ) : undefined}
       >
         {page ? (
@@ -125,7 +125,7 @@ export function ProjectSnapshotsSection() {
           title={text("Delete the snapshots of this project?", "删除这个项目的快照？")}
           description={text(
             `${question.folder}, ${sizeText(question.bytes)}. The files of the project stay. Rewind can no longer restore what commands and agents changed or deleted in it until now.`,
-            `${question.folder}，${sizeText(question.bytes)}。项目里的文件不受影响，但回退将无法恢复命令和智能体到目前为止在其中改动或删除的内容。`,
+            `${question.folder}，${sizeText(question.bytes)}。项目里的文件不受影响，但回退将无法恢复命令和 Agent 到目前为止在其中改动或删除的内容。`,
           )}
           confirmLabel={text("Delete", "删除")}
           destructive

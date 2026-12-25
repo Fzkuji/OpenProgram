@@ -56,8 +56,8 @@ export function FolderTrustNotice() {
                 count === 1 ? `${waiting[0].path} 在您同意之后有改动，目前不使用。` : `这个文件夹中有 ${count} 个文件在您同意之后有改动，目前不使用。`)
               : text(count === 1 ? `This folder brings a file that instructs the agent or runs programs: ${waiting[0].path}. It is not used until you agree.`
                 : `This folder brings ${count} files that instruct the agent or run programs. They are not used until you agree.`,
-              count === 1 ? `这个文件夹带有一个会向智能体下达指令或运行程序的文件：${waiting[0].path}。您同意之前不会使用它。`
-                : `这个文件夹带有 ${count} 个会向智能体下达指令或运行程序的文件。您同意之前不会使用它们。`)}
+              count === 1 ? `这个文件夹带有一个会向 Agent 下达指令或运行程序的文件：${waiting[0].path}。您同意之前不会使用它。`
+                : `这个文件夹带有 ${count} 个会向 Agent 下达指令或运行程序的文件。您同意之前不会使用它们。`)}
             {agent && review.starts === false ? text(` ${agent} does not start in this folder before that.`, `在此之前，${agent} 不会在这个文件夹中启动。`) : ""}
           </span>
           <Button variant="ghost" size="xs" onClick={() => { putAside.set(review.folder, about(waiting)); setAside((n) => n + 1); }}>

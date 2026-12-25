@@ -326,7 +326,7 @@ export function RoutingOverview({
           <div className="min-w-0 flex-1">
             <div className={styles.title}>{text("Overview", "总览")}</div>
             <div className={styles.subtitle}>
-              {text("Which session and branch uses which model.", "每个会话、每条分支在用哪个模型。")}
+              {text("Which session and branch uses which model.", "每个对话、每条分支在用哪个模型。")}
             </div>
           </div>
         </div>
@@ -353,7 +353,7 @@ export function RoutingOverview({
       </div>
 
       {data && <div className={`${styles.stats} flex flex-wrap items-baseline gap-x-5 gap-y-1.5`}>
-        <Stat value={sessions.filter((s) => s.kind !== "background").length} label={(n) => text(n === 1 ? "session" : "sessions", "个会话")} />
+        <Stat value={sessions.filter((s) => s.kind !== "background").length} label={(n) => text(n === 1 ? "session" : "sessions", "个对话")} />
         <Stat value={sessions.filter((s) => s.lanes.some((l) => l.live)).length} label={() => text("answering", "个在回答")} accent />
         <Stat value={data?.stats.requests ?? 0} label={(n) => text(n === 1 ? "model call" : "model calls", "次模型调用")} />
         <Stat value={data?.stats.reroutes ?? 0} label={(n) => text(n === 1 ? "model switch" : "model switches", "次改道")} warn={(data?.stats.reroutes ?? 0) > 0} />
@@ -362,7 +362,7 @@ export function RoutingOverview({
 
       {data && sessions.length === 0 ? (
         <div className={styles.empty}>
-          {text(`No session called a model in the ${windowLabel}.`, `${windowLabel}没有会话调用过模型。`)}
+          {text(`No session called a model in the ${windowLabel}.`, `${windowLabel}没有对话调用过模型。`)}
         </div>
       ) : (
         <div className={`${styles.map} relative grid grid-cols-[minmax(0,1fr)_clamp(48px,16%,150px)_minmax(0,1fr)] items-start`} ref={mapRef} onMouseLeave={() => setHover(null)}>
@@ -398,11 +398,11 @@ export function RoutingOverview({
                 {s.kind === "background" ? (
                   <div className="flex min-w-0 items-center gap-2 px-2 pt-1.5 pb-[5px]">
                     <span className={styles.sessionTitle}>{text("Background calls", "后台调用")}</span>
-                    <span className={styles.entry}>{text("No session", "不属于会话")}</span>
+                    <span className={styles.entry}>{text("No session", "不属于对话")}</span>
                   </div>
                 ) : (
                   <Button variant="ghost" size="sm" className="w-full min-w-0 justify-start text-left" onClick={() => openSession(s.id)}>
-                    <span className={styles.sessionTitle}>{s.title || text("Untitled session", "未命名会话")}</span>
+                    <span className={styles.sessionTitle}>{s.title || text("Untitled session", "未命名对话")}</span>
                     {entryLabel(s, text) && <span className={styles.entry}>{entryLabel(s, text)}</span>}
                   </Button>
                 )}
@@ -436,7 +436,7 @@ export function RoutingOverview({
               <div className={`${styles.idle} pl-1`}>
                 {text(
                   data!.idle_sessions === 1 ? "1 other session is idle" : `${data!.idle_sessions} other sessions are idle`,
-                  `另外 ${data!.idle_sessions} 个会话空闲`,
+                  `另外 ${data!.idle_sessions} 个对话空闲`,
                 )}
               </div>
             )}
@@ -534,7 +534,7 @@ function LaneIcon({ kind }: { kind: LaneKind }) {
 }
 
 function laneName(lane: Lane, text: Text): string {
-  if (lane.kind === "children") return text(lane.count === 1 ? "1 child session" : `${lane.count ?? 0} child sessions`, `${lane.count ?? 0} 个子会话`);
+  if (lane.kind === "children") return text(lane.count === 1 ? "1 child session" : `${lane.count ?? 0} child sessions`, `${lane.count ?? 0} 个子对话`);
   if (lane.kind === "calls") return text("Program calls", "程序调用");
   if (lane.kind === "background") return text(lane.events === 1 ? "1 call" : `${lane.events ?? 0} calls`, `${lane.events ?? 0} 次调用`);
   if (lane.name) return lane.name;

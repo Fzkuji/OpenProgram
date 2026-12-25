@@ -122,7 +122,7 @@ function RunInside({ run, context }: { run: TaskRun; context: ActivityPanelConte
   const { text } = context;
   return <div className={styles.inside}>
     {run.reason ? <p className={styles.note}>{text(run.reason.en, run.reason.zh)}</p> : null}
-    {run.helpers?.map(item => <RosterRow key={item.execution_id} name={(item.name || text("Sub-agent", "子代理")).replace(/_/g, " ")}
+    {run.helpers?.map(item => <RosterRow key={item.execution_id} name={(item.name || text("Sub-agent", "子 Agent")).replace(/_/g, " ")}
       status={helperStatus(context.controller.execution(item.execution_id)?.status ?? item.status)} indent={14} text={text} onOpen={() => context.openAgentConversation(item.execution_id, item.head_id)} />)}
   </div>;
 }

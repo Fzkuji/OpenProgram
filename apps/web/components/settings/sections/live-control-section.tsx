@@ -66,7 +66,7 @@ export function LiveControlSection() {
       title={text("Live Control", "实时控制")}
       description={text(
         "Speak or type while the agent looks at the screen and operates it. Start it from the + menu of the input box or the tray icon. Pressing Esc twice stops it in any program.",
-        "一边说话或输入，一边让智能体查看并操作屏幕。从输入框的 + 菜单或托盘图标开始。在任何程序中连按两次 Esc 即可停止。",
+        "一边说话或输入，一边让 Agent 查看并操作屏幕。从输入框的 + 菜单或托盘图标开始。在任何程序中连按两次 Esc 即可停止。",
       )}
     >
       {desktopBridge()?.liveControl ? (
@@ -82,7 +82,7 @@ export function LiveControlSection() {
         text("Used when Live Control starts.", "实时控制开始时采用。"))}
       {choice("live_control.voice_model", text("Voice", "语音"),
         text("What hears you while Live Control is on. The screen is sent to the model of the session.",
-          "实时控制期间由谁听你说话。屏幕画面会发给该次会话的模型。"))}
+          "实时控制期间由谁听你说话。屏幕画面会发给该次对话的模型。"))}
       <SettingsRow label={text("Programs it may operate", "允许操作的程序")}
         description={text("It asks before the first step in each program. “Always allow” adds a permission rule.",
           "在每个程序中执行第一步之前都会询问，“始终允许”会添加一条权限规则。")}>

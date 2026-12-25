@@ -2,11 +2,11 @@
    (scripts/telegram_strings.py): the same keys as Strings.overrides. */
 "DialogList.TabTitle" = "项目";
 "DialogList.Title" = "项目";
-"Contacts.TabTitle" = "智能体";
-"Contacts.Title" = "智能体";
-"DialogList.SearchSectionDialogs" = "项目和智能体";
-"Bot.GroupStatusReadsHistory" = "智能体";
-"Bot.GenericBotStatus" = "智能体";
+"Contacts.TabTitle" = "Agent";
+"Contacts.Title" = "Agent";
+"DialogList.SearchSectionDialogs" = "项目和 Agent";
+"Bot.GroupStatusReadsHistory" = "Agent";
+"Bot.GenericBotStatus" = "Agent";
 "ChatList.EmptyChatListFilterTitle" = "还没有项目";
 "ChatList.EmptyChatListFilterText" = "这台电脑还没有发来项目。";
 "ChatList.FolderAllChats" = "全部项目";
@@ -101,11 +101,11 @@
 "Chat.NextUnreadTopicSwipeAction" = "松开跳转到下一个对话";
 "ShareMenu.SelectTopic" = "选择对话";
 /* 智能体给出的文件都在它的电脑上。智能体是私聊，项目是群聊。 */
-"Notifications.PrivateChats" = "智能体";
+"Notifications.PrivateChats" = "Agent";
 "Notifications.GroupChats" = "项目";
-"AutoDownloadSettings.Contacts" = "智能体";
+"AutoDownloadSettings.Contacts" = "Agent";
 "AutoDownloadSettings.GroupChats" = "项目";
-"AutoDownloadSettings.TypeContacts" = "智能体";
+"AutoDownloadSettings.TypeContacts" = "Agent";
 "AutoDownloadSettings.TypeGroupChats" = "项目";
 "ClearCache.ClearDescription" = "所有媒体都保留在你的电脑上，需要时可以重新下载。";
 "StorageManagement.DescriptionCleared" = "需要时可以从你的电脑重新下载所有媒体。";

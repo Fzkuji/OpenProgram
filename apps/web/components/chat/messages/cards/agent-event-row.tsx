@@ -120,13 +120,13 @@ function AgentEventRow({
           <div className="agent-event-head">{head}</div>
         )}
         {jumpTarget ? (
-          <HoverTip label={<ConversationOpenTip title={text("Open conversation", "打开会话")} />}>
+          <HoverTip label={<ConversationOpenTip title={text("Open conversation", "打开对话")} />}>
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               className="agent-event-jump text-text-muted hover:text-text-primary"
-              aria-label={text("Open conversation", "打开会话")}
+              aria-label={text("Open conversation", "打开对话")}
               onClick={(e) => {
                 e.stopPropagation();
                 void openSessionAtBranch(jumpTarget.sessionId, jumpTarget.headId, {

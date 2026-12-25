@@ -286,7 +286,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
   const isManual = !!attach.manual;
   const labelKind = !sameSession
     ? !isManual && (jobId || executionId)
-      ? text("Spawned in session", "跨会话子任务")
+      ? text("Spawned in session", "跨对话子任务")
       : text("Imported from", "导入自")
     : isManual
       ? text("Attached", "已附加")
@@ -297,7 +297,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
   const sourceName = (label || lookedUpName || (targetHead ? targetHead.slice(0, 8) : "")) || text("(branch)", "（分支）");
   const subtitle = sameSession
     ? text("source branch", "源分支")
-    : `${text("from session", "来自会话")} ${targetSessionId}${headTag ? ` @${headTag}` : ""}`;
+    : `${text("from session", "来自对话")} ${targetSessionId}${headTag ? ` @${headTag}` : ""}`;
 
   const task = taskWords(attach.prompt);
   const usage = attach.usage;
@@ -405,7 +405,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                     sameSession ? (
                       text("Switch to this branch", "切换到这个分支")
                     ) : (
-                      <ConversationOpenTip title={text("Open peer session", "打开关联会话")} />
+                      <ConversationOpenTip title={text("Open peer session", "打开关联对话")} />
                     )
                   }
                 >
@@ -417,7 +417,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                     onClick={open}
                     onMouseEnter={() => switchIconRef.current?.startAnimation?.()}
                     onMouseLeave={() => switchIconRef.current?.stopAnimation?.()}
-                    aria-label={sameSession ? text("Switch to this branch", "切换到这个分支") : text("Open peer session", "打开关联会话")}
+                    aria-label={sameSession ? text("Switch to this branch", "切换到这个分支") : text("Open peer session", "打开关联对话")}
                   >
                     {sameSession ? text("Switch", "切换") : text("Open", "打开")}
                     <ArrowUpRightIcon ref={switchIconRef} size={14} />
@@ -428,7 +428,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
                     label={
                       <TipBody
                         title={text("Open in split view", "分屏打开")}
-                        detail={text("View both conversations side by side", "并排查看两个会话")}
+                        detail={text("View both conversations side by side", "并排查看两个对话")}
                       />
                     }
                   >

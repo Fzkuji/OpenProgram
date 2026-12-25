@@ -1,6 +1,6 @@
 <title>The language of OpenProgram's own sentences: design</title>
 <meta name="description" content="How the Worker, the command line and the chat channels learn which language a person reads, and which texts never depend on it.">
-<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs apps/web/scripts/lint/rules/one-language.mjs apps/web/scripts/lint/texts.mjs apps/desktop/main/app-language.js apps/desktop/main/menu-language.js apps/desktop/tests/check-texts.js apps/cli/tests/rendering/translation.test.ts">
+<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts apps/web/lib/i18n/format.ts apps/web/scripts/lint/rules/own-format.mjs apps/web/scripts/lint/rules/one-language.mjs apps/web/scripts/lint/texts.mjs apps/desktop/main/app-language.js apps/desktop/main/menu-language.js apps/desktop/tests/check-texts.js apps/cli/tests/rendering/translation.test.ts tests/contracts/repository/test_terms.py">
 <h1>The language of OpenProgram's own sentences: design</h1>
 <p>A sentence of the Worker is written in English and Chinese where it is used: <code translate="no">tr("Stopped.", "已停止。")</code>. Which one comes out depends on who asked, not on the process.</p>
 
@@ -45,6 +45,24 @@
 <li>All three ask one finder, <code translate="no">apps/web/scripts/lint/texts.mjs</code>. The Chinese stands beside a text when it is the next argument or list element, the other branch of a condition, or <code translate="no">zh</code> of the same object.</li>
 <li>The web page and the desktop App are reported where a text certainly reaches a person: the text of an element, a label, title, tip, placeholder, description, message or error, and the argument of a call that shows it. The terminal interface is reported for every sentence, with a list of exceptions in its test.</li>
 <li>A text that is the same in every language has a comment with the reason on its line or the line above: <code translate="no">// one language: a product's name</code>. A file of such texts has <code translate="no">// one language in this file: names of browsers</code> once.</li>
+</ul>
+
+<h2 id="terms">One Chinese word for one thing</h2>
+<p>Chinese has one word where the English texts have two for the same thing: a session and a conversation are both <code translate="no">对话</code>. <code translate="no">tests/contracts/repository/test_terms.py</code> reads this table and every pair of texts in the web page, the desktop App, the terminal interface, the phone App, the Worker and the help of the command line.</p>
+<table class="stack fixed" id="terms-table">
+<thead><tr><th scope="col">English</th><th scope="col">Chinese</th><th scope="col">Not</th></tr></thead>
+<tbody>
+<tr><th scope="row">conversation, chat, session</th><td><code translate="no">对话</code></td><td><code translate="no">会话</code></td></tr>
+<tr><th scope="row">agent</th><td>Agent</td><td><code translate="no">智能体</code>, <code translate="no">代理</code></td></tr>
+<tr><th scope="row">sub-agent, subagent</th><td><code translate="no">子 Agent</code></td><td><code translate="no">子智能体</code>, <code translate="no">子代理</code></td></tr>
+<tr><th scope="row">waiting for approval, waiting for an approval, asks for approval, ask for approval, approval required, pending approval, requires approval, requests approval</th><td><code translate="no">审批</code></td><td><code translate="no">批准</code></td></tr>
+<tr><th scope="row">thinking effort, reasoning effort</th><td><code translate="no">思考强度</code></td><td><code translate="no">思考力度</code>, <code translate="no">推理强度</code>, <code translate="no">推理力度</code></td></tr>
+<tr><th scope="row">need you, needs you, waiting for you</th><td><code translate="no">需要你处理</code></td><td><code translate="no">等待你处理</code>, <code translate="no">等你处理</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li>Another thing keeps its own word: a proxy is <code translate="no">代理</code>, to approve is <code translate="no">批准</code>, and the session of a login, a desktop or a terminal is <code translate="no">登录会话</code>, <code translate="no">桌面会话</code> and <code translate="no">终端会话</code>.</li>
+<li>Words to search by, as in the command palette and the settings, name the other words too, because people type them.</li>
 </ul>
 
 <h2>Help of the command line</h2>

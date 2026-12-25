@@ -175,11 +175,11 @@ export function MachinesSettings() {
       description: perConversation(machine)
         ? text(
           "Conversations and agents can no longer use it. Each conversation's container on it is removed, with its files.",
-          "会话和智能体将不能再使用它。每个会话在它上面的容器会被删除，连同其中的文件。",
+          "对话和 Agent 将不能再使用它。每个对话在它上面的容器会被删除，连同其中的文件。",
         )
         : text(
           "Conversations and agents can no longer use it. Nothing on that device is deleted.",
-          "会话和智能体将不能再使用它。那台设备上的内容不会被删除。",
+          "对话和 Agent 将不能再使用它。那台设备上的内容不会被删除。",
         ),
       confirmLabel: text("Remove", "删除"),
       destructive: true,

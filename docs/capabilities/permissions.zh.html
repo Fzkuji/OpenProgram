@@ -57,7 +57,7 @@
 <tr><th scope="row">提问卡片</th><td>每个问题在控件上方。多问题和表单字段一起用<strong>提交回答</strong>提交，答案继续对应问题显示。跳过会告诉模型该问题没有回答。</td></tr>
 <tr><th scope="row">先讨论</th><td>写的话代替回答交给模型，模型在同一轮回应，卡片保留你写的内容。</td></tr>
 <tr><th scope="row">主输入框</th><td>仍用于普通消息。</td></tr>
-<tr><th scope="row"><strong>允许此对话</strong></th><td>卡片写明的规则只保存到当前会话。对 <a href="computer-use.zh.html#approval"><code translate="no">computer_use</code></a>，规则按应用、整个屏幕或你的 Chrome、Edge 命名，覆盖在里面做的一切，包括页面脚本。应用名含 <code translate="no">*</code>、<code translate="no">?</code> 或 <code translate="no">[</code>，或以 <code translate="no">:*</code> 结尾时，只能允许一次。你设置的机器直接操作，不询问；判定调用时找不到的目标改按模式处理。</td></tr>
+<tr><th scope="row"><strong>允许此对话</strong></th><td>卡片写明的规则只保存到当前对话。对 <a href="computer-use.zh.html#approval"><code translate="no">computer_use</code></a>，规则按应用、整个屏幕或你的 Chrome、Edge 命名，覆盖在里面做的一切，包括页面脚本。应用名含 <code translate="no">*</code>、<code translate="no">?</code> 或 <code translate="no">[</code>，或以 <code translate="no">:*</code> 结尾时，只能允许一次。你设置的机器直接操作，不询问；判定调用时找不到的目标改按模式处理。</td></tr>
 <tr><th scope="row"><strong>始终允许</strong></th><td>把卡片写明的规则保存到当前项目。命令里仍会询问的每一部分各保存一条规则：<code translate="no">mkdir a &amp;&amp; echo x &gt; a/b &amp;&amp; ls a</code> 保存 <code translate="no">bash(mkdir:*)</code> 和 <code translate="no">bash(echo x &gt; a/b)</code>。<code translate="no">rm -rf ~</code> 这类破坏性命令、替你发送的消息，以及询问规则点名的调用，只能允许一次。</td></tr>
 </tbody></table>
 <details>
@@ -98,7 +98,7 @@
 <tr><th scope="row">认证 owner Agent 创建的子 Agent</th><td>创建时继承父 Agent 有效的模式和显式规则，Manual 一路贯彻。保留自己的身份和非交互限制；显式 ask 仍阻止需要审批者的操作。之后的修改不改写已接纳的子 Agent。</td></tr>
 <tr><th scope="row">没有父轮次的 owner 工作</th><td>默认模式</td></tr>
 <tr><th scope="row">定时任务</th><td>所在对话的模式和 Sandbox 设置，以触发时为准。需要询问的调用被拒绝，所以要它自己完成就用 Bypass permissions 或允许规则。</td></tr>
-<tr><th scope="row">绑定的聊天联系人、群里有完全访问的人</th><td>聊天会话自己的模式和规则；审批发到聊天里，用 <code translate="no">/answer</code> 回答。<a href="../integrations/channels.zh.html">聊天渠道</a></td></tr>
+<tr><th scope="row">绑定的聊天联系人、群里有完全访问的人</th><td>聊天对话自己的模式和规则；审批发到聊天里，用 <code translate="no">/answer</code> 回答。<a href="../integrations/channels.zh.html">聊天渠道</a></td></tr>
 </tbody></table>
 <h2 id="manage-project-rules-in-history">全局与项目规则</h2>
 <p><strong>设置 → 权限 → 全局安全策略与权限规则</strong> 以及 <strong>History → Projects →</strong> 项目 <strong>→ Settings → Permission Rules</strong> 提供拒绝、询问、允许列表、内置安全预设与规则沙盘测试。支持 <code translate="no">ToolName</code>、<code translate="no">mcp__server__*</code>、<code translate="no">ToolName(pattern)</code> 与 <code translate="no">web_fetch(domain:host)</code>。</p>
@@ -106,7 +106,7 @@
 <summary>保存与生效时机</summary>
 <ul>
 <li>收到匹配当前项目的服务端确认后才清空输入。失败或未确认时保留输入并显示状态。成功后同步到该项目其他打开的视图。</li>
-<li>经认证的交互式 owner 会话在下一次操作时读取最新规则，包括运行中的修改。已获准的操作保留授权；审批等待仍需答复；已接纳的子 Agent 保留原策略。</li>
+<li>经认证的交互式 owner 对话在下一次操作时读取最新规则，包括运行中的修改。已获准的操作保留授权；审批等待仍需答复；已接纳的子 Agent 保留原策略。</li>
 <li>Windows 路径用正斜杠可避免转义歧义，如 <code translate="no">read(C:/Users/me/project/**)</code>。盘符路径里的普通反斜杠会保留。规则语法用 <code translate="no">\\</code>、<code translate="no">\(</code>、<code translate="no">\)</code> 转义自身字符。JSON 配置还要遵守 JSON 的反斜杠转义。</li>
 <li>同一个文件不管怎么写，路径规则都能匹配：正反斜杠、短文件名、指向该文件夹的链接。拒绝和询问规则不分大小写，也能匹配从工作目录出发的相对路径；允许规则按完整路径和磁盘上保存的大小写比较。网络共享写成 <code translate="no">//server/share/**</code>，或者粘贴时全程用反斜杠。</li>
 <li>命令的允许规则按一行里的每条命令分别检查：<code translate="no">npm test &amp;&amp; git push</code> 的两条命令都有规则覆盖时才直接运行。只读取的命令不需要规则。<code translate="no">bash(git:*)</code> 这样的规则不覆盖把输出写入文件的命令。</li>
@@ -123,22 +123,22 @@
 </ul>
 </details>
 <h2 id="websites">网站</h2>
-<p><strong>设置 → 浏览器 → 网站</strong>设定智能体在某个网站上可以做什么。一开始没有列出任何网站，不询问也不阻止。</p>
+<p><strong>设置 → 浏览器 → 网站</strong>设定 Agent 在某个网站上可以做什么。一开始没有列出任何网站，不询问也不阻止。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">规则</th><th scope="col">在该网站上</th></tr></thead>
 <tbody>
 <tr><th scope="row">允许</th><td>打开、读取和操作都不询问，权限模式本来会询问时也一样</td></tr>
 <tr><th scope="row">询问</th><td>在每种权限模式下都先问你。<strong>允许此对话</strong>后，本对话不再询问该网站</td></tr>
-<tr><th scope="row">阻止</th><td>智能体不打开、不读取、不操作它。点击或重定向最后到了那里，智能体也看不到页面内容</td></tr>
+<tr><th scope="row">阻止</th><td>Agent 不打开、不读取、不操作它。点击或重定向最后到了那里，Agent 也看不到页面内容</td></tr>
 </tbody>
 </table>
 <ul>
 <li>一个网站包括它的子域名：<code translate="no">example.com</code> 也适用于 <code translate="no">www.example.com</code>。阻止优先于询问，询问优先于允许。</li>
 <li>规则适用于内置浏览器、通过 <code translate="no">computer_use</code> 使用的你自己的浏览器，以及 <code translate="no">web_fetch</code> 读成文字的网页。不限制你自己打开网页。</li>
-<li>规则也适用于 <code translate="no">project_preview</code>。预览的项目把访问者转到设为“询问”或“阻止”的网站（例如登录网站）时，智能体得不到该页面的任何内容。</li>
+<li>规则也适用于 <code translate="no">project_preview</code>。预览的项目把访问者转到设为“询问”或“阻止”的网站（例如登录网站）时，Agent 得不到该页面的任何内容。</li>
 <li><strong>登录页和付款页先询问</strong>适用于所有没有设为“允许”的网站。按地址判断（<code translate="no">/login</code>、<code translate="no">/checkout</code>、<code translate="no">accounts.google.com</code>），内置浏览器里还看页面上可见的密码框或银行卡输入框。默认关闭。</li>
 <li>在设为“允许”的网站上，上传文件和运行代码仍按各自的规则询问。</li>
-<li>通过网关使用 OpenProgram 浏览器的其他智能体遵守同样的规则。它们无法向你提问，所以设为“询问”的网站会拒绝它们，直到你改为允许。</li>
+<li>通过网关使用 OpenProgram 浏览器的其他 Agent 遵守同样的规则。它们无法向你提问，所以设为“询问”的网站会拒绝它们，直到你改为允许。</li>
 </ul>
 <details>
 <summary>对应的权限规则</summary>
@@ -233,7 +233,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">超时</th><td>每个候选模型 30 秒</td></tr>
 <tr><th scope="row">失效</th><td>参数或实时权限策略变化。显式 deny 仍优先。</td></tr>
 <tr><th scope="row">反复风险拒绝</th><td>连续 3 次或累计 20 次，向认证的交互式 owner 提供对该确切操作的审批：只限一次，绑定原参数、工作目录、权限版本和文件状态。deny 规则和硬性限制仍有效。</td></tr>
-<tr><th scope="row">计数</th><td>按会话和权限版本。允许或批准重置连续次数；累计阈值后的批准也重置累计。分类器故障、无效回复和取消不计。持久身份避免恢复后重复计数，并发更新用执行数据库事务。</td></tr>
+<tr><th scope="row">计数</th><td>按对话和权限版本。允许或批准重置连续次数；累计阈值后的批准也重置累计。分类器故障、无效回复和取消不计。持久身份避免恢复后重复计数，并发更新用执行数据库事务。</td></tr>
 <tr><th scope="row">非交互任务</th><td>收到拒绝，可继续其他允许的工作</td></tr>
 <tr><th scope="row">失败上限</th><td>风险拒绝不计入重复执行失败上限。宿主记录的结果在检查点恢复后保留。</td></tr>
 </tbody></table>

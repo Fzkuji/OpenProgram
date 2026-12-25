@@ -211,7 +211,7 @@ test('another conversation is a peer, counted once and not as a sub-agent', () =
     tool('send_message', { to: 'p2:a9', message: '', notify_when_idle: true }),
   ];
   assert.equal(summarizeToolGroup(blocks, { text: en, sessionId: 'p1' }).label, 'Messaged another conversation');
-  assert.equal(summarizeToolGroup(blocks, { text: zh, sessionId: 'p1' }).label, '给另一个会话发了消息');
+  assert.equal(summarizeToolGroup(blocks, { text: zh, sessionId: 'p1' }).label, '给另一个对话发了消息');
   assert.equal(summarizeToolGroup([tool('send_message', { to: 'p1:a0', message: 'hi' })], { text: en, sessionId: 'p1' }).label,
     'Ran a sub-agent');
 });

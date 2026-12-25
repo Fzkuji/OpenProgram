@@ -244,7 +244,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
     } as Record<string, string>)[row.status] || row.status;
   };
 
-  return <section className={styles.panel} aria-label={text("Session resources", "会话资源")}>
+  return <section className={styles.panel} aria-label={text("Session resources", "对话资源")}>
     {pendingClose && <p role="status" className={styles.notice}>
       {pendingClose.error
         ? pendingClose.error === "Stop unconfirmed"
@@ -254,7 +254,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
     </p>}
     {sessionId && loaded && groups.length > 0 && <div className="-mb-1 flex justify-end pt-1"><AddResourceMenu sessionId={sessionId} /></div>}
     <div className={`${styles.list} flex-1 overflow-y-auto min-h-0`}>
-      {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择会话以查看其资源。")}</p>}
+      {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择对话以查看其资源。")}</p>}
       {sessionId && !loaded && (
         <DelayedLoading
           loading
@@ -343,8 +343,8 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
                   .then(() => recoverSessionResources(sessionId)).catch(() => undefined);
               }}><X size={14} /></Button>}
             {tab && <Button type="button" variant="ghost" size="icon-xs"
-              aria-label={`${text("Preview in conversation", "在会话中预览")}: ${title}`}
-              title={text("Preview in conversation", "在会话中预览")} onClick={() => {
+              aria-label={`${text("Preview in conversation", "在对话中预览")}: ${title}`}
+              title={text("Preview in conversation", "在对话中预览")} onClick={() => {
                 if (!sessionId) return;
                 setSelected(null);
                 previewResource(sessionId, viewedBranch, row.id);

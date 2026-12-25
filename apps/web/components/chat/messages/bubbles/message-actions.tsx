@@ -478,7 +478,7 @@ export function MessageActions({
         <ActionButton
           icon={SVG.share}
           title={tr("Share up to here", "分享到此处")}
-          detail={tr("A link to a copy of the conversation up to this reply.", "生成一个链接，打开截至这条回复的会话副本。")}
+          detail={tr("A link to a copy of the conversation up to this reply.", "生成一个链接，打开截至这条回复的对话副本。")}
           onClick={() => openShareDialog({ kind: "conversation", sessionId, messageId: msg.id })}
         />
       ) : null}
@@ -486,7 +486,7 @@ export function MessageActions({
         <ActionButton
           icon={SVG.note}
           title={tr("Add to a collection", "添加到知识库")}
-          detail={tr("Keeps this reply as a note that conversations can search.", "把这条回复保存为会话可以搜索的笔记。")}
+          detail={tr("Keeps this reply as a note that conversations can search.", "把这条回复保存为对话可以搜索的笔记。")}
           onClick={() => openReplyNote(copiedParts(msg.content || "").text)}
         />
       ) : null}

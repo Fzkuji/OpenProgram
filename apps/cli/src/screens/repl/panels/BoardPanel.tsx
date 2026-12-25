@@ -39,7 +39,7 @@ const problemOf = (task: BoardTask, limit?: number): string => plainText(tr(task
 const STATES: Record<string, string> = {
   get waiting() { return tr('waits', '等待中'); }, get queued() { return tr('queued', '已排队'); }, get split() { return tr('in parts', '已拆分'); }, get sent_back() { return tr('sent back', '已退回'); }, get starting() { return tr('starting', '正在启动'); }, get working() { return tr('working', '运行中'); }, get claimed() { return tr('claimed', '已认领'); },
   get needs_input() { return tr('asks you', '向你提问'); }, get review() { return tr('to review', '待审核'); }, get failed() { return tr('failed', '失败'); }, get stopped() { return tr('stopped', '已停止'); }, get interrupted() { return tr('interrupted', '已中断'); }, get budget() { return tr('cost limit reached', '达到费用上限'); },
-  get not_started() { return tr('not started', '未启动'); }, get conversation_deleted() { return tr('its conversation was deleted', '其会话已被删除'); }, get blocked() { return tr('blocked', '受阻'); },
+  get not_started() { return tr('not started', '未启动'); }, get conversation_deleted() { return tr('its conversation was deleted', '其对话已被删除'); }, get blocked() { return tr('blocked', '受阻'); },
   get removed() { return tr('removed', '已移除'); },
 };
 
@@ -61,10 +61,10 @@ export function taskActions(task: BoardTask): Array<{ label: string; description
   }
   if (['stopped', 'interrupted', 'failed', 'budget', 'blocked'].includes(state)) rows.push({ label: tr('Go on', '继续'), value: 'continue' });
   if (['ready', 'sent_back', 'stopped', 'interrupted', 'failed', 'budget', 'not_started', 'conversation_deleted', 'blocked'].includes(state)) {
-    rows.push({ label: state === 'ready' || state === 'sent_back' ? tr('Start', '启动') : tr('Start again', '重新启动'), description: tr('in a conversation of its own', '在它自己的会话中'), value: 'start' });
+    rows.push({ label: state === 'ready' || state === 'sent_back' ? tr('Start', '启动') : tr('Start again', '重新启动'), description: tr('in a conversation of its own', '在它自己的对话中'), value: 'start' });
   }
   if (['starting', 'working', 'needs_input', 'queued', 'claimed'].includes(state)) rows.push({ label: state === 'queued' ? tr('Take it out of the queue', '移出队列') : tr('Stop', '停止'), value: 'stop' });
-  if (task.session_id) rows.push({ label: tr('Open its conversation', '打开它的会话'), value: 'open' });
+  if (task.session_id) rows.push({ label: tr('Open its conversation', '打开它的对话'), value: 'open' });
   if (task.result || task.description) rows.push({ label: tr('Show its text', '显示内容'), description: tr('the task and its result', '任务及其结果'), value: 'result' });
   if (['ready', 'sent_back', 'stopped', 'interrupted', 'failed', 'budget', 'not_started', 'conversation_deleted', 'blocked'].includes(state)) {
     rows.push({ label: tr('Mark as done', '标记为已完成'), value: 'complete' });

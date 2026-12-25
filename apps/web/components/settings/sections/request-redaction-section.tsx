@@ -133,7 +133,7 @@ export function RequestRedactionSection() {
       {view.allowed.map((row) => (
         <SettingsRow key={row.id} label={named(row)}
           description={row.scope === "always"
-            ? text("Providers get the real value, in every conversation.", "服务商收到真实值，适用于所有会话。")
+            ? text("Providers get the real value, in every conversation.", "服务商收到真实值，适用于所有对话。")
             : text(`Providers get the real value in ${row.project_name}.`, `在 ${row.project_name} 中，服务商收到真实值。`)}>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change(`allowed/${row.id}`, undefined, "DELETE")}
             aria-label={text(`Hide ${row.name || row.label} again`, `重新隐去 ${row.name || row.label_zh}`)}>

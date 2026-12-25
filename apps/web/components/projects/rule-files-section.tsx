@@ -67,7 +67,7 @@ function ProjectRuleFiles({ projectId }: { projectId: string }) {
   const describe = (file: RuleFile) => {
     if (file.missing) return text("No longer in the folder.", "文件夹中已没有这个文件。");
     const when = file.applies === "files"
-      ? text(`When the agent opens ${file.globs.join(", ")}`, `智能体打开 ${file.globs.join("、")} 时`)
+      ? text(`When the agent opens ${file.globs.join(", ")}`, `Agent 打开 ${file.globs.join("、")} 时`)
       : file.applies === "described"
         ? file.about
           ? text(`When it fits the task: ${file.about}`, `与任务相符时：${file.about}`)
@@ -80,7 +80,7 @@ function ProjectRuleFiles({ projectId }: { projectId: string }) {
       title={text("Rule files of other apps", "其他应用的规则文件")}
       description={text(
         "Rules this folder holds for other agents. Switched on, OpenProgram follows them in this project only. The files are not copied or changed.",
-        "这个文件夹里为其他智能体准备的规则。打开后，OpenProgram 只在本项目中遵循它们。不复制，也不改动这些文件。",
+        "这个文件夹里为其他 Agent 准备的规则。打开后，OpenProgram 只在本项目中遵循它们。不复制，也不改动这些文件。",
       )}
     >
       {files.map((file) => {

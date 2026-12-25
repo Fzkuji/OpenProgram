@@ -67,7 +67,7 @@ export function AddResourceMenu({ sessionId, variant = "button" }: { sessionId: 
     finally { setBusy(false); }
   };
 
-  const noProject = () => new Error(text("This conversation has no project.", "这个会话没有所属项目。"));
+  const noProject = () => new Error(text("This conversation has no project.", "这个对话没有所属项目。"));
   const pin = async (kind: "workbench" | "file", target: string) => {
     if (!project) throw noProject();
     await jsonFetch(pinnedResourceUrl(sessionId), {
@@ -180,7 +180,7 @@ export function AddResourceMenu({ sessionId, variant = "button" }: { sessionId: 
               <p className={styles.emptyTitle}>{text("Nothing here yet", "这里还空着")}</p>
               <p className={styles.emptyText}>{text(
                 "Workbenches, files and pages you add stay with this conversation.",
-                "加进来的工作台、文件和网页会一直跟着这个会话。")}</p>
+                "加进来的工作台、文件和网页会一直跟着这个对话。")}</p>
             </div>
             {options}
           </>

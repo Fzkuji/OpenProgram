@@ -495,7 +495,7 @@ export const SEND_REFUSALS = {
 
 /** The states of a conversation in English and Chinese, the one that speaks for a group first (state/messages/conversation_state.py). */
 export const CONVERSATION_STATES = {
-  needs_input: ["Waiting for you", "等待你处理"],
+  needs_input: ["Waiting for you", "需要你处理"],
   failed: ["Failed", "失败"],
   working: ["Running", "运行中"],
   unread: ["Unread", "未读"],

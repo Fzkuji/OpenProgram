@@ -150,7 +150,7 @@ export function refusalText(error: unknown, text: Text): string {
     name_taken: ["There is already a collection with this name.", "已有同名的知识库。"],
     not_found: ["This collection is no longer there.", "此知识库已不存在。"],
     document_not_found: ["This document is no longer there, or was read again. Open it again.", "此文档已不存在或已重新读取，请重新打开。"],
-    conversation_not_found: ["This conversation is not stored yet.", "此会话尚未保存。"],
+    conversation_not_found: ["This conversation is not stored yet.", "此对话尚未保存。"],
     branch_not_found: ["This branch is no longer there.", "此分支已不存在。"],
     source_not_found: ["This source is no longer in the collection.", "知识库中已没有此来源。"],
     target_missing: ["Enter a path or a web address.", "请输入路径或网址。"],

@@ -43,7 +43,7 @@ export function RewindPicker() {
     <Dialog open onOpenChange={next => { if (!next) closeRewindPicker(); }}>
       <DialogContent
         showCloseButton={false}
-        aria-label={text("Rewind session", "回退会话")}
+        aria-label={text("Rewind session", "回退对话")}
         className="sm:max-w-lg"
         onOpenAutoFocus={event => {
           event.preventDefault();

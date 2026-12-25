@@ -57,7 +57,7 @@ export function SubAgentRow({ id, event, events, context, axis, runStart, indent
   const replyLine = event.result ? cleanRunTitle(event.result, text) : "";
   const facts = <>
     {event.job_id ? <ActivityKeyValue label={text("Job", "任务")} value={event.job_id} /> : null}
-    {event.agent_id ? <ActivityKeyValue label={text("Agent", "代理")} value={event.agent_id} /> : null}
+    {event.agent_id ? <ActivityKeyValue label={text("Agent", "Agent")} value={event.agent_id} /> : null}
     {event.context ? <ActivityKeyValue label={text("Context", "上下文")} value={event.context} /> : null}
     {event.closed_as ? <ActivityKeyValue label={text("Closed as", "结束方式")} value={event.closed_as} /> : null}
   </>;

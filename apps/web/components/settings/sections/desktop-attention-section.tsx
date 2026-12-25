@@ -41,7 +41,7 @@ export function DesktopAttentionSection() {
     <SettingsSection title={text("Notifications", "通知")}>
       <SettingsRow
         label={text("Notify when a session finishes or needs you while OpenProgram is in the background",
-          "OpenProgram 在后台时，会话完成或需要你回复就发通知")}
+          "OpenProgram 在后台时，对话完成或需要你回复就发通知")}
         htmlFor="desktop-notifications"
       >
         <Switch
@@ -72,7 +72,7 @@ export function DesktopAttentionSection() {
         />
       </SettingsRow>
       <SettingsRow
-        label={text("Keep the computer awake while a session is running", "会话运行时保持电脑不休眠")}
+        label={text("Keep the computer awake while a session is running", "对话运行时保持电脑不休眠")}
         htmlFor="desktop-keep-awake"
       >
         <Switch

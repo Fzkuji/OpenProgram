@@ -422,7 +422,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
           // The outside agent's own agents (Codex profiles, Claude Code's
           // agents); until the harness is read it has no choices to list.
           <PickRow
-            title={text("Agent", "智能体")}
+            title={text("Agent", "Agent")}
             value={harnessAgents.currentId}
             disabled={!harness.entry}
             groups={harnessAgents.shown.map((group) => ({
@@ -435,7 +435,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         {/* Rows, not a fragment: the list puts only its rows in its <ul>. */}
         {harness.harness ? null : (
           <PickRow
-            title={text("Agent", "智能体")}
+            title={text("Agent", "Agent")}
             value={agent.currentId ?? ""}
             groups={[
               { label: agent.liveAgents.length ? text("Chat", "对话") : undefined, options: agent.chatAgents.map((a) => ({ value: a.id, label: a.name || a.id, disabled: (agent.running && a.id !== agent.currentId) || agent.isCrossMode(a) })) },
@@ -469,7 +469,7 @@ function PhoneSettingsRows({ model, permission, permissionLabel, showEffort, hea
         <>
           <BlockTitle>{text("Knowledge", "知识库")}</BlockTitle>
           <List strong inset dividersIos>
-            <ToggleRow title={text("As the project and Agent", "跟随项目和智能体")} on={knowledge.choice === null}
+            <ToggleRow title={text("As the project and Agent", "跟随项目和 Agent")} on={knowledge.choice === null}
               flip={() => knowledge.choose(knowledge.choice === null ? knowledge.used.map((item) => item.id) : null)} />
             {knowledge.collections.map((item) => (
               <ToggleRow key={item.id} title={item.name} on={knowledge.used.some((used) => used.id === item.id)} flip={() => knowledge.toggle(item.id)} />

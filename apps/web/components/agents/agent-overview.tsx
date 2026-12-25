@@ -170,7 +170,7 @@ function QuickSettings({ draft, catalog, text, dirty, busy, formError, canStart,
         <label className={styles.dialogField} htmlFor="quick-description">{text("Description", "描述")}<Textarea id="quick-description" className={styles.descriptionField} rows={2} value={draft.description} maxLength={2000} onChange={(event) => update({ description: event.target.value })} placeholder={text("When to use this Agent", "说明何时使用此 Agent")} /></label>
         <div className={styles.quickModel}><ModelPicker draft={draft} update={update} text={text} catalog={catalog} announceEffortError={dirty} idPrefix="quick" /></div>
         <div className={styles.quickRow}>
-          <label htmlFor="quick-always-on"><strong>{text("Always-on", "常驻")}</strong><small>{text("Conversations wake on a schedule while you are away.", "你离开时会话按计划唤醒。")}</small></label>
+          <label htmlFor="quick-always-on"><strong>{text("Always-on", "常驻")}</strong><small>{text("Conversations wake on a schedule while you are away.", "你离开时对话按计划唤醒。")}</small></label>
           <Switch id="quick-always-on" checked={draft.always_on.enabled} onCheckedChange={(enabled) => update({ always_on: { ...draft.always_on, enabled } })} />
         </div>
         <div className={styles.quickRow}>

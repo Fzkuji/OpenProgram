@@ -171,7 +171,7 @@ const DICT = {
   "usage.col.function": { en: "Function", zh: "函数" },
 
   // Left sidebar nav (AppShell)
-  "nav.new_chat": { en: "New chat", zh: "新会话" },
+  "nav.new_chat": { en: "New chat", zh: "新对话" },
   "nav.functions": { en: "Functions", zh: "函数" },
   "nav.programs": { en: "Programs", zh: "程序" },
   "nav.agents": { en: "Agents", zh: "Agents" },
@@ -184,15 +184,15 @@ const DICT = {
   "nav.ability": { en: "Abilities", zh: "能力" },
   "nav.memory": { en: "Memory", zh: "记忆" },
   "nav.tasks": { en: "Tasks", zh: "任务" },
-  "nav.chats": { en: "Chats", zh: "会话历史" },
+  "nav.chats": { en: "Chats", zh: "对话历史" },
   "nav.history": { en: "History", zh: "历史" },
 
   // Sidebar secondary labels and actions
   "sidebar.refresh": { en: "Refresh", zh: "刷新" },
   "sidebar.show": { en: "Show", zh: "显示" },
   "sidebar.hide": { en: "Hide", zh: "隐藏" },
-  "sidebar.no_conversations": { en: "No conversations yet", zh: "暂无会话" },
-  "sidebar.delete_chat": { en: "Delete chat", zh: "删除会话" },
+  "sidebar.no_conversations": { en: "No conversations yet", zh: "暂无对话" },
+  "sidebar.delete_chat": { en: "Delete chat", zh: "删除对话" },
   "sidebar.cancel": { en: "Cancel", zh: "取消" },
   "sidebar.delete": { en: "Delete", zh: "删除" },
   "sidebar.untitled": { en: "Untitled", zh: "未命名" },
@@ -269,7 +269,7 @@ const DICT = {
   "right.no_execution": { en: "No execution selected.", zh: "未选择执行记录。" },
   "right.no_execution_hint": {
     en: "Click a node in the conversation tree to inspect its context and output.",
-    zh: "点击会话树中的节点查看它的上下文和输出。",
+    zh: "点击对话树中的节点查看它的上下文和输出。",
   },
   "right.branches": { en: "Branches", zh: "分支" },
   "right.selected": { en: "selected", zh: "已选择" },
@@ -279,11 +279,11 @@ const DICT = {
     en: "Attach selected branch(es) to another branch",
     zh: "把选中的分支附加到另一个分支",
   },
-  "right.this_session": { en: "This session", zh: "当前会话" },
-  "right.other_session": { en: "Other session...", zh: "其他会话..." },
+  "right.this_session": { en: "This session", zh: "当前对话" },
+  "right.other_session": { en: "Other session...", zh: "其他对话..." },
   "right.no_other_branches": {
     en: "No other branches in this session.",
-    zh: "当前会话没有其他分支。",
+    zh: "当前对话没有其他分支。",
   },
   "right.merge_ellipsis": { en: "Merge...", zh: "合并..." },
   "right.merge": { en: "Merge", zh: "合并" },

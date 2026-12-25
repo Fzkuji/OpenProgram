@@ -354,7 +354,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     removeSelection() {
       const { ids } = selection;
       askToDelete(
-        locale === "zh" ? `确定要删除选中的 ${ids.length} 个会话吗？`
+        locale === "zh" ? `确定要删除选中的 ${ids.length} 个对话吗？`
           : `Are you sure you want to delete ${ids.length} selected chats?`,
         () => {
           setSelection(EMPTY_SELECTION);
@@ -778,7 +778,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           </div>
         )}
         {!folded && section === "" && !pinnedChats.length && (projects.length > 0 || isEmpty) && groupedProjects.length === 0
-          ? (filtering ? nothing(text("No matches", "没有匹配的会话")) : listed ? nothing(t("sidebar.no_conversations")) : <ListSkeleton />)
+          ? (filtering ? nothing(text("No matches", "没有匹配的对话")) : listed ? nothing(t("sidebar.no_conversations")) : <ListSkeleton />)
           : null}
       </section>
     );
@@ -790,7 +790,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     </>
   ) : isEmpty && (!listed || (view.status === "archived" && (loadingMoreSessions || (!archivedLoaded && socketOpen)))) ? <ListSkeleton />
     : isEmpty ? nothing(filtering || totalConversations > 0 || (counts && counts.active + counts.archived > 0)
-      ? text("No matches", "没有匹配的会话")
+      ? text("No matches", "没有匹配的对话")
       : t("sidebar.no_conversations"))
     : sections.map((section) => {
     const folded = folds.folded(section.key);

@@ -332,7 +332,7 @@ class DshTurn:
             answer = server.request("session/new", {"cwd": cwd, "mcpServers": self._mcp_servers()}, timeout=120)
             session_id = (answer or {}).get("sessionId")
             if not session_id:
-                raise AppServerError(f"{self.label} did not start a session", zh=f"{self.label} 没有开始会话")
+                raise AppServerError(f"{self.label} did not start a session", zh=f"{self.label} 没有开始对话")
             options = self._options_of(answer)
             note = handoff.handoff_text(missed)
         if session_id not in loaded:

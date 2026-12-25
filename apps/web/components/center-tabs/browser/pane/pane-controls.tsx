@@ -71,7 +71,7 @@ export function CollapseToPipButton({ tabId }: { tabId: string }) {
   const targetId = usePipCollapseTarget(tabId);
   if (!targetId) return null;
   const targetTitle = tabs.find((tab) => tab.id === targetId)?.title
-    || text("that session", "该会话");
+    || text("that session", "该对话");
   const label = boundOwnerId
     ? text(
       `Return to the floating window in “${targetTitle}”`,

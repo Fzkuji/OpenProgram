@@ -146,9 +146,9 @@ export function SameSetupSection() {
       </SettingsSection>
 
       {moves.length ? (
-        <SettingsSection title={text("Conversations on their way", "正在移动的会话")}>
+        <SettingsSection title={text("Conversations on their way", "正在移动的对话")}>
           {moves.map((move) => (
-            <SettingsRow key={move.id} stacked label={move.title || text("Conversation", "会话")} action={<MoveButtons move={move} busy={busy !== null} act={act} />}>
+            <SettingsRow key={move.id} stacked label={move.title || text("Conversation", "对话")} action={<MoveButtons move={move} busy={busy !== null} act={act} />}>
               {move.state === "running" ? <MoveProgress move={move} /> : <MoveOutcome move={move} />}
             </SettingsRow>
           ))}

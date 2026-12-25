@@ -44,11 +44,11 @@ export type TrustAnswer = "files" | "always" | "off" | "reset";
 type Text = (en: string, zh: string) => string;
 
 export const kindName = (kind: TrustKind, text: Text): string => ({
-  instructions: text("Instructions to the agent", "给智能体的指令"),
+  instructions: text("Instructions to the agent", "给 Agent 的指令"),
   command: text("Slash command", "斜杠命令"),
-  agent: text("Agent", "智能体"),
+  agent: text("Agent", "Agent"),
   plugins: text("Plugins to load", "要加载的插件"),
-  settings: text("Settings of an outside agent; can hold hooks and permissions", "外部智能体的设置，可能包含 hook 和权限"),
+  settings: text("Settings of an outside agent; can hold hooks and permissions", "外部 Agent 的设置，可能包含 hook 和权限"),
   servers: text("MCP servers to start", "要启动的 MCP 服务器"),
   skill: text("Skill", "Skill"),
   script: text("Script that is run", "会运行的脚本"),
@@ -57,9 +57,9 @@ export const kindName = (kind: TrustKind, text: Text): string => ({
 
 /** What was said about the folder, in a sentence. */
 export function reviewWords(review: FolderReview, text: Text): string {
-  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和智能体在您信任之后才使用。");
+  if (review.by === "setting") return text("New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them.", "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和 Agent 在您信任之后才使用。");
   if (review.state === "all") {
-    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和智能体在您信任之后才使用。")
+    return review.by === "update" ? text("This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them.", "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和 Agent 在您信任之后才使用。")
       : text("Every file is used, later ones too.", "使用所有文件，包括以后新增的。");
   }
   if (review.state === "off") return text("None of these files is used, and nothing is asked.", "不使用其中任何文件，也不再询问。");
@@ -74,7 +74,7 @@ export function reviewWords(review: FolderReview, text: Text): string {
   ].filter(Boolean);
   if (!parts.length && review.computer && !review.engine) {
     return text(`The files on ${review.computer} are looked at when an outside agent works there. OpenProgram itself reads none of them.`,
-      `外部智能体在 ${review.computer} 上工作时才会查看其中的文件。OpenProgram 自身不读取它们。`);
+      `外部 Agent 在 ${review.computer} 上工作时才会查看其中的文件。OpenProgram 自身不读取它们。`);
   }
   return parts.length ? [...parts, text("A change asks again.", "文件有改动时会再次询问。")].join(text(" ", ""))
     : text("The folder has no such files.", "文件夹中没有这类文件。");

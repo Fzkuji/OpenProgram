@@ -89,7 +89,7 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
               {crossSession
                 ? text(
                     `started from session ${callerSessionTitle || callerSessionId}`,
-                    `由会话 ${callerSessionTitle || callerSessionId} 创建`,
+                    `由对话 ${callerSessionTitle || callerSessionId} 创建`,
                   )
                 : text(
                     "this branch was started by a task() call on another turn",
@@ -100,7 +100,7 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
           <HoverTip
             label={
               crossSession ? (
-                <ConversationOpenTip title={text("Open source conversation", "打开源会话")} />
+                <ConversationOpenTip title={text("Open source conversation", "打开源对话")} />
               ) : (
                 text("Switch back to the calling turn", "切回调用它的回合")
               )
@@ -114,7 +114,7 @@ export function SpawnedFromCard({ msg }: { msg: ChatMsg }) {
               onMouseLeave={() => switchIconRef.current?.stopAnimation?.()}
               aria-label={
                 crossSession
-                  ? text("Open source conversation", "打开源会话")
+                  ? text("Open source conversation", "打开源对话")
                   : text("Switch back to the calling turn", "切回调用它的回合")
               }
             >

@@ -32,8 +32,8 @@ export function noteText(note: ImportNote, text: Text): string {
     case "edited": return text("You edited the copy here. The update replaces it; the import can be undone.", "你修改过这里的副本。更新会替换它，可以撤销这次导入。");
     case "removed_here": return text("Imported before, and removed here.", "之前导入过，已在这里移除。");
     case "plugin_taken": return text("Another plugin of this name is installed. Uninstall it first.", "已安装同名的另一个插件，请先卸载它。");
-    case "rule_files": return text("Applies when the agent opens one of these files.", "智能体打开这些文件时生效。");
-    case "rule_described": return text("The agent reads it when the description fits the task.", "描述与任务相符时，智能体会读取它。");
+    case "rule_files": return text("Applies when the agent opens one of these files.", "Agent 打开这些文件时生效。");
+    case "rule_described": return text("The agent reads it when the description fits the task.", "描述与任务相符时，Agent 会读取它。");
     case "replaces": return text(`Replaces the present value: ${note.value}.`, `将替换当前的值：${note.value}。`);
     case "cwd": return text(`Was started in ${note.folder}. Here it starts in OpenProgram's own folder.`, `原来在 ${note.folder} 中启动，在这里从 OpenProgram 自己的文件夹启动。`);
     case "off": return text("Switched off there, and here.", "在原应用中已停用，在这里也停用。");

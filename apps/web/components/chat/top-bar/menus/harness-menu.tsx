@@ -186,7 +186,7 @@ export function HarnessBadge({ id }: { id: string }) {
       <HoverTip
         label={<TipBody
           title={text(`Harness: ${label}`, `Harness：${label}`)}
-          detail={text("The engine that runs this conversation's turns. Click to change.", "运行这个会话的引擎。点击更换。")}
+          detail={text("The engine that runs this conversation's turns. Click to change.", "运行这个对话的引擎。点击更换。")}
         />}
       >
         <DropdownMenuTrigger asChild>
@@ -322,7 +322,7 @@ export function HarnessAgentBadge({ id, state }: { id: string; state: HarnessSta
       <HoverTip
         label={<TipBody
           title={text(`Agent: ${label}`, `Agent：${label}`)}
-          detail={text(`What ${runner} runs this conversation with. Click to change.`, `${runner} 运行这个会话所用的设置。点击更换。`)}
+          detail={text(`What ${runner} runs this conversation with. Click to change.`, `${runner} 运行这个对话所用的设置。点击更换。`)}
         />}
       >
         <DropdownMenuTrigger asChild>
@@ -398,7 +398,7 @@ export function useHarnessAgents(state: HarnessState, onPicked: () => void) {
     { title: named ? null : text("Agent", "Agent"), kind: "default" },
     { title: text("Profiles", "配置"), kind: "profile" },
     { title: text("Personality", "性格"), kind: "personality" },
-    { title: text("Agents", "智能体"), kind: "agent" },
+    { title: text("Agents", "Agent"), kind: "agent" },
   ];
   const shown = groups.filter((g) => choices.some((a) => a.kind === g.kind));
   const label = (a: { id: string; label: string }) => agentRowLabel(a, text);

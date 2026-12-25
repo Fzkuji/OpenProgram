@@ -97,7 +97,7 @@ const HARNESS_LABELS: typeof MODE_LABELS = [
     zhDesc: "由 Codex 审核自己的授权请求",
   },
   {
-    value: "acceptEdits", en: "Ask for approval", zh: "需要批准", key: "3",
+    value: "acceptEdits", en: "Ask for approval", zh: "需要审批", key: "3",
     enDesc: "Works in the project; asks before anything else",
     zhDesc: "在项目内工作；其他操作先询问",
   },
@@ -212,13 +212,13 @@ const ACP_ASKS: Record<string, [en: string, zh: string]> = {
   pi: ["Pi runs its own tools without asking; only its extensions ask", "Pi 运行自带工具时不询问，只有扩展会询问"],
   goose: [
     "Asks you where Goose's mode requires approval; in its auto mode it asks nothing",
-    "Goose 的模式要求批准时询问你；auto 模式下不询问",
+    "Goose 的模式要求审批时询问你；auto 模式下不询问",
   ],
   copilot: ["Asks you before tools Copilot CLI has not been allowed to use", "Copilot CLI 使用未获允许的工具前询问你"],
 };
 const ACP_ASKS_OTHER: [en: string, zh: string] = [
   "Asks you when the agent requests approval; its own settings decide about what",
-  "智能体请求批准时询问你；哪些操作需要批准由它自己的设置决定",
+  "Agent 请求审批时询问你；哪些操作需要审批由它自己的设置决定",
 ];
 
 export function acpLabels(harness: string): typeof MODE_LABELS {
@@ -227,7 +227,7 @@ export function acpLabels(harness: string): typeof MODE_LABELS {
     {
       value: "bypass", en: "Full access", zh: "完全访问", key: "1",
       enDesc: "Approves everything the agent asks about",
-      zhDesc: "智能体请求批准时全部自动同意",
+      zhDesc: "Agent 请求批准时全部自动同意",
     },
     { value: "ask", en: "Ask", zh: "询问", key: "2", enDesc, zhDesc },
   ];

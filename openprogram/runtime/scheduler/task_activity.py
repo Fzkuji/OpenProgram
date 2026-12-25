@@ -306,7 +306,7 @@ def failure_reason(outcome: str, reason_code: str | None, seconds: float | None,
     code = reason_code or ""
     if code == "agent_runner_error":
         return {"en": f"The agent runner stopped with an error{after_en}.",
-                "zh": f"智能体运行器出错，{after_zh}停止。" if after_zh else "智能体运行器出错，运行停止。"}
+                "zh": f"Agent 运行器出错，{after_zh}停止。" if after_zh else "Agent 运行器出错，运行停止。"}
     if code == "time_limit":
         return {"en": f"It reached its time limit and was stopped{after_en}.",
                 "zh": f"到了运行时长上限，{after_zh}被停止。" if after_zh else "到了运行时长上限，被停止。"}

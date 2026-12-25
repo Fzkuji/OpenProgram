@@ -11,7 +11,7 @@ export function DensityToggle() {
   const { text } = useTranslation();
   const view = useRecentsView();
   if (view.groupBy !== "project") return null;
-  const choices = [["list", text("Chats as a list", "会话列成行"), List], ["squares", text("Chats as squares", "会话显示为色块"), LayoutGrid]] as const;
+  const choices = [["list", text("Chats as a list", "对话列成行"), List], ["squares", text("Chats as squares", "对话显示为色块"), LayoutGrid]] as const;
   return (
     <div role="radiogroup" aria-label={text("What cards show", "卡片内容")} data-flip="density" className="mr-[10px] flex shrink-0 items-center gap-[2px]">
       {choices.map(([density, label, Icon]) => (

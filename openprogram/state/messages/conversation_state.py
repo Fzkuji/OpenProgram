@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 #: Each state in English and Chinese, the one that speaks for a group first.
 WORDS: dict[str, tuple[str, str]] = {
-    "needs_input": ("Waiting for you", "等待你处理"),
+    "needs_input": ("Waiting for you", "需要你处理"),
     "failed": ("Failed", "失败"),
     "working": ("Running", "运行中"),
     "unread": ("Unread", "未读"),

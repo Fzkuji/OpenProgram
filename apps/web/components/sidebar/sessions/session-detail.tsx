@@ -176,7 +176,7 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
   // No chats at all: nothing to point at either.
   if (!id) return null;
   return (
-    <section aria-label={text("Conversation details", "会话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
+    <section aria-label={text("Conversation details", "对话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
       data-session-detail={id ?? ""} data-folded={folded || undefined} data-flip="detail" data-wide-list={wide}>
       <MovesOn form={String(folded)} />
       <Details id={id} folded={folded} low={low} />

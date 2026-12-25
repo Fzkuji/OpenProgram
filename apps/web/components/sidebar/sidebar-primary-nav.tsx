@@ -323,7 +323,7 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ line, active, abilityHre
 
   // A quiet number: how many Inbox items need the user; nothing at zero.
   const inboxCount = inbox.length > 0 ? (
-    <span className="ml-auto text-fs-xs text-text-muted" aria-label={text(`${inbox.length} need you`, `${inbox.length} 项等你处理`)}>
+    <span className="ml-auto text-fs-xs text-text-muted" aria-label={text(`${inbox.length} need you`, `${inbox.length} 项需要你处理`)}>
       {inbox.length > 99 ? "99+" : inbox.length}
     </span>
   ) : undefined;

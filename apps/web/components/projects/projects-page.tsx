@@ -706,7 +706,7 @@ export function ProjectsPage({
                 compact
                 icon={<ProjectGlyph size={20} />}
                 title={projects.length ? text("Select a project", "选择一个项目") : text("No projects yet", "还没有项目")}
-                description={text("A project is a folder on a device, and its chats run there. Its chats, default settings and permission rules travel with it.", "项目对应某台设备上的一个文件夹，其会话在那里运行。会话、默认设置和权限规则随项目保存。")}
+                description={text("A project is a folder on a device, and its chats run there. Its chats, default settings and permission rules travel with it.", "项目对应某台设备上的一个文件夹，其对话在那里运行。对话、默认设置和权限规则随项目保存。")}
                 action={projects.length ? undefined : <Button onClick={addProject}><SolarIcon name="add-folder" size={16} motionPreset="none" aria-hidden="true" />{text("Add project folder…", "添加项目文件夹…")}</Button>}
               />
             ) : (
@@ -722,7 +722,7 @@ export function ProjectsPage({
                       </HoverTip>
                       {selected.is_default ? (
                         <span className={styles.detailNote}>
-                          {text("Chats outside any project, and the personal memory every project reads.", "不属于任何项目的会话，以及每个项目都会读的个人记忆。")}
+                          {text("Chats outside any project, and the personal memory every project reads.", "不属于任何项目的对话，以及每个项目都会读的个人记忆。")}
                         </span>
                       ) : (
                         <HoverTip label={selected.path}>
@@ -797,7 +797,7 @@ export function ProjectsPage({
                       className={SECTION_OPTION}
                     >
                       {tk === "chats"
-                        ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{chatCounts?.[selected.id]}</span></>
+                        ? <>{text("Chats", "对话")} <span className={shared.tabCountQuiet}>{chatCounts?.[selected.id]}</span></>
                         : tk === "board"
                         ? text("Board", "看板")
                         : tk === "workbenches"
@@ -893,7 +893,7 @@ export function ProjectsPage({
                           {({ active: text("Active", "进行中"), paused: text("Paused", "已暂停"), done: text("Done", "已完成") } as Record<string, string>)[selected.status] ?? selected.status}
                         </span>
                       </SettingsRow>
-                      <SettingsRow label={text("Chats", "会话数")}>
+                      <SettingsRow label={text("Chats", "对话数")}>
                         <span className="text-fs-base text-text-muted">{chatCounts?.[selected.id]}</span>
                       </SettingsRow>
                       <SettingsRow label="ID">

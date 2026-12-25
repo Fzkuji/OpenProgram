@@ -57,7 +57,7 @@ export function modelItems(rows: ModelRow[], now: ModelChoice): PickerItem<{ pro
 export function namedModel(text: string, rows: ModelRow[], now: ModelChoice): { provider: string; model: string } | { error: string } {
   const wanted = text.trim().toLowerCase();
   if (['auto', 'auto/auto'].includes(wanted) && !rows.some((row) => now.harness && row.id.toLowerCase() === 'auto')) {
-    if (now.harness) return { error: tr('Auto is not offered in a conversation another agent runs. /harness openprogram switches back.', '由其他 Agent 运行的会话不提供 Auto。/harness openprogram 可切换回来。') };
+    if (now.harness) return { error: tr('Auto is not offered in a conversation another agent runs. /harness openprogram switches back.', '由其他 Agent 运行的对话不提供 Auto。/harness openprogram 可切换回来。') };
     return rows.length ? { provider: AUTO.provider, model: AUTO.model } : { error: tr('No model is enabled for Auto to choose from. Enable one in Settings, or /login <provider>.', '没有可供 Auto 选择的已启用模型。请在设置中启用，或使用 /login <provider>。') };
   }
   const full = rows.filter((row) => [`${row.provider}/${row.id}`, `${row.provider}:${row.id}`].some((name) => name.toLowerCase() === wanted));

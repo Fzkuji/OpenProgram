@@ -69,7 +69,7 @@ function formatArgLines(
 /** The rows of an approval, in the web card's order of scopes. */
 const SCOPES = (): Array<[scope: string, label: string]> => [
   ['once', tr('Allow once', '允许一次')],
-  ['session', tr('Allow in this conversation', '在此会话中允许')],
+  ['session', tr('Allow in this conversation', '在此对话中允许')],
   ['always', tr('Always allow in this project', '在此项目中始终允许')],
 ];
 const DENY = () => tr('Deny', '拒绝');

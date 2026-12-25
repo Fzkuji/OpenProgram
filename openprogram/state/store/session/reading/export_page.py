@@ -43,7 +43,7 @@ _WORDS: dict[str, dict[str, str]] = {
     "zh": {
         "lang": "zh-CN", "user": "用户", "assistant": "助手", "thinking": "思考", "call": "工具调用",
         "arguments": "参数", "result": "结果", "messages": "条消息",
-        "session": "会话", "exported": "导出于", "shared": "分享于", "image": "图片", "steer": "运行中补充",
+        "session": "对话", "exported": "导出于", "shared": "分享于", "image": "图片", "steer": "运行中补充",
         "compaction summary": "较早消息的摘要",
     },
 }

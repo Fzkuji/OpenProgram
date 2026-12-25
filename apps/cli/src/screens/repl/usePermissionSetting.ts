@@ -173,7 +173,7 @@ export function usePermissionSetting(
     }
     if (pending.current) { pending.current.wanted = pick(pending.current.wanted); return; }
     if (client.getState() !== 'connected' || branch === undefined || !snapshot) {
-      reportRef.current(tr('Permission settings are unavailable. Reconnect or wait for session loading.', '权限设置不可用。请重新连接，或等待会话加载。'));
+      reportRef.current(tr('Permission settings are unavailable. Reconnect or wait for session loading.', '权限设置不可用。请重新连接，或等待对话加载。'));
       return;
     }
     write(sessionId, branch, pick(snapshot.mode), snapshot.version);

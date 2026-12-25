@@ -441,7 +441,7 @@ def start_new_conversation(
         return route
     agent_id, _session_key, base_key = route
     if base_key is None:
-        return tr("This chat is bound to one conversation and cannot start another.", "这个对话固定绑定在一个会话上，不能重开。")
+        return tr("This chat is bound to one conversation and cannot start another.", "这个聊天固定绑定在一个对话上，不能重开。")
     # 这个锁在一轮期间一直被持有, 不限时等就等于等这一轮跑完.
     with _acquire_session_lock(_session_key, timeout=RUN_SLOT_WAIT_SECONDS) as acquired:
         if not acquired:

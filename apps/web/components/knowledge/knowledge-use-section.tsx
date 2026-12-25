@@ -50,8 +50,8 @@ export function KnowledgeUseSection({ kind, member }: { kind: "projects" | "agen
     <SettingsSection
       title={text("Knowledge", "知识库")}
       description={kind === "projects"
-        ? text("Collections the conversations of this project search. A switch applies at once.", "此项目的会话搜索的知识库。开关立即生效。")
-        : text("Collections the conversations of this Agent search. A switch applies at once.", "此智能体的会话搜索的知识库。开关立即生效。")}
+        ? text("Collections the conversations of this project search. A switch applies at once.", "此项目的对话搜索的知识库。开关立即生效。")
+        : text("Collections the conversations of this Agent search. A switch applies at once.", "此 Agent 的对话搜索的知识库。开关立即生效。")}
       action={<Button type="button" variant="elevated" onClick={() => navigate("/knowledge")}>{text("Manage", "管理")}</Button>}
     >
       {!list ? (refused ? <p role="alert" className="pt-4 text-fs-sm text-destructive">{refused}</p>
@@ -59,7 +59,7 @@ export function KnowledgeUseSection({ kind, member }: { kind: "projects" | "agen
         const id = `knowledge-${kind}-${member}-${item.id}`;
         return (
           <SettingsRow key={item.id} label={item.name} htmlFor={id} description={[
-            item.everywhere ? text("Used by every conversation", "所有会话都使用") : item.description, documentCount(item.documents, text),
+            item.everywhere ? text("Used by every conversation", "所有对话都使用") : item.description, documentCount(item.documents, text),
           ].filter(Boolean).join(" · ")}>
             <Switch id={id} checked={item.everywhere || item[kind].includes(member)} disabled={item.everywhere || busy === item.id}
               onCheckedChange={(on) => void use(item, on)} />

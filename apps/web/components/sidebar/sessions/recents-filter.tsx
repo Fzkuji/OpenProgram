@@ -262,7 +262,7 @@ export function RecentsFilter({
           <>
             <DropdownMenuSeparator className={MENU_SEPARATOR} />
             <DropdownMenuItem onSelect={onArchiveOldChats} className={rowCls}>
-              <MenuRow glyph="archive" label={text("Archive old chats…", "归档旧会话…")} />
+              <MenuRow glyph="archive" label={text("Archive old chats…", "归档旧对话…")} />
             </DropdownMenuItem>
           </>
         ) : null}

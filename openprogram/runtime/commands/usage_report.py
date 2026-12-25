@@ -80,7 +80,7 @@ def report(days: int = DEFAULT_DAYS, *, ledger=None, now: float | None = None) -
     lines.append(tr(f"{total.events:,} model calls in {conversations:,} conversations: "
                     f"{_tokens(total.total_tokens)} tokens "
                     f"({_tokens(prompt_tokens)} in, {_tokens(total.output_tokens)} out).",
-                    f"{conversations:,} 个会话中共 {total.events:,} 次模型调用：{_tokens(total.total_tokens)} token"
+                    f"{conversations:,} 个对话中共 {total.events:,} 次模型调用：{_tokens(total.total_tokens)} token"
                     f"（输入 {_tokens(prompt_tokens)}，输出 {_tokens(total.output_tokens)}）。"))
     lines.append(tr(f"The cache served {cache_share:.0%} of the input "
                     f"({_tokens(total.cache_read_tokens)} tokens).",
