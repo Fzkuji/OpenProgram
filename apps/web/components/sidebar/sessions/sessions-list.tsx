@@ -235,8 +235,8 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     requestMoreSessions({ includeArchived: true });
   }, [projectMode, view.status, archivedLoaded, loadingMoreSessions]);
   useEffect(() => {
-    if (!socketOpen) requestedArchiveRef.current = false;
-  }, [socketOpen]);
+    if (!socketOpen || archivedLoaded) requestedArchiveRef.current = false;
+  }, [socketOpen, archivedLoaded]);
 
   // Transient "Link copied" toast.
   const [toast, setToast] = useState<string | null>(null);
@@ -625,11 +625,11 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
   // Read as the list's end was reached, the older chats changed the cards that
   // were being scrolled past: all of them are read ahead of that.
-  // Once per connection: an answer that still has more is not asked for again.
+  // Once until nothing is missing: an answer that still has more is not asked for again.
   const readAhead = useRef(false);
   useEffect(() => {
-    if (!socketOpen) { readAhead.current = false; return; }
-    if (readAhead.current || !projectMode || !listed || !hasMoreSessions || loadingMoreSessions || (counts?.active ?? 0) > READ_ALL) return;
+    if (!socketOpen || !hasMoreSessions) { readAhead.current = false; return; }
+    if (readAhead.current || !projectMode || !listed || loadingMoreSessions || (counts?.active ?? 0) > READ_ALL) return;
     return onStartupReady(() => { readAhead.current = requestMoreSessions({ limit: READ_ALL }) !== false; });
   }, [projectMode, listed, socketOpen, hasMoreSessions, loadingMoreSessions, counts?.active]);
   useEffect(keepProjectColumns);

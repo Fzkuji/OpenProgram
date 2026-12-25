@@ -10,6 +10,7 @@ import time
 from typing import Callable, Iterable
 
 from openprogram.host._platform import changes
+from openprogram.state.store.catalog.catalog import Changed
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC, first_list_served
 
 _log = logging.getLogger(__name__)
@@ -178,6 +179,28 @@ def build_session_row(session_id: str) -> dict | None:
     return _format_session_row(row, _project_names(), app_activity) if row else None
 
 
+def _rows_of(session_ids: Iterable[str], *, local_only: bool = False) -> dict[str, dict]:
+    """The rows the list has for these conversations, also of one that is on a linked computer now. None for a private
+    one, one that is still arriving from another computer, and one without a title or a message: no list has it."""
+    from openprogram.interfaces.server.remote_machines.links import remote_session_rows
+    from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+    from openprogram.runtime.context.session_database import default_db
+
+    database, project_name = default_db(), _project_names()
+    rows: dict[str, dict] = {}
+    not_here: list[str] = []
+    for session_id in session_ids:
+        held = database.listed_session(session_id)
+        if held is None:
+            not_here.append(session_id)
+        elif not held.get("private") and not held.get("arriving") and (
+                row := _format_session_row(held, project_name, app_activity)) is not None:
+            rows[session_id] = row
+    if not local_only:
+        rows.update((row["id"], row) for row in remote_session_rows(set(), not_here))
+    return rows
+
+
 #: The rows of the list's first page. When more changed at once, that page goes to the clients in their place.
 _PAGE_ROWS = 150
 #: What changed within this long is told together.
@@ -229,8 +252,7 @@ class ListSender:
     def tell(self) -> None:
         """Send what changed since the last look."""
         from openprogram.interfaces.server import server as _s
-        from openprogram.interfaces.server.remote_machines.links import out_of_reach, remote_session_rows
-        from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+        from openprogram.interfaces.server.remote_machines.links import out_of_reach
         from openprogram.interfaces.server.websocket_actions.project import _projects_changed
         from openprogram.runtime.context.session_database import default_db
 
@@ -239,16 +261,17 @@ class ListSender:
         if self._stamp is None:
             self._stamp, self._counts = database.catalog.latest(), list_counts()
         changed = database.catalog.changes(self._stamp)
-        rows, not_here, gone, running = [], [], [], {}
-        project_name = _project_names()
+        rows, gone, running, shorter = [], [], {}, False
+        deleted = set(changed.gone)
         looked_at = dict.fromkeys([*(found.id for found in changed.rows), *changed.gone, *asked])
+        listed = _rows_of(looked_at)
         for session_id in looked_at:
-            held = database.listed_session(session_id)
-            if held is None:
-                not_here.append(session_id)
-                continue
-            row = _format_session_row(held, project_name, app_activity)
-            if row is None or row.get("private") or held.get("arriving"):
+            row = listed.get(session_id)
+            if row is None:
+                if session_id not in deleted and out_of_reach(session_id):
+                    shorter = True      # not deleted: the list goes out without it, and a client keeps its draft
+                elif session_id in deleted or (session_id in asked and not database.is_there(session_id)):
+                    gone.append(session_id)
                 continue
             if row["status"] == "running":
                 # The steps of a turn change only its time and its last words: they go out with its end.
@@ -256,16 +279,6 @@ class ListSender:
                 if running[session_id] == self._running.get(session_id) and session_id not in asked:
                     continue
             rows.append(row)
-        linked = {row["id"]: row for row in remote_session_rows(set(), not_here)}
-        rows += linked.values()
-        deleted, shorter = set(changed.gone), False
-        for session_id in not_here:
-            if session_id in linked:
-                continue
-            if session_id not in deleted and out_of_reach(session_id):
-                shorter = True      # not deleted: the list goes out without it, and a client keeps its draft
-            elif session_id in deleted or (session_id in asked and not database.is_there(session_id)):
-                gone.append(session_id)
         counts = list_counts() if rows or gone or shorter else self._counts
         if counts["projects"].keys() != self._counts["projects"].keys():
             _projects_changed()     # a conversation can bring its project with it
@@ -274,7 +287,7 @@ class ListSender:
             broadcast_sessions_list()
         for row in () if many else rows:
             # By the machine another computer's Worker knows that the row is not one of this computer.
-            machine = {"machine_id": row["machine_id"]} if row["id"] in linked else {}
+            machine = {"machine_id": row["machine_id"]} if row.get("machine_id") else {}
             _s._broadcast(json.dumps({"type": "session_updated", "data": row, **machine}, default=str))
         for session_id in gone:
             _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
@@ -474,6 +487,17 @@ def _list_stamp(catalog) -> str:
 _STAMP_LASTS_MS = 29 * 86_400_000
 
 
+def _changes_after(stamp: str) -> Changed | None:
+    """What the catalog says changed after ``stamp``, or ``None`` when that cannot be told."""
+    from openprogram.runtime.context.session_database import default_db
+
+    catalog = default_db().catalog
+    made, _, last = stamp.partition(":")
+    if made != str(catalog.compared) or not last.isdigit() or int(last) < time.time() * 1000 - _STAMP_LASTS_MS:
+        return None
+    return catalog.changes(int(last))
+
+
 def build_sessions_since(stamp: str, *, include_archived: bool = True) -> dict | None:
     """What changed in this computer's list after ``stamp``, or ``None`` when that cannot be told.
 
@@ -484,27 +508,34 @@ def build_sessions_since(stamp: str, *, include_archived: bool = True) -> dict |
     it (``app_activity``) change without one, and ``get_running_sessions`` and
     ``session_updated`` tell those.
     """
-    from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+    changed = _changes_after(stamp)
+    if changed is None:
+        return None
+    ids = [found.id for found in changed.rows]
+    rows = {id: row for id, row in _rows_of(ids, local_only=True).items() if include_archived or not row["archived"]}
+    return {"rows": list(rows.values()), "removed": [*changed.gone, *(id for id in ids if id not in rows)],
+            "stamp": f"{stamp.partition(':')[0]}:{changed.stamp}"}
+
+
+def build_page_since(stamp: str, **page) -> dict:
+    """The first page (``build_sessions_page``) for a client that holds more rows than the page has.
+
+    ``changed`` has the other rows that changed after ``stamp``, archived ones too, and ``removed`` the ids of
+    the conversations that were deleted. Both are left out when that cannot be told: the page is then all the client
+    knows. The new ``stamp`` is the one to ask with the next time.
+    """
     from openprogram.runtime.context.session_database import default_db
 
-    database = default_db()
-    catalog = database.catalog
-    made, _, last = stamp.partition(":")
-    if made != str(catalog.compared) or not last.isdigit() or int(last) < time.time() * 1000 - _STAMP_LASTS_MS:
-        return None
-    changed = catalog.changes(int(last))
-    project_name = _project_names()
-    rows: list[dict] = []
-    removed = list(changed.gone)
-    for found in changed.rows:
-        row = database.listed_session(found.id)
-        # A private one, or one that is still arriving from another computer, is in no list.
-        if (row is None or row.get("private") or row.get("arriving") or not _row_visible(row)
-                or (row.get("archived") and not include_archived)):
-            removed.append(found.id)
-        elif (formatted := _format_session_row(row, project_name, app_activity)) is not None:
-            rows.append(formatted)
-    return {"rows": rows, "removed": removed, "stamp": f"{made}:{changed.stamp}"}
+    # Read first: a change while the page is made is told again, not left out.
+    beside: dict = {"stamp": _list_stamp(default_db().catalog)}
+    found = _changes_after(stamp)
+    rows = _rows_of([*(row.id for row in found.rows), *found.gone], local_only=page.get("local_only", False)) if found is not None else {}
+    built = build_sessions_page(**page)
+    if found is not None:
+        shown = {row["id"] for row in built["rows"]}
+        beside["changed"] = [row for id, row in rows.items() if id not in shown]
+        beside["removed"] = [id for id in found.gone if id not in rows]
+    return {**built, "beside": beside}
 
 
 def _with_fields(rows: list[dict], fields: object) -> list[dict]:
@@ -529,7 +560,8 @@ def build_sessions_list(*, local_only: bool = False) -> list[dict]:
 
 
 def broadcast_sessions_list() -> None:
-    """Broadcast the prioritized page-1 session list to every connected client."""
+    """Tell every client that the list changed in many places. Each asks again for what changed; the page is for
+    those of 1.16.1, which take its rows."""
     from openprogram.interfaces.server import server as _s
     page = build_sessions_page(include_archived=False, limit=_PAGE_ROWS)
     _s._broadcast(json.dumps({
@@ -557,7 +589,8 @@ async def handle_list_sessions(ws, cmd: dict):
     A client that keeps the list sends ``since``: the ``stamp`` of the list it
     has, or an empty text for none. It gets a ``stamp`` with the whole list,
     and from then on only what changed (``changes: true``). ``fields`` names
-    the fields of a row the client reads.
+    the fields of a row the client reads. With ``limit`` the answer is the
+    first page, and beside it what else changed (``build_page_since``).
     """
     local_only = cmd.get("local_only") is True
     include_archived = cmd.get("include_archived")
@@ -591,8 +624,9 @@ async def handle_list_sessions(ws, cmd: dict):
                                            "has_more": False, "stamp": whole["stamp"]}, default=str))
         first_list_served.set()
         return
+    is_first_page = limit is not None and before_ts is None and project_id is None
     page = await asyncio.to_thread(
-        build_sessions_page,
+        functools.partial(build_page_since, since) if isinstance(since, str) and is_first_page else build_sessions_page,
         local_only=local_only,
         include_archived=include_archived,
         limit=limit,
@@ -610,6 +644,7 @@ async def handle_list_sessions(ws, cmd: dict):
         "include_archived": include_archived,
         "local_only": local_only,
         "project_id": project_id,
+        **page.get("beside", {}),
     }
     if cmd.get("request_id") is not None:
         payload["request_id"] = cmd.get("request_id")

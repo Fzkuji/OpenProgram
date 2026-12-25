@@ -204,7 +204,7 @@ const normalizePermissionMode = (raw: string): PermissionMode | null => {
 };
 
 /** Everything /resume shows: the conversations, which of them run, and the computers they are on. */
-function refreshConversations(client: SlashContext['client']): void {
+export function refreshConversations(client: SlashContext['client']): void {
   client.send({ action: 'list_sessions', include_archived: false });
   client.send({ action: 'get_running_sessions' });
   client.send({ action: 'list_machines' });

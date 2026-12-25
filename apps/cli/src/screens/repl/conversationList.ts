@@ -22,16 +22,12 @@ const LOCAL = 'local';
 
 /** The list after one frame: the same object when the frame changes nothing in it. */
 export function applyListFrame(list: ConversationList, ev: WsEnvelope): ConversationList {
-  const frame = ev as { type: string; session_id?: string; data?: unknown; broadcast?: boolean; append?: boolean };
+  const frame = ev as { type: string; session_id?: string; data?: unknown; broadcast?: boolean };
   const data = (frame.data ?? {}) as Record<string, unknown>;
   switch (frame.type) {
-    case 'sessions_list': {
-      const rows = (frame.data ?? []) as PastConversation[];
-      if (!frame.broadcast && !frame.append) return { ...list, rows };
-      // A broadcast holds the first page only: the rest stays as it was.
-      const fresh = new Map(rows.map((row) => [row.id, row]));
-      return { ...list, rows: [...rows, ...list.rows.filter((row) => !fresh.has(row.id))] };
-    }
+    case 'sessions_list':
+      // A broadcast says that much changed: the list is asked for again (useWsEvents).
+      return frame.broadcast ? list : { ...list, rows: (frame.data ?? []) as PastConversation[] };
     case 'session_updated': {
       const id = (data.id ?? data.session_id) as string | undefined;
       if (!id) return list;

@@ -216,11 +216,11 @@ export function ChatsPage({
 
   // Hydrate archived sessions on demand when History is opened.
   useEffect(() => {
-    if (!wsOpen) {
+    if (!wsOpen || archivedLoaded) {
       requestedArchiveRef.current = false;
       return;
     }
-    if (!archivedLoaded && !loadingMoreSessions && !requestedArchiveRef.current) {
+    if (!loadingMoreSessions && !requestedArchiveRef.current) {
       requestedArchiveRef.current = true;
       requestMoreSessions({ includeArchived: true });
     }

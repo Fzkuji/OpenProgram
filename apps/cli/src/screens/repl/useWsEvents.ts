@@ -48,6 +48,7 @@ import type {
   SessionAliasRow,
   ThinkingEffort,
 } from './types.js';
+import { refreshConversations } from '../../commands/handler.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
 import { tr } from '../../i18n.js';
 
@@ -596,7 +597,10 @@ export function useWsEvents(ctx: WsEventsCtx) {
 
     const off = client.on((ev: WsEnvelope) => {
       const c = ctxRef.current;
-      if (c.listOpen) c.setConversations((list) => applyListFrame(list, ev));
+      if (c.listOpen) {
+        c.setConversations((list) => applyListFrame(list, ev));
+        if (ev.type === 'sessions_list' && ev.broadcast) refreshConversations(client);
+      }
       const markSessionLive = (convId?: string) => {
         if (!convId) return;
         c.setSessionLiveByConv((m) => ({ ...m, [convId]: true }));
@@ -1027,6 +1031,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         reads.current.retire();
         current.turn.disconnected(current.conversationId);
       }
+      if (state === 'connected' && current.listOpen) refreshConversations(client);
       if (state === 'connected' && current.conversationId) {
         checkRun(current, current.conversationId, undefined, current.turn.waitingForView ? 'recover' : 'open', 0, true);
       }

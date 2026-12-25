@@ -7,13 +7,14 @@ import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { cacheSessionList } from "@/lib/mobile/session-list-cache";
 import { markListArrived } from "@/lib/net/startup-ready";
+import { noteListStamp, requestFirstPage } from "@/lib/net/ws/session-list-requests";
 import { getSocket } from "@/lib/net/ws/socket";
 import {
   clearChannelRollback,
   confirmChannelRollback,
   consumeChannelRollback,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
-import { applyConversationChannelState, newSession } from "@/lib/runtime-bridge/session/conversations";
+import { applyConversationChannelState } from "@/lib/runtime-bridge/session/conversations";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import type { ConversationCounts } from "@/lib/session-store/types";
@@ -21,7 +22,7 @@ import { conversationSummary } from "@/lib/session-store/conversation-summary";
 import { recentConversations } from "@/lib/session-store/conversation-views";
 import { chatAckIsActive, isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { visibleSessionIds } from "@/lib/tabs/navigation/shell-session";
-import type { FrameHandlers } from "./frame";
+import type { FrameConnection, FrameHandlers } from "./frame";
 
 interface SessionRow {
   id: string;
@@ -86,6 +87,10 @@ export interface SessionsListMeta {
   counts?: ConversationCounts;
   include_archived?: boolean;
   project_id?: string | null;
+  /** Beside page 1, when the server could tell what changed since the last one:
+   *  the other rows that changed, and the ids of deleted conversations. */
+  changed?: SessionRow[];
+  removed?: string[];
   from_cache?: boolean;
 }
 
@@ -119,9 +124,6 @@ function keepListForNextStart(): void {
   cacheSessionList(() => recentConversations(useSessionStore.getState().conversations));
 }
 
-/** 上一条 sessions_list 消息里的会话 id 集合（首条到达前为 null）。 */
-let prevServerListedIds: Set<string> | null = null;
-
 export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta): void {
   const rows = Array.isArray(data) ? data : [];
   const held = useSessionStore.getState().conversations;
@@ -151,40 +153,27 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
     return;
   }
 
-  const serverIds = new Set(rows.map((c) => c.id));
-  const partialFirstPage = meta?.include_archived === false;
-  const hasMore = !!meta?.has_more;
-  const cursor = meta?.next_cursor ?? null;
-
-  const kept = Object.values(held).filter((conv) => {
-    // No list names a private chat; its tab shows it until it is closed.
-    if (serverIds.has(conv.id) || conv.private) return true;
-    if (!partialFirstPage) return false;
-    // Keep hydrated archived rows and older active pages when receiving page 1.
-    if (conv.archived || conv.id === useSessionStore.getState().currentSessionId) return true;
-    return hasMore && cursor != null && (conv.updated_at || conv.created_at || 0) <= cursor;
-  });
+  const sid = useSessionStore.getState().currentSessionId;
+  // The rows take the place of all that is held but private chats, which no list names, and the open one. Beside what
+  // changed since the last list, the other rows of this computer stay; a linked one's are read again.
+  const kept = Object.values(held).filter((conv) =>
+    conv.private || conv.id === sid || (meta?.removed && !conv.machine_id));
   const convs = new Map(kept.map((conv) => [conv.id, conv]));
-  for (const c of rows) if (c?.id) convs.set(c.id, takeRow(c));
+  const listed = [...(meta?.changed ?? []), ...rows].filter((c) => c?.id);
+  for (const c of listed) convs.set(c.id, takeRow(c));
 
   if (!meta?.from_cache) {
     const archivedLoaded = meta?.include_archived !== undefined ? !!meta.include_archived : true;
     useSessionStore.getState().setConversations([...convs.values()], {
       counts: meta?.counts,
       archivedLoaded,
-      hasMoreSessions: hasMore,
-      nextSessionsCursor: cursor,
+      hasMoreSessions: !!meta?.has_more,
+      nextSessionsCursor: meta?.next_cursor ?? null,
       loadingMoreSessions: false,
     });
-    const sid = useSessionStore.getState().currentSessionId;
     markListArrived(sid ?? null);
     keepListForNextStart();
-    for (const c of rows) if (c?.id) readListedDraft(c.id);
-
-    if (sid && !convs.has(sid) && !hasMore && prevServerListedIds?.has(sid)) {
-      newSession();
-    }
-    prevServerListedIds = serverIds;
+    for (const c of listed) readListedDraft(c.id);
   } else {
     useSessionStore.getState().setConversations([...convs.values()]);
   }
@@ -256,19 +245,27 @@ export function handleSessionUpdated(row: SessionRow | null): void {
   readListedDraft(row.id);
 }
 
+/** The server has the conversation no longer. In the window that asked for it, this can come before the answer; in
+ *  the others it is the only word. */
+function conversationDeleted(sid: string, connection: FrameConnection): void {
+  if (!connection.current() || confirmSessionDeletion(sid, connection.socket)) return;
+  void import("@/lib/tabs/navigation/open-session").then(({ forgetDeletedSession }) => {
+    if (connection.current()) forgetDeletedSession(sid);
+  });
+}
+
 let projectsChangedQueued = false;
 
 export const sessionListFrames: FrameHandlers = {
-  sessions_list: (msg) => {
+  sessions_list: (msg, connection) => {
     const d = msg.data;
-    const envelope = msg as {
-      append?: boolean;
-      has_more?: boolean;
-      next_cursor?: number | null;
-      counts?: ConversationCounts;
-      include_archived?: boolean;
-      project_id?: string | null;
-    };
+    const envelope = msg as Omit<SessionsListMeta, "from_cache"> & { broadcast?: boolean; stamp?: string };
+    // Much changed at once. The page sent with it does not name all of it.
+    if (envelope.broadcast) {
+      requestFirstPage(connection);
+      return;
+    }
+    if (envelope.stamp) noteListStamp(envelope.stamp);
     handleSessionsList((d ?? []) as never, {
       append: envelope.append,
       has_more: envelope.has_more,
@@ -276,7 +273,10 @@ export const sessionListFrames: FrameHandlers = {
       counts: envelope.counts,
       include_archived: envelope.include_archived,
       project_id: envelope.project_id,
+      changed: envelope.changed,
+      removed: envelope.removed,
     });
+    for (const sid of envelope.removed ?? []) conversationDeleted(sid, connection);
     if (Array.isArray(d)) {
       if (envelope.append || envelope.project_id) useAppActivity.getState().merge(d);
       else useAppActivity.getState().seed(d);
@@ -292,15 +292,8 @@ export const sessionListFrames: FrameHandlers = {
     handleArchiveSyncState((d ?? null) as never);
   },
   session_deleted: (msg, connection) => {
-    // The broadcast can beat the direct reply, including on the
-    // requesting socket. In other windows it is the only confirmation.
     const sid = (msg as { session_id?: string }).session_id;
-    if (typeof sid === "string" && sid && connection.current() && !confirmSessionDeletion(sid, connection.socket)) {
-      void import("@/lib/tabs/navigation/open-session").then(({ forgetDeletedSession }) => {
-        if (!connection.current()) return;
-        forgetDeletedSession(sid);
-      });
-    }
+    if (sid) conversationDeleted(sid, connection);
   },
   session_channel_updated: ({ data: d }) => {
     const sid = d?.session_id as string | undefined;

@@ -1,7 +1,28 @@
+import { HISTORY_PROTOCOL } from "@/lib/chat/history/session-history";
 import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 
 /** What the page asks or tells the Worker about its conversation list. */
+
+/** Up to where the last page 1 told what changed in the list; empty before the first. In memory only: the rows kept
+ *  for the next start are replaced by its first answer. */
+let listStamp = "";
+export function noteListStamp(stamp: string): void {
+  listStamp = stamp;
+}
+
+/** Asks for page 1, and for what else changed since the last one: on each connection, and when the Worker says that
+ *  much changed. */
+export function requestFirstPage(connection: { send(request: Record<string, unknown>): void }): void {
+  connection.send({
+    action: "list_sessions",
+    history_version: HISTORY_PROTOCOL,
+    include_archived: false,
+    limit: 150,
+    since: listStamp,
+  });
+}
+
 /** Request the next page of sessions (Telegram-style cursor pagination) or load archived rows on demand. */
 export function requestMoreSessions(opts?: {
   includeArchived?: boolean;

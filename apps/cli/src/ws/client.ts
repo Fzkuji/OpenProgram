@@ -301,6 +301,8 @@ export interface SessionsListEnvelope {
     id: string; title?: string; agent_id?: string; created_at?: number;
     source?: string; peer_display?: string; [k: string]: unknown;
   }>;
+  /** Sent to every client when much changed at once, with the first page only. */
+  broadcast?: boolean;
 }
 
 export interface ChannelBindingsEnvelope {

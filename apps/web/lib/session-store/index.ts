@@ -944,7 +944,8 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
       const listed = new Set(list.map((c) => c.id));
       const gone = Object.keys(s.conversations).filter((id) => !listed.has(id));
       writeConversations(s.conversations, list, gone);
-      return listedConversations(s, meta);
+      // The pages of a project are counted from this list on.
+      return { loadedProjects: {}, ...listedConversations(s, meta) };
     }),
 
   mergeConversations: (list, meta) =>

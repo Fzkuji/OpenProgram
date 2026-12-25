@@ -11,8 +11,10 @@
 <tbody>
 <tr><th scope="row">启动快照</th><td>WebSocket 连接时请求前 150 条未归档会话。置顶、未读、运行中、等待输入及含外部应用活动的优先行始终落在第一页，其余由最新会话补足。</td></tr>
 <tr><th scope="row">游标分页</th><td>向下滚动或展开被折叠的项目时，通过 <code translate="no">before_ts</code>、<code translate="no">exclude_ids</code>、<code translate="no">project_id</code> 与 <code translate="no">include_archived</code> 按需拉取下一页。分页帧标记为关键帧，合并进现有状态而不覆盖已加载数据。</td></tr>
-<tr><th scope="row">客户端缓存</th><td>桌面端、Web 端和移动端均在本地按 profile 缓存最多 200 条未归档摘要，实现冷启动秒开后再由服务端状态追平。</td></tr>
-<tr><th scope="row">增量同步</th><td>一行的每次变化，不论来自哪个进程或功能，都以一个 <code translate="no">session_updated</code> 或 <code translate="no">session_deleted</code> 帧到达客户端（<a href="#change">见下</a>）。一次变化的行多于第一页的行数时，改发第一页。</td></tr>
+<tr><th scope="row">客户端缓存</th><td>桌面端、Web 端和移动端均在本地按 profile 缓存最多 200 条未归档摘要。它们只是占位：服务端的第一次回答会全部替换它们。</td></tr>
+<tr><th scope="row">增量同步</th><td>一行的每次变化，不论来自哪个进程或功能，都以一个 <code translate="no">session_updated</code> 或 <code translate="no">session_deleted</code> 帧到达客户端（<a href="#change">见下</a>）。一次变化的行多于第一页的行数时，改发一个带 <code translate="no">broadcast</code> 标记的 <code translate="no">sessions_list</code>，网页和终端随即重新请求列表。其中的第一页供 1.16.1 的客户端使用，它们直接采用这些行。</td></tr>
+<tr id="absence"><th scope="row">断开之后</th><td>第一页的回答带有 <code translate="no">stamp</code>，表示它反映到目录变更日志的哪个位置。网页把它保存在内存中，下次请求第一页时以 <code translate="no">since</code> 发出。这时除第一页外，回答还有 <code translate="no">changed</code>（其他有变化的行）和 <code translate="no">removed</code>（已删除对话的 id，处理方式与 <code translate="no">session_deleted</code> 相同）。本机的其他行保留；已连接的其他计算机的行不在 stamp 的范围内，会重新读取。</td></tr>
+<tr><th scope="row">没有可用的 stamp</th><td>第一次连接、stamp 超过 29 天，或目录重新比较过时，回答只有第一页：只保留第一页、打开的会话和私密对话。</td></tr>
 <tr><th scope="row">删除单个会话</th><td>Web 收到匹配的 <code translate="no">session_delete_result</code> 且状态为 <code translate="no">deleted</code>，或收到该会话的 <code translate="no">session_deleted</code> 广播后，执行删除清理。列表刷新可能先移除该行，草稿会保留到删除确认时。详见<a href="../../runtime/session/operations.zh.html#deleting">会话操作</a>。</td></tr>
 </tbody>
 </table>

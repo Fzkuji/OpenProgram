@@ -19,8 +19,9 @@ from openprogram.state.store.session.session_store import SessionStore
 
 
 class Asker:
-    async def send_text(self, _text: str) -> None:
+    async def send_text(self, text: str) -> None:
         """The answer of the command; the rows come from the sender."""
+        self.answer = json.loads(text)
 
 
 @pytest.fixture
@@ -286,3 +287,28 @@ def test_the_thread_tells_after_a_signal(world):
         assert [frame["data"]["title"] for frame in world.frames] == ["Trip"]
     finally:
         sender.close()
+
+
+def test_the_first_page_says_what_changed_since_the_last_one(world):
+    def ask(since: str) -> dict:
+        asker = Asker()
+        asyncio.run(listing.handle_list_sessions(asker, {"include_archived": False, "limit": 1, "since": since}))
+        assert [row["id"] for row in asker.answer["data"]] == ["top"]
+        return asker.answer
+
+    for id in ("old", "archived", "deleted", "top"):
+        world.create_session(id, "main", title=id)
+    world.create_session("secret", "main", title="Private", private=True)
+    world.update_session("top", pinned=True)
+    first = ask("")
+    assert "changed" not in first and "removed" not in first
+    assert (ask(first["stamp"])["changed"], ask(first["stamp"])["removed"]) == ([], [])
+
+    world.update_session("archived", archived=True)
+    world.update_session("secret", title="Still private")
+    world.update_session("top", title="Top")
+    world.delete_session("deleted")
+    after = ask(first["stamp"])
+    assert [(row["id"], row["archived"]) for row in after["changed"]] == [("archived", True)]
+    assert after["removed"] == ["deleted"]
+    assert "removed" not in ask("1:2"), "of another list, or too old"

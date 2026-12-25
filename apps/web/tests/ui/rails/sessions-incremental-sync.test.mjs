@@ -18,6 +18,7 @@ async function loadBundle() {
     stdin: {
       contents: [
         "export { useSessionStore } from '@/lib/session-store';",
+        "export { useCenterTabs } from '@/lib/tabs/center-tabs-store';",
         "export { handleSessionsList, handleSessionUpdated, sessionListFrames } from '@/lib/net/ws/frames/session-list';",
         "export { recentConversations } from '@/lib/session-store/conversation-views';",
         "export { cacheSessionList, cachedSessionList, MAX_CACHED_SESSIONS } from '@/lib/mobile/session-list-cache';",
@@ -85,13 +86,13 @@ test('Telegram-style pagination, incremental upsert, and cache cap', async () =>
   assert.deepEqual(Object.keys(state.conversations).sort(), ['s1', 's2', 's3']);
   assert.equal(state.hasMoreSessions, false);
 
-  // 3. Re-receiving Page 1 (with has_more=true, next_cursor=100) preserves Page 2 (ts <= 100)
+  // 3. Page 1 again, with what changed since the last one, preserves Page 2
   handleSessionsList(
     [
       { id: 's1', title: 'First', updated_at: 200, archived: false },
       { id: 's2', title: 'Second', updated_at: 100, archived: false },
     ],
-    { append: false, has_more: true, next_cursor: 100, include_archived: false },
+    { append: false, has_more: true, next_cursor: 100, include_archived: false, changed: [], removed: [] },
   );
   assert.deepEqual(Object.keys(useSessionStore.getState().conversations).sort(), ['s1', 's2', 's3']);
 
@@ -169,4 +170,35 @@ test('a row takes the place of the one held, but for what only the page knows', 
   handleSessionUpdated({ id: 'c', title: 'Second', updated_at: 2 });
   assert.deepEqual([held().title, held().preview, held().channel, held().project_id], ['Second', null, undefined, undefined]);
   assert.deepEqual(held().workspace_alignment, { status: 'mismatch' });
+});
+
+test('after an absence the list holds what the server has, and a private chat keeps its tab', async () => {
+  const { useSessionStore, useCenterTabs, handleSessionsList, sessionListFrames } = await loadBundle();
+  const sent = [];
+  const connection = { socket: {}, current: () => true, send: (request) => sent.push(request) };
+  const receive = (frame) => sessionListFrames.sessions_list({ type: 'sessions_list', include_archived: false, has_more: true, next_cursor: 300, ...frame }, connection);
+  const ask = () => { receive({ broadcast: true, data: [{ id: 'ignored', title: 'Ignored' }] }); return sent.at(-1); };
+  const held = () => Object.keys(useSessionStore.getState().conversations).sort();
+  const row = (id, updated_at, more) => ({ id, title: id, created_at: updated_at, updated_at, ...more });
+  const secret = row('secret', 5, { private: true });
+
+  // The rows of the last start stand until the first answer, which has no list before it to go by.
+  handleSessionsList([row('new', 300), row('gone', 20)], { from_cache: true });
+  useSessionStore.getState().upsertConversation(secret);
+  useCenterTabs.getState().openSessionTab('secret', 'Private');
+  useCenterTabs.getState().openSessionTab('deleted', 'Deleted', { newTab: true });
+  assert.equal(ask().since, '');
+  assert.deepEqual(held(), ['gone', 'new', 'secret'], 'a broadcast is a reason to ask, not a list');
+  receive({ data: [row('new', 300)], stamp: '7:1' });
+  assert.deepEqual(held(), ['new', 'secret']);
+
+  sessionListFrames.sessions_list({ append: true, include_archived: false, data: [
+    row('old', 25), row('put-away', 24), row('deleted', 23), row('@far/chat', 22, { machine_id: 'far' })] }, connection);
+  assert.equal(ask().since, '7:1');
+  receive({ data: [row('new', 300)], stamp: '7:2', changed: [row('put-away', 24, { archived: true })], removed: ['deleted'] });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(held(), ['new', 'old', 'put-away', 'secret'], 'the rows of a linked computer are read again');
+  assert.equal(useSessionStore.getState().conversations['put-away'].archived, true);
+  assert.deepEqual(useCenterTabs.getState().tabs.map((tab) => tab.sessionId), ['secret']);
+  assert.equal(ask().since, '7:2');
 });
