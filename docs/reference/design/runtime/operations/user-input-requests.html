@@ -55,6 +55,32 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <dt>Rejected</dt><dd>Duplicate answers and replies from another execution, by the command protocol</dd>
 </dl>
 
+<h2 id="protected-form">Protected form</h2>
+<p><code translate="no">request_secure_input</code> opens a live wait of kind <code translate="no">secure_input</code> for what the person types into a page or a command (<a href="../../../../capabilities/protected-input.html">what the person sees</a>). The value is in one request and in the memory of the process that delivers it; between two processes it is stored only sealed.</p>
+<dl class="pairs">
+<dt>Record</dt><dd>The site and address or the command, the fields' labels (the page's own before the agent's), and the answer <code translate="no">{"status": "filled"}</code>. The wait store refuses any other answer of this kind</dd>
+<dt>Delivery</dt><dd><code translate="no">POST /api/execution/wait/secure-input</code> carries the wait answer command and <code translate="no">values</code>. The route takes the values out, authorizes the command like every wait answer, hands them to the tool that waits, and records the answer once they are in place</dd>
+<dt>Another process</dt><dd>With several Workers on the same stores, or an interface such as ACP in a process of its own, the values can reach a process without the form. It passes them on <a href="#sealed">sealed</a></dd>
+<dt>Page</dt><dd>The browser driver keeps the elements it showed the person and fills in those, only while the page is the same document at the same address and no script of an agent, which could listen to the fields, ran in it. It then keeps the values out of what the agent reads of the page</dd>
+<dt>Command</dt><dd>The value goes over the supervisor's local socket, which its token protects, not through the process database. The output pump leaves it out of the stored output</dd>
+<dt>Why a live wait</dt><dd>Only the running tool holds the page's elements and the command's terminal. After a restart of the Worker the call runs again and opens a new form</dd>
+</dl>
+<table class="stack">
+<thead><tr><th scope="col">Rejection code</th><th scope="col">Form</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">secure_input_incomplete</code>, <code translate="no">secure_input_too_long</code>, <code translate="no">secure_input_not_text</code></th><td>Stays open</td><td>A value is missing, longer than its field, or not one line of text</td></tr>
+<tr><th scope="row"><code translate="no">secure_input_busy</code></th><td>Stays open</td><td>The agent acts on the page at this moment</td></tr>
+<tr><th scope="row"><code translate="no">secure_input_moved_on</code>, <code translate="no">secure_input_failed</code></th><td>Closes</td><td>The page or command changed, or did not take the value</td></tr>
+<tr><th scope="row"><code translate="no">secure_input_unavailable</code></th><td>Closed</td><td>The process that asked has ended, on whichever Worker it was</td></tr>
+</tbody></table>
+<h3 id="sealed">Sealed between two processes</h3>
+<ol>
+<li>The process with the form makes a key pair for this form (X25519) and publishes the public half in the shared state store. The private half is in its memory only.</li>
+<li>The process that got the values encrypts them with it (AES-GCM) and stores them there for some seconds.</li>
+<li>The process with the form takes them out, fills them in, and says how that went.</li>
+</ol>
+<p>What is stored has one length, whatever was typed, and expires by itself (<code translate="no">approvals/secure_relay.py</code>). A Worker that is alone makes no key.</p>
+
 <h2 id="browser-and-process-lifecycle">Browser and process lifecycle</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Event</th><th scope="col">Result</th></tr></thead>

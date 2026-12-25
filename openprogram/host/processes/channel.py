@@ -19,9 +19,16 @@ the one local channel Python has on macOS, Linux and Windows alike: a Unix
 socket has no ``AF_UNIX`` on Windows and a 104-byte path limit on macOS, a
 FIFO is POSIX only, and a file event arrives only after the hub
 gathered it. A lost or refused ring only delays a waiter to its resync.
+
+One thing is said here and nowhere else: a value the person typed into the
+protected form (:func:`type_private`). It is not written to the database, so
+it goes over the connection itself, and the supervisor answers when the
+terminal took it. A record whose supervisor takes one says ``private_input``.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import secrets
 import select
@@ -48,6 +55,15 @@ _ANSWER = b"answer"
 #: How long that byte may take. A supervisor of an earlier version sends none
 #: and keeps the connection; one closes at once on another's token.
 _ANSWER_SECONDS = 1.0
+#: The mode word of a caller that brings a private value, base64 after it.
+_PRIVATE = b"private"
+#: The longest private value in bytes. With its Enter key it is still written
+#: to a pipe in one piece on every system.
+PRIVATE_BYTES = 500
+_MAX_PRIVATE_LINE = _MAX_LINE + 4 * PRIVATE_BYTES // 3 + 8
+#: How long the terminal may take to accept it.
+_PRIVATE_SECONDS = 5.0
+_TAKEN, _REFUSED = b"+", b"-"
 
 
 class Doorbell:
@@ -72,6 +88,7 @@ class Doorbell:
         self._opening: dict[socket.socket, bytearray] = {}
         self._pokers: set[socket.socket] = set()
         self._subscribers: set[socket.socket] = set()
+        self._private: list[tuple[socket.socket, str]] = []
         self._selector = None
 
     def register(self, selector) -> None:
@@ -110,7 +127,8 @@ class Doorbell:
             return True  # a subscriber's later byte: look again
         opening.extend(data)
         if b"\n" not in opening:
-            if len(opening) > _MAX_LINE:
+            private = opening.startswith(self.token.encode("ascii") + b" " + _PRIVATE + b" ")
+            if len(opening) > (_MAX_PRIVATE_LINE if private else _MAX_LINE):
                 self._drop(fileobj)
             return False
         line = bytes(opening).split(b"\n", 1)[0]
@@ -119,6 +137,16 @@ class Doorbell:
             self._drop(fileobj)
             return False
         del self._opening[fileobj]
+        mode, _, brought = mode.partition(b" ")
+        if mode == _PRIVATE:
+            # It closes once it was answered; its end is read as EOF.
+            self._pokers.add(fileobj)
+            try:
+                self._private.append((fileobj, base64.b64decode(brought, validate=True).decode("utf-8")))
+            except (binascii.Error, UnicodeDecodeError):
+                self.answer(fileobj, False)
+                return False
+            return True
         if mode == _ANSWER:
             try:
                 fileobj.send(b".")
@@ -131,6 +159,20 @@ class Doorbell:
             with self._lock:
                 self._subscribers.add(fileobj)
         return True
+
+    def private_values(self) -> list[tuple[socket.socket, str]]:
+        """The private values brought since the last call, each with the
+        connection that :meth:`answer` tells whether the terminal took it."""
+        brought, self._private = self._private, []
+        return brought
+
+    @staticmethod
+    def answer(conn, taken: bool) -> None:
+        """Safe from any thread."""
+        try:
+            conn.send(_TAKEN if taken else _REFUSED)
+        except OSError:
+            pass  # the caller left
 
     def ring(self) -> None:
         """Tell every subscriber to look now. A subscriber with a byte still
@@ -207,6 +249,21 @@ def answers(record: dict | None) -> bool | None:
         return False
     except OSError:
         return None
+
+
+def type_private(record: dict, value: str) -> bool:
+    """Type ``value`` and the Enter key into the terminal of ``record``'s
+    command without writing it to the database; whether the terminal took it."""
+    port, token = _address(record)
+    if port is None or not record.get("private_input"):
+        return False
+    brought = base64.b64encode(value.encode("utf-8"))
+    try:
+        with _open(port, token, _PRIVATE + b" " + brought) as conn:
+            conn.settimeout(_PRIVATE_SECONDS)
+            return conn.recv(1) == _TAKEN
+    except OSError:
+        return False
 
 
 def _address(record: dict | None) -> tuple[int | None, str | None]:
@@ -311,4 +368,4 @@ def _drain(sock: socket.socket) -> bool:
         return False
 
 
-__all__ = ["Doorbell", "READY_LINE", "RESYNC_SECONDS", "Watch", "answers", "poke"]
+__all__ = ["Doorbell", "PRIVATE_BYTES", "READY_LINE", "RESYNC_SECONDS", "Watch", "answers", "poke", "type_private"]

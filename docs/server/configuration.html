@@ -17,6 +17,7 @@
 <tr><th scope="row"><code translate="no">channels/</code></th><td>Chat channel state (Telegram, Discord, WeChat and others)</td></tr>
 <tr><th scope="row"><code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code></th><td>Left by earlier versions; nothing reads them now and they can be deleted</td></tr>
 <tr><th scope="row"><code translate="no">worktrees/</code>, <code translate="no">shadow-git/</code></th><td>Git worktree state</td></tr>
+<tr><th scope="row"><code translate="no">project-snapshots/</code></th><td>Project folders as they were before and after commands and turns, 30 days</td></tr>
 <tr><th scope="row"><code translate="no">logs/</code>, <code translate="no">worker.log</code>, <code translate="no">worker.pid</code>, <code translate="no">worker.port</code>, <code translate="no">worker.lock</code></th><td>Logs and worker runtime files</td></tr>
 <tr><th scope="row"><code translate="no">models/</code>, <code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">usage.db</code></th><td>Model catalog cache, general cache, tool results, usage database</td></tr>
 </tbody>
@@ -41,10 +42,13 @@
 <tr><th scope="row"><code translate="no">memory.backend</code></th><td><code translate="no">local</code>, or <code translate="no">none</code>: no prompt memory, recall, automatic writes, organizer or memory threads</td><td>local</td><td>next start</td></tr>
 <tr><th scope="row"><code translate="no">memory.writer.model</code></th><td><code translate="no">provider/model</code> for background writing and organizing; empty writes each conversation on its own model</td><td>empty</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">tools.disabled.&lt;name&gt;</code></th><td>Per-tool switch</td><td>all enabled</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">limits.auto_continue</code></th><td>Continue a conversation by itself when the <a href="../models/providers.html#after-a-usage-limit">usage limit</a> that stopped it resets</td><td>true</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.prevent_idle_sleep</code></th><td>Keep the system awake during agent execution; Linux needs <code translate="no">systemd-inhibit</code></td><td>false</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.native_delete</code></th><td>Delete for good instead of moving to the <a href="../capabilities/permissions.html#deleted-files">trash</a></td><td>false</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">execution.file_snapshots</code></th><td>What Rewind restores from after a command, a tool that does not say which files it changed, or an outside agent's turn: <code translate="no">snapshots</code> of the project, or a <code translate="no">scan</code> of files up to 512 KB; <code translate="no">compare</code> does both and logs what only the scan found. <a href="backup.html#project-snapshots">Settings → Backup</a> shows the space used</td><td>snapshots</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_retention_days</code></th><td>Days a run's deleted files are kept; 0 keeps them</td><td>30</td><td>live</td></tr>
 <tr><th scope="row"><code translate="no">execution.trash_max_mb</code></th><td>Trash size on this computer before the oldest runs go; 0 is no limit</td><td>5120</td><td>live</td></tr>
+<tr><th scope="row"><code translate="no">storage.warn_free_gb</code></th><td>Warn when the <a href="storage.html#full">disk</a> has less free space than this; 0 turns it off</td><td>2</td><td>live</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">config list</code> also shows read-only <code translate="no">providers.&lt;name&gt;</code> rows; use <code translate="no">openprogram providers login</code> or the Providers page.</p>
@@ -71,7 +75,7 @@
 </tbody>
 </table>
 <p class="note">The last three stop a page you visit from opening a WebSocket to <code translate="no">127.0.0.1</code> and driving the agent, or re-resolving its own name to loopback. Stored API keys cannot be read back: the old reveal route answers 410.</p>
-<pre translate="no"><code># your own reverse proxy; next start
+<pre translate="no"><code># your own reverse proxy; within a minute, or at once in Settings → Devices → Own address
 openprogram config set web.allowed_origins '["https://agent.example.com"]'      # macOS, Linux
 openprogram config set web.allowed_origins '[\"https://agent.example.com\"]'    # PowerShell</code></pre>
 

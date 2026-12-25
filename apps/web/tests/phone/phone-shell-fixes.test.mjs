@@ -67,7 +67,7 @@ test("SHELL-13 & CHAT-05: PhoneDetails tiles, centered Navbar title, disambiguat
   const home = read("components/phone/phone-home.tsx");
   assert.match(home, /projectTitles\(projects, machines\)/);
   assert.match(home, /t\("nav\.agents"\)/);
-  assert.doesNotMatch(home, /text\("Agents",\s*"智能体"\)/);
+  assert.doesNotMatch(home, /text\("Agents",\s*"Agent"\)/);
 
   const details = read("components/phone/phone-details.tsx");
   assert.match(details, /text\("Activity",\s*"运行记录"\)/);
@@ -85,4 +85,23 @@ test("SHELL-13 & CHAT-05: PhoneDetails tiles, centered Navbar title, disambiguat
     css,
     /\.phone-composer-settings\s*>\s*:not\(\.phone-composer-mark\):not\(\.phone-composer-danger\):not\(\.phone-composer-permission\[data-mode="bypass"\]\)\s*\{\s*display:\s*none;\s*\}/,
   );
+});
+
+test("private chats the phone has open are listed on Projects, where they can be opened and ended", () => {
+  const rows = read("components/phone/phone-private-chats.tsx");
+  assert.match(rows, /onClick=\{\(\) => openSessionWhenReady\(id\)\}/);
+  assert.match(rows, /deleteSessionAndRefocus\(id/);
+  assert.match(read("components/phone/phone-home.tsx"), /\{q \? null : <PhonePrivateChats \/>\}/);
+});
+
+test("the voice conversation button and the model stand side by side in the phone's field", () => {
+  const css = read("app/styles/base/phone-app.css");
+  const block = (selector) => css.slice(css.indexOf(`${selector} {`)).split("}")[0];
+  const px = (text, name) => Number(text.match(new RegExp(`(?:^|\\s)${name}: (\\d+)px`))[1]);
+  const model = block(".phone-app .phone-conversation .phone-composer-settings");
+  const talk = block(".phone-app .phone-conversation [data-phone-layout] [data-composer-conversation]");
+  assert.ok(px(talk, "right") >= px(model, "right") + px(model, "width"), "they do not lie on each other");
+  const row = css.match(/\[data-phone-layout\]\[data-conversation-shown\] \[data-composer-text-row\] \{ padding-right: (\d+)px/);
+  // The field ends 48px before the box does.
+  assert.ok(Number(row[1]) + 48 >= px(talk, "right") + px(talk, "width"), "the text ends before the button");
 });

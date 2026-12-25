@@ -1,8 +1,12 @@
 """History lists a project's workbenches: every .canvas file in its folder."""
 import json
 import os
+from pathlib import Path
 
 import pytest
+
+from openprogram.host._platform.filesystem import filesystem_path
+from tests.support.links import folder_link
 
 
 def _canvas(path, nodes):
@@ -22,7 +26,7 @@ def test_every_canvas_is_found_with_a_thumbnail_layout_and_skipped_folders_stay_
     for skipped in ("node_modules/pkg", ".git", ".hidden", "build"):
         _canvas(tmp_path / skipped / "No.canvas", [])
     (tmp_path / "broken.canvas").write_text("{not json", encoding="utf-8")
-    os.symlink(tmp_path / "workbenches", tmp_path / "linked")
+    folder_link(tmp_path / "workbenches", tmp_path / "linked")
     old = tmp_path / "deep" / "er" / "Plan.CANVAS"
     os.utime(old, (1, 1))
 
@@ -78,9 +82,9 @@ def test_a_workbench_near_the_top_is_found_before_a_deep_tree_runs_the_walk_out(
         deep = tmp_path / name
         for depth in range(40):
             deep = deep / f"level{depth}"
-            deep.mkdir(parents=True)
+            os.makedirs(filesystem_path(deep))
             for index in range(3):
-                (deep / f"filler{index}.txt").write_text("x")
+                Path(filesystem_path(deep / f"filler{index}.txt")).write_text("x")
     _canvas(tmp_path / "m_top" / "Board.canvas", [])
     real = os.scandir
 

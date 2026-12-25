@@ -299,6 +299,79 @@ class Session:
                         Counted(input=tokens_in - cached, output=tokens_out, cache_read=cached), base=self.base)
 
 
+class Mask:
+    """One session's secrets: placeholders in what the client sends as text,
+    the real values in what the vendor answers (``masking.py``). Audio goes
+    on as it is, in both directions."""
+
+    def __init__(self, harness: str) -> None:
+        from openprogram.models.providers.request_hygiene.redaction import redaction_enabled
+        self._harness = harness
+        self._on = redaction_enabled()
+        self._vault: Any = None
+        self._events: Any = None
+        self._told = False
+
+    def sent(self, data: str) -> str:
+        """A client's frame as it goes to the vendor."""
+        if not self._on or '"input_audio_buffer.append"' in data[:200]:
+            return data
+        from openprogram.models.providers.request_hygiene import raw_requests, redaction
+        try:
+            frame = json.loads(data)
+        except ValueError:
+            return data
+        if not isinstance(frame, dict) or audio_frame(str(frame.get("type"))):
+            return data
+        if self._vault is None:
+            self._vault = redaction.new_vault(agent=self._harness)
+            self._events = raw_requests.Events(self._vault)
+        known = len(self._vault.values())
+        redaction.collect_secrets(frame, self._vault, "request")
+        if len(self._vault.values()) > known:
+            redaction.note_hidden(self._vault, frame, agent=self._harness)
+        if not self._vault:
+            return data
+        out = raw_requests.mapped(frame, self._vault.hide)
+        if out == frame:
+            return data
+        if not self._told:
+            self._told = _tell_model(out, redaction.NOTE)
+        return json.dumps(out, ensure_ascii=False)
+
+    def heard(self, data: str) -> list[str]:
+        """The frames the client gets for one of the vendor's."""
+        if self._events is None or not self._vault:
+            return [data]
+        try:
+            event = json.loads(data)
+        except ValueError:
+            return [data]
+        if not isinstance(event, dict) or audio_frame(str(event.get("type"))):
+            return [data]
+        frames = self._events.feed(event)
+        return [*(json.dumps(extra, ensure_ascii=False) for extra in frames[:-1]),
+                data if frames[-1] == event else json.dumps(frames[-1], ensure_ascii=False)]
+
+
+def _tell_model(frame: dict[str, Any], note: str) -> bool:
+    """Put ``note`` where the frame's placeholder is read: beside the session's
+    or the reply's instructions, or in the message or tool result itself."""
+    for name in ("session", "response"):
+        part = frame.get(name)
+        if isinstance(part, dict) and isinstance(part.get("instructions"), str):
+            part["instructions"] += f"\n\n{note}"
+            return True
+    item = frame.get("item")
+    if isinstance(item, dict) and isinstance(item.get("output"), str):
+        item["output"] += f"\n\n{note}"
+        return True
+    if isinstance(item, dict) and isinstance(item.get("content"), list) and item.get("role") in ("user", "system"):
+        item["content"].append({"type": "input_text", "text": note})
+        return True
+    return False
+
+
 Deny = Callable[[int, str], Awaitable[None]]
 
 
@@ -354,6 +427,8 @@ async def pipe(websocket: Any, up: Upstream, session: Session, host: str) -> tup
     """Pass frames both ways until one side ends, then close the other with
     the same code (magpie ``pipe``, ``copy``); the session's status and, for
     one that broke, why."""
+    mask = Mask(session.harness)
+
     async def from_client() -> tuple[bool, Optional[int], str]:
         while True:
             message = await websocket.receive()
@@ -363,7 +438,7 @@ async def pipe(websocket: Any, up: Upstream, session: Session, host: str) -> tup
             if data is None:
                 continue
             try:
-                await up.send(data)
+                await up.send(mask.sent(data) if isinstance(data, str) else data)
             except Closed as closed:
                 return False, closed.code, closed.reason
 
@@ -376,7 +451,8 @@ async def pipe(websocket: Any, up: Upstream, session: Session, host: str) -> tup
             try:
                 if isinstance(data, str):
                     session.heard(data)
-                    await websocket.send_text(data)
+                    for frame in mask.heard(data):
+                        await websocket.send_text(frame)
                 else:
                     await websocket.send_bytes(data)
             except Exception:  # noqa: BLE001 - the client gone

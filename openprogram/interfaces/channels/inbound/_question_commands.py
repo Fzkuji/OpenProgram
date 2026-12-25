@@ -32,10 +32,19 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Optional
 
+from openprogram.host._platform.language import tr
+
 _log = logging.getLogger(__name__)
 
-NOT_YOURS_REPLY = "只有发起这个问题的人可以回答它。"
-_EXPIRED_REPLY = "该问题已失效（可能已被回答）。"
+
+def not_yours_reply() -> str:
+    return tr("Only the person whose message led to this question can answer it.", "只有发起这个问题的人可以回答它。")
+
+
+def _expired_reply() -> str:
+    return tr("This question is over; it may have been answered already.", "该问题已失效（可能已被回答）。")
+
+
 _ALLOW = frozenset({"允许", "同意", "批准", "是", "allow", "approve", "yes", "y", "ok"})
 _REFUSE = frozenset({"拒绝", "不允许", "否", "decline", "deny", "reject", "no", "n"})
 #: The conflicts that say the wait is over, not that the answer is wrong.
@@ -84,7 +93,7 @@ def try_handle_question_command(
     turn = _active_turns.turn_of(session_key, q.execution_id)
     if (turn is not None and turn.peer_kind != "direct"
             and turn.speaker_id != str(actor.get("speaker_id") or "")):
-        return NOT_YOURS_REPLY
+        return not_yours_reply()
 
     from openprogram.runtime.execution import (
         AttemptStore, DriverRegistry, RuntimeControlService,
@@ -96,10 +105,12 @@ def try_handle_question_command(
     if service.executions.path != store.path:
         service = RuntimeControlService(store, AttemptStore(store), DriverRegistry())
     declined, value = verb == "/decline", None
+    if q.kind == "secure_input" and not declined:
+        return _not_understood(q)
     if not declined:
         raw = parts[2].strip() if len(parts) > 2 else ""
         if not raw:
-            return "请在 /answer 后给出你的回答，例如 /answer " + qid + " 1"
+            return tr(f"Put your answer after /answer, for example /answer {qid} 1", f"请在 /answer 后给出你的回答，例如 /answer {qid} 1")
         try:
             declined, value = _read_answer(q, raw)
         except _NotUnderstood:
@@ -120,24 +131,25 @@ def try_handle_question_command(
             value=value,
         ))
         if dispatch.command.status.value not in {"accepted", "applying", "applied"}:
-            return _EXPIRED_REPLY
+            return _expired_reply()
     except ExecutionAuthorizationError:
-        return "你没有权限回答这个问题。"
+        return tr("You may not answer this question.", "你没有权限回答这个问题。")
     except Exception as error:  # noqa: BLE001 - every failure gets a reply
         code = getattr(error, "code", "") if isinstance(error, ExecutionStoreError) else ""
         if code in _WAIT_IS_OVER:
-            return _EXPIRED_REPLY
+            return _expired_reply()
         if code == "invalid_wait_answer":
             return _not_understood(q)
         _log.warning("answer to %s was not recorded", qid, exc_info=True)
-        return f"没能提交你的回答（{code or type(error).__name__}），问题还在等待，请再发一次。"
+        return tr(f"Your answer was not recorded ({code or type(error).__name__}). The question still waits; please send it again.",
+                  f"没能提交你的回答（{code or type(error).__name__}），问题还在等待，请再发一次。")
     get_question_registry().wake(qid)
-    return "✓ 已拒绝该问题。" if declined else "✓ 已记录你的回答。"
+    return tr("✓ Declined.", "✓ 已拒绝该问题。") if declined else tr("✓ Your answer is recorded.", "✓ 已记录你的回答。")
 
 
 def _not_understood(q) -> str:
     from openprogram.interfaces.channels.inbound._question_bridge import answer_usage
-    return "这个回答对不上这个问题，问题还在等待。\n" + answer_usage(
+    return tr("That does not answer the question, which still waits.\n", "这个回答对不上这个问题，问题还在等待。\n") + answer_usage(
         q.id, q.kind, options=q.options, multi=q.multi,
         allow_custom=q.allow_custom, questions=q.questions)
 

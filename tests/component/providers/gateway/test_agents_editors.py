@@ -6,11 +6,13 @@ Private Inference and Antigravity."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from openprogram.models.gateway import edit
+from tests.support.private_files import assert_owner_only
 
 MODELS = [
     {"id": "deepseek/deepseek-chat", "name": "DeepSeek Chat", "provider": "deepseek", "context_window": 128000,
@@ -239,6 +241,10 @@ def test_zoo_code_imports_a_profile_and_stops(home, monkeypatch) -> None:
 
 # Zed
 
+#: Zed's folder below the home folder when APPDATA is not set.
+ZED_FOLDER = "AppData/Roaming/Zed" if sys.platform == "win32" else ".config/zed"
+
+
 @pytest.fixture
 def saved(monkeypatch):
     from openprogram.models.gateway.agents import zed
@@ -250,7 +256,7 @@ def saved(monkeypatch):
 def test_zed_provider_credential_and_restore(home, monkeypatch, saved) -> None:
     from openprogram.models.gateway.agents import engine, zed
     from openprogram.models.gateway.keys import token_for
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text('{\n  // mine\n  "agent": {"default_model": {"provider": "zed.dev", "model": "claude"}},\n'
                     '  "theme": "One Dark"\n}\n')
@@ -286,7 +292,7 @@ def test_zed_block_and_pick_put_back(home, monkeypatch, saved) -> None:
     left by a sync and put back on disconnect only while it still names
     OpenProgram's provider."""
     from openprogram.models.gateway.agents import engine, zed
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     mine = {"provider": "zed.dev", "model": "claude"}
     path.write_text(json.dumps({"agent": {"default_model": mine}}))
@@ -320,7 +326,7 @@ def test_zed_credential_failure_leaves_settings(home, monkeypatch) -> None:
     def refuse(url, key):
         raise engine.AgentConfigError("configure Zed gateway credential: denied")
     monkeypatch.setattr(zed, "save_credential", refuse)
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text('{"theme": "x"}')
     use(monkeypatch, zed.agent())
@@ -338,7 +344,7 @@ def test_zed_through_a_proxy(home, monkeypatch, saved) -> None:
     reach.forget()
     answers = {"https://ai.corp.example/op": True, "https://down.example": False}
     monkeypatch.setattr(reach, "probe", lambda base, path, key: answers.get(base, False))
-    path = home / ".config" / "zed" / "settings.json"
+    path = home / ZED_FOLDER / "settings.json"
     path.parent.mkdir(parents=True)
     path.write_text("{}")
     use(monkeypatch, zed.agent())
@@ -432,8 +438,13 @@ def test_cursor_local_found_and_switched(home, monkeypatch) -> None:
     assert status["config"]["applied"] and status["switch"] and not status["config"]["drift"]
     from openprogram.models.gateway.agents import lifecycle
     assert lifecycle.rewire() == [] and len(sets) == 2  # set again as the Worker starts
-    launch = cursor_local.launch_command("/A/it's.app", base, "k")
-    assert launch.startswith(f"CURSOR_LOCAL_AGENT_BASE_URL={base} ") and "'\\''" in launch
+    with monkeypatch.context() as system:
+        system.setattr(cursor_local.sys, "platform", "darwin")
+        assert cursor_local.launch_command("/A/it's.app", base, "k") == (
+            f"CURSOR_LOCAL_AGENT_BASE_URL={base} CURSOR_LOCAL_AGENT_API_KEY=k '/A/it'\\''s.app'")
+        system.setattr(cursor_local.sys, "platform", "win32")  # PowerShell
+        assert cursor_local.launch_command("C:\\it's.exe", base, "k") == (
+            f'$env:CURSOR_LOCAL_AGENT_BASE_URL="{base}"; $env:CURSOR_LOCAL_AGENT_API_KEY="k"; & \'C:\\it\'\'s.exe\'')
     engine.disconnect("cursor_local")
     assert sets[-1] is None and not cursor_local.mark_path().exists()
 
@@ -463,9 +474,11 @@ def test_key_files_are_private_from_the_start(home, monkeypatch) -> None:
     finally:
         os.umask(old)
     path = home / ".config" / "environment.d" / "t.conf"
-    assert path.read_text() == "A=1\nB=secret\n" and (path.stat().st_mode & 0o777) == 0o600
+    assert path.read_text() == "A=1\nB=secret\n"
+    assert_owner_only(path)
     mark = cursor_local.mark_path()
-    assert (mark.stat().st_mode & 0o777) == 0o600 and "secret" not in mark.read_text()
+    assert_owner_only(mark)
+    assert "secret" not in mark.read_text()
 
 
 # Antigravity

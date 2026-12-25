@@ -9,7 +9,8 @@ own, filled in here:
   the sandbox is in force and can run here, and the folder Git Bash calls
   ``/tmp``;
 * ``state.host_facts`` — machines and their folders, what the sandbox
-  refuses to read and running a command in the sandbox where there is one;
+  refuses to read, running a command in the sandbox where there is one and
+  a request to the API of a server that hosts repositories;
 * ``state.setting_rules`` — the checks of the settings the host owns: the
   Web bind host and Origins, the outbound URL policy and the sandbox's
   domain map.
@@ -21,6 +22,7 @@ and a test that replaces a host function is what the lower layers see.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from openprogram.host._platform import host_facts as platform_facts
@@ -39,7 +41,7 @@ def _sandbox_in_force(policy: Any = None) -> bool:
 
     if policy is None:
         policy = sandbox.resolve_policy()
-    return policy is not None and sandbox.unavailable_reason() is None
+    return sandbox.confines(policy)
 
 
 def _sandbox_unavailable_reason() -> str | None:
@@ -78,10 +80,53 @@ def _remote_folder(machine, path: str) -> str | None:
     return remote.resolve_folder(machine, path)
 
 
+def _file_there(operation: str) -> Callable[..., Any]:
+    from openprogram.host.machines import remote
+
+    return {"inspect": remote.checkpoint_inspect, "apply": remote.checkpoint_apply}[operation]
+
+
+def _command_runs(process_id: str) -> bool:
+    from openprogram.host.processes.store import LIVE, ProcessStore
+
+    with ProcessStore().held() as store:
+        return (store.get(process_id) or {}).get("status") in LIVE
+
+
 def _read_violation(path: str) -> str | None:
     from openprogram.host import sandbox
 
     return sandbox.validate_read_path(path)
+
+
+def _git_host_request(*args: Any, **options: Any) -> tuple[int, dict[str, str], bytes]:
+    from openprogram.host.security import git_host_http
+
+    return git_host_http.request(*args, **options)
+
+
+def _leave_folder(folder: str) -> None:
+    from openprogram.host import project_commands
+
+    project_commands.leave_folder(folder)
+
+
+def _move_to_trash(moves: dict[str, str], *, owner: str, run: str, origin: dict[str, Any]) -> None:
+    from openprogram.host._platform.disk_space import bytes_below
+    from openprogram.host.sandbox import recoverable_delete as trash
+    from openprogram.host.sandbox.trash_retention import Policy
+
+    limit = Policy.from_settings().max_bytes
+    if limit and sum(map(bytes_below, moves)) > limit / 2:
+        raise OSError("the trash would soon remove them: together they take more than half of its size limit")
+    scope = trash.TrashScope(owner, run, origin)
+    root = trash.trash_base().joinpath(*scope.segments)
+    try:
+        for path, place in moves.items():
+            trash.move_to_trash(path, trash_root=root, restore_to=place)
+    finally:
+        if root.is_dir():   # also for those that were moved before one could not be
+            trash.write_origin(root, scope)
 
 
 def _validate_web_bind_host(value: Any) -> str | None:
@@ -137,7 +182,12 @@ def register() -> None:
         project_machine=_project_machine,
         environment_refusal=_environment_refusal,
         remote_folder=_remote_folder,
+        file_there=_file_there,
         read_violation=_read_violation,
+        command_runs=_command_runs,
+        git_host_request=_git_host_request,
+        leave_folder=_leave_folder,
+        move_to_trash=_move_to_trash,
     )
     setting_rules.register("web.host", validate=_validate_web_bind_host)
     setting_rules.register("web.allowed_origins", validate=_validate_web_origins)

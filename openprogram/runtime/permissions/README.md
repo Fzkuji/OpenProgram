@@ -8,6 +8,7 @@ permission policy independently.
 | Module | Responsibility |
 | --- | --- |
 | `rule.py` | Rule strings: parsing, printing, command matching and merged global/project/session rule sets |
+| `claude_rules.py` | Claude Code's permission rules as rules here, for the import of its settings and the `if` of a hook |
 | `state.py` | Persisted modes, authenticated owner validation and atomic version checks |
 | `policy.py` | Shared decisions, explicit rules, Plan restrictions and hard constraints |
 | `auto_mode/classifier.py` | Auto-mode risk classification; only JSON boolean `true` grants approval |
@@ -15,6 +16,7 @@ permission policy independently.
 | `approvals/lifecycle.py` | Per-call snapshots, confirmed live changes and durable wait reconciliation |
 | `modes.py` | Permission modes (`VALID_PERMISSION`, `DEFAULT_PERMISSION`) and `PermissionRules`; session settings re-export them |
 | `session_facts.py` | The session and turn facts permission code reads, registered by the conversation package |
+| `found_addresses.py` | The web addresses an unattended research found, which it opens without the firewall's question |
 | `tool_profiles.py` | What a tool says about its own calls (capability, read-only, screen approval and rule key, page scripts, written files, its own card), registered by the tool |
 | `file_reservations.py` | Worker-local reservations shared by approved file access, tool dispatch and worker threads |
 | `file_safety.py` | Path safety: working directories, dangerous files and directories, Windows name tricks, a check-in's protected reads, writes into read-only directory references |

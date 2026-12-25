@@ -151,6 +151,27 @@ export function setMachinePinned(id: string, pinned: boolean): void {
   setRecentsView({ pinnedMachines: pinned ? [...rest, id] : rest });
 }
 
+/** Two entries of one computer became one: what this browser keeps under
+ *  the earlier id (a machine's, or a project's `@<machine>/<project>`)
+ *  goes on under the id it has now. */
+export function renameMachines(now: ReadonlyMap<string, string>): void {
+  if (!now.size) return;
+  const machine = (id: string) => now.get(id) ?? id;
+  const project = (id: string) => id.replace(/^@([^/]+)(?=\/)/, (_, earlier: string) => `@${machine(earlier)}`);
+  const view = getRecentsView();
+  const each = (ids: string[], name: (id: string) => string) => [...new Set(ids.map(name))];
+  const next = {
+    projectOrder: each(view.projectOrder, project),
+    pinnedProjects: each(view.pinnedProjects, project),
+    pinnedMachines: each(view.pinnedMachines, machine),
+    projectSections: Object.fromEntries(Object.entries(view.projectSections).map(([id, section]) => [project(id), section])),
+    project: project(view.project),
+  };
+  if (Object.entries(next).some(([key, value]) => JSON.stringify(value) !== JSON.stringify(view[key as keyof RecentsView]))) {
+    setRecentsView(next);
+  }
+}
+
 export function getRecentsView(): RecentsView {
   if (_cached === null) _cached = _read();
   return _cached;

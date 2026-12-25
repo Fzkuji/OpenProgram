@@ -5,6 +5,8 @@ import asyncio
 import json
 import uuid
 
+from openprogram.interfaces.server.caller import authority_of
+
 
 def _retry_call_node(session_id: str, node_id: str, func_name: str):
     """Return the exact persisted top-level code node named by Retry."""
@@ -168,7 +170,15 @@ async def handle_retry_function(ws, cmd: dict):
         ):
             _fail("surface belongs to another desktop window.")
             return
-    options = {"anchor_msg_id": anchor, "retry_of": node.id}
+    authority = authority_of(getattr(ws, "scope", None))
+    if func_name == "goal":
+        from openprogram.interfaces.server.routes.execution.goal import goal_turn_actor
+
+        authority = goal_turn_actor(authority, session_id)
+        if authority is None:
+            _fail("this access key may not start a Goal.", code="forbidden")
+            return
+    options = {"anchor_msg_id": anchor, "retry_of": node.id, "authority": authority}
     if origin_window_id:
         options["origin_window_id"] = origin_window_id
     if surface_ref:

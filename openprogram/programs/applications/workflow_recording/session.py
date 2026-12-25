@@ -1,5 +1,9 @@
 """One recording at a time: its files, its time limit and its life cycle.
 
+A recording has a source: ``screen``, whose capture backend watches the whole
+computer, or ``browser``, whose steps the desktop shell sends from the pages of
+the App's browser (:meth:`Recording.add_page_events`).
+
 The capture backend reports raw events through :meth:`Recording.add`;
 this module groups typing, decides when a screenshot is taken, writes
 ``events.jsonl`` and ``session.json`` and stops at the time limit.
@@ -14,8 +18,12 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
 from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.state.store.recordings import NOT_STEPS
+
+from . import page_events
 
 #: Signalled, keyed by the recording's id, when its status changes: a step is
 #: added, typing into a new element begins, or it stops. The recording bar
@@ -27,7 +35,8 @@ MAX_IMAGES = 60
 MAX_RETAINED_RECORDINGS = 32
 SCREENSHOT_GAP = 0.6
 TYPING_PAUSE = 1.5
-PURPOSES = ("workflow", "context")
+PURPOSES = ("workflow", "context", "routine")
+SOURCES = ("screen", "browser")
 
 
 class RecordingError(RuntimeError):
@@ -61,10 +70,12 @@ class _Typing:
 class Recording:
     """A recording in progress or finished."""
 
-    def __init__(self, directory: Path, purpose: str, capture_factory: Callable[["Recording"], Any] | None):
+    def __init__(self, directory: Path, purpose: str, capture_factory: Callable[["Recording"], Any] | None,
+                 source: str = "screen"):
         self.id = directory.name
         self.directory = directory
         self.purpose = purpose
+        self.source = source
         self.started = time.time()
         self._mono = time.monotonic()
         self.state = "recording"
@@ -136,6 +147,7 @@ class Recording:
         meta = {
             "id": self.id,
             "purpose": self.purpose,
+            "source": self.source,
             "started_at": self.started,
             "ended_at": time.time() if self.state == "finished" else None,
             "duration_ms": getattr(self, "duration_ms", None),
@@ -157,6 +169,7 @@ class Recording:
                 "id": self.id,
                 "state": self.state,
                 "purpose": self.purpose,
+                "source": self.source,
                 "elapsed_ms": elapsed,
                 "max_seconds": MAX_SECONDS,
                 "warn_seconds": WARN_SECONDS,
@@ -172,7 +185,7 @@ class Recording:
             return
         self._file.write(json.dumps(event, ensure_ascii=False) + "\n")
         self._file.flush()
-        if event.get("type") not in {"say", "note"}:
+        if event.get("type") not in NOT_STEPS:
             self._steps += 1
             changes.signal(TOPIC, self.id)
 
@@ -205,6 +218,19 @@ class Recording:
                     event["image"] = name
                     self._last_shot = time.monotonic()
             self._write(event)
+
+    def add_page_events(self, events: Any, image: bytes | None = None) -> int:
+        """Record what the App's browser reports, in order; how many steps it was.
+
+        ``image`` is the page as it was at the last click among them.
+        """
+        if self.source != "browser" or not isinstance(events, list):
+            return 0
+        found = [event for raw in events[:page_events.MAX_EVENTS] if (event := page_events.cleaned(raw))]
+        last = next((index for index in range(len(found) - 1, -1, -1) if found[index]["type"] == "click"), None)
+        for index, event in enumerate(found):
+            self.add(event, screenshot=(lambda: image) if image and index == last else None)
+        return sum(event["type"] not in NOT_STEPS for event in found)
 
     def add_narration(self, t: int | None, text: str) -> None:
         text = " ".join(str(text or "").split())
@@ -304,7 +330,7 @@ def support(system: str | None = None) -> dict:
     """Whether a demonstration can be recorded on this computer, and why not."""
     import platform
     if (system or platform.system()) != "Darwin":
-        return {"available": False, "reason": "Recording is available on macOS only."}
+        return {"available": False, "reason": "Recording other programs works on macOS only; the App's browser can be recorded everywhere."}
     return {"available": True, "reason": ""}
 
 
@@ -317,9 +343,13 @@ def _default_capture(recording: Recording):
 
 
 def start(purpose: str = "workflow", *, capture_factory: Callable[[Recording], Any] | None = _default_capture,
-          root: Path | None = None) -> Recording:
+          root: Path | None = None, source: str = "screen") -> Recording:
     if purpose not in PURPOSES:
         raise RecordingError(f"Unknown recording purpose: {purpose}")
+    if source not in SOURCES:
+        raise RecordingError(f"Unknown recording source: {source}")
+    if source == "browser":
+        capture_factory = None  # the desktop shell sends the steps
     with _lock:
         active = [r for r in _recordings.values() if r.state == "recording"]
         if active:
@@ -327,7 +357,7 @@ def start(purpose: str = "workflow", *, capture_factory: Callable[[Recording], A
         directory = (root or recordings_root()) / uuid.uuid4().hex[:12]
         directory.mkdir(parents=True)
         try:
-            recording = Recording(directory, purpose, capture_factory)
+            recording = Recording(directory, purpose, capture_factory, source)
             recording.begin()
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
@@ -351,10 +381,20 @@ def directory_of(recording_id: str, *, root: Path | None = None) -> Path:
     return directory
 
 
+def discard(recording_id: str) -> None:
+    """Delete a recording and its files: one in progress, or one that ended, also before the Worker started again."""
+    live = get(recording_id)
+    if live is not None:
+        live.discard()
+        return
+    shutil.rmtree(directory_of(recording_id), ignore_errors=True)
+    changes.signal(TOPIC, recording_id)
+
+
 def active() -> Recording | None:
     with _lock:
         return next((r for r in _recordings.values() if r.state == "recording"), None)
 
 
-__all__ = ["MAX_SECONDS", "PURPOSES", "TOPIC", "Recording", "RecordingError", "active", "directory_of", "get",
+__all__ = ["MAX_SECONDS", "NOT_STEPS", "PURPOSES", "SOURCES", "TOPIC", "Recording", "RecordingError", "active", "directory_of", "discard", "get",
            "recordings_root", "start"]

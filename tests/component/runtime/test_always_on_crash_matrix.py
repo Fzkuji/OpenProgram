@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import multiprocessing
 import os
 import time
-import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,10 +19,11 @@ from typing import Any, Callable
 
 import pytest
 
+from tests.support import worker_process
 from tests.support.waiting import wait_until
 
 _API = "always-on-crash-api"
-_KILLED = 9
+_KILLED = worker_process.KILLED
 _NEVER_KILLED_S = 20
 _WAKE = {"enabled": True, "research": True}
 _TARGET = {"channel": "telegram", "account_id": "bot", "peer_id": "42", "label": "Me"}
@@ -43,7 +42,8 @@ def world(tmp_path, monkeypatch):
     from openprogram.runtime.conversation import turn_runtime
     from openprogram.state.store.session import session_store
 
-    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
+    folder = worker_process.folder(tmp_path)
+    monkeypatch.setattr(paths, "get_state_dir", lambda: folder / "state")
     # These Workers are forked, where a real one is spawned: macOS aborts a forked child that loads AppKit
     # for the first time, which a turn's <devices> list does to read the desktop grants.
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as mac_frameworks
@@ -52,7 +52,7 @@ def world(tmp_path, monkeypatch):
     model = Model(id="scripted", name="scripted", api=_API, provider="scripted-crash",
                   base_url="http://scripted.invalid")
     monkeypatch.setattr(turn_runtime, "_resolve_model", lambda *a, **kw: model)
-    sends = tmp_path / "sends.jsonl"
+    sends = folder / "sends.jsonl"
 
     class Link:
         def __getattr__(self, _name):
@@ -70,11 +70,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(interface_link, "_link", Link())
     monkeypatch.setattr(channel_link, "require", lambda: Channels())
     monkeypatch.setattr(channel_link, "peer_bindings", lambda agent_id: [], raising=False)
-    agent_id = "crash" + uuid.uuid4().hex[:8]
-    manager.create(agent_id, name="Scout")
+    agent_id = worker_process.same("crash" + uuid.uuid4().hex[:8])
+    if not worker_process.is_copy():
+        manager.create(agent_id, name="Scout")
     previous = api_registry._registry.get(_API)
     try:
-        yield SimpleNamespace(agent_id=agent_id, session_id="ao-" + uuid.uuid4().hex[:8], sends=sends,
+        yield SimpleNamespace(agent_id=agent_id, session_id=worker_process.same("ao-" + uuid.uuid4().hex[:8]), sends=sends,
                               manager=manager, api_registry=api_registry)
     finally:
         manager.delete(agent_id)
@@ -140,38 +141,12 @@ def _replies(world, count: int = 4) -> None:
 
 def _in_a_process(body: Callable[[], Any]) -> SimpleNamespace:
     """Run ``body`` as a Worker in its own process. Returns its exit code and answer."""
-    context = multiprocessing.get_context("fork")
-    receive, send = context.Pipe(duplex=False)
-
-    def run() -> None:
-        from openprogram.host.worker.lock import WorkerLock
+    def new_worker() -> None:
         from openprogram.runtime.conversation.always_on import runtime
 
-        runtime._BOOT = uuid.uuid4().hex[:12]  # forked, so not a new one by itself
-        try:
-            lock = WorkerLock()
-            assert lock.try_acquire(), "the previous Worker still holds the lock"
-            send.send({"answer": body()})
-        except BaseException:  # noqa: BLE001 - the parent shows this process's failure
-            send.send({"error": traceback.format_exc()})
-        finally:
-            send.close()
-        os._exit(0)
+        runtime._BOOT = uuid.uuid4().hex[:12]  # a forked one is not a new one by itself
 
-    process = context.Process(target=run)
-    process.start()
-    send.close()
-    process.join(90)
-    if process.is_alive():
-        process.kill()
-        process.join(10)
-        raise AssertionError("the process never finished")
-    try:
-        message = receive.recv() if receive.poll(0) else {}
-    except EOFError:  # killed before it could answer
-        message = {}
-    assert "error" not in message, message.get("error")
-    return SimpleNamespace(exit_code=process.exitcode, answer=message.get("answer"))
+    return worker_process.run(body, before=new_worker)
 
 
 def _join(world, config: dict | None = None) -> None:
@@ -285,7 +260,7 @@ def test_killed_right_after_the_claim_the_check_in_is_cut_off_once_and_runs_agai
 
 
 def test_a_cut_off_check_in_counts_from_the_one_before_it(world):
-    seen_at = time.time() - 3600
+    seen_at = worker_process.same(time.time() - 3600)
 
     def arrange() -> None:
         from openprogram.runtime.conversation.always_on import store

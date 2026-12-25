@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from openprogram.models.providers.catalog.models import calculate_cost
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
+from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 from openprogram.models.providers.shared.media_budget import IMAGE_OMITTED
 from openprogram.models.providers.shared.simple_options import (
@@ -908,11 +909,7 @@ def _handle_block_stop_bedrock(
         ev_stream.push({"type": "thinking_end", "content_index": idx, "content": block.get("thinking", ""), "partial": output})
     elif btype == "toolCall":
         acc = tool_accums.pop(id(block), None) if tool_accums is not None else None
-        if acc is not None:
-            parsed_args = acc.finalize()
-        else:
-            parsed_args = parse_streaming_json(block.get("partial_json", ""))
-        block["arguments"] = parsed_args if isinstance(parsed_args, dict) else {}
+        block.update(read_tool_arguments(acc.raw_text if acc is not None else block.get("partial_json")).fields())
         block.pop("partial_json", None)
         ev_stream.push({"type": "toolcall_end", "content_index": idx, "tool_call": block, "partial": output})
 

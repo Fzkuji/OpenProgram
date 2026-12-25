@@ -62,7 +62,7 @@ class NotRemovable(RuntimeError):
 
 #: Where a feature is used, in the order of the Settings sidebar: id, English, Chinese.
 GROUPS: tuple[tuple[str, str, str], ...] = (
-    ("agent", "Agent", "智能体"),
+    ("agent", "Agent", "Agent"),
     ("memory", "Memory", "记忆"),
     ("voice", "Voice", "语音"),
     ("apps", "Applications", "应用"),
@@ -360,13 +360,13 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         "background_browser", "Background browser", "后台浏览器",
         "The Agent opens web pages with it while the App is closed. Chrome or Edge on this computer is used instead, with nothing to download.",
-        "App 关闭时，智能体用它打开网页。电脑上有 Chrome 或 Edge 就直接用，不必下载。",
+        "App 关闭时，Agent 用它打开网页。电脑上有 Chrome 或 Edge 就直接用，不必下载。",
         _browser_probe, _browser_install, _browser_remove, _browser_folders,
         cancellable=True, group="agent", order=10, outdated=_browser_outdated),
     Feature(
         "code_search", "Code search", "代码语义搜索",
         "The Agent finds code by what it does, not only by its exact words. The first search also downloads it.",
-        "智能体按用途找代码，不只按字面。第一次搜索时也会自动下载。",
+        "Agent 按用途找代码，不只按字面。第一次搜索时也会自动下载。",
         _code_search_probe, _code_search_install, _code_search_remove, _code_search_folders,
         group="agent", order=20, outdated=_code_search_outdated),
     Feature(

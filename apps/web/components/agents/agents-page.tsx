@@ -32,7 +32,10 @@ import { AlwaysOnPanel } from "./always-on-panel";
 import { dailyBudgetValid, scheduleValid, wakeMinutesValid } from "@/lib/agents/always-on";
 import { ModelPicker, selectedModel, useAgentModels, type ModelSelection } from "./model-picker";
 import { clone, configuration, normalizeAgent, trialConfiguration, TABS, type Agent, type TabId } from "./agent-types";
+import { shellPart } from "@/components/shell-part";
 import styles from "./agents-page.module.css";
+
+const KnowledgeUseSection = shellPart(() => import("@/components/knowledge/knowledge-use-section").then((m) => m.KnowledgeUseSection));
 
 const AGENTS_RAIL = "agents";
 
@@ -393,6 +396,7 @@ export function AgentsPage() {
           <div className={`${settingsStyles.pageBody} ${styles.editorBody}`}><fieldset className={styles.editorFields} disabled={busy}>
             <TabsContent className={styles.tabPanel} value="overview"><OverviewPanel draft={draft} update={updateDraft} text={text} catalog={models} dirty={dirty} /></TabsContent>
             {(["programs", "skills", "mcp"] as const).map((kind) => <TabsContent className={styles.tabPanel} value={kind} key={kind}><CapabilityPanel kind={kind} draft={draft} update={updateDraft} text={text} /></TabsContent>)}
+            <TabsContent className={styles.tabPanel} value="knowledge"><KnowledgeUseSection key={draft.id} kind="agents" member={draft.id} /></TabsContent>
             <TabsContent className={styles.tabPanel} value="memory"><MemoryPanel draft={draft} update={updateDraft} text={text} /></TabsContent>
             <TabsContent className={styles.tabPanel} value="context"><ContextPanel draft={draft} update={updateDraft} text={text} /></TabsContent>
             <TabsContent className={styles.tabPanel} value="always_on"><AlwaysOnPanel draft={draft} update={updateDraft} text={text} /></TabsContent>

@@ -31,7 +31,15 @@
 </tbody>
 </table>
 
-<p class="note">Merged, discarded and kept are terminal. Illegal transitions raise. Merge and discard on a dirty tree refuse <code translate="no">worktree_dirty</code>, unless <code translate="no">force</code> on discard or <code translate="no">commit_pending</code> on merge, which commits everything in the worktree first. The agent's tool never sets <code translate="no">commit_pending</code>; the Merge button does, because the person asked to merge what the worktree holds. Discard has no backup.</p>
+<p class="note">Merged, discarded and kept are terminal. Illegal transitions raise. Merge and discard on a dirty tree refuse <code translate="no">worktree_dirty</code>, unless <code translate="no">force</code> on discard or <code translate="no">commit_pending</code> on merge, which commits everything in the worktree first. The agent's tool never sets <code translate="no">commit_pending</code>; the Merge button does, because the person asked to merge what the worktree holds. Discard has no backup of changes.</p>
+<p>Files Git ignores are neither merged nor counted as dirty. Before the directory is removed, <code translate="no">state/worktree/results.py</code> moves them to the trash:</p>
+<ul>
+<li>The record names them in <code translate="no">results</code>. Restored, they are at the same place in <code translate="no">source_repo</code>.</li>
+<li>Installed packages, caches, build output and unchanged <code translate="no">.worktreeinclude</code> copies are not kept.</li>
+<li>The directory stays when one cannot be moved, or when together they take more than half of the trash's size limit. <code translate="no">results_at</code> says where they are, and <code translate="no">results_in_trash</code> names those moved before one failed.</li>
+<li>A worktree with such files counts as holding work: no cleanup discards it.</li>
+<li>A discard with <code translate="no">force</code> by the program itself, such as after a cancelled job, keeps nothing.</li>
+</ul>
 
 <table class="stack">
 <thead><tr><th scope="col">Merge</th><th scope="col">Git</th><th scope="col">When</th></tr></thead>
@@ -60,7 +68,7 @@
 </tbody>
 </table>
 
-<p class="note">Stored in <code translate="no">&lt;state&gt;/worktrees.json</code>. Not cleaned up when a session closes.</p>
+<p class="note">Stored in <code translate="no">&lt;state&gt;/worktrees.json</code>. Not cleaned up when a session closes. The Worker removes an active worktree after a day only when it holds neither a commit nor a change.</p>
 
 <h2 id="binding">Where tools run</h2>
 <p>The <code translate="no">_current_worktree_path</code> context variable (<code translate="no">state/worktree/context.py</code>) carries the path; no tool has a cwd argument. <code translate="no">worktree_create</code> binds it for the rest of its own turn. Each turn binds the first of these (<code translate="no">turn_context.py</code>, <code translate="no">runtime_location_for</code>):</p>
@@ -170,7 +178,7 @@
 <p class="note">A job cancel discards its worktree with <code translate="no">force=True</code> (<code translate="no">jobs/runner/projection.py</code>); any other end removes an ephemeral worktree that holds nothing. A completed job never auto-merges. Light jobs need no worktree. Worktree tools are synchronous git calls; git's own lock serialises concurrent adds.</p>
 
 <h2 id="pull-requests">From a pull request</h2>
-<p><code translate="no">pr</code> accepts <code translate="no">123</code>, <code translate="no">#123</code> or a GitHub PR URL (<code translate="no">state/worktree/pull_request_reference.py</code>) and ignores <code translate="no">branch_name</code> and <code translate="no">base_ref</code>.</p>
+<p><code translate="no">pr</code> accepts <code translate="no">123</code>, <code translate="no">#123</code> or a GitHub PR URL (<code translate="no">state/worktree/pull_request_reference.py</code>), on GitLab also <code translate="no">!123</code> or a merge request's URL, fetched with <code translate="no">git fetch origin merge-requests/&lt;n&gt;/head</code> alone (from the project a fork came from, when <code translate="no">origin</code> is that fork), and ignores <code translate="no">branch_name</code> and <code translate="no">base_ref</code>.</p>
 <ol>
 <li><code translate="no">gh pr view &lt;n&gt; --json headRefName,headRepositoryOwner,isCrossRepository</code>.</li>
 <li>Fetch: same repository <code translate="no">git fetch origin &lt;headRefName&gt;:&lt;ref&gt;</code>; fork <code translate="no">git fetch origin pull/&lt;n&gt;/head:&lt;ref&gt;</code>, so no remote is registered.</li>
@@ -201,6 +209,8 @@
 <li>Matching is <code translate="no">fnmatch</code> and <code translate="no">pathlib</code>: git has no include-filter plumbing, <code translate="no">core.excludesFile</code> injection is refused here, and <code translate="no">pathspec</code> is not a base dependency.</li>
 </ul>
 </details>
+
+<p>What has to be installed in a new worktree is done by the project's prepare command: <a href="project-folder.html#prepare">Project folder</a>.</p>
 
 <h2 id="errors">Errors</h2>
 <table class="stack fixed">

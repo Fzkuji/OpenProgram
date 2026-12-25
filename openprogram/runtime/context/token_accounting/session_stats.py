@@ -88,6 +88,7 @@ def model_ref_window(model: Optional[str], provider: Optional[str] = None) -> Op
 def session_model(sess: dict):
     """The Model a session row's next request goes to (the same choice as
     :func:`session_model_window`), or ``None`` when it does not resolve."""
+    from openprogram.models.auto_ref import is_auto_pick
     from openprogram.models.providers.catalog.models import find_model_ref
 
     extra = sess.get("extra_meta") or {}
@@ -104,7 +105,7 @@ def session_model(sess: dict):
          sess.get("provider_override") or extra.get("provider_override") or fallback),
         (sess.get("model"), fallback),
     ):
-        if model:
+        if model and not is_auto_pick(provider, model):
             try:
                 return find_model_ref(model, provider)
             except Exception:
@@ -118,9 +119,10 @@ def session_model_window(sess: dict) -> tuple[str, Optional[int]]:
 
     The branch's own pick (``provider_override`` / ``model_override``)
     first, then the model its last turn ran (``model``, written as
-    ``provider/model``). The first one named decides; the id is bare and
-    the window is ``None`` when that model does not resolve.
+    ``provider/model``). The first one named decides (Auto names none); the
+    id is bare and the window is ``None`` when that model does not resolve.
     """
+    from openprogram.models.auto_ref import is_auto_pick
     from openprogram.models.providers.catalog.models import split_model_ref
 
     extra = sess.get("extra_meta") or {}
@@ -138,7 +140,7 @@ def session_model_window(sess: dict) -> tuple[str, Optional[int]]:
         (sess.get("model"), fallback),
     )
     for model, provider in candidates:
-        if model:
+        if model and not is_auto_pick(provider, model):
             return (split_model_ref(model, provider)[1] or "",
                     model_ref_window(model, provider))
     return "", None

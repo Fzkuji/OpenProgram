@@ -1,5 +1,5 @@
 <title>Agent loop guards</title>
-<meta name="description" content="The guards in the agent loop that catch repeated text, repeated tool rounds, repeated failures and tool calls written as text.">
+<meta name="description" content="The guards in the agent loop that catch repeated text, repeated tool rounds, repeated failures, unreadable arguments and tool calls written as text.">
 <h1>Agent loop guards</h1>
 
 <table class="stack">
@@ -8,6 +8,7 @@
 <tr><th scope="row">Repeated text</th><td><code translate="no">guards._RepeatedTextGuard</code></td><td>Stream consumer, <code translate="no">streaming.py</code></td><td>Response discarded and asked again</td></tr>
 <tr><th scope="row">Repeated tool rounds</th><td><code translate="no">tool_loop_guard.ToolLoopGuard</code></td><td>After each tool round, <code translate="no">runner.py</code></td><td>Turn ends with a notice</td></tr>
 <tr><th scope="row">Tool calls written as text</th><td><code translate="no">text_tool_calls.recover_text_tool_calls</code></td><td>When a reply ends, <code translate="no">streaming.py</code></td><td>Written calls become real ones</td></tr>
+<tr><th scope="row">Arguments that are no JSON object</th><td><code translate="no">validate_tool_arguments</code>, on what the adapter read</td><td>Each tool call</td><td>The tool does not run; the model is told what it wrote and <a href="#unreadable-arguments">where reading stopped</a></td></tr>
 <tr><th scope="row">Repeated failing call</th><td><code translate="no">failure_policy</code> and the tool executor</td><td>Each tool call, <code translate="no">tool_dispatch.py</code></td><td>A call that failed twice with the same result is not run a third time while nothing changed; a note answers it</td></tr>
 <tr><th scope="row">Long stretch with nothing shown</th><td><code translate="no">progress_note.QuietStretch</code></td><td>After each tool round of a turn somebody is watching, <code translate="no">runner.py</code></td><td>After 6 rounds of tool calls only, one note for this turn asks for a few words of progress; nothing ends</td></tr>
 </tbody>
@@ -56,6 +57,30 @@
 </tbody>
 </table>
 <p>The note names the last error and says that the call can run again after an edit or another command, such as a short sleep while a server starts. The turn's record keeps the counts and, beside them, a digest and excerpt of each last result. A count restored from a record without that result starts at one.</p>
+
+<h2 id="unreadable-arguments">Unreadable arguments</h2>
+<p>Every adapter whose provider sends a call's arguments as text reads them with <code translate="no">read_tool_arguments</code> (<code translate="no">openprogram/models/providers/streams/tool_arguments.py</code>) when the call has ended. An object is taken as it is. Text that can mean only one object is repaired:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Written</th><th scope="col">Read as</th></tr></thead>
+<tbody>
+<tr><th scope="row">A JSON string that holds the object, or an object escaped once too often</th><td>The object</td></tr>
+<tr><th scope="row">A code fence around the object</th><td>The object</td></tr>
+<tr><th scope="row">A line break or tab unescaped inside a string</th><td>That line break or tab</td></tr>
+<tr><th scope="row">An empty object before the real one, the same object twice, closing brackets after its end</th><td>The object</td></tr>
+<tr><th scope="row">Closing brackets missing, with no string or number cut off</th><td>The object with them</td></tr>
+<tr><th scope="row">Nothing, <code translate="no">null</code>, <code translate="no">[]</code> or <code translate="no">""</code></th><td>No arguments</td></tr>
+</tbody>
+</table>
+<p>Everything else keeps no arguments and gets <code translate="no">ToolCall.unreadable</code>: the text, and a <code translate="no">reading_error</code> for the model. That names the line, the column and the reason, and quotes up to 240 characters before and after the place.</p>
+<ul>
+<li><code translate="no">validate_tool_arguments</code> raises the reading error, so a tool whose arguments are all optional does not run either. The <code translate="no">tool.before</code> hooks are not asked, and nobody is asked for approval.</li>
+<li>The error is recorded with the message, the text is not. A turn that goes on after a restart refuses the call for the same reason.</li>
+<li>Secrets are looked for in the whole text before it is shortened. A placeholder of <a href="../../providers/requests/request-redaction.html">request redaction</a> stays a placeholder.</li>
+<li>A structured-output submission is asked for again with the reading error as its issue. A routed draft with such a call goes on to the next model. Live Control answers the voice model and does nothing on the screen.</li>
+<li>A reply that ended at its length limit is not answered this way: its calls are dropped and the model is asked to go on.</li>
+</ul>
+<p>The model gateway does not run the tools of the agents behind it, so it hands the text over. A protocol that sends arguments as text (Chat Completions, Responses) gets it unchanged. One that needs an object (Messages, Gemini, Ollama) gets <code translate="no">{"_raw": …, "_error": …}</code>, which the agent's tool refuses and its model can read.</p>
+<p>Arguments in the history an agent sends are repaired by the same rules.</p>
 
 <h2>Tool calls written as text</h2>
 <p>Deep into a long conversation a model may write calls in its chat template's shape instead of making them; nothing runs, the turn ends, and on "go on" it reads its own written call back and writes the next one the same way.</p>

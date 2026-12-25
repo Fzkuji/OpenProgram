@@ -8,7 +8,7 @@
 <tr><th scope="row">通知</th><td>“20 分钟后提醒我把面包拿出来。”</td><td>收到消息</td></tr>
 <tr><th scope="row">唤醒 Agent</th><td>“明天 9 点看看 CI 过了没有，告诉我哪里失败了。”</td><td>收到消息，然后在同一对话开始一轮</td></tr>
 </tbody></table>
-<p class="note">要“提醒”就是通知，要 Agent“做”事就是唤醒。在意的话说明要哪种。要重复已经做过的工作并保留你的修正，存成 <a href="skills.zh.html#把做过的事存成-routine">routine</a>。</p>
+<p class="note">要“提醒”就是通知，要 Agent“做”事就是唤醒。在意的话说明要哪种。要重复已经做过的工作并保留你的修正，存成 <a href="routines.zh.html">routine</a>。</p>
 <h2 id="setting-one">时间</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">你说</th><th scope="col">触发</th></tr></thead>
@@ -57,6 +57,6 @@
 <tr><th scope="row">时间上限</th><td>定时运行的 Agent 或命令超过 2 小时会被停止，重启前的时间也算在内，并显示为一次失败的运行。</td></tr>
 </tbody></table>
 <h2 id="run-your-own-command">运行你自己的命令</h2>
-<p>每次触发是一个 <code translate="no">reminder.fired</code> 事件。<code translate="no">config.json</code> 的 <code translate="no">hooks</code> 条目通过标准输入收到 JSON；hooks 在 worker 启动时读取。</p>
+<p>每次触发是一个 <code translate="no">reminder.fired</code> 事件。<code translate="no">config.json</code> 的 <code translate="no">hooks</code> 条目通过标准输入收到 JSON；修改后几秒内生效。</p>
 <pre translate="no" tabindex="0"><code>{"hooks": {"reminder.fired": [{"command": "python ~/bin/on_reminder.py", "timeout": 30}]}}</code></pre>
 <p class="note">在 Windows 上写脚本的完整路径并用正斜杠，例如 <code translate="no">C:/Users/you/bin/on_reminder.py</code>。<code translate="no">payload</code> 带 <code translate="no">message</code>、<code translate="no">title</code>、<code translate="no">session_id</code>、<code translate="no">wake</code>、<code translate="no">fired_at</code>。<a href="../reference/design/proactive/event-layer.zh.html">事件层设计</a></p>

@@ -47,6 +47,7 @@ def site(tmp_path, monkeypatch):
     for module in (paths, pins):
         monkeypatch.setattr(module, "get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(loader, "_PLUGIN_SKILL_DIRS", {})
+    monkeypatch.setattr(loader, "BUILTIN_DIR", tmp_path / "builtin")
     folder = (tmp_path / "work").resolve()
     skill = folder / "skills" / "deploy" / "SKILL.md"
     skill.parent.mkdir(parents=True)

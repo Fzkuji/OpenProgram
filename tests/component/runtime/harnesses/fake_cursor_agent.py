@@ -3,7 +3,7 @@
 It answers ``--version`` and ``create-chat`` and runs ``-p --output-format
 stream-json [--resume <id>] [--model <m>] [--force] <prompt>`` turns from a
 scenario (``FAKE_CURSOR_SCENARIO``: a list of turns, each a list of lines to
-write, ``{"sleep": s}`` to wait, ``{"exit": n, "stderr": "…"}`` to end there,
+write, ``{"sleep": s}`` to wait, ``{"run": [...]}`` to run a program to its end, ``{"exit": n, "stderr": "…"}`` to end there,
 ``{"signin": true}`` to show the screen a run without sign-in shows and
 wait). Each run is logged (``FAKE_CURSOR_LOG``: argv, folder and PATH), and each
 chat is kept as ``cursor-agent`` keeps it, a ``store.db`` under
@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -123,6 +124,9 @@ def main(argv: list[str]) -> int:
     for line in turn:
         if "sleep" in line:
             time.sleep(float(line["sleep"]))
+            continue
+        if "run" in line:
+            subprocess.run(line["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             continue
         if "exit" in line:
             if line.get("stderr"):

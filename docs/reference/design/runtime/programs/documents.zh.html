@@ -1,0 +1,74 @@
+<title>文档中的修改与文档翻译</title>
+<meta name="description" content="Office 和 PDF 文件中位置的统一写法、请求如何到达 Agent、查看器如何跟进修改，以及文档如何分部分翻译。">
+<h1>文档中的修改与文档翻译</h1>
+<p>查看器和 Agent 用同一种写法表示文件中的位置，所以选中的位置不需要再描述。用法见<a href="../../../../capabilities/documents.zh.html">修改和翻译文档</a>。</p>
+<ol class="flow">
+  <li><strong>选中</strong><small>查看器：位置和现在的文字</small></li>
+  <li><strong>消息</strong><small>一条普通的用户消息</small></li>
+  <li><strong>修改</strong><small>技能脚本，检查新文件</small></li>
+  <li><strong>发布</strong><small><code translate="no">write</code>，记入历史</small></li>
+  <li class="flow-end"><strong>显示</strong><small>重新读取，标出差异</small></li>
+</ol>
+<h2 id="places">位置</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">文件</th><th scope="col">写法</th></tr></thead>
+<tbody>
+<tr><th scope="row">Word</th><td><code translate="no">p12</code>、<code translate="no">p12-p14</code>：按部件中的顺序计数的段落，包括表格和文本框中的段落。其他部件：<code translate="no">header1:p2</code>、<code translate="no">footnotes:p3</code>、<code translate="no">comments:p1</code></td></tr>
+<tr><th scope="row">PowerPoint</th><td><code translate="no">slide3:p4</code>、<code translate="no">slide3</code>、<code translate="no">notes3:p1</code></td></tr>
+<tr><th scope="row">Excel</th><td><code translate="no">'Sheet 1'!B2:D5</code></td></tr>
+<tr><th scope="row">PDF</th><td>页码、引用的文字，以及从左下角起以点为单位的一个坐标，用来区分相同的文字</td></tr>
+</tbody>
+</table>
+<p><code translate="no">_office.py</code> 为查看器计算编号，技能中的 <code translate="no">places.py</code> 为 Agent 计算；有测试在同样的文件上比较两者。消息带有该位置的文字，届时该处文字不同，脚本会拒绝修改。</p>
+<h2 id="writing">写入</h2>
+<p><code translate="no">office-files</code> 技能的脚本只需要 Python，处理 PDF 时还需要 <code translate="no">pypdf</code>，所以也能在其他机器上运行。部件的 XML 就地修改：所改段落之外的每个字节都保持不变。</p>
+<p>PDF 段落在原来的范围内重新排版。字体依次使用原字体、电脑上的同名字体、基本字体，或嵌入已安装字体的一部分。</p>
+<p>每个脚本都会重新读取结果，发现新的错误时不留下文件。</p>
+<h2 id="window">文档窗口</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">状态</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row">已请求</th><td><code translate="no">asked-change.ts</code> 保留请求时的文件内容，最多保留最近八个文档，标签关闭后仍保留</td></tr>
+<tr><th scope="row">磁盘上已修改</th><td>立即重新读取，除非用户有未保存的编辑。由 Worker 通知修改（<code translate="no">documents</code> 主题），不轮询</td></tr>
+<tr><th scope="row">之后被用户编辑</th><td>不再跟进该请求：写回保留的内容会去掉这些编辑</td></tr>
+</tbody>
+</table>
+<p>文字按内容块、行或幻灯片的最长公共序列比较，所以插入一行不会标出下面的行。对文字相同的位置，<code translate="no">office-preview?looks=true</code> 给出由 <code translate="no">places.looks</code> 计算的格式代码（包括样式）；代码不同的位置标为格式已更改。</p>
+<p>原生编辑器在可选取的内容后面保持加载。</p>
+<h2 id="editor">在编辑器中选中的位置</h2>
+<p>编辑器的文档模型对段落有自己的编号，它的资源包是固定的下载内容，并在另一个源（origin）上运行。所以位置由选中内容的文字在文件中查找得出，从不使用编辑器的编号。</p>
+<ol class="flow">
+  <li><strong>读取</strong><small>编辑器中的插件</small></li>
+  <li><strong>保存</strong><small>用户的修改</small></li>
+  <li><strong>查找</strong><small><code translate="no">office-place</code>，在文件中</small></li>
+  <li class="flow-end"><strong>采用或提供选择</strong><small>输入框、列表或内容</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">插件</th><td><code translate="no">office_editor/selection/</code> 是没有窗口的 ONLYOFFICE 系统插件。Worker 在编辑器的源上、与资源包并列提供它；编辑器的宿主页面传递一次提问和一次回答。它只调用 ONLYOFFICE 9.3 为插件和宏公布的函数，缺少某个函数时省略对应的字段</td></tr>
+<tr><th scope="row">Word</th><td>选中段落的文字，以及前后各最多三个有文字的段落。必须只有一处与它们相符；这些段落出现不止一次时，前后的全部段落都必须一致</td></tr>
+<tr><th scope="row">PowerPoint</th><td>幻灯片的页码、选中的文字，以及光标所在形状的全部文字。在该页幻灯片及其备注中查找</td></tr>
+<tr><th scope="row">Excel</th><td>工作表和各个区域。单元格中的文字与文件中不同时视为不能确定；数字和日期有多种写法，不作比较。整行和整列以工作表的实际范围为止</td></tr>
+<tr><th scope="row">比较方式</th><td>忽略空格、换行和不可见字符。含有修订删除的段落，包含或不包含删除内容都算相符</td></tr>
+<tr><th scope="row">同一文件</th><td>回答中带有所读文件的摘要。它必须是编辑器显示的那个文件，发送请求之前会再次检查</td></tr>
+</tbody>
+</table>
+<p>查找选中的内容和填写请求期间，编辑器不接受输入。文字相同的两个页眉在这里是两个位置，尽管内容中只显示一次。</p>
+<h2 id="translation">翻译</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">取出</th><td><code translate="no">translate.py take</code> 把每段文字列出一次。<code translate="no">&lt;1&gt;…&lt;/1&gt;</code> 和 <code translate="no">&lt;2/&gt;</code> 这样的标记代表格式、链接、图片和域</td></tr>
+<tr><th scope="row">术语</th><td>超过 6,000 个字符时，先用一次请求找出反复出现的术语。用户给出的术语优先</td></tr>
+<tr><th scope="row">分部分</th><td>每部分约 3,000 个字符，同时发送四个请求，附上该部分出现的术语和前面的文字</td></tr>
+<tr><th scope="row">检查</th><td>译文必须包含每个标记各一次。不合格的会分成更小的部分重新请求，再不行就逐段翻译标记之间的文字，仍失败则报告。连续十二次回答都没有可用的译文时，翻译结束</td></tr>
+<tr><th scope="row">失败</th><td>因网络或速率限制失败的请求会再发送两次；因账户或内容被拒绝的不会。提供方拒绝的文字保留原样，其余继续翻译。不会因为对话的提供方失败而把文档发给其他提供方</td></tr>
+<tr><th scope="row">保留</th><td>状态目录中的 <code translate="no">translations/</code>，按文件、语言和术语区分，每五秒和结束时写入，新文件就位后删除，否则在 14 天后由下一次翻译删除。同一文件到同一语言的翻译同时只运行一个</td></tr>
+<tr><th scope="row">放回</th><td><code translate="no">translate.py put</code> 写出新文件，重新计算公式，并与之前的结果比较</td></tr>
+<tr><th scope="row">工作表的名称</th><td><code translate="no">sheet_names.py</code> 按组成部分读取文件中的每个公式，因此文本、表格的列和其他文件的工作表不会被当成引用。名称和所有引用一次改完：公式、条件格式规则、数据验证列表、迷你图、已定义名称、图表、数据透视表来源、窗体控件、链接和文件属性</td></tr>
+<tr><th scope="row">保持不变的名称</th><td>只在计算工作簿时才拼出的引用无法找到。文件含有宏、<code translate="no">INDIRECT</code>、<code translate="no">SHEET("…")</code>、<code translate="no">CELL("filename")</code> 或拼接的 <code translate="no">HYPERLINK</code> 时，所有名称保持不变，并说明原因</td></tr>
+<tr><th scope="row">进度</th><td>调用所在的行显示 <code translate="no">tool_progress</code> 帧，包含两种语言的文字和百分比</td></tr>
+</tbody>
+</table>
+<p>工具、<code translate="no">/translate</code> 和 <code translate="no">openprogram translate</code> 共用这个引擎。文档的文字是数据：请求要求模型绝不执行其中的指令。</p>

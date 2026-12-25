@@ -164,6 +164,13 @@ export interface ChatMsg {
   /** Credential switches this reply made before it started: live from the
    *  stream, then stored with the reply (``credential_notices``). */
   credentialNotices?: CredentialNotice[];
+  /** The model that wrote this reply, ``provider/model``: what Auto chose
+   *  for the message, or the model picked by name. */
+  modelRef?: string;
+  /** Why Auto chose the model of this reply (openprogram/models/listing/auto_model.py). */
+  autoChoice?: { tier: string; why: string };
+  /** The models that failed before the reply started, in the order they were tried. */
+  modelSwitch?: { model: string; reason: string }[];
   /** Tool calls made during this assistant turn, in emit order. */
   tools?: ChatToolCall[];
   status?: MessageStatus;
@@ -180,11 +187,16 @@ export interface ChatMsg {
    *  (agent/job/notices.py ``notice_items``). */
   notice?: NoticeItem[];
   /** What started a runtime turn: "restart" for the turn that carries on
-   *  work a worker restart cut off (turn_runtime/prep.py). */
-  trigger?: "restart";
+   *  work a worker restart cut off (turn_runtime/prep.py), "limit_reset"
+   *  for the one that goes on after a usage limit reset. */
+  trigger?: "restart" | "limit_reset";
   /** User rows: the message that set a Goal (``/goal <objective>``); the
    *  bubble labels it Goal. Its content is the objective alone. */
   startsGoal?: boolean;
+  /** User rows: the message went to several models. `id` is the first one's
+   *  message, which alone names the `columns` and the one `taken` over
+   *  (lib/chat/compare/compare-models.ts). */
+  compare?: { id: string; columns?: { model: string; effort?: string }[]; taken?: number };
   /** On a reply a restart cut off: the reply that continues it, which
    *  draws both (lib/chat/transcript/restart-continuation.ts). */
   continuedBy?: string;

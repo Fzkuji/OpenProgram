@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
-from ..cross_platform import keys as keymap
+from ..cross_platform import held_input, keys as keymap
 from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
 from .skylight import SYNTHETIC_EVENT_USER_DATA, tag_synthetic_event
 from .window_watch import OVERLAY_TITLE
@@ -147,6 +147,14 @@ def _frameworks():
     if not state["available"]:
         raise ComputerUseError(state["reason"])
     return macos._Frameworks.get()
+
+
+def bundle_path(pid: int) -> str:
+    """The folder of the application a process belongs to, as ``/Applications/Slack.app``; "" without one."""
+    appkit, _, _, _ = _frameworks()
+    app = appkit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    url = app.bundleURL() if app is not None else None
+    return str(url.path()) if url is not None else ""
 
 
 class MacScreen:
@@ -341,6 +349,20 @@ class MacScreen:
     def _post(self, cg, event) -> None:
         cg.CGEventPost(cg.kCGHIDEventTap, event)
 
+    def _post_change(self, cg, event, change: tuple[str, bool] | None) -> None:
+        """Post an event that presses or lets go of ``change``; it is let go of also if this process is killed."""
+        with held_input.sending([change] if change is not None else (), through=cg):
+            self._post(cg, event)
+
+    @staticmethod
+    def _button_change(cg, kind) -> tuple[str, bool] | None:
+        for name, down, up in (("left", "kCGEventLeftMouseDown", "kCGEventLeftMouseUp"),
+                               ("right", "kCGEventRightMouseDown", "kCGEventRightMouseUp"),
+                               ("middle", "kCGEventOtherMouseDown", "kCGEventOtherMouseUp")):
+            if kind in (getattr(cg, down, None), getattr(cg, up, None)):
+                return f"button {name}", kind == getattr(cg, up, None)
+        return None
+
     @staticmethod
     def _mouse_kinds(cg, button: str) -> tuple[int, int, int, int]:
         if button not in ("left", "right", "middle"):
@@ -371,7 +393,7 @@ class MacScreen:
         if click_state:
             cg.CGEventSetIntegerValueField(event, cg.kCGMouseEventClickState, click_state)
         tag_synthetic_event(cg, event, self._event_user_data())
-        self._post(cg, event)
+        self._post_change(cg, event, self._button_change(cg, kind))
 
     def _key(self, cg, keycode: int, down: bool, flags: int, text: str = "",
              timestamp_ns: int | None = None, *, include_held: bool = True) -> None:
@@ -384,7 +406,8 @@ class MacScreen:
         if timestamp_ns is not None and hasattr(cg, "CGEventSetTimestamp"):
             cg.CGEventSetTimestamp(event, int(timestamp_ns))
         tag_synthetic_event(cg, event, self._event_user_data())
-        self._post(cg, event)
+        # A typed character goes up right after it went down, without a pause in which it could stay down.
+        self._post_change(cg, event, None if timestamp_ns is not None else (f"key {keycode}", not down))
 
     def _holding(self, cg, flags: int, body: Callable[[], None]) -> None:
         """Hold the modifier keys of ``flags`` down around ``body``, releasing them whatever happens."""

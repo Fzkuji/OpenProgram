@@ -9,7 +9,7 @@
  */
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
@@ -23,6 +23,10 @@ import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import { errorDetailCode, errorDetailText } from "@/lib/net/error-text";
+import { listSessionProjects } from "@/lib/projects/list-projects";
+import type { ServerStatus } from "./mcp-detail-view";
+import { reasonText } from "./mcp-words";
+import { SignInWaiting } from "./sign-in-waiting";
 
 
 export interface EditTarget {
@@ -55,17 +59,50 @@ export interface EditTarget {
   oauthClientSecret: string;
   hasStoredClientSecret: boolean;
   oauthRedirectPort: number;
+  /** The name of this computer in the redirect address, "127.0.0.1" when left out. */
+  oauthRedirectHost?: string;
   // shared
   enabled: boolean;
   timeout_seconds: number;
   /** As typed; empty is the default (DEFAULT_CALL_SECONDS). */
   toolTimeout: string;
   alwaysLoad: boolean;
+  /** Local only: start with OpenProgram and do not stop when idle. */
+  keepRunning: boolean;
+  /** Local only, in minutes as typed; empty is the default (DEFAULT_IDLE_MINUTES). */
+  idleMinutes: string;
+  /** The projects whose conversations may use it; none for every conversation. */
+  projects?: { id: string; name: string }[];
+  /** Local only: the folder it starts in; empty is OpenProgram's own. */
+  cwd?: string;
+}
+
+/** Stands for no project in the select, which keeps no empty value. */
+const EVERY_PROJECT = "*";
+
+/** The projects a server can be limited to, read when the dialog opens. */
+function useProjectChoices(): { id: string; name: string }[] {
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    let live = true;
+    listSessionProjects<{ session_id?: string | null; projects?: { id: string; name: string; is_default?: boolean }[] }>("")
+      .then((data) => { if (live) setProjects((data?.projects ?? []).filter((project) => !project.is_default)); })
+      .catch(() => { /* Without a connection the present choice stays. */ });
+    return () => { live = false; };
+  }, []);
+  return projects;
 }
 
 /** How long a call may stay silent when the server's entry does not say
  *  (extensions/mcp/config.py `call_limit_seconds`). */
 const DEFAULT_CALL_SECONDS = 300;
+/** How long a local server may stay unused when its entry does not say (config.py). */
+const DEFAULT_IDLE_MINUTES = 30;
+
+/** The scheme, host and port of an address; the text itself for none. */
+function originOf(address: string): string {
+  try { return new URL(address).origin; } catch { return address.trim(); }
+}
 
 /**
  * Names already stored for `env` / `headers`, with the preserve rule
@@ -80,6 +117,8 @@ interface McpTestReply {
   error?: unknown;
   /** What is known of the error's cause. */
   error_detail?: unknown;
+  /** The server answered and asks for a sign-in, which a test does not start. */
+  sign_in_needed?: boolean;
   detail?: unknown;
 }
 
@@ -113,9 +152,11 @@ function HiddenParts({ shown }: { shown: string }) {
 }
 
 export function EditDialog({
-  target, onClose, onSaved,
+  target, servers = [], onClose, onSaved,
 }: {
   target: EditTarget;
+  /** The servers as they are now: a save waits for the user's sign-in. */
+  servers?: ServerStatus[];
   onClose: () => void;
   onSaved: (newName?: string) => void;
 }) {
@@ -128,7 +169,13 @@ export function EditDialog({
   // disabling on one shared flag.
   const [busy, setBusy] = useState<null | "save" | "test">(null);
   const saving = busy !== null;
+  const choices = useProjectChoices();
+  const limitedTo = state.projects ?? [];
+  const scopeValue = limitedTo.length ? limitedTo.map((project) => project.id).join(",") : EVERY_PROJECT;
   const isAdd = target.mode === "add";
+  const waitingFor = busy === "save" ? servers.find((server) => server.name === state.name.trim() && server.sign_in_url) : undefined;
+  const redirectHost = state.oauthRedirectHost || "127.0.0.1";
+  const movesHost = !isAdd && target.transport !== "local" && originOf(state.url) !== originOf(target.url);
 
   /**
    * Parse the KEY=VALUE / Key: Value textarea into a patch map.
@@ -159,6 +206,9 @@ export function EditDialog({
     const toolTimeout = state.toolTimeout.trim() ? Number(state.toolTimeout) : null;
     if (toolTimeout !== null && !(Number.isFinite(toolTimeout) && toolTimeout > 0))
       return { ok: false, err: text("Tool call timeout must be a number of seconds above 0.", "工具调用超时必须是大于 0 的秒数。") };
+    const idleMinutes = (state.idleMinutes || "").trim() ? Number(state.idleMinutes) : null;
+    if (idleMinutes !== null && !(Number.isFinite(idleMinutes) && idleMinutes > 0))
+      return { ok: false, err: text("The time without use must be a number of minutes above 0.", "空闲时间必须是大于 0 的分钟数。") };
     const base = {
       name: state.name.trim(),
       type: state.transport,
@@ -166,11 +216,14 @@ export function EditDialog({
       timeout_seconds: state.timeout_seconds,
       tool_timeout_seconds: toolTimeout,
       always_load: state.alwaysLoad,
+      keep_running: state.transport === "local" && state.keepRunning,
+      idle_minutes: state.transport === "local" ? idleMinutes : null,
+      projects: (state.projects ?? []).map((project) => project.id),
     };
     if (state.transport === "local") {
       const cmd = splitCommand(state.command);
       if (cmd.length === 0) return { ok: false, err: text("Command is required.", "命令为必填项。") };
-      const body: Record<string, unknown> = { ...base, command: cmd };
+      const body: Record<string, unknown> = { ...base, command: cmd, cwd: (state.cwd ?? "").trim() };
       const env = parseEnv(state.env);
       // Omit the whole field when the user typed nothing, so every
       // stored name is preserved rather than wiped.
@@ -182,16 +235,20 @@ export function EditDialog({
     if (state.authKind === "bearer") {
       // On edit, an empty box means "keep the stored token", so it is
       // only required when there is nothing stored to keep.
-      if (!state.bearerToken.trim() && !state.hasStoredBearerToken)
+      if (!state.bearerToken.trim() && (!state.hasStoredBearerToken || movesHost))
         return { ok: false, err: text("Bearer token is required.", "Bearer 令牌为必填项。") };
       if (state.bearerToken.trim()) auth.token = state.bearerToken.trim();
     } else if (state.authKind === "oauth") {
       auth.client_name = state.oauthClientName.trim() || "OpenProgram";
       auth.redirect_port = state.oauthRedirectPort || 0;
-      if (state.oauthScope.trim()) auth.scope = state.oauthScope.trim();
-      if (state.oauthClientId.trim()) auth.client_id = state.oauthClientId.trim();
-      if (state.oauthClientSecret.trim())
-        auth.client_secret = state.oauthClientSecret.trim();
+      // An emptied field of an edit is sent: left out, the stored value stays.
+      const clientId = state.oauthClientId.trim();
+      if (state.oauthScope.trim() || !isAdd) auth.scope = state.oauthScope.trim();
+      if (clientId || !isAdd) auth.client_id = clientId;
+      if (state.oauthClientSecret.trim()) auth.client_secret = state.oauthClientSecret.trim();
+      else if (state.hasStoredClientSecret && !clientId) auth.client_secret = "";
+      else if (state.hasStoredClientSecret && movesHost)
+        return { ok: false, err: text("Enter the client secret again: the stored one is not sent to another host.", "请重新填写 Client secret：已保存的密钥不会发送到其他主机。") };
     }
     const body: Record<string, unknown> = {
       ...base,
@@ -200,6 +257,8 @@ export function EditDialog({
     };
     const headers = parseHeaders(state.headers);
     if (Object.keys(headers).length > 0 || isAdd) body.headers = headers;
+    if (movesHost && state.storedHeaderNames.some((name) => !(name in headers)))
+      return { ok: false, err: text("Enter the stored headers again, or empty to delete them: they are not sent to another host.", "请重新填写已保存的请求头，或填空值删除：它们不会发送到其他主机。") };
     return { ok: true, body };
   }
 
@@ -232,12 +291,18 @@ export function EditDialog({
     }
   }
 
+  /** Stop waiting for the sign-in a save waits for; the save then ends. */
+  async function cancelSignIn(name: string) {
+    await fetch(`/api/mcp/servers/${encodeURIComponent(name)}/auth/cancel`, { method: "POST" }).catch(() => undefined);
+    onClose();
+  }
+
   /** Why a save failed. A restart that failed answers with a code, not a sentence. */
   function saveFailure(detail: unknown, status: number): string {
     if (errorDetailCode(detail) === "mcp_runtime_restart_failed") {
       return text("The server could not be restarted with these settings. The saved settings are unchanged.", "用这些设置无法重启这个服务，已保存的设置没有变。");
     }
-    return errorDetailText(detail, `HTTP ${status}`);
+    return reasonText(text, errorDetailText(detail, `HTTP ${status}`));
   }
 
   async function testRun() {
@@ -253,8 +318,15 @@ export function EditDialog({
         body: JSON.stringify(body),
       });
       const data = await r.json() as McpTestReply;
+      if (r.ok && data.sign_in_needed && state.authKind === "oauth") {
+        setNote(text(
+          `The server answers and asks for a sign-in. ${isAdd ? "Add" : "Save"} it to sign in.`,
+          `服务器有响应，需要登录。${isAdd ? "添加" : "保存"}后即可登录。`,
+        ));
+        return;
+      }
       if (!r.ok || !data.ok) {
-        const why = errorDetailText(data.error_detail || data.error || data.detail, `HTTP ${r.status}`);
+        const why = reasonText(text, errorDetailText(data.error_detail || data.error || data.detail, `HTTP ${r.status}`));
         setErr(text(`Test failed: ${why}`, `测试失败：${why}`));
         return;
       }
@@ -308,6 +380,25 @@ export function EditDialog({
             />
           </div>
 
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="mcp-projects">{text("Used in", "用于")}</Label>
+            <SimpleSelect label={text("Used in", "用于")}
+              id="mcp-projects"
+              className="w-full max-w-none"
+              value={scopeValue}
+              onValueChange={(value) => setState({
+                ...state,
+                projects: value === EVERY_PROJECT ? [] : value === scopeValue ? limitedTo : choices.filter((project) => project.id === value),
+              })}
+              options={[
+                { value: EVERY_PROJECT, label: text("Every conversation", "所有对话") },
+                ...(limitedTo.length && !choices.some((project) => project.id === scopeValue)
+                  ? [{ value: scopeValue, label: limitedTo.map((project) => project.name || project.id).join(", ") }] : []),
+                ...choices.map((project) => ({ value: project.id, label: project.name })),
+              ]}
+            />
+          </div>
+
           {state.transport === "local" ? (
             <>
               <div className="flex flex-col gap-1.5">
@@ -322,6 +413,15 @@ export function EditDialog({
                 <HiddenParts shown={target.command} />
               </div>
 
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="mcp-cwd">{text("Start folder (optional)", "启动文件夹（可选）")}</Label>
+                <Input
+                  id="mcp-cwd"
+                  value={state.cwd ?? ""}
+                  placeholder={text("OpenProgram's own folder", "OpenProgram 自己的文件夹")}
+                  onChange={(e) => setState({ ...state, cwd: e.target.value })}
+                />
+              </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="mcp-env">{text("Environment (KEY=VALUE per line)", "环境变量（每行 KEY=VALUE）")}</Label>
                 <Textarea
@@ -383,7 +483,7 @@ export function EditDialog({
                     value={state.bearerToken}
                     onChange={(e) => setState({ ...state, bearerToken: e.target.value })}
                     placeholder={
-                      state.hasStoredBearerToken
+                      state.hasStoredBearerToken && !movesHost
                         ? text("stored — leave blank to keep", "已保存 — 留空则保持不变")
                         : text("paste token", "粘贴 token")
                     }
@@ -451,6 +551,13 @@ export function EditDialog({
                       className="font-mono"
                     />
                   </div>
+                  {state.oauthClientId.trim() && (
+                    <div className="text-fs-xs text-text-muted sm:col-span-2">
+                      {state.oauthRedirectPort
+                        ? <>{text("Redirect address to register with the client: ", "需要在客户端登记的重定向地址：")}<code className="break-all">{`http://${redirectHost}:${state.oauthRedirectPort}/callback`}</code></>
+                        : text("Set a redirect port: the maker of the client has to know the redirect address before the first sign-in.", "请填写重定向端口：客户端的服务商需要在首次登录前知道重定向地址。")}
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -517,11 +624,51 @@ export function EditDialog({
               </div>
             </div>
           </div>
+
+          {state.transport === "local" && (
+            <div className="flex items-start gap-3 rounded-md border border-border bg-bg-secondary p-3">
+              <Switch
+                id="mcp-keep-running"
+                checked={state.keepRunning}
+                onCheckedChange={(c) => setState({ ...state, keepRunning: c })}
+              />
+              <div className="flex-1">
+                <Label htmlFor="mcp-keep-running" className="cursor-pointer">
+                  {text("Keep running", "始终运行")}
+                </Label>
+                <div className="mt-0.5 text-fs-xs text-text-muted">
+                  {text(
+                    "Off (default): the server starts at the first call of one of its tools and stops when nothing used it for the time below; its tools stay available. On: it starts with OpenProgram and is not stopped. Use this for a server that holds state between calls, such as an open browser.",
+                    "关闭（默认）：首次调用它的工具时启动服务器，在下面设定的时间内没有使用就停止，工具始终可用。开启：随 OpenProgram 启动，空闲时也不停止；适合在调用之间保存状态的服务器，例如保持打开的浏览器。",
+                  )}
+                </div>
+                {!state.keepRunning && (
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    <Label htmlFor="mcp-idle-minutes">{text("Stop after (minutes without use)", "没有使用多久后停止（分钟）")}</Label>
+                    <Input
+                      id="mcp-idle-minutes" type="number" min={1} className="max-w-[140px]"
+                      value={state.idleMinutes || ""}
+                      placeholder={String(DEFAULT_IDLE_MINUTES)}
+                      onChange={(e) => setState({ ...state, idleMinutes: e.target.value })}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {err && (
           <div role="alert" className="rounded-md border border-accent-red p-2 text-fs-xs text-accent-red">
             {err}
+          </div>
+        )}
+        {waitingFor?.sign_in_url && (
+          <div role="status" className="flex items-start gap-3 rounded-md border border-border bg-bg-secondary p-2 text-fs-xs">
+            <div className="min-w-0 flex-1">
+              <div className="mb-1">{text("Sign in to finish connecting the server.", "登录后即可完成连接。")}</div>
+              <SignInWaiting name={waitingFor.name} url={waitingFor.sign_in_url} />
+            </div>
           </div>
         )}
         {note && (
@@ -534,7 +681,7 @@ export function EditDialog({
           <Button variant="elevated" className="sm:mr-auto" onClick={() => void testRun()} disabled={saving}>
             {busy === "test" ? text("Testing...", "测试中...") : text("Test", "测试")}
           </Button>
-          <Button variant="elevated" onClick={onClose} disabled={saving}>
+          <Button variant="elevated" onClick={() => { if (waitingFor) void cancelSignIn(waitingFor.name); else onClose(); }} disabled={saving && !waitingFor}>
             {t("sidebar.cancel")}
           </Button>
           <Button onClick={() => void save()} disabled={saving}>

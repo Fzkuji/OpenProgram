@@ -253,6 +253,9 @@ class FinalizationOperations:
         from openprogram.runtime.conversation import turn_hooks
         for settle in turn_hooks.handlers("turn_finished"):
             settle(self.executions, execution)
+        # After them: a Goal's own count of continuations is settled by now.
+        from openprogram.runtime.conversation import limit_continuation
+        limit_continuation.turn_finished(self.executions, execution)
 
     @staticmethod
     def _current_cancel_command_id(

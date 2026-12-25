@@ -96,6 +96,9 @@ def _execute_result(
 
     if not prompt:
         return ToolReturn(text="Error: `prompt` is required.", is_error=True)
+    from openprogram.models.providers.request_hygiene.raw_requests import LEFT_OUT, without_secrets
+    prompt, left_out = without_secrets(prompt)
+    prompt = prompt or "Describe the image."
     if not paths and not urls:
         return ToolReturn(text="Error: at least one of `image_paths` / `image_urls` must be provided.", is_error=True)
 
@@ -121,7 +124,7 @@ def _execute_result(
         return ToolReturn(text=f"Error: {backend.name} vision failed: {type(e).__name__}: {e}", is_error=True)
 
     header = f"# image_analyze (via {backend.name}, {len(images)} image{'s' if len(images) != 1 else ''})\n\n"
-    return ToolReturn(text=header + (answer or "(empty response)"))
+    return ToolReturn(text=header + (answer or "(empty response)") + (f"\n\n{LEFT_OUT}" if left_out else ""))
 
 
 def execute(

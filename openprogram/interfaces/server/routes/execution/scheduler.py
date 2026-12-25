@@ -7,24 +7,42 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.caller import authority_of
+
+from . import event_tasks as event_routes
+
 
 def _public(task: dict[str, Any]) -> dict[str, Any]:
     """Keep frozen signatures and sandbox details out of the browser model.
 
-    A one-time task that has fired carries ``once_result``.
+    A one-time task that has fired carries ``once_result``; an event task
+    carries the state of its checks (``event_state``).
     """
     from openprogram.runtime.scheduler import service
 
     public = {key: value for key, value in task.items() if key != "execution"}
+    if task.get("type") == "event":
+        from openprogram.runtime.scheduler import event_tasks
+
+        state = event_tasks.view(task)
+        started = next((row for row in state["activity"] if row["what"] == "started"), None)
+        return {**public, "event_state": {**state, "activity": None, "last_started": started["at"] if started else None}}
     result = service.once_result(task)
     return public if result is None else {**public, "once_result": result}
 
 
-def _error(message: str, status: int = 400) -> JSONResponse:
+def _error(message: str | ValueError, status: int = 400) -> JSONResponse:
+    chinese = getattr(message, "zh", "")
     return JSONResponse(
-        content={"error": {"code": "INVALID_ARGUMENT", "message": message}},
+        content={"error": {"code": "INVALID_ARGUMENT", "message": str(message),
+                           **({"message_zh": chinese} if chinese else {})}},
         status_code=status,
     )
+
+
+def _may_schedule(request: Request) -> bool:
+    """A task runs later as the owner, when no caller is there to check any more."""
+    return authority_of(request.scope)["authority_tier"] == "owner"
 
 
 async def _body(request: Request) -> dict[str, Any] | None:
@@ -39,6 +57,7 @@ def register(app) -> None:
     from openprogram.runtime.scheduler import service
 
     router = APIRouter()
+    event_routes.register(router)
 
     @router.get("/api/scheduler/tasks")
     def list_tasks():
@@ -49,6 +68,8 @@ def register(app) -> None:
         payload = await _body(request)
         if payload is None:
             return _error("request body must be a JSON object")
+        if not _may_schedule(request):
+            return _error("forbidden", 403)
         try:
             from openprogram.runtime.permissions.authority import local_owner_authority
 
@@ -66,9 +87,10 @@ def register(app) -> None:
                 cwd=payload.get("cwd"),
                 authority=local_owner_authority(),
                 watch=payload.get("watch"),
+                event=payload.get("event"),
             )
         except ValueError as exc:
-            return _error(str(exc))
+            return _error(exc)
         return JSONResponse(content=_public(task), status_code=201)
 
     @router.get("/api/scheduler/tasks/{task_id}")
@@ -83,6 +105,8 @@ def register(app) -> None:
         payload = await _body(request)
         if payload is None:
             return _error("request body must be a JSON object")
+        if not _may_schedule(request):
+            return _error("forbidden", 403)
         try:
             from openprogram.runtime.permissions.authority import local_owner_authority
 
@@ -92,7 +116,7 @@ def register(app) -> None:
         except KeyError:
             return _error("task not found", 404)
         except ValueError as exc:
-            return _error(str(exc))
+            return _error(exc)
         return JSONResponse(content=_public(task))
 
     @router.delete("/api/scheduler/tasks/{task_id}")

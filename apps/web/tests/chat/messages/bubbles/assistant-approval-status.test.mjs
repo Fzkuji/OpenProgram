@@ -17,11 +17,15 @@ await build({
   plugins: [{ name: 'bubble-services', setup(b) {
     b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
+      // The reason of a failure, drawn at once.
+      a.path.includes('shell-part') ? 'import { ErrorHeadline } from "./components/chat/messages/bubbles/error-headline.tsx"; export const shellPart=()=>ErrorHeadline;' :
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
       a.path.includes('pending-steers') ? 'export const PendingSteers=()=>null;' :
       a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null; export const useRewindOffered=()=>false;' :
       a.path.includes('agent-style') ? 'export const agentColor=()=>"", agentInitial=()=>"", agentDisplayName=()=>"Agent", useAgentProfile=()=>({name:"Agent"});' :
       a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en)=>en});' :
+      a.path.includes('saved-routines') ? 'export const savedRoutines=()=>[];' :
+      a.path.includes('interface-view/') ? 'export const useSimpleView=()=>false, ShowAllDetails=()=>null;' :
       a.path.includes('machines/store') ? 'export const useMachineNames=()=>{};' :
       a.path.includes('use-avatar-align') ? 'export const useAvatarAlign=()=>({containerRef:null,avatarTop:0});' :
       a.path.endsWith('/markdown') ? 'export const useMarkdownReady=()=>{};' :
@@ -45,7 +49,7 @@ await build({
       a.path.includes('disclosure-motion') ? 'import {createElement} from "react"; export const MotionDrawer=({open,children})=>createElement("div",{"data-motion-drawer":String(!!open)},children);' :
       a.path.includes('lib/utils') ? 'export const cn=(...xs)=>xs.filter(Boolean).join(" ");' :
       a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"}); export const OperationDivider=({label})=>createElement("div",{className:"compaction-live-bar"},label);' :
-      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
+      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, ModelSwitchNotice=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
   }}],
 });
@@ -202,6 +206,8 @@ test('a failed reply stops showing its error once a newer message follows it', (
   };
   const rows = { u1:{id:'u1',role:'user'}, failed, u2:{id:'u2',role:'user'} };
   assert.match(draw(['u1','failed'], rows), /could not be completed/);
+  const full = { ...failed, errorDetail:'[error] DiskFull: The disk is full, so the reply stopped here. What it had done' };
+  assert.match(draw(['u1','failed'], { ...rows, failed: full }, full), /The disk is full, so the reply stopped here\. What it had done is saved\./);
   // Nothing but the error: no row at all.
   assert.equal(draw(['u1','failed','u2'], rows), '');
   // What it wrote before failing stays, without the notice.

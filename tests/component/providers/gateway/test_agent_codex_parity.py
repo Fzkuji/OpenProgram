@@ -6,14 +6,17 @@ app-server ended, after yetone/magpie's ``codex_profile_test.go``,
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
 import tomllib
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
-from openprogram.models.gateway.agents import codex as codex_agent
+from openprogram.models.gateway.agents import codex as codex_agent, shellfn
+from tests.support.started_command import command_file
 
 
 @pytest.fixture
@@ -325,28 +328,50 @@ def test_codex_connected_with_the_gateway_key_gets_its_own_on_the_next_sync(home
     assert engine.owned("codex") and not engine.sync("codex")
 
 
+def _shell_profile(folder: Path, name: str) -> shellfn.Profile:
+    """The profile of the shell a terminal opens here: a POSIX shell's ``name``, on Windows PowerShell's."""
+    if sys.platform == "win32":
+        return shellfn.Profile("powershell", folder / "profile.ps1", True)
+    return shellfn.Profile("posix", folder / name, True)
+
+
+def _in_terminal(profile: shellfn.Profile, args, **options) -> subprocess.CompletedProcess:
+    """``codex`` with ``args``, typed in a shell that has read ``profile``."""
+    if sys.platform == "win32":
+        typed = profile.path.with_name("typed.ps1")
+        typed.write_text(". $args[0]\n$typed = @($args | Select-Object -Skip 1)\ncodex @typed\nexit $LASTEXITCODE\n")
+        shell = ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(typed)]
+    else:
+        shell = ["/bin/sh", "-c", '. "$1"; shift; codex "$@"', "shell"]
+    return subprocess.run([*shell, str(profile.path), *args], text=True, capture_output=True, **options)
+
+
 def test_desktop_and_terminal_route_independently(homes, monkeypatch):
-    import subprocess
     from openprogram.models.gateway import keys
-    from openprogram.models.gateway.agents import codex_cli, engine, shellfn
+    from openprogram.models.gateway.agents import codex_cli, engine
 
     monkeypatch.setenv("HOME", str(homes))
+    monkeypatch.setenv("USERPROFILE", str(homes))
     monkeypatch.setattr(codex_cli, "installed", lambda: True)
-    profile = homes / ".bashrc"
-    monkeypatch.setattr(shellfn, "shell_profiles", lambda: [shellfn.Profile("posix", profile, True)])
+    profile = _shell_profile(homes, ".bashrc")
+    monkeypatch.setattr(shellfn, "shell_profiles", lambda: [profile])
     native = codex_agent.config_path()
     native.write_text('model = "official"\n')
     (native.parent / "auth.json").write_text('{"test":"private"}')
     (native.parent / "custom.config.toml").write_text('model = "custom"\n')
-    binary = homes / "bin" / "codex"
-    binary.parent.mkdir()
-    binary.write_text('#!/bin/sh\nprintf "%s\\n" "$CODEX_HOME" "$@"\n')
-    binary.chmod(0o700)
+    binary = command_file(homes / "bin", "codex")
+    if sys.platform == "win32":
+        said = homes / "bin" / "said.py"
+        said.write_text("import os, sys\nprint(os.environ['CODEX_HOME'], *sys.argv[1:], sep='\\n')\n")
+        binary.write_text(f'@"{sys.executable}" -I "{said}" %*\n')
+    else:
+        binary.write_text('#!/bin/sh\nprintf "%s\\n" "$CODEX_HOME" "$@"\n')
     monkeypatch.setenv("PATH", str(binary.parent) + os.pathsep + os.environ["PATH"])
 
     def terminal(*args):
-        return subprocess.check_output(["/bin/sh", "-c", '. "$1"; shift; codex "$@"',
-                                        "shell", str(profile), *args], text=True).splitlines()
+        done = _in_terminal(profile, args)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.splitlines()
 
     engine.connect("codex", {"model": "deepseek/deepseek-chat"})
     cli = codex_cli.config_path()
@@ -370,7 +395,7 @@ def test_desktop_and_terminal_route_independently(homes, monkeypatch):
     engine.disconnect("codex")
     assert _toml(native)["model"] == "official" and _toml(cli)["model"] == "openrouter/x"
     engine.disconnect("codex_cli")
-    assert "# >>> openprogram codex >>>" not in profile.read_text()
+    assert not profile.path.exists() or "# >>> openprogram codex >>>" not in profile.path.read_text()
     assert _toml(cli) == {"model": "official"}
     assert (native.parent / "auth.json").read_text() == '{"test":"private"}'
     native.write_text('model = "a-new-native-default"\n')
@@ -382,15 +407,14 @@ def test_native_login_and_resume_across_routing(homes, monkeypatch):
     """Use the real CLI, synthetic credentials, and a Responses endpoint on loopback."""
     import json
     import shutil
-    import subprocess
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     from openprogram.models.gateway import address
-    from openprogram.models.gateway.agents import codex_cli, engine, shellfn
+    from openprogram.models.gateway.agents import codex_cli, engine
 
-    if not shutil.which("codex") or not shutil.which("sh"):
-        pytest.skip("requires an installed Codex CLI and POSIX shell")
+    if not shutil.which("codex"):
+        pytest.skip("requires an installed Codex CLI")
 
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, "127.0.0.1,localhost,::1")
@@ -424,16 +448,20 @@ def test_native_login_and_resume_across_routing(homes, monkeypatch):
                     f"runpy.run_path({launcher!r}, run_name='__main__')\n", encoding="utf-8")
     monkeypatch.setattr(codex_cli, "_program", lambda: [python, isolated, str(here), *rest])
     monkeypatch.setenv("HOME", str(homes))
-    profile = homes / ".profile"
-    profile.touch()
-    monkeypatch.setattr(shellfn, "shell_profiles", lambda: [shellfn.Profile("posix", profile, True)])
+    monkeypatch.setenv("USERPROFILE", str(homes))
+    profile = _shell_profile(homes, ".profile")
+    profile.path.touch()
+    monkeypatch.setattr(shellfn, "shell_profiles", lambda: [profile])
     source = codex_agent.config_path()
     source.write_text('model="gpt-5.4"\nmodel_provider="local_test"\n'
                       f'[model_providers.local_test]\nname="fixture"\nbase_url="{base}/native"\nwire_api="responses"\n')
 
     def run(*args, input=None, check=True):
-        return subprocess.run(["sh", "-c", '. "$1"; shift; codex "$@"', "_", str(profile), *args],
-                              input=input, cwd=homes, text=True, capture_output=True, timeout=30, check=check)
+        if sys.platform == "win32" and not profile.path.exists():
+            profile.path.touch()  # one that held nothing but the function goes with it
+        done = _in_terminal(profile, args, input=input, cwd=homes, timeout=60)
+        assert not check or done.returncode == 0, done.stderr
+        return done
 
     def thread(*args):
         output = run("exec", "--json", "--skip-git-repo-check", *args).stdout

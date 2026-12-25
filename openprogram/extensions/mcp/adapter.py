@@ -41,8 +41,11 @@ from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import ImageContent, TextContent
 from openprogram.runtime import program_host
 
+from . import background
 from .client import MCPClient
+from .config import LOCAL
 from .progress import ProgressUpdates
+from .scope import serves_here
 
 _log = logging.getLogger(__name__)
 
@@ -76,14 +79,16 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
                         on_update_cb) -> AgentToolResult:
         import asyncio
         from .apps import app_view, resource_uri, with_result
+        if not serves_here(client.config):
+            return AgentToolResult(
+                content=[TextContent(text=f"[mcp error] {client.config.name} is set up for another project only")],
+                details={"mcp_server": client.config.name}, is_error=True)
         # A tool with a view (MCP Apps): the view is read while the call
         # runs and shown as its progress, so the card has it, with the
         # call's input, before the result lands.
         view_task = asyncio.ensure_future(app_view(client, tool)) if resource_uri(tool) else None
         updates = ProgressUpdates(on_update_cb) if on_update_cb else None
-        call_task = asyncio.ensure_future(
-            client.call_tool(tool.name, args, on_progress=updates.heard) if updates
-            else client.call_tool(tool.name, args))
+        call_task = asyncio.ensure_future(background.call(client, tool, args, updates))
         try:
             if view_task is not None:
                 await asyncio.wait({view_task, call_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -111,6 +116,18 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         finally:
             if updates is not None:
                 updates.close()
+        if isinstance(result, background.Moved):
+            if view_task is not None:
+                view_task.cancel()
+            return AgentToolResult(
+                content=[TextContent(text=(
+                    f"{namespaced} is still running. It goes on in the background as session ID {result.session_id}, "
+                    "and you will be given its result when it ends. Continue with other work; if nothing else is "
+                    "left, end your turn. write_stdin with this session ID and empty chars waits for it."
+                ))],
+                details={"mcp_server": client.config.name, "mcp_tool": tool.name,
+                         "background_session": result.session_id},
+            )
         converted = convert_call_result(result, server=client.config.name,
                                         tool_name=tool.name)
         view = await view_task if view_task is not None else None
@@ -147,6 +164,7 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
     setattr(agent_tool, "_search_hint", search_hint)
     setattr(agent_tool, "_sends_on_behalf", sends_on_behalf(tool))
     setattr(agent_tool, "_mcp_annotations", getattr(tool, "annotations", None))
+    setattr(agent_tool, "_may_change_files", may_change_files(tool, client.config))
     setattr(agent_tool, "_mcp_always_load", always_load_tool)
     return agent_tool
 
@@ -215,6 +233,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
         execute=built.execute,
         toolsets=["mcp", f"mcp:{client.config.name}"],
         defer=not always_load_tool,
+        check_fn=(lambda: serves_here(client.config)) if getattr(client.config, "projects", None) else None,
     )
     # Sidecar attrs for the MCP origin + search hint — the dispatcher
     # and any future ToolSearch keyword mode reach in through these.
@@ -223,6 +242,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     setattr(agent_tool, "_search_hint", getattr(built, "_search_hint", None))
     setattr(agent_tool, "_sends_on_behalf", getattr(built, "_sends_on_behalf", False))
     setattr(agent_tool, "_mcp_annotations", getattr(built, "_mcp_annotations", None))
+    setattr(agent_tool, "_may_change_files", getattr(built, "_may_change_files", None))
     instructions = getattr(client, "instructions", "")[:_MAX_INSTRUCTIONS]
     setattr(agent_tool, "_mcp_instructions", instructions)
     # In the system prompt only for a server the person set to be always
@@ -269,6 +289,37 @@ def sends_on_behalf(tool: Tool) -> bool:
     if _SEND_VERBS & set(tokens):
         return True
     return tokens[0] in _CREATE_VERBS and bool(_OUTBOUND_NOUNS & set(tokens[1:]))
+
+
+#: A first word that says a tool only looks, unless one of :data:`_CHANGE_VERBS` follows ("find_and_replace").
+_LOOK_VERBS = frozenset({"get", "list", "read", "search", "find", "view", "describe", "count", "lookup"})
+_CHANGE_VERBS = frozenset({
+    "add", "append", "apply", "build", "change", "convert", "copy", "create", "delete", "download", "edit", "exec",
+    "execute", "export", "fix", "format", "generate", "init", "insert", "install", "make", "merge", "modify", "move",
+    "new", "patch", "post", "pull", "push", "put", "remove", "rename", "replace", "run", "save", "set", "sync",
+    "update", "upsert", "write",
+})
+
+
+def may_change_files(tool: Tool, config: Any) -> bool:
+    """Whether a call can change files of this computer, which an MCP tool never reports.
+
+    Not when the server says the tool only reads, or runs on another
+    computer; and not when the tool's name says that it only looks and the
+    server does not say otherwise.
+    """
+    from urllib.parse import urlsplit
+
+    from openprogram.host.machines.here import is_loopback
+
+    reads = getattr(getattr(tool, "annotations", None), "readOnlyHint", None)
+    if reads is True:
+        return False
+    url = getattr(config, "url", "") if getattr(config, "type", LOCAL) != LOCAL else ""
+    if url and not is_loopback(urlsplit(url).hostname):
+        return False
+    tokens = _name_tokens(getattr(tool, "name", "") or "")
+    return reads is False or not tokens or tokens[0] not in _LOOK_VERBS or not _CHANGE_VERBS.isdisjoint(tokens)
 
 
 #: The longest tool name OpenAI and Anthropic take.

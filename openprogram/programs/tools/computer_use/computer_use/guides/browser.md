@@ -11,6 +11,7 @@ How it works
 6. Tabs you open are yours to clean up. Before opening a page, check list_tabs: if it is already open, use that tab, and reload for fresh content. Close each tab with close_tab when you no longer need it, and close any left before finishing. Keep a tab open only if the user asked to see it or wants it kept.
 7. Other agents may use the same tabs. Prefer a tab of your own (create_tab) for your task; when another agent acted on your tab since you last looked, the result says so. A list of steps keeps its tabs to itself until it ends.
 8. When a step opens a new tab (a link to a new window), the result names it; your current tab stays until you pass the new one.
+9. A page that asks for a password, a PIN, a one-time code or other sign-in details: run no evaluate in it and call request_secure_input with the refs of its fields. The person fills them in on a protected form and you learn only that it was done; then submit the page. Never ask for such a value in the conversation and never type one. In the user's own browser, ask them to type it there.
 
 Actions
 - get_state(include=all|tree|screenshot, full=false): the page as an outline and a screenshot (all, the default), only the outline, or only the screenshot. Without full, the outline shows what changed since you last read the tab; full=true returns the whole page.

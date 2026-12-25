@@ -7,6 +7,7 @@ import { useChanged } from "@/lib/net/ws/changes";
 import { useApplicationLauncher } from "@/components/applications/use-application-launcher";
 
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import styles from "./pages.module.css";
@@ -17,6 +18,7 @@ import { embedAvailable } from "@/lib/desktop/embedded-window/embedded-window";
 
 export function NewTabPage() {
   const { text, locale } = useTranslation();
+  const simple = useSimpleView();
   const openBuiltinTab = useCenterTabs((state) => state.openBuiltinTab);
   const openWindowTab = useCenterTabs((state) => state.openWindowTab);
 
@@ -47,7 +49,7 @@ export function NewTabPage() {
       },
     },
     { id: "builtin:browser", title: text("Browser", "浏览器"), art: "browser", open: () => openBuiltinTab("browser") },
-    { id: "builtin:terminal", title: text("Terminal", "终端"), art: "terminal", open: () => openBuiltinTab("terminal") },
+    ...(simple ? [] : [{ id: "builtin:terminal", title: text("Terminal", "终端"), art: "terminal" as const, open: () => openBuiltinTab("terminal") }]),
     // Another application's window, in a tab (desktop App only).
     ...(embedAvailable() ? [{ id: "builtin:window", title: text("App window", "应用窗口"), art: "window" as const, open: openWindowTab }] : []),
     // Built-in applications with a window of their own (the browser is above).
@@ -71,7 +73,7 @@ export function NewTabPage() {
         .then(() => refreshApplications({ fresh: true }))
         .catch(reason => setError(String(reason.message ?? reason))),
     })),
-  ], [applications, builtin, openBuiltinTab, openWindowTab, text, locale]);
+  ], [applications, builtin, openBuiltinTab, openWindowTab, text, locale, simple]);
 
   return (
     <div className={styles.ntp}>

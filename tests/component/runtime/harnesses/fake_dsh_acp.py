@@ -5,6 +5,7 @@
 
 * ``{"update": {...}}`` sends a ``session/update`` of the prompt's session;
 * ``{"permission": "<toolCallId>"}`` asks ``session/request_permission`` and waits for the answer;
+* ``{"run": [...]}`` runs a program to its end, as a tool of the agent does;
 * ``{"wait_cancel": true}`` reads until ``session/cancel`` and ends the prompt as ``cancelled``;
 * ``{"error": "<message>"}`` fails the prompt with that message.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 
 LOG = os.environ.get("FAKE_DSH_LOG")
@@ -74,6 +76,8 @@ def run_prompt(request_id, session_id: str) -> None:
                             {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"}]}})
             while "result" not in read():
                 pass
+        elif "run" in step:
+            subprocess.run(step["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         elif step.get("wait_cancel"):
             while read().get("method") != "session/cancel":
                 pass

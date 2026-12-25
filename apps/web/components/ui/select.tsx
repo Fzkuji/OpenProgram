@@ -17,6 +17,7 @@ import * as SelectPrimitive from "@radix-ui/react-select"
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useKeyboardCloseFocus } from "@/components/ui/menu/keyboard-close-focus"
 
 const Select = SelectPrimitive.Root
 
@@ -116,42 +117,14 @@ const SelectContent = React.forwardRef<
   onPointerDownOutside,
   ...props
 }, ref) => {
-  const restoreKeyboardFocusRef = React.useRef(false)
+  const closeFocus = useKeyboardCloseFocus({ onCloseAutoFocus, onEscapeKeyDown, onKeyDownCapture, onPointerDownCapture, onPointerDownOutside })
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         ref={ref}
         data-slot="select-content"
         data-align-trigger={position === "item-aligned"}
-        onKeyDownCapture={(event) => {
-          if (event.key === "Escape" || event.key === "Enter" || event.key === " ") {
-            restoreKeyboardFocusRef.current = true
-          }
-          onKeyDownCapture?.(event)
-        }}
-        onEscapeKeyDown={(event) => {
-          restoreKeyboardFocusRef.current = true
-          onEscapeKeyDown?.(event)
-        }}
-        onPointerDownCapture={(event) => {
-          restoreKeyboardFocusRef.current = false
-          onPointerDownCapture?.(event)
-        }}
-        onPointerDownOutside={(event) => {
-          restoreKeyboardFocusRef.current = false
-          onPointerDownOutside?.(event)
-        }}
-        onCloseAutoFocus={(event) => {
-          const restoreKeyboardFocus = restoreKeyboardFocusRef.current
-          restoreKeyboardFocusRef.current = false
-          if (onCloseAutoFocus) {
-            onCloseAutoFocus(event)
-          } else if (!restoreKeyboardFocus) {
-            // Keep pointer closes free of stray programmatic trigger focus while
-            // letting keyboard closes (Escape / Enter / Space) restore focus cleanly.
-            event.preventDefault()
-          }
-        }}
+        {...closeFocus}
         // The registry's duration-100 would also speed the hover shadow past
         // every other popup's; only the open/close animation is 100ms.
         className={cn(

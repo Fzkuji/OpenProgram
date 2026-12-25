@@ -166,7 +166,7 @@ def test_direct_message_still_goes_through_pairing(adapter, dispatched) -> None:
     adapter._dispatch_and_reply(ChannelMessage(
         text="hi", chat_id="200", user_id="200", chat_type="direct"))
     assert dispatched == []
-    assert len(adapter.sent) == 1 and "pairing code" in adapter.sent[0][1]
+    assert len(adapter.sent) == 1 and "配对码" in adapter.sent[0][1]
 
 
 def test_a_group_with_its_own_lists_ignores_the_account_lists(dispatched) -> None:

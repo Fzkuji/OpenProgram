@@ -28,6 +28,12 @@ class EventSpec:
     payload_doc: str  # what the payload dict carries
 
 
+#: Gate events that refuse nothing: a denial starts one more model turn. A hook
+#: that gave no answer never denies there, not even with ``fail_closed``: it
+#: would start model turns for as long as it cannot run.
+CONTINUES = frozenset({"turn.stop"})
+
+
 EVENTS: dict[str, EventSpec] = {
     "ws.frame": EventSpec(
         kind="notify",
@@ -50,17 +56,47 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "tool.after": EventSpec(
         kind="notify",
-        payload_doc="{tool: str, tool_call_id: str, is_error: bool, "
+        payload_doc="{tool: str, tool_call_id: str, args: dict, is_error: bool, "
                     "result_text: str, parent_tool_call_id?: str, "
                     "ran_early?: {started_at: float, ended_at: float}} — a tool "
                     "call finished; result_text carries only the text channel "
                     "of the result; ran_early says when a read ran that "
                     "started before its turn",
     ),
+    "tool.finished": EventSpec(
+        kind="gate",
+        payload_doc="{tool: str, tool_call_id: str, args: dict, result_text: "
+                    "str, parent_tool_call_id?: str} — a tool ran and returned "
+                    "a result the model has not read yet; a deny reason and the "
+                    "context a hook answers are attached to the result, and "
+                    "nothing is undone",
+    ),
+    "tool.finished_with_error": EventSpec(
+        kind="gate",
+        payload_doc="{tool: str, tool_call_id: str, args: dict, error_text: "
+                    "str, parent_tool_call_id?: str} — the same for a tool that "
+                    "ran and failed",
+    ),
+    "session.context": EventSpec(
+        kind="gate",
+        payload_doc="{session_id, agent_id, source: 'startup'|'resume'|"
+                    "'compact'} — a conversation's first message, the first one "
+                    "after a compaction, or the first one that finds no earlier "
+                    "answer in view; the context a hook answers goes beside the "
+                    "message, and a deny reason is only logged",
+    ),
+    "turn.before": EventSpec(
+        kind="gate",
+        payload_doc="{session_id, user_msg_id, agent_id, text} — a person's "
+                    "message is stored and no model has read it; a deny reason "
+                    "ends the turn and keeps the message from the model, and the "
+                    "context a hook answers goes beside the message",
+    ),
     "turn.stop": EventSpec(
         kind="gate",
         payload_doc="{session_id, user_msg_id, assistant_msg_id, "
-                    "last_text: str (≤4000 chars), stop_hook_active: bool} — "
+                    "last_text: str (≤4000 chars), stop_hook_active: bool, "
+                    "continuations?: int} — "
                     "asked after a completed top-level chat turn; Goal "
                     "Workflow rounds use their own completion judge instead; "
                     "a deny reason launches one more continuation turn",

@@ -15,6 +15,7 @@ from openprogram.operations.forge.common import resolve_installation_secret, scr
 from openprogram.operations.forge.github_app import GitHubAppClient
 from openprogram.runtime.execution.speculative_agent_executor import _count_secret_taints
 from openprogram.runtime.execution.trajectory import redact_secrets
+from openprogram.state.files.git_line_endings import line_ending_options
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.secrets.vault import SecretVaultStore
 from openprogram.host._platform.environment import windows_system_environment
@@ -162,6 +163,7 @@ def _run_git_ephemeral(
 ) -> subprocess.CompletedProcess[str]:
     git_flags = [
         *LONG_PATH_OPTIONS,
+        *line_ending_options(cwd),
         "-c",
         "core.hooksPath=/dev/null",
         "-c",

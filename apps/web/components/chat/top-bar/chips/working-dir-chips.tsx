@@ -25,9 +25,10 @@ import {
 } from "@/components/ui/popover";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useFolderPickerOn } from "@/components/machines/open-folder-on";
-import { projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
+import { findMachine, machineKeepsFiles, projectFolderHere, projectMachineId, useMachines } from "@/lib/machines/store";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
 import { listSessionProjects, peekSessionProjects, subscribeSessionProjects } from "@/lib/projects/list-projects";
@@ -39,6 +40,7 @@ import type { Project, ProjectBadge } from "../menus/project-menu";
 import { GitChip } from "./git-chip";
 import { FOLDER_PILL } from "./folder-pill";
 import { folderName } from "@/lib/files/prose-file-paths";
+import { FolderEditorMenu } from "@/components/files/open-in-editor";
 
 /** Stable empty list so the zustand selector doesn't churn renders. */
 const NO_WORKING_DIRS: string[] = [];
@@ -164,9 +166,11 @@ export function WorkingDirChips({ mainFolder: MainFolder }: { mainFolder?: typeo
   const refreshGeneration = useRef(0);
   const [pickerError, setPickerError] = useState<string | null>(null);
   // Working folders are on the project's machine: an SSH host's are chosen
-  // there and have no git pill here, where git cannot read them.
+  // there, and the git there reads them for their git pill.
   const { pickFolder, dialogs: folderPickerDialog } = useFolderPickerOn(projectMachine);
   const folderHere = useMachines((s) => !!selectedProject && projectFolderHere(selectedProject, s.items));
+  const gitMachine = useMachines((s) =>
+    !folderHere && projectMachine && machineKeepsFiles(findMachine(s.items, projectMachine)) ? projectMachine : undefined);
 
   // Delayed choices and Git callbacks must still belong to this binding.
   // Keep the latest inherited folders independently of the binding identity.
@@ -306,6 +310,7 @@ export function WorkingDirChips({ mainFolder: MainFolder }: { mainFolder?: typeo
           sessionId={sessionId}
           chatKey={activeChatKey}
           folderHere={folderHere}
+          gitMachine={gitMachine}
           onAddFolder={addFolder}
         />
       ) : null}
@@ -315,6 +320,7 @@ export function WorkingDirChips({ mainFolder: MainFolder }: { mainFolder?: typeo
           dir={dir}
           index={index}
           folderHere={folderHere}
+          gitMachine={gitMachine}
           updateWorkingDirs={updateWorkingDirs}
         />
       ))}
@@ -335,16 +341,20 @@ const WorkingDirPill = memo(function WorkingDirPill({
   dir,
   index,
   folderHere,
+  gitMachine,
   updateWorkingDirs,
 }: {
   dir: string;
   index: number;
   folderHere: boolean;
+  gitMachine: string | undefined;
   updateWorkingDirs: (update: (dirs: string[]) => string[]) => void;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const remove = () => updateWorkingDirs((dirs) => dirs.filter((d) => d !== dir));
   return (
+    <FolderEditorMenu path={folderHere ? dir : null}>
     <span className={`${FOLDER_PILL} runtime-badge workdir-badge`} data-path={dir}>
       <span className="folder-pill-seg">
         <HoverTip
@@ -382,10 +392,12 @@ const WorkingDirPill = memo(function WorkingDirPill({
         </HoverTip>
       </span>
       <GitChip
-        path={folderHere ? dir : null}
+        path={!simple && (folderHere || gitMachine) ? dir : null}
+        machineId={gitMachine}
         order={index + 1}
         onUseFolder={(next) => updateWorkingDirs((dirs) => dirs.map((d) => (d === dir ? next : d)))}
       />
     </span>
+    </FolderEditorMenu>
   );
 });

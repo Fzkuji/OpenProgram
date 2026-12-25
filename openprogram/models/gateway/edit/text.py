@@ -142,30 +142,62 @@ def open_untouched(db: Path) -> Iterator[Any]:
     ``mode=ro`` makes a WAL database's ``-shm`` (and an empty ``-wal``)
     beside it, so: with no WAL content the file is opened ``immutable=1``,
     which takes no lock and makes no file; with some, the database and its
-    WAL are copied into a folder of OpenProgram's and the copy is read.
+    WAL are copied into a folder of OpenProgram's and the copy is read. The
+    app may move the WAL into the database meanwhile, and Windows lists a
+    file it deleted for a moment longer: both files are then looked at again.
     ``sqlite3.Error`` when it can't be read."""
-    import shutil
     import sqlite3
     import tempfile
     db = Path(db)
-    wal = db.with_name(db.name + "-wal")
-    try:
-        pending = wal.stat().st_size > 0
-    except OSError:
-        pending = False
-    if not pending:
-        with _closing(sqlite3.connect(f"{db.as_uri()}?immutable=1", uri=True, timeout=5)) as conn:
-            yield conn
-        return
     with tempfile.TemporaryDirectory(prefix="openprogram-sqlite-") as tmp:
-        copied = Path(tmp) / "store.db"
-        try:
-            shutil.copyfile(db, copied)
-            shutil.copyfile(wal, copied.with_name("store.db-wal"))
-        except OSError as exc:
-            raise sqlite3.OperationalError(str(exc)) from exc
-        with _closing(sqlite3.connect(str(copied), timeout=3)) as conn:
+        copied = _copy_with_wal(db, Path(tmp) / "store.db")
+        if copied is None:
+            conn = sqlite3.connect(f"{db.as_uri()}?immutable=1", uri=True, timeout=5)
+        else:
+            conn = sqlite3.connect(str(copied), timeout=3)
+        with _closing(conn):
             yield conn
+
+
+def _copy_with_wal(db: Path, copy: Path) -> Optional[Path]:
+    """The database ``db`` and its WAL copied to ``copy``, both of one moment;
+    None when there is nothing in a WAL. ``sqlite3.Error`` when they can't be read."""
+    import shutil
+    import sqlite3
+    import time
+
+    from openprogram.host._platform.filesystem import retry_sharing_violation
+    wal = db.with_name(db.name + "-wal")
+
+    def state() -> list[Optional[tuple[int, int]]]:
+        found: list[Optional[tuple[int, int]]] = []
+        for path in (db, wal):
+            try:
+                stat = path.stat()
+            except OSError:
+                found.append(None)
+            else:
+                found.append((stat.st_size, stat.st_mtime_ns))
+        return found
+
+    end = time.monotonic() + 2
+    while True:
+        before = state()
+        if before[1] is None or before[1][0] == 0:
+            return None
+        failed: Optional[OSError] = None
+        try:
+            retry_sharing_violation(lambda: shutil.copyfile(db, copy))
+            retry_sharing_violation(lambda: shutil.copyfile(wal, copy.with_name(copy.name + "-wal")))
+        except OSError as exc:
+            failed = exc
+        if failed is None and state() == before:
+            return copy
+        if time.monotonic() >= end:
+            if failed is None:
+                return copy  # written to all the time: SQLite reads what is whole in the copy
+            raise sqlite3.OperationalError(str(failed)) from failed
+        time.sleep(0.02)
 
 
 def _closing(conn: Any) -> Any:
@@ -217,8 +249,8 @@ def _write_in_place(path: Path, data: bytes) -> bool:
 
 def write_bytes_atomic(path: Path, data: bytes, *, keep_mode: bool = True, mode: int = 0o600) -> None:
     """Replace the file at ``path`` with ``data`` so a reader never sees it
-    half written: a temp file beside it renamed over it, keeping its mode
-    (``mode`` for a new file, or with ``keep_mode`` False). A symlink stays
+    half written: a temp file beside it renamed over it, keeping its mode and
+    the access list set on it (``mode`` for a new file, or with ``keep_mode`` False). A symlink stays
     one and its target is written; a file with other hard links is written
     in place, so every name keeps the new text."""
     path = target(Path(path))
@@ -240,7 +272,9 @@ def write_bytes_atomic(path: Path, data: bytes, *, keep_mode: bool = True, mode:
             os.close(fd)
         if hasattr(os, "chmod"):
             os.chmod(tmp, mode)
-        from openprogram.host._platform.filesystem import replace_file
+        from openprogram.host._platform.filesystem import keep_access, replace_file
+        if keep_mode:
+            keep_access(path, tmp)
         replace_file(tmp, path)
     except BaseException:
         try:

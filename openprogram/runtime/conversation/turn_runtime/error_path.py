@@ -36,6 +36,35 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
+def _models_tried(req: "TurnRequest", exc: BaseException) -> dict:
+    """What a failed reply says of its model: the last one asked, why Auto
+    chose it, and every model that failed when there was more than one."""
+    chain, seen = exc, []
+    while chain is not None and chain not in seen:
+        seen.append(chain)
+        chain = chain.__cause__ or chain.__context__
+    tried = next((e.failover for e in seen if getattr(e, "failover", None)), [])
+    asked = next((e.error_model for e in seen if getattr(e, "error_model", None)), None)
+    choice = getattr(req, "auto_choice", None)
+    before = (getattr(req, "model_switch", None) or {}).get("tried") or []
+    now = [{"model": f"{item.get('provider')}/{item.get('model')}", "reason": str(item.get("reason") or "")}
+           for item in tried]
+    failed = [*before, *(item for item in now if item not in before)]
+    if not choice and len(failed) < 2:
+        return {}
+    ref = asked or getattr(req, "model_override", None)
+    if not isinstance(ref, str) or "/" not in ref:
+        return {}
+    provider, model = ref.split("/", 1)
+    fields: dict = {"provider": provider, "model": model}
+    if choice:
+        from openprogram.models.listing.auto_model import answered_choice
+        fields["auto_choice"] = answered_choice(choice, ref if ref != req.model_override else None)
+    if len(failed) > 1:
+        fields["model_switch"] = failed
+    return fields
+
+
 def handle_turn_error(
     *,
     db,
@@ -53,7 +82,8 @@ def handle_turn_error(
     """Fold/record the error, finalize the failed turn, build the result with its close."""
     from openprogram.runtime.conversation.run_control import raise_if_worker_stopping
     raise_if_worker_stopping()
-    e = exc
+    from openprogram.state.disk_room import in_words
+    e = in_words(exc)
     from openprogram.models.providers.structured_output import (
         StructuredOutputError,
         StructuredOutputGenerationError,
@@ -91,7 +121,8 @@ def handle_turn_error(
         err_text = _fold_error_into_placeholder(
             req.session_id, assistant_msg_id, e,
             error_metadata={"error_reason": _e_reason, "error_retryable": _e_retryable,
-                            "error_retry_after_s": _e_retry_after, "error_cause": _e_cause},
+                            "error_retry_after_s": _e_retry_after, "error_cause": _e_cause,
+                            **_models_tried(req, e)},
         )
         if err_text is not None:
             head_for_next = assistant_msg_id

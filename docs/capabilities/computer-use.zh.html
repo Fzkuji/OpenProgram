@@ -96,7 +96,7 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tr><th scope="row">何时用</th><td>一个窗口之外的东西：桌面、菜单栏、系统对话框、跨窗口拖动，以及忽略后台输入的窗口。只操作一个应用时，<code translate="no">type="window"</code> 不占用你的指针。</td></tr>
 <tr><th scope="row">只有像素</th><td><code translate="no">get_state</code> 是一块显示器的截图，不写 <code translate="no">display</code> 时是主显示器。<code translate="no">x</code>,<code translate="no">y</code> 是该显示器上次截图的像素；每个动作调用返回新截图。</td></tr>
 <tr><th scope="row">动作</th><td><code translate="no">click</code>、<code translate="no">type_text</code>、<code translate="no">press_key</code>、<code translate="no">scroll</code>、<code translate="no">drag</code>、<code translate="no">hover</code>、<code translate="no">wait</code>，以及 <code translate="no">list_displays</code>、<code translate="no">zoom</code> 和 <code translate="no">paste</code></td></tr>
-<tr><th scope="row">真实输入</th><td>指针在你眼前移动，按键和文字发给最前面的应用。一次调用占用这台电脑：其他调用等待。</td></tr>
+<tr><th scope="row">真实输入</th><td>指针在你眼前移动，按键和文字发给最前面的应用。一次调用占用这台电脑：其他调用等待。OpenProgram 在执行某一步时意外结束，它按住的按键和鼠标键会被释放。</td></tr>
 <tr><th scope="row">不包含</th><td>你拒绝的应用和 OpenProgram 的窗口不出现在截图里，对它们的步骤被拒绝（Bypass permissions 下允许操作 OpenProgram 的窗口）</td></tr>
 </tbody>
 </table>
@@ -210,7 +210,7 @@ computer_use(type="browser", app="safari", title="tq7mb", action="click", args={
 <tr><th scope="row">缺东西时</th><td>调用返回 <code translate="no">DEPENDENCY_MISSING</code>（没有 Node.js、没装扩展、没装浏览器）或 <code translate="no">PERMISSION_MISSING</code>（Safari 的设置或 macOS 权限、Firefox 没带代理运行），并写明怎么补</td></tr>
 <tr><th scope="row">选标签页</th><td><code translate="no">title</code> 是标签页 id，或只有一个标签页匹配的标题；多个标签页共用的标题会被拒绝并列出候选</td></tr>
 <tr><th scope="row">标签页</th><td>不带 <code translate="no">title</code> 或 <code translate="no">tab</code> 的步骤作用于该 agent 在那里上次用的标签页，起初是浏览器当前的标签页。那个标签页没了以后，这样的步骤返回 <code translate="no">BAD_ARGUMENT</code> 并指出它，agent 改为写明标签页。选标签页不会把它切到前面。<code translate="no">close_tab</code> 只关闭调用写明的标签页，<code translate="no">create_tab</code> 在后台打开。</td></tr>
-<tr><th scope="row">工作时切换标签页</th><td>在 Chromium 浏览器里可以切到别的标签页，智能体的标签页照样执行步骤。Chrome 不绘制被挡在后面的标签页，所以在那里点击、悬停、滚动、拖动和勾选都以页面事件发送；截图仍是该标签页当前的样子。</td></tr>
+<tr><th scope="row">工作时切换标签页</th><td>在 Chromium 浏览器里可以切到别的标签页，Agent 的标签页照样执行步骤。Chrome 不绘制被挡在后面的标签页，所以在那里点击、悬停、滚动、拖动和勾选都以页面事件发送；截图仍是该标签页当前的样子。</td></tr>
 <tr><th scope="row">Safari 和 Firefox</th><td>按键和输入以页面事件送到后台的标签页；Firefox 对前台标签页用真实输入。Safari 不支持 <code translate="no">upload_file</code>，也读不了控制台和网络请求；截图要求该标签页正显示在它的窗口里。</td></tr>
 <tr><th scope="row">筛选</th><td>Chromium 系浏览器里筛选控制台消息或请求（<code translate="no">pattern</code>、<code translate="no">only_errors</code>、<code translate="no">limit</code>）返回 <code translate="no">NOT_SUPPORTED</code></td></tr>
 <tr><th scope="row">多个 agent</th><td>每个浏览器一次一个调用，不论来自哪个对话；另一个最多等 60 秒</td></tr>
@@ -239,7 +239,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">在另一台电脑上</th><td>打开<strong>设置 → 设备 → 这台电脑 → 允许已配对设备操作这台电脑</strong>。默认关闭；关闭时每次调用都会失败，并说明去哪里打开。</td></tr>
+<tr><th scope="row">在另一台电脑上</th><td>打开<strong>设置 → 权限 → 允许配对的设备操作这台电脑</strong>。默认关闭；关闭时每次调用都会失败，并说明去哪里打开。</td></tr>
 <tr><th scope="row">它的规则生效</th><td>整屏除非在那边打开否则关闭，用它的系统权限，它自己的操控电脑规则也生效：拒绝或询问的规则都会拒绝这次调用，因为那边没人被问。</td></tr>
 <tr><th scope="row">在这里</th><td>每个应用、整屏或浏览器问你一次，键里带电脑名：<code translate="no">studio window safari</code>、<code translate="no">studio screen</code>、<code translate="no">studio browser chrome</code>。</td></tr>
 <tr><th scope="row">失败时</th><td>离线：立刻回答，什么都不发。在那边被吊销：重新配对。那边的 OpenProgram 较旧：去更新。</td></tr>
@@ -254,6 +254,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <tr><th scope="row"><code translate="no">type="screen"</code></th><td>这台电脑的整个屏幕：<code translate="no">screen</code>。<code translate="no">list_displays</code> 从不询问。</td></tr>
 <tr><th scope="row"><code translate="no">type="browser", app="chrome"</code></th><td>每个浏览器：<code translate="no">browser chrome</code>、<code translate="no">browser safari</code>、<code translate="no">browser firefox</code> 等</td></tr>
 <tr><th scope="row"><code translate="no">type="browser"</code></th><td>不询问，<code translate="no">upload_file</code> 除外，它每次都询问，在 Auto 下每次都审查</td></tr>
+<tr><th scope="row">网站，任何浏览器</th><td>不询问，直到你把它设为询问或阻止，或打开登录页和付款页的询问：<a href="permissions.zh.html#websites">网站</a></td></tr>
 <tr><th scope="row"><code translate="no">device="lab", type="screen"</code></th><td>不询问。它的键 <code translate="no">lab screen</code> 让你自己的规则能拒绝它。</td></tr>
 <tr><th scope="row"><code translate="no">device="studio"</code>，已配对的电脑</th><td>和这台电脑一样，键里带设备名：<code translate="no">studio window safari</code>、<code translate="no">studio screen</code>、<code translate="no">studio browser chrome</code>。只列出时从不询问。</td></tr>
 </tbody>
@@ -286,7 +287,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 </details>
 <p>被打断的步骤不会阻塞下一步。模型被告知结果未知，查看屏幕后继续；该步骤留在 Activity 里。</p>
 <h2 id="system-access">系统权限</h2>
-<p>设置 → 设备 → 这台电脑显示执行电脑上的实时桌面访问；<code translate="no">openprogram doctor</code>、TUI <code translate="no">/doctor</code> 和 <code translate="no">GET /api/system/access</code> 是相同检查。查看不会请求权限。缺少访问不影响普通聊天和升级。</p>
+<p>“设置 → 权限”显示执行电脑上的实时桌面访问；<code translate="no">openprogram doctor</code>、TUI <code translate="no">/doctor</code> 和 <code translate="no">GET /api/system/access</code> 是相同检查。查看不会请求权限。缺少访问不影响普通聊天和升级。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">平台</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -369,6 +370,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <tr><th scope="row"><code translate="no">computer_use.refused_apps</code></th><td>你的应用名称或 bundle id 列表；在 Windows 上可以写程序名（<code translate="no">chrome</code>）、开始菜单名（<code translate="no">Google Chrome</code>）或应用 id</td></tr>
 <tr><th scope="row">系统登录和凭据窗口</th><td>任何模式都拒绝，也不出现在截图里：macOS 上是钥匙串访问、密码、登录窗口和系统密码提示；Windows 上是 Windows 安全中心的凭据提示、用户账户控制、登录和锁屏界面，以及已存储凭据的窗口</td></tr>
 <tr><th scope="row"><code translate="no">computer_use.refuse_password_fields</code></th><td>不向密码字段输入</td></tr>
+<tr><th scope="row">内置浏览器里的登录页面</th><td>由你在<a href="protected-input.zh.html">受保护的表单</a>里填写，Agent 只知道已经填入</td></tr>
 <tr><th scope="row">微信和 Telegram 渠道、plan 模式</th><td>不提供此工具</td></tr>
 </tbody>
 </table>

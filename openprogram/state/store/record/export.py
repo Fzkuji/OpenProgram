@@ -191,6 +191,8 @@ def _add(w: Write, record: Record, folder: Path, line: dict[str, Any]) -> None:
             if hashlib.file_digest(handle, "sha256").hexdigest() != stored[:64]:
                 raise ValueError(f"{path} is not the file it was")
         record.files.publish(record.files.keep(path, name=stored))
+        # A text that names the file may have added its row already, without the name and the type.
+        w.sql("DELETE FROM file WHERE stored=? AND node=?", (stored, values["node"]))
         w.rows("file", [tuple(values.get(column) for column in COLUMNS["file"])])
     elif kind == "item":
         if values["space"] == "format" and values["key"] not in FEATURES:

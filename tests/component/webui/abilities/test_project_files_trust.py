@@ -10,11 +10,13 @@ import pytest
 
 from openprogram.runtime.commands import dispatch, registry
 from openprogram.runtime.conversation.turn_admission import local_commands
+from openprogram.state import output_style
+from openprogram.state.files.text_encoding import text_sha256
 from openprogram.state.safeguards import extension_supply_chain as pins
 from openprogram.state.safeguards import project_files as trusted_files
 from openprogram.state.store.project import project_store
-from openprogram.state.user import output_style
 from tests.support.conversations import put_in_project
+from tests.support.owner_client import OWNER_SCOPE
 
 SHIP = "---\nname: ship\naliases: [deploy]\ndescription: Ships it\n---\nship {{target}} now\n"
 
@@ -127,7 +129,7 @@ def typed(text: str) -> tuple[bool, list[dict]]:
         cmd={}, text=text, session_id="s1", agent_id="main", thinking_effort=None,
         tools_flag=None, web_search_flag=None, permission_mode=None, sandbox_flag=None,
         surface_ref=None, service_tier=None, response_format=None, attachments=None)
-    return asyncio.run(_run_local_command(SimpleNamespace(send_text=send_text), request)), sent
+    return asyncio.run(_run_local_command(SimpleNamespace(send_text=send_text, scope=OWNER_SCOPE), request)), sent
 
 
 def test_a_chat_message_that_names_one_is_refused_and_reaches_no_model(site):
@@ -294,7 +296,7 @@ def test_an_output_style_of_a_project_waits_too_and_is_its_conversations_alone(s
 def test_a_skill_trusted_before_stays_trusted(site):
     """The pin as every version wrote it that asked about skills."""
     path = site.files["skill"]
-    key, sha256 = f"project:{path}", trusted_files.text_sha256(path.read_text(encoding="utf-8"))
+    key, sha256 = f"project:{path}", text_sha256(path.read_text(encoding="utf-8"))
     (site.state / "extension-pins.json").write_text(json.dumps({"version": 1, "pins": {
         f"skill:{key}": {"kind": "skill", "key": key, "sha256": sha256, "source": "project"}}}), encoding="utf-8")
     assert {kind for kind, file in listed(site).items() if file["trusted"]} == {"skill"}

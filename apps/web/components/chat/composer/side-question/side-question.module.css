@@ -1,0 +1,56 @@
+/* The side question card docks above the input box on the same column and
+   surface as the queued messages (messages/editing/queued-messages.module.css). */
+.card {
+  max-width: min(var(--chat-column-max), calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter))));
+  margin: 0 auto 8px;
+  background: var(--bg-input);
+  box-shadow: var(--composer-shadow);
+  border-radius: var(--radius-2xl);
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.title { font-weight: 500; white-space: nowrap; color: var(--text-bright); }
+.sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list {
+  max-height: min(360px, 40vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--border);
+}
+.item + .item { border-top: 1px solid var(--border); }
+.question { color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.waiting { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-muted); }
+.error { color: var(--accent-red); }
+.ask {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* Left of the Stop or Send button, on the same line and of the same size. */
+.button {
+  position: absolute;
+  top: var(--composer-action-top);
+  right: calc(var(--composer-action-inset) + var(--composer-action-size) + var(--composer-action-gap));
+  z-index: 1;
+  width: var(--composer-action-size);
+  height: var(--composer-action-size);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+}
+/* The voice conversation button has that place in an empty box. */
+:global([data-conversation-shown]) .button {
+  right: calc(var(--composer-action-inset) + 2 * var(--composer-action-size) + 2 * var(--composer-action-gap));
+}
+.button svg { width: 16px; height: 16px; }
+.button:hover { background: var(--composer-action-hover); color: var(--text-bright); }

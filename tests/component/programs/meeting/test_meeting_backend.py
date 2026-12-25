@@ -89,6 +89,12 @@ def _finish(context, meeting_id, **recording):
                                                                   "system_audio": "recording", **recording}}, context)
 
 
+def test_a_meeting_keeps_which_program_was_recorded(context):
+    meeting = _start(context)
+    _finish(context, meeting["id"], system_audio_program="Zoom")
+    assert _meta(context, meeting["id"])["system_audio_program"] == "Zoom"
+
+
 def _meta(context, meeting_id):
     return context.document["value"]["meetings"][meeting_id]
 

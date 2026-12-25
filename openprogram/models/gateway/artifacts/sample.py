@@ -478,6 +478,17 @@ async def start(ident: str, v: store.Version, c: dict[str, Any]):
     return _stream(call, release, tier, named, key if caches else "", c)
 
 
+def _given(text: str, truncated: bool) -> dict[str, Any]:
+    """The arguments of a call, which the page runs itself: what cannot be read is
+    given as text, under a name no tool has, unless the reply was cut off."""
+    from openprogram.models.providers.streams.tool_arguments import repaired_arguments
+
+    read = repaired_arguments(text)
+    if read is not None:
+        return read
+    return {} if truncated else {"_raw": text}
+
+
 async def _stream(call, release, tier: str, named: str, key: str, c: dict[str, Any]) -> AsyncIterator[bytes]:
     """The round's text as it comes, then its end (magpie ``sampleRound``)."""
     blocks: dict[int, dict[str, Any]] = {}
@@ -542,10 +553,7 @@ async def _stream(call, release, tier: str, named: str, key: str, c: dict[str, A
         elif kind == "redacted_thinking":
             content.append(b["start"])
         elif kind == "tool_use":
-            try:
-                given = json.loads("".join(b["args"]) or "{}")
-            except ValueError:
-                given = {}
+            given = _given("".join(b["args"]), truncated)
             if not given and isinstance(b["start"].get("input"), dict):
                 given = b["start"]["input"]
             content.append({"type": "tool_use", "id": b["start"].get("id"), "name": b["start"].get("name"),

@@ -12,7 +12,10 @@
 import { spawn } from 'child_process';
 import { createHmac, randomBytes } from 'crypto';
 import { readFile } from 'fs/promises';
+import http from 'http';
+import https from 'https';
 import { join } from 'path';
+import { language } from '../i18n.js';
 import { tuiStateDir } from './stateDir.js';
 
 export function backendBase(): string {
@@ -66,7 +69,8 @@ export async function renewBackendToken(): Promise<void> {
 export function backendAuthHeaders(): Record<string, string> {
   const token = backendToken();
   if (!token) return {};
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  // The Worker answers in this interface's language.
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Accept-Language': language() };
   const origin = process.env.OPENPROGRAM_BACKEND_ORIGIN;
   if (origin) headers.Origin = origin;
   return headers;
@@ -104,20 +108,43 @@ export async function backendFetch(
   init: RequestInit = {},
 ): Promise<Response> {
   const authorized = isBackendUrl(url);
-  const headers = new Headers(init.headers);
-  if (authorized) {
-    for (const [name, value] of Object.entries(backendAuthHeaders())) {
-      headers.set(name, value);
-    }
-  } else {
-    headers.delete('Authorization');
-  }
   return fetch(url, {
     ...init,
-    headers,
+    headers: authorizedHeaders(authorized, init.headers),
     // A redirect off the backend would replay the Authorization header at
     // the new host; refuse to follow instead.
     redirect: authorized ? 'error' : (init.redirect ?? 'follow'),
+  });
+}
+
+function authorizedHeaders(authorized: boolean, given?: RequestInit['headers']): Headers {
+  const headers = new Headers(given);
+  if (authorized) {
+    for (const [name, value] of Object.entries(backendAuthHeaders())) headers.set(name, value);
+  } else {
+    headers.delete('Authorization');
+  }
+  return headers;
+}
+
+/** Node's `fetch` ends a request whose answer has not begun after 300 seconds, whatever its signal allows. */
+export const FETCH_LIMIT_MS = 300_000;
+
+/** `backendFetch` for a request whose answer can begin later than that: only `signal` ends it. */
+export function backendRequest(
+  url: string, { method, headers, body, signal }: { method?: string; headers?: RequestInit['headers']; body?: string; signal?: AbortSignal } = {},
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = (new URL(url).protocol === 'https:' ? https : http).request(url, {
+      method, signal, headers: Object.fromEntries(authorizedHeaders(isBackendUrl(url), headers)),
+    }, (answer) => {
+      const read: Buffer[] = [];
+      answer.on('data', (part: Buffer) => read.push(part));
+      answer.on('error', reject);
+      answer.on('end', () => resolve(new Response(read.length ? Buffer.concat(read) : null, { status: answer.statusCode })));
+    });
+    request.on('error', reject);
+    request.end(body);
   });
 }
 

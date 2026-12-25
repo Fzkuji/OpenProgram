@@ -9,6 +9,9 @@ import type { ConvSummary } from "@/lib/session-store/types";
 import { ConvRow, type ConvRowActivity } from "./conv-item";
 import { labelFor, type LegacyConv } from "./helpers";
 import { projectKeeper } from "@/lib/projects/machine-sections";
+import { exportConversation, type ExportFormat } from "@/lib/chat/export-conversation";
+import { saveAsRoutine } from "@/lib/routines/menu-actions";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { ListContext, type MoveTarget } from "./list-context";
 
 /** A project's chats move to every project but their own that the same OpenProgram keeps. */
@@ -45,7 +48,9 @@ export const SessionRow = memo(function SessionRow({ conv: row }: { conv: ConvSu
     onMoveToGroup: (group: string) => actions.moveToGroup(id, group),
     onMoveToProject: (projectId: string) => actions.moveToProject(id, projectId),
     onCopyLink: () => actions.copyLink(id),
-    onExport: (format: "md" | "html") => actions.exportAs(id, format),
+    onExport: (format: ExportFormat) => exportConversation(id, format),
+    onShare: () => openShareDialog({ kind: "conversation", sessionId: id }),
+    onSaveRoutine: () => saveAsRoutine(id),
     onDelete: () => actions.remove(id),
   }), [actions, id]);
   const running = list.running.has(id);

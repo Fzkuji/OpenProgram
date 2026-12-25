@@ -29,6 +29,7 @@ def host(monkeypatch):
                 raise FileNotFoundError("Lxss")
             monkeypatch.setitem(sys.modules, "winreg", types.SimpleNamespace(
                 HKEY_CURRENT_USER=1, OpenKey=no_key, QueryValueEx=no_key))
+            monkeypatch.setattr(sys, "getwindowsversion", lambda: types.SimpleNamespace(build=22631), raising=False)
             # No comtypes, through which UI Automation is reached; a Windows that runs this has it.
             monkeypatch.setitem(sys.modules, "comtypes", None)
         for variable in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
@@ -63,8 +64,8 @@ def test_a_bare_windows_refuses_each_missing_feature_by_name(host):
     assert "wsl --install" in rows["command_sandbox"]["reason"]
     assert "macOS only" in rows["sandbox_network_domains"]["reason"]
     assert "macOS" in rows["computer_use_code"]["reason"]
-    assert rows["workflow_recording"]["reason"] == "Recording is available on macOS only."
-    assert rows["application_system_audio"]["reason"] == "The computer's sound is recorded on macOS only."
+    assert rows["workflow_recording"]["reason"] == "Recording other programs works on macOS only; the App's browser can be recorded everywhere."
+    assert "computer's sound" in rows["application_system_audio"]["reason"]
     assert "UI Automation is not available" in rows["computer_use_app"]["reason"]
     assert rows["computer_use_screen"]["reason"] == rows["computer_use_app"]["reason"]
     assert "powershell.exe" in rows["system_notifications"]["reason"]

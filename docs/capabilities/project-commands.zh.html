@@ -1,0 +1,58 @@
+<title>项目命令</title>
+<meta name="description" content="在任何对话中运行项目的启动、测试和构建命令，让 Agent 处理失败，并自动准备新的 worktree。">
+<meta name="covers" content="openprogram/host/project_commands.py openprogram/state/store/project/command_settings.py openprogram/interfaces/server/routes/project_folder.py openprogram/interfaces/cli/commands/conversations/project_folder.py apps/web/components/project-commands apps/web/components/projects/commands-section.tsx apps/cli/src/screens/repl/panels/CommandsPanel.tsx">
+<h1>项目命令</h1>
+<p>在处理项目的对话中启动、测试和构建项目，并看到每次运行的状态和输出。无需任何设置：OpenProgram 从项目自己的文件中读取命令。</p>
+
+<h2 id="run">运行命令</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">App 或浏览器</th><td>消息框上方的<strong>命令</strong>、<code translate="no">/run</code>，或命令面板中的<strong>此项目的命令</strong>。点击一条命令即运行</td></tr>
+<tr><th scope="row">手机</th><td>对话的详情 → <strong>命令</strong>。有命令正在运行、已失败或文件夹尚未准备时，消息框上方也会出现按钮。iPhone 应用没有这个列表；请使用手机浏览器</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td><code translate="no">/run</code> 列出命令，<code translate="no">/run test</code> 运行其中一条，<code translate="no">/run prepare</code> 安装软件包。结束情况会写在对话中</td></tr>
+<tr><th scope="row">命令行</th><td>在项目文件夹中运行 <code translate="no">openprogram projects run test</code>，会显示输出，并以该命令的退出码结束。按 Ctrl+C 停止</td></tr>
+</tbody>
+</table>
+<ul>
+<li>每条命令显示它在此文件夹中的最近一次运行：运行中、已通过、失败（含退出码）或已停止。所有对话、窗口和设备显示的内容相同，重启后也是；运行结束一天后删除记录。</li>
+<li>同一文件夹中已在运行的命令不会再启动一次。两个 worktree 可以同时运行它。</li>
+<li>提供网页的命令就是<a href="../interfaces/desktop.zh.html#project-preview">预览</a>：无论从哪里启动，都是同一个服务器。</li>
+<li>关闭对话或重启 OpenProgram 后，命令继续运行。<strong>停止</strong>会结束它。</li>
+</ul>
+
+<h2 id="failure">命令失败时</h2>
+<p>打开输出并选择<strong>让 Agent 处理这次失败</strong>。命令、退出码和输出的末尾会放入消息框；可以补充内容，也可以直接发送。终端聊天在 <code translate="no">/run</code> 中提供相同的操作。</p>
+
+<h2 id="offered">提供哪些命令</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">文件</th><th scope="col">命令</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">package.json</code></th><td>使用常见名称的脚本，例如 <code translate="no">dev</code>、<code translate="no">start</code>、<code translate="no">test</code>、<code translate="no">build</code>、<code translate="no">lint</code>，用项目所用的包管理器运行</td></tr>
+<tr><th scope="row"><code translate="no">Makefile</code>、<code translate="no">justfile</code></th><td>使用这类名称的目标和配方，前提是已安装 <code translate="no">make</code> 或 <code translate="no">just</code></td></tr>
+<tr><th scope="row">Python、Rust、Go、Java、.NET、Swift</th><td>该语言自带工具的测试和构建命令，前提是项目有对应文件且工具已安装</td></tr>
+</tbody>
+</table>
+<p>项目文件夹本身没有命令时，提供其下级文件夹中各个包的命令。</p>
+<p>在<strong>项目</strong> → 该项目 → <strong>设置</strong> → <strong>命令</strong>中可以添加自己的命令，也可以编辑或隐藏已提供的命令；命令行使用 <code translate="no">openprogram projects commands --add NAME COMMAND</code>。命令可以在项目的下级文件夹中启动。这些命令属于这台电脑上的该项目，在它的所有 worktree 中有效；不会改动项目的任何文件。</p>
+
+<h2 id="prepare">准备新的 worktree</h2>
+<p>worktree 只包含 Git 中的内容，因此缺少已安装的软件包。同一菜单中的<strong>准备</strong>会运行一次安装命令并显示输出。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">项目中有</th><th scope="col">提供的命令</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">.cursor/worktrees.json</code>、<code translate="no">conductor.json</code>、<code translate="no">.codex/environments/</code></th><td>其中为新 worktree 写好的设置命令；首次打开的文件夹需要你先<a href="folder-trust.zh.html">同意该文件</a></td></tr>
+<tr><th scope="row">npm、pnpm、Yarn、Bun、uv、Poetry、pip、Composer、Bundler 和 Mix 的锁文件与软件包清单；<code translate="no">.gitmodules</code></th><td>各自的安装命令，依次执行</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>在每个新 worktree 中自动运行</strong>会让它自动执行，适用于你创建的、Agent 创建的，以及子 Agent 和看板任务使用的 worktree。默认关闭，由你选择开启。</li>
+<li>保存的是你当时看到的命令。以后项目文件有改动，命令也不会变；设置中会同时显示两者。</li>
+<li>失败时 worktree 会保留，仍可使用。按钮会说明情况，点击即可查看输出，<strong>准备</strong>可以重新运行。Agent 会得知软件包可能缺失。</li>
+<li>可以在项目设置中设定自己的命令。命令可以从 <code translate="no">OPENPROGRAM_SOURCE_FOLDER</code> 得到主文件夹的位置。</li>
+<li><code translate="no">.env</code> 这类文件不需要命令：把它们列在 <code translate="no">.worktreeinclude</code> 中，就会复制到每个新 worktree。</li>
+</ul>
+
+<h2 id="limits">不适用的情况</h2>
+<p>命令在运行 OpenProgram 的电脑上执行。位于另一台机器或 WSL 发行版中的项目没有这些命令；请让 Agent 在那里运行。只有电脑的所有者可以运行它们，拥有自己账号的其他人和 API 密钥都不可以。</p>
+<p class="next"><a href="folder-trust.zh.html">文件夹带有的文件</a></p>

@@ -1,5 +1,5 @@
 <title>Agent 循环防护</title>
-<meta name="description" content="Agent 循环中拦截重复文字、重复工具轮次、重复失败和写成文字的工具调用的防护。">
+<meta name="description" content="Agent 循环中拦截重复文字、重复工具轮次、重复失败、无法读取的参数和写成文字的工具调用的防护。">
 <h1>Agent 循环防护</h1>
 
 <table class="stack">
@@ -8,6 +8,7 @@
 <tr><th scope="row">重复文字</th><td><code translate="no">guards._RepeatedTextGuard</code></td><td>流消费者，<code translate="no">streaming.py</code></td><td>丢弃这条回复，重新请求</td></tr>
 <tr><th scope="row">重复工具轮次</th><td><code translate="no">tool_loop_guard.ToolLoopGuard</code></td><td>每个工具轮次之后，<code translate="no">runner.py</code></td><td>以一条提示结束本轮</td></tr>
 <tr><th scope="row">写成文字的工具调用</th><td><code translate="no">text_tool_calls.recover_text_tool_calls</code></td><td>回复结束时，<code translate="no">streaming.py</code></td><td>写出的调用变成真的调用</td></tr>
+<tr><th scope="row">参数不是 JSON 对象</th><td><code translate="no">validate_tool_arguments</code>，检查适配器读到的结果</td><td>每次工具调用</td><td>工具不运行；告诉模型它写了什么、<a href="#unreadable-arguments">读取在哪里中断</a></td></tr>
 <tr><th scope="row">反复失败的调用</th><td><code translate="no">failure_policy</code> 和工具执行器</td><td>每次工具调用，<code translate="no">tool_dispatch.py</code></td><td>同一调用以相同结果失败两次且其间没有变化时，第三次不再执行，用一条提示回应</td></tr>
 <tr><th scope="row">长时间没有任何可见内容</th><td><code translate="no">progress_note.QuietStretch</code></td><td>有人在看的轮次里，每个工具轮次之后，<code translate="no">runner.py</code></td><td>连续 6 轮只有工具调用后，给本轮加一条提示，请模型用几个字说明进度；不结束任何东西</td></tr>
 </tbody>
@@ -56,6 +57,30 @@
 </tbody>
 </table>
 <p>提示会给出上一次的错误，并说明在编辑文件或运行另一条命令（例如服务器启动期间短暂 sleep）之后可以再次执行。本轮的记录保存计数，并在旁边保存每个调用上一次结果的摘要值和节选。从没有该结果的记录恢复的计数从一重新计。</p>
+
+<h2 id="unreadable-arguments">无法读取的参数</h2>
+<p>凡是提供商以文字发送调用参数的适配器，都在调用结束时用 <code translate="no">read_tool_arguments</code>（<code translate="no">openprogram/models/providers/streams/tool_arguments.py</code>）读取。已经是对象的直接采用。只可能表示一个对象的文字会被修复：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">写成</th><th scope="col">读作</th></tr></thead>
+<tbody>
+<tr><th scope="row">内容是该对象的 JSON 字符串，或多转义了一次的对象</th><td>该对象</td></tr>
+<tr><th scope="row">对象外面有代码围栏</th><td>该对象</td></tr>
+<tr><th scope="row">字符串里有未转义的换行或制表符</th><td>该换行或制表符</td></tr>
+<tr><th scope="row">真正的对象前有一个空对象、同一对象写了两遍、对象结束后还有右括号</th><td>该对象</td></tr>
+<tr><th scope="row">缺少右括号，且没有字符串或数字被截断</th><td>补上括号后的对象</td></tr>
+<tr><th scope="row">空、<code translate="no">null</code>、<code translate="no">[]</code> 或 <code translate="no">""</code></th><td>没有参数</td></tr>
+</tbody>
+</table>
+<p>其余情况不保留参数，并设置 <code translate="no">ToolCall.unreadable</code>：原文，以及给模型的 <code translate="no">reading_error</code>。后者写明行、列和原因，并引用该位置前后各最多 240 个字符。</p>
+<ul>
+<li><code translate="no">validate_tool_arguments</code> 抛出这条读取错误，所以参数全部可选的工具也不会运行。不询问 <code translate="no">tool.before</code> hook，也不请求批准。</li>
+<li>错误随消息一起记录，原文不记录。重启后继续的轮次以同样的原因拒绝这次调用。</li>
+<li>先在全文里查找密钥，再截短。<a href="../../providers/requests/request-redaction.zh.html">请求脱敏</a>的占位符保持为占位符。</li>
+<li>结构化输出的提交会带着读取错误重新请求。路由中的草稿回复含有这种调用时，换下一个模型。实时控制把错误回给语音模型，不在屏幕上执行任何操作。</li>
+<li>因长度上限结束的回复不这样处理：丢弃其中的调用，并请模型继续。</li>
+</ul>
+<p>模型网关不运行它后面的智能体的工具，因此把原文交给它们。以文字发送参数的协议（Chat Completions、Responses）得到未改动的原文。需要对象的协议（Messages、Gemini、Ollama）得到 <code translate="no">{"_raw": …, "_error": …}</code>：智能体的工具会拒绝它，它的模型可以读到内容。</p>
+<p>智能体发来的历史里的参数按同样的规则修复。</p>
 
 <h2>写成文字的工具调用</h2>
 <p>长对话深处，模型可能按聊天模板的样子把调用写进文字而不真的调用；什么都没执行，本轮结束，被要求继续时，它读到自己写的调用，又照样写下一个。</p>

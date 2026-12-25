@@ -40,6 +40,8 @@ import {
 } from "@/lib/chat/send/pending-user-text";
 import { requestIdFor, type SendRequest } from "@/lib/chat/send/returned-sends";
 import { applicationNote } from "@/lib/chat/send/application-notes";
+import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 
 /**
  * Chat send path — owned by the React composer.
@@ -121,6 +123,8 @@ interface SendMessageBridgeArgs {
    *  gets its row from chat_ack; one that only answers leaves just its
    *  reply line. */
   bubble?: boolean;
+  /** Several models answer the message, each on a branch of its own. */
+  compare?: CompareRequest;
 }
 
 function reservePendingChatSend(
@@ -215,6 +219,7 @@ export function sendChatMessage({
   hasAttachments = Boolean(attachments?.length),
   scrollerKey,
   bubble = true,
+  compare,
 }: SendMessageBridgeArgs): boolean {
   const ws = getSocket();
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -317,6 +322,12 @@ export function sendChatMessage({
   if (typeof sandbox === "boolean") {
     payload.sandbox_enabled = sandbox;
   }
+  // A draft's collections; a stored conversation has them on its branch.
+  if (draftSettings?.knowledge && !(sessionId && useSessionStore.getState().conversations[sessionId])) {
+    payload.knowledge = draftSettings.knowledge;
+  }
+  // Read by the server with the message that makes the conversation.
+  if (isPrivateChat(sessionId)) payload.private = true;
   const surface = surfaceOriginForChat(sessionId);
   if (surface) payload.surface = surface;
   if (serviceTier) {
@@ -337,6 +348,7 @@ export function sendChatMessage({
     payload.additional_working_dirs = additionalWorkingDirs;
   }
   if (recording) payload.recording = recording;
+  if (compare) payload.compare = compare;
   const note = applicationNote(sessionId);
   if (note) payload.application_note = note;
   if (attachments && attachments.length > 0) {

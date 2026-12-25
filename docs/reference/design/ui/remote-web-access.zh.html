@@ -156,7 +156,7 @@
 <p class="note"><code translate="no">--base-url</code> 必须是 <code translate="no">access.json</code> 中冻结的有效 origin，不含路径、查询、fragment 或用户信息。HTTP 只放行回环监听上的 <code translate="no">localhost</code>，或<a href="#http-ranges">明文 HTTP</a> 列出的网段内的 IP。</p>
 
 <h3 id="paired-devices">配对设备</h3>
-<p>所有者令牌每次启动都换新，这对本机的 App 和 CLI 没问题：它们从状态目录读取。手机或第二台电脑读不到，所以配对一次，拿一份自己的凭据。</p>
+<p>所有者令牌每次启动都换新，电脑离开<a href="../integrations/remote-openprogram.zh.html#my-devices-join">它的设备列表</a>时也换新，这对本机的 App 和 CLI 没问题：它们从状态目录读取。手机或第二台电脑读不到，所以配对一次，拿一份自己的凭据。</p>
 <ol class="flow">
   <li><strong>电脑</strong><small><code translate="no">openprogram web pair</code>：<code translate="no">POST /api/auth/pairings</code> 生成配对码；CLI 打印 <code translate="no">&lt;origin&gt;/#pair=&lt;code&gt;</code> 和它的二维码</small></li>
   <li><strong>其他设备</strong><small>打开链接；任何请求发出前，片段就从地址栏移除</small></li>
@@ -167,17 +167,39 @@
 <table class="stack">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th><th scope="col">原因</th></tr></thead>
 <tbody>
-<tr><th scope="row">配对码</th><td>32 字节随机数；只能用一次；10 分钟；只存在 worker 内存里，最多 16 个待用</td><td>链接漏进聊天或截图，很快就失效；重启后全部作废</td></tr>
+<tr><th scope="row">配对码</th><td>32 字节随机数；只能用一次；10 分钟；只存在 worker 内存里，最多 16 个待用。由配对设备申请的码随该设备一起失效。<code translate="no">mine</code> 说明它是给<a href="../integrations/remote-openprogram.zh.html#my-devices">所有者自己的设备</a>用，还是只连接这台电脑；一个码给出的不会超过申请它的设备所拥有的</td><td>链接漏进聊天或截图，很快就失效；重启后全部作废</td></tr>
 <tr><th scope="row">设备凭据</th><td><code translate="no">opd1.&lt;16hex id&gt;.&lt;32 字节密钥&gt;</code>；只存 <code translate="no">sha256(密钥)</code>，仅所有者可读，位于 <code translate="no">&lt;state&gt;/web/devices.json</code></td><td>文件里从不含可用的密钥；id 用来单独列出和吊销一台设备</td></tr>
+<tr><th scope="row">是哪台设备</th><td><code translate="no">kind</code>（<code translate="no">computer</code>、<code translate="no">phone</code> 或 <code translate="no">browser</code>）和 <code translate="no">member</code>：电脑或 iPhone App 连接后说明的永久 id（WebSocket 动作 <code translate="no">my_devices</code>），电脑另有 <code translate="no">profile</code>。只写入一次。浏览器没有</td><td>设置 → 设备和 <code translate="no">openprogram web devices</code> 把同一 id、同一 profile 的条目显示为一台设备，浏览器另列在自己的标题下。这个 id 是声明，不是证明：不授予任何权限，也不会结束别的条目。所有者的设备列表依据的是设备的 <code translate="no">key</code>，它经过证明后才写入。设备重新配对时，由它自己吊销旧凭据</td></tr>
 <tr><th scope="row">权限</th><td>与实例令牌是同一个所有者；设备 id 以 <code translate="no">device_id</code> 放在请求上</td><td>配对设备本来就能以所有者身份运行工具，缩小范围不构成真正的边界</td></tr>
 <tr><th scope="row">有效期</th><td>使用中一直有效；闲置 30 天后忘掉；<code translate="no">last_used</code> 最多每小时写一次</td><td>丢了且不再打开的手机会自己失效</td></tr>
-<tr><th scope="row">吊销</th><td><code translate="no">DELETE /api/auth/devices/{device_id}</code> 或 <code translate="no">openprogram web devices revoke &lt;id&gt;</code>；它打开的 WebSocket 以 <code translate="no">4401</code> 关闭</td><td>吊销对设备正连着的连接立即生效</td></tr>
-<tr id="device-challenge"><th scope="row">向设备证明自己</th><td><code translate="no">GET /api/auth/challenge?nonce=…&amp;device=&lt;id&gt;</code> 返回 <code translate="no">{&quot;device&quot;,&quot;proof&quot;}</code>：<code translate="no">paired</code> 或 <code translate="no">revoked</code>，以及以 <code translate="no">sha256(密钥)</code> 为键、对 nonce 和该状态计算的 HMAC-SHA256。为此保留最近 64 台被吊销或失效设备的哈希；未知的 id 得到 <code translate="no">401</code></td><td>iPhone App 得到这个证明后才发送凭据，并且只有得到证明的 <code translate="no">revoked</code> 才结束配对。在明文 HTTP 上，把一切转发给真实电脑的设备仍能读到凭据；HTTPS 可以防止这一点</td></tr>
-<tr><th scope="row">可达性</th><td>不变：链接指向一个有效 origin；只有回环 origin 时，CLI 说明怎么配置局域网、VPN 或代理</td><td>配对证明是谁，不会让连不到的服务器变得可达</td></tr>
+<tr><th scope="row">吊销</th><td><code translate="no">DELETE /api/auth/devices/{device_id}</code> 或 <code translate="no">openprogram web devices revoke &lt;id&gt;</code>；它打开的 WebSocket 以 <code translate="no">4401</code> 关闭。用它的配对码放进来的设备逐级随它结束，所有者列表里的设备除外。在这台电脑上对所有者自己的设备这样做，会把它从全部设备中移除。由配对设备提出时只结束这个条目，已配对的浏览器则不允许。如果那是它自己的旧条目，旧条目放进来的设备归到新条目下</td><td>吊销对设备正连着的连接立即生效</td></tr>
+<tr id="device-challenge"><th scope="row">向设备证明自己</th><td><code translate="no">GET /api/auth/challenge?nonce=…&amp;device=&lt;id&gt;</code> 返回 <code translate="no">{&quot;device&quot;,&quot;proof&quot;}</code>：<code translate="no">paired</code> 或 <code translate="no">revoked</code>，以及以 <code translate="no">sha256(密钥)</code> 为键、对 nonce 和该状态计算的 HMAC-SHA256。为此保留最近 64 台被吊销或失效设备的哈希；未知的 id 得到 <code translate="no">401</code>。第三个字段 <code translate="no">at</code> 写明所询问的地址。它计入 HMAC；不是这台电脑现在的地址时会被拒绝</td><td>iPhone App 得到这个证明后才发送凭据，并且只有得到证明的 <code translate="no">revoked</code> 才结束配对。在明文 HTTP 上，把一切转发给真实电脑的设备仍能读到凭据；HTTPS 可以防止这一点。对密钥已知的电脑会带上 <code translate="no">at</code> 询问，这样的设备在凭据发出之前就会被发现</td></tr>
+<tr><th scope="row">可达性</th><td>不变：链接指向一个有效 origin；只有回环 origin 时，CLI 说明怎么打开一种连接方式或填写自己的地址</td><td>配对证明是谁，不会让连不到的服务器变得可达</td></tr>
+<tr><th scope="row">已配对的浏览器打开新链接</th><td>配对码作废；浏览器保留原条目，收到同一个 cookie</td><td>浏览器仍是一台设备，通知也不会断开</td></tr>
 <tr><th scope="row">用过的链接</th><td>已配对的浏览器再打开旧链接，用 cookie 直接登录，不提示</td><td>重开收藏的链接不是错误</td></tr>
 </tbody>
 </table>
 <p class="note">路由：<code translate="no">GET /api/auth/devices</code>、<code translate="no">PATCH</code> 和 <code translate="no">DELETE /api/auth/devices/{device_id}</code>、<code translate="no">POST /api/auth/pairings</code>，在 <code translate="no">openprogram/interfaces/server/routes/identity/devices.py</code>；登记表在 <code translate="no">openprogram/interfaces/server/device_access.py</code>。</p>
+
+<h3 id="join">不用配对码加入</h3>
+<p><a href="../integrations/remote-openprogram.zh.html#my-devices">我的设备</a>里从没配对过的两台电脑没有共同的密钥，所以各自证明自己的密钥（<code translate="no">openprogram/interfaces/server/device_doors.py</code>）。</p>
+<ol class="flow">
+  <li><strong>A</strong><small><code translate="no">POST /api/auth/hello {"v","key","nonce","at"}</code>：自己的密钥、32 个随机字节，以及它询问的地址</small></li>
+  <li><strong>C</strong><small>加上自己的 nonce 一起签名；<code translate="no">at</code> 不是它现在的地址时返回 <code translate="no">421</code></small></li>
+  <li><strong>A</strong><small>密钥和 C 的名片不一致时，不再发送任何内容</small></li>
+  <li><strong>A</strong><small><code translate="no">POST /api/auth/join</code>：自己的签名、名片，以及说明它在列表里的已签名事实</small></li>
+  <li class="flow-end"><strong>C</strong><small>按这些事实 A 在列表里时，返回设备凭据，否则 <code translate="no">403</code></small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">细节</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">hello</code> 保存什么</th><td>什么都不保存。它的 nonce 里带着问题、60 秒的期限和两者的 HMAC，所以陌生人无法占满存储。用它加入成功后，这个 nonce 就作废</td></tr>
+<tr><th scope="row"><code translate="no">not_in_list</code></th><td>陌生的设备，或已移除的设备；后者会收到说明此事的事实。它的内容一概不保存</td></tr>
+<tr><th scope="row"><code translate="no">pair_again</code></th><td>列表里的电脑 30 天没有见到的手机</td></tr>
+<tr><th scope="row">上限</th><td><code translate="no">hello</code> 1 KB，<code translate="no">join</code> 256 KB，同时最多四个。经另一台电脑转来的请求会被拒绝</td></tr>
+<tr><th scope="row">新条目</th><td>是所有者的一台设备，带有它的密钥。新凭据第一次使用时，同一密钥的旧条目结束</td></tr>
+</tbody>
+</table>
 
 <details>
 <summary>为什么配对，为什么是这个形状</summary>
@@ -214,6 +236,7 @@
 <tr><th scope="row"><code translate="no">GET</code>/<code translate="no">HEAD /docs</code>、<code translate="no">/docs/**</code></th><td>只读预构建站点：源码检出用 <code translate="no">docs/_site</code>，安装包用 <code translate="no">openprogram/interfaces/server/_frontend/docs</code>（wheel 必须包含其 <code translate="no">index.html</code>）。请求时不扫描源码、不构建；过期检查只在源码 worker 注册路由时运行。</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/auth/bootstrap</code></th><td>自己校验请求体令牌</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/auth/pair</code></th><td>请求体里的一次性配对码</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/auth/hello</code>、<code translate="no">/api/auth/join</code></th><td>所有者列表里一台设备的密钥，见<a href="#join">上文</a></td></tr>
 <tr><th scope="row"><code translate="no">GET /api/auth/challenge</code></th><td>监听者证明，见下；不授予任何权限</td></tr>
 <tr><th scope="row"><code translate="no">GET /healthz</code></th><td>只有 <code translate="no">{"status":"ok"}</code>；详情在需认证的 <code translate="no">/api/diagnostics</code></td></tr>
 <tr><th scope="row"><code translate="no">POST /hooks/&lt;id&gt;</code></th><td>Scheduler webhook，由任务自己的密钥保护</td></tr>
@@ -266,7 +289,7 @@
 <details>
 <summary>origin 如何计算</summary>
 <ul>
-<li><code translate="no">web.host</code> 和 <code translate="no">web.allowed_origins</code> 来自当前 profile 的 <code translate="no">&lt;state-dir&gt;/config.json</code>。<code translate="no">web.host</code> 默认 <code translate="no">127.0.0.1</code>，只有局域网或 VPN 直连才需要。</li>
+<li><code translate="no">web.host</code> 和 <code translate="no">web.allowed_origins</code> 来自当前 profile 的 <code translate="no">&lt;state-dir&gt;/config.json</code>。<code translate="no">web.host</code> 默认 <code translate="no">127.0.0.1</code>，只有局域网或 VPN 直连才需要。修改 <code translate="no">web.allowed_origins</code> 对运行中的服务器有效：在 设置 → 设备 → 自己的地址 里修改立即生效，用命令行修改在一分钟内生效；<code translate="no">web.host</code> 下次启动才生效。</li>
 <li>条目只能是 <code translate="no">scheme://host[:port]</code>，<code translate="no">http</code> 或 <code translate="no">https</code>。无效：通配符、路径、查询、fragment、用户信息、不透明 origin、非法 IPv6、未指定和组播地址（所以 <code translate="no">0.0.0.0</code>、<code translate="no">::</code> 都不行）。</li>
 <li>DNS 名做 IDNA 和大小写规范化，IPv6 加方括号，默认端口去掉。</li>
 <li><code translate="no">effective_origins</code> = 配置的 origin，回环监听再加 <code translate="no">http://localhost:&lt;port&gt;</code> 和实际绑定的字面量。非回环监听没有隐式 origin。请求的 <code translate="no">Host</code> 永远不会加入集合。</li>

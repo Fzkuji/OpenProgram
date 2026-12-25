@@ -76,6 +76,7 @@ from openprogram.state.org_hierarchy import (
     get_org_hierarchy_store,
     reset_org_hierarchy_store,
 )
+from tests.support.links import can_link_files
 
 
 def _auth_state() -> OwnerAuthState:
@@ -466,24 +467,26 @@ def test_wave16c_sandbox_binary_dlp_fifo_nofollow_413_501_and_warm_pool_hardenin
     )
 
     # 2) FIFO non-blocking rejection (403) + O_NOFOLLOW symlink write rejection (403)
-    os.mkfifo(workdir / "named_pipe")
-    assert (
-        client.get(
-            f"/api/sandboxes/{sbx_id}/files?path=named_pipe",
-            headers={"Authorization": f"Bearer {tok_adm}"},
-        ).status_code
-        == 403
-    )
-    (workdir / "sym_target.txt").write_text("orig", encoding="utf-8")
-    (workdir / "sym_link").symlink_to(workdir / "sym_target.txt")
-    assert (
-        client.put(
-            f"/api/sandboxes/{sbx_id}/files",
-            headers={"Authorization": f"Bearer {tok_adm}"},
-            json={"path": "sym_link", "content": "overwrite"},
-        ).status_code
-        == 403
-    )
+    if hasattr(os, "mkfifo"):  # a folder of Windows holds no pipe
+        os.mkfifo(workdir / "named_pipe")
+        assert (
+            client.get(
+                f"/api/sandboxes/{sbx_id}/files?path=named_pipe",
+                headers={"Authorization": f"Bearer {tok_adm}"},
+            ).status_code
+            == 403
+        )
+    if can_link_files(tmp_path):
+        (workdir / "sym_target.txt").write_text("orig", encoding="utf-8")
+        (workdir / "sym_link").symlink_to(workdir / "sym_target.txt")
+        assert (
+            client.put(
+                f"/api/sandboxes/{sbx_id}/files",
+                headers={"Authorization": f"Bearer {tok_adm}"},
+                json={"path": "sym_link", "content": "overwrite"},
+            ).status_code
+            == 403
+        )
 
     # 3) Oversize request body > 24 MiB rejected with 413 before parsing & invalid resource ints -> 400
     assert (

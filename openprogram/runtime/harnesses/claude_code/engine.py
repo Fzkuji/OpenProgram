@@ -35,7 +35,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref, steering
+from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_files
+from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
 
@@ -94,8 +95,10 @@ def claude_effort(effort: Optional[str], supported: Optional[list[str]] = None) 
 
 def _error_reason(message: str):
     from openprogram.models.providers.failures.errors import ErrorReason
+    from openprogram.models.providers.failures.limit_reset import is_plan_limit
     text = message.lower()
-    if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text:
+    if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text \
+            or is_plan_limit(message):
         return ErrorReason.RATE_LIMIT
     if "log in" in text or "login" in text or "authenticat" in text or "401" in text:
         return ErrorReason.AUTHENTICATION
@@ -104,6 +107,29 @@ def _error_reason(message: str):
     if "overloaded" in text or "529" in text or "500" in text:
         return ErrorReason.PROVIDER_INTERNAL
     return ErrorReason.UNKNOWN
+
+
+#: The plan windows of a ``rate_limit_event``, in the words the quota rows use.
+_LIMIT_WINDOWS = {"five_hour": "5h", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus",
+                  "seven_day_sonnet": "Weekly Sonnet"}
+
+
+def plan_limit_failure(message: str, info: Optional[dict]) -> Optional[dict]:
+    """The failure cause of a turn Claude Code's plan limit ended, or None for any other error.
+
+    ``info`` is the ``rate_limit_info`` of the last ``rate_limit_event`` Claude Code sent in
+    the turn: its reset is exact, the sentence's is a clock time."""
+    from openprogram.models.providers.failures.errors import CAUSE_QUOTA
+    from openprogram.models.providers.failures.limit_reset import is_plan_limit, limit_name, reset_from_text
+    rejected = isinstance(info, dict) and info.get("status") == "rejected"
+    if not is_plan_limit(message) and not (rejected and "limit" in message.lower()):
+        return None
+    resets_at = info.get("resetsAt") if rejected else None
+    if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
+        resets_at = reset_from_text(message, time.time())
+    limit = _LIMIT_WINDOWS.get(str(info.get("rateLimitType") or "")) if rejected else None
+    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": PROVIDER, "limit": limit or limit_name(message),
+            "resets_at": float(resets_at) if resets_at else None, "account": None, "other_limits": []}
 
 
 def _config_dir(session_id: Optional[str]) -> Optional[str]:
@@ -176,8 +202,11 @@ class ClaudeTurn:
         }
         _, self.model_id = split_ref(getattr(req, "model_override", None))
         self.process: Optional[ClaudeProcess] = None
+        #: The machine Claude Code runs on, or None for this computer (``harnesses.machine``).
+        self.machine = machines.of_turn(req, PROVIDER, self.model_id)
         self.session_id: Optional[str] = None
         self.cwd: Optional[str] = None
+        self.folder: Any = None  # the review of the folder's own files (``harnesses.folder_files``)
         self.own: list[str] = []
         self.last_message: Optional[str] = None
         self.streamed: set[str] = set()
@@ -203,6 +232,7 @@ class ClaudeTurn:
         self.foreground: dict[str, dict] = {}  # tasks a tool call waits for; they can move there
         self.background_listed = False  # Claude Code sends the whole set, so single events are not counted
         self.unanswered = 0  # background work that ended and Claude Code has not answered yet
+        self.rate_limit: Optional[dict] = None  # the last ``rate_limit_event`` of this turn
         self.answer_by = 0.0  # when a turn that answers it should have begun
 
     # -- frames and blocks ------------------------------------------------
@@ -293,7 +323,7 @@ class ClaudeTurn:
 
         db = default_db()
         key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, PROVIDER)
+        records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         if self.fresh:
             plan = handoff.ThreadPlan("start", missed=list(self.history))
@@ -303,7 +333,7 @@ class ClaudeTurn:
         if plan.action in ("resume", "fork") and plan.thread_id:
             record = next((r for r in records.values()
                            if isinstance(r, dict) and r.get("thread_id") == plan.thread_id), {})
-            imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {}
+            imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {} if self.machine is None else {}
             # A session resumes only from the folder it was made in.
             folder = record.get("cwd") or (imported.get("cwd") if isinstance(imported, dict) else None)
             transcript = imported.get("path") if isinstance(imported, dict) else None
@@ -318,10 +348,11 @@ class ClaudeTurn:
                             if _re.sub(r"[^A-Za-z0-9]", "-", origin_cwd) == slug or not (folder and os.path.isdir(str(folder))):
                                 folder = origin_cwd
                                 break
-            if folder and os.path.isdir(str(folder)):
+            if folder and (self.machine is not None or os.path.isdir(str(folder))):
                 cwd = str(folder)
         self.cwd = cwd
-        self.config_dir = _config_dir(plan.thread_id) if plan.action in ("resume", "fork") else None
+        self.config_dir = (_config_dir(plan.thread_id) if self.machine is None and plan.action in ("resume", "fork")
+                           else None)
         note = handoff.handoff_text(plan.missed)
         agent = self._agent()
         # Claude Code's own effort comes back only in a new process: no request unsets one.
@@ -396,20 +427,46 @@ class ClaudeTurn:
                 return False
         return False
 
+    def _folder_files_off(self) -> bool:
+        """Whether the folder brings files for Claude Code that the person has not agreed to."""
+        return bool(self.cwd) and bool(self._folder_review().for_engine())
+
+    def _folder_review(self) -> Any:
+        if self.folder is None:
+            from openprogram.runtime.harnesses import folder_files
+            self.folder = folder_files.review(PROVIDER, str(self.cwd), self.machine)
+        return self.folder
+
+    def _folder_settings(self) -> dict[str, Any]:
+        """Settings that leave out instruction files Claude Code would come upon while it works."""
+        from openprogram.state.store.project.folder_trust import claude_code_settings
+        return claude_code_settings(self._folder_review()) if self.cwd else {}
+
     def _launch(self, binary: str, session_args: list[str], agent: Optional[str]) -> list[str]:
         model, effort, mode = self._wanted()
         argv = [*client.stream_args(binary), *session_args]
         if self._needs_bypass_flag(mode):
             argv.append("--allow-dangerously-skip-permissions")
         argv += ["--permission-mode", mode]
-        reference = self._gateway_ref()
+        if self._folder_files_off():
+            # Neither the folder's settings, hooks and instructions nor its MCP servers, until the person agreed.
+            argv += ["--setting-sources", "user", "--strict-mcp-config"]
+        from openprogram.runtime.harnesses import host_tools
+        if host_tools.current() is not None:
+            # A server of the kind ``sdk`` is spoken to over this process's own stdio.
+            argv += ["--mcp-config", json.dumps({"mcpServers": {
+                host_tools.SERVER: {"type": "sdk", "name": host_tools.SERVER}}})]
+        reference, more = self._gateway_ref(), self._folder_settings()
         if reference:
             # OpenProgram's model, through the gateway: a settings file of the
             # chat's own over the user's settings.json (magpie
             # claude_launch.go), so their file and a plain `claude` stay on
             # their own account, and other chats keep their own models
             from openprogram.models.gateway.agents.claude_code import launch_settings
-            argv += ["--settings", str(launch_settings(reference, self._tiers(), self._chat_key()))]
+            settings = str(launch_settings(reference, self._tiers(), self._chat_key(), more))
+            argv += ["--settings", self._settings_there(reference) if self.machine is not None else settings]
+        elif more:
+            argv += ["--settings", json.dumps(more)]
         if model:
             argv += ["--model", model]
         if effort:
@@ -417,6 +474,70 @@ class ClaudeTurn:
         if agent:
             argv += ["--agent", agent]
         return argv
+
+    def _settings_there(self, reference: str) -> str:
+        """The launch file on the machine, written as the process starts: its own copy names the
+        gateway's address as the machine reaches it."""
+        from openprogram.models.gateway.address import anthropic_base_url
+        from openprogram.models.gateway.agents.claude_code import launch_document, launch_id
+        base = machines.gateway_address(self.machine, anthropic_base_url())
+        chat = self._chat_key()
+        path = f"{machines.tools(self.machine).home}/.cache/openprogram/claude-launch/{launch_id(chat)}.json"
+        self.files = {path: launch_document(reference, self._tiers(), chat, base_url=base,
+                                             more=self._folder_settings())}
+        self.direct = (machines.host_of(base),)
+        return path
+
+    def _env(self) -> Optional[dict[str, str]]:
+        """What the process gets beside its usual environment."""
+        # A process started without the folder's files is started again once they may be read.
+        held = {"OPENPROGRAM_FOLDER_FILES": "off"} if self._folder_files_off() else {}
+        if not held and (more := self._folder_settings()):
+            import hashlib
+            held = {"OPENPROGRAM_FOLDER_FILES": hashlib.sha256(json.dumps(more).encode("utf-8")).hexdigest()[:16]}
+        if self._gateway_ref():
+            # on OpenProgram's model the launch file blanks any key of its own;
+            # the marker restarts a process moving onto, off or along the gateway
+            return {**self._gateway_marker(), **held}
+        if self.machine is None:
+            env = account.key_env(self.config_dir, self.cwd)
+            return {**(env or {}), **held} if held else env
+        env = account.key_env_there(self.machine, str(self.cwd))
+        return {**(env or {}), **held} if held else env
+
+    def _process(self, binary: str, session_args: list[str], agent: Optional[str],
+                 env: Optional[dict[str, str]]) -> ClaudeProcess:
+        self.files, self.direct = {}, ()
+        argv = self._launch(binary, session_args, agent)
+        if self.machine is None:
+            return ClaudeProcess(argv, cwd=self.cwd, env=env)
+        return ClaudeProcess(argv, program=machines.program(
+            self.machine, argv, cwd=str(self.cwd), env=env, files=self.files, direct=self.direct, chat=self._chat_key()))
+
+    def _users_settings(self) -> dict[str, Any]:
+        """Where ``launch_before`` and ``launch_after`` find the person's settings.json, when that is
+        on another machine."""
+        if self.machine is None:
+            return {}
+        import hashlib
+
+        from openprogram.host.machines.remote import RemoteFS
+        fs = RemoteFS(self.machine)
+        path = f"{machines.tools(self.machine).home}/.claude/settings.json"
+        was_read = ""
+
+        def read() -> Optional[dict]:
+            nonlocal was_read
+            try:
+                raw = fs.read_bytes(path)
+                doc = json.loads(raw)
+            except (OSError, ValueError):
+                return None
+            was_read = hashlib.sha256(raw).hexdigest()
+            return doc if isinstance(doc, dict) else None
+
+        # Replaced in one step, and only while it is what was read; a write that fails leaves it as it is.
+        return {"read": read, "write": lambda text: fs.write_bytes(path, text.encode("utf-8"), expected=was_read or None)}
 
     def _configure(self, live: client.Live) -> None:
         """Bring a running process to the branch's model, effort and permission mode."""
@@ -432,18 +553,21 @@ class ClaudeTurn:
             live.process.control({"subtype": "set_permission_mode", "mode": mode})
             live.mode = mode
 
+    def _is_private(self) -> bool:
+        from openprogram.runtime.context.session_database import default_db
+        return bool((default_db().get_session(self.req.session_id) or {}).get("private"))
+
     def _listed_efforts(self) -> Optional[list[str]]:
         try:
             from openprogram.runtime.harnesses.models import harness_model
-            listed = harness_model(PROVIDER, self.model_id or "default")
+            listed = harness_model(PROVIDER, self.model_id or "default", self.machine)
         except Exception:  # noqa: BLE001
             listed = None
         return list(listed.get("efforts") or []) if listed else None
 
     def _message_text(self, note: Optional[str], *, strip_images: bool = False) -> str:
-        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
-        raw_text = format_for_outside(self.req.user_text or "", strip_images=strip_images)
+        raw_text = machines.message_text(self.req, self.machine, strip_images=strip_images)
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
         text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
@@ -493,14 +617,17 @@ class ClaudeTurn:
     def _open(self, binary: str) -> tuple[client.Live, Optional[str]]:
         """The conversation's running Claude Code, started or reused, and the handoff."""
         identity, session_args, note = self._plan()
+        if self.machine is not None:
+            identity = (*identity, self.machine.id, machines.connection_mark(self.machine))
         key = f"{self.req.session_id}:{self.thread_key}"
-        # on OpenProgram's model the launch file blanks any key of its own;
-        # the marker restarts a process moving onto, off or along the gateway
-        env = self._gateway_marker() if self._gateway_ref() else account.key_env(self.config_dir, self.cwd)
+        env = self._env()
         if self.config_dir:
             # the session is kept in another config folder (another Claude account's):
             # Claude Code finds it, and writes the turn and a fork, only run on that folder
             env = {**(env or {}), "CLAUDE_CONFIG_DIR": self.config_dir}
+        if self._is_private():
+            # Claude Code's own memory notes nothing of a private conversation.
+            env = {**(env or {}), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
         live = client.pool().get(key, identity)
         if live is not None and _synced_since(self.records, self.session_id, live.loaded_at):
             # Turns were added outside since this process read the session (T3 Code).
@@ -529,8 +656,9 @@ class ClaudeTurn:
             # what the user's settings.json says of its model before Claude
             # Code starts, for launch_after (magpie ClaudeLaunchBefore)
             from openprogram.models.gateway.agents.claude_code import launch_before
-            mark = launch_before()
-        process = ClaudeProcess(self._launch(binary, session_args, identity[2]), cwd=self.cwd, env=env)
+            settings = self._users_settings()
+            mark = launch_before(settings["read"]) if settings else launch_before()
+        process = self._process(binary, session_args, identity[2], env)
         try:
             process.start()
         except OSError as exc:
@@ -553,6 +681,8 @@ class ClaudeTurn:
         the handoff is planned from it. A Stop ends the wait and the turn."""
         from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.external_import.claude_live import registry
+        if self.machine is not None:
+            return  # the registry is of the sessions on this computer
         records = handoff.read_records(default_db(), self.req.session_id, PROVIDER)
         sessions = {str(r["thread_id"]) for r in records.values() if isinstance(r, dict) and r.get("thread_id")}
         if not sessions:
@@ -572,7 +702,14 @@ class ClaudeTurn:
     def run(self) -> tuple[str, dict, list[dict]]:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
-        binary = client.binary_path()
+        if self.machine is not None:
+            try:
+                binary: Optional[str] = machines.binary(self.machine, HARNESS_ID, "Claude Code")
+            except machines.MachineAgentError as exc:
+                raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER,
+                               model=self.model_id) from exc
+        else:
+            binary = client.binary_path()
         if binary is None:
             raise LLMError(message="Claude Code is not installed on this computer.",
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
@@ -627,15 +764,24 @@ class ClaudeTurn:
                     # The next turn starts afresh, with whatever sign-in or key there is by then,
                     # and the Harness menu shows the sign-in as it is now.
                     broken = True
-                    account.read_again(self.config_dir)
-                    if "ANTHROPIC_API_KEY" not in (live.env or {}) and "claude auth login" not in message.lower():
+                    if self.machine is None:
+                        account.read_again(self.config_dir)
+                    else:
+                        account.read_again_there(self.machine)
+                    if self.machine is not None:
+                        message = f"{message} Sign in with `claude auth login` on {self.machine.name}."
+                    elif "ANTHROPIC_API_KEY" not in (live.env or {}) and "claude auth login" not in message.lower():
                         message = f"{message} Sign in with `claude auth login` or add an Anthropic key in Model Services."
                 raise LLMError(message=f"Claude Code: {message}", reason=reason,
-                               provider=PROVIDER, model=self.model_id)
+                               provider=PROVIDER, model=self.model_id,
+                               failure=plan_limit_failure(message, self.rate_limit))
             else:
                 finished = True
             if self.session_id and live.identity[0] != self.session_id:
                 live.identity = (self.session_id, *live.identity[1:])  # a fork now holds its own session
+        except (machines.MachineAgentError, ConnectionError) as exc:
+            raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER,
+                           model=self.model_id) from exc
         except ClaudeError as exc:
             broken = True
             if self.cancel_event.is_set():
@@ -658,7 +804,7 @@ class ClaudeTurn:
                 # the user's settings.json goes back (magpie ClaudeLaunchAfter)
                 from openprogram.models.gateway.agents.claude_code import launch_after
                 try:
-                    launch_after(live.user_model)
+                    launch_after(live.user_model, **self._users_settings())
                 except Exception:  # noqa: BLE001 - the user's file is theirs to fix; the turn stands
                     _log.warning("Claude Code's model in settings.json not restored", exc_info=True)
             if live is not None:
@@ -688,7 +834,10 @@ class ClaudeTurn:
                 and self.action in ("resume", "fork") and not self.last_steer_at
                 and not self.cancel_event.is_set()):
             return False
-        return "no conversation found" in (self.process.stderr_tail() if self.process else "").lower()
+        said = (self.process.stderr_tail() if self.process else "").lower()
+        # The folder the session was made in can be gone from the machine; the project's is another then.
+        moved = self.machine is not None and "is not there." in said and self.cwd != self._workdir()
+        return "no conversation found" in said or moved
 
     def _start_over(self) -> None:
         self.fresh = True
@@ -703,6 +852,7 @@ class ClaudeTurn:
     def _opening(self, note: Optional[str]) -> dict:
         """The opening message, its uuid kept first: a sync reading it then knows it as this turn's."""
         message = self._opening_message(note)
+        turn_files.ready(self.cwd)
         # A session started in place of one that is gone is kept once it begins (``init``).
         if self.session_id and not self.fresh:
             self._save_own()
@@ -750,10 +900,12 @@ class ClaudeTurn:
             from openprogram.runtime.context.session_database import default_db
             db = default_db()
             key = self.thread_key
-            record = handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}
+            record = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine)).get(key) or {}
             own = list(record.get("own_turns") or []) if record.get("thread_id") == self.session_id else []
             own = (own + [u for u in self.own if u not in own])[-_OWN_TURNS_KEPT:]
             update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": own}
+            if self.machine is not None:
+                update["machine"] = self.machine.id
             if seen:
                 update.update(seen=self.assistant_msg_id, at=time.time())
             elif holds:
@@ -820,7 +972,10 @@ class ClaudeTurn:
             if ended is not None and not message.get("parent_tool_use_id") and (
                     kind in ("assistant", "stream_event") or kind == "system" and message.get("subtype") == "init"):
                 ended = None  # the turn that follows began
-            if kind == "control_request":
+            if kind == "rate_limit_event":
+                if isinstance(message.get("rate_limit_info"), dict):
+                    self.rate_limit = message["rate_limit_info"]
+            elif kind == "control_request":
                 self._answer(message)
             elif kind == "system" and message.get("subtype") == "init" and message.get("session_id"):
                 self.session_id = str(message["session_id"])
@@ -910,7 +1065,8 @@ class ClaudeTurn:
             assert self.process is not None
             steer_uuid = str(uuid.uuid4())
             self.own.append(steer_uuid)
-            self.process.send(self._user_message(steer.text, priority="next", uuid=steer_uuid))
+            text = machines.message_text(self.req, self.machine, text=steer.text)
+            self.process.send(self._user_message(text, priority="next", uuid=steer_uuid))
             self.last_steer_at = time.monotonic()
             self.held_id = steer.message_id
 
@@ -967,6 +1123,9 @@ class ClaudeTurn:
         assert self.process is not None
         request = message.get("request") or {}
         request_id = str(message.get("request_id") or "")
+        if request.get("subtype") == "mcp_message":
+            self._host_tools(request_id, request)
+            return
         if request.get("subtype") != "can_use_tool":
             self.process.send({"type": "control_response", "response": {
                 "subtype": "error", "request_id": request_id,
@@ -975,6 +1134,10 @@ class ClaudeTurn:
         tool = str(request.get("tool_name") or "tool")
         arguments = request.get("input") if isinstance(request.get("input"), dict) else {}
         deny = {"behavior": "deny", "message": "The person declined this."}
+        from openprogram.runtime.harnesses import host_tools
+        if host_tools.current() is not None and host_tools.is_own(tool):
+            self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
+            return  # decided when the call arrives, on the command it runs
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, HARNESS_ID)
         if owner is None:
@@ -1025,6 +1188,23 @@ class ClaudeTurn:
         else:
             self.process.respond(request_id, {**deny, "interrupt": decision.outcome != "deny"})
 
+
+    def _host_tools(self, request_id: str, request: dict) -> None:
+        """Answer an MCP message to OpenProgram's own server, off the turn's thread: a call can
+        wait for the person, and Claude Code goes on writing meanwhile."""
+        from openprogram.runtime.harnesses import host_tools
+        access, process = host_tools.current(), self.process
+        assert process is not None
+
+        def run() -> None:
+            reply = host_tools.answer(access, request.get("message")) if access is not None else None
+            try:
+                # A notification has nothing to answer; the control request still is answered.
+                process.respond(request_id, {"mcp_response": reply or {"jsonrpc": "2.0", "result": {}}})
+            except ClaudeError:
+                _log.debug("Claude Code left before its call was answered", exc_info=True)
+
+        threading.Thread(target=run, name="claude-host-tools", daemon=True).start()
 
     def _taken_back(self, request_id: str) -> bool:
         """Whether Claude Code withdrew the request; its id is forgotten, so a kept process

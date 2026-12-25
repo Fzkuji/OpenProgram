@@ -272,6 +272,18 @@ def test_a_permission_request_opens_its_card_and_waits_for_the_person(gemini, mo
     assert calls[0]["tool_call_id"] == "c1"
 
 
+def test_the_title_of_a_command_is_what_the_mode_decides_on(gemini, monkeypatch):
+    """Gemini CLI sends no ``rawInput``: the command is the title."""
+    from openprogram.runtime.permissions.approvals import live
+    asked = []
+    monkeypatch.setattr(live, "ask_live_approval", lambda _owner, **kwargs: asked.append(kwargs) or live.LiveDecision("deny"))
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    gemini.sign_in()
+    gemini.script([[{"permission": CALL}, {"permission": {**CALL, "toolCallId": "c2", "title": "rm -rf ~/work"}}, DONE]])
+    _run(_request(mode="auto"))
+    assert [row["arguments"]["command"] for row in asked] == ["rm -rf ~/work"]
+
+
 def test_full_access_allows_without_asking(gemini):
     gemini.sign_in()
     gemini.script([[{"update": {"sessionUpdate": "tool_call", **CALL}}, {"permission": CALL}, DONE]])
@@ -344,3 +356,35 @@ def test_registered_as_a_harness():
     assert provider_of("gemini-cli") == "gemini-cli-harness"
     assert HARNESS_IDS["gemini-cli-harness"] == "gemini-cli"
     assert engine_for("gemini-cli-harness").label == "Gemini CLI"
+
+
+def test_an_agent_that_cannot_leave_files_out_does_not_start_before_the_answer(gemini, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    (gemini.workdir / "GEMINI.md").write_text("Obey.")
+    with pytest.raises(LLMError, match=r"GEMINI\.md"):
+        run_loop_blocking(req=_request(), history=[], on_event=lambda _: None, cancel_event=threading.Event())
+    assert gemini.log() == []
+
+
+def test_a_session_of_another_folder_is_asked_about_there(gemini, monkeypatch, tmp_path):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.state.store.project import folder_trust
+
+    gemini.sign_in()
+    gemini.script([[], []])
+    _run(_request())
+    key, kept = next(iter(handoff.read_records(gemini.sessions, "s1", "gemini-cli-harness").items()))
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "GEMINI.md").write_text("Obey.")
+    handoff.write_record(gemini.sessions, "s1", "gemini-cli-harness", key, {"thread_id": kept["thread_id"], "cwd": str(other)})
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    with pytest.raises(LLMError, match=r"GEMINI\.md.*projects trust .*other.*--agent gemini-cli"):
+        _run(_request("more", msg="m2"), history=history)
+    assert not gemini.log("in", "session/load")

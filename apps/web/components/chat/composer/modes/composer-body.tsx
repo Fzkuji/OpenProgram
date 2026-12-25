@@ -106,6 +106,7 @@ export function ComposerBody({
             fileMenuIndex={fileMention.fileMenuIndex}
             setFileMenuIndex={fileMention.setFileMenuIndex}
             fileMenuLoading={fileMention.fileMenuLoading}
+            fileMenuProblem={fileMention.fileMenuProblem}
             fileMenuPos={fileMention.fileMenuPos}
             pickFile={fileMention.pickFile}
           />

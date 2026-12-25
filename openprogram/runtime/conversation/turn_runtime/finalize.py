@@ -104,6 +104,18 @@ def persist_turn_file_summary(
         return None
 
 
+def record_left_running(session_id: str, *, last: bool = False) -> None:
+    """Record what commands and outside agents that outlived their turn changed since then.
+
+    ``last``: the conversation's next turn starts, and an outside agent's
+    earlier work is over.
+    """
+    from openprogram.state.store.snapshot.checkpoint.helpers import record_left_running as record
+
+    for turn_id in record(session_id, last=last):
+        persist_turn_file_summary(session_id, turn_id)
+
+
 def _shadow_root_for(session_id: str, paths: list[str]) -> Optional[str]:
     """Which directory to treat as the project root for this turn.
 
@@ -192,7 +204,7 @@ def commit_turn_to_shadow_git(
 
         store = default_store()
         paths = CheckpointStore(
-            store._session_dir(session_id)).list_backed_paths(assistant_msg_id)
+            store._session_dir(session_id)).list_backed_paths(assistant_msg_id, in_snapshots=False)
         if not paths:
             # The ordinary case — the turn edited nothing. Said out loud
             # anyway: this and the two below all surface to the caller as
@@ -272,6 +284,22 @@ def _person_talked(req: Any) -> bool:
                 and not is_runtime_prompt(req))
 
 
+def model_that_answered(req: "Any") -> Optional[str]:
+    """``provider/model`` the turn ended on: the one it was given, or the backup that answered when that failed."""
+    switch = getattr(req, "model_switch", None)
+    return switch["answered"] if switch else req.model_override
+
+
+def _tell_auto(req: "Any", status: Optional[str]) -> None:
+    """A turn on Auto ended: its outcome counts in the next choice of a model."""
+    from openprogram.models.listing.auto_model import learn
+    on_auto = bool(getattr(req, "auto_choice", None))
+    switch = getattr(req, "model_switch", None) if on_auto else None
+    learn(req.session_id, answered=None if status == "cancelled" else status != "error",
+          model=req.model_override if on_auto else None, by=switch["answered"] if switch else None,
+          branch_id=getattr(req, "branch_id", None))
+
+
 def finalize_turn(
     *,
     db,
@@ -295,6 +323,7 @@ def finalize_turn(
     None that step is skipped, matching the old inline behavior where a
     failed resolve fell through the try/except.
     """
+    _tell_auto(req, assistant_msg.get("status"))
     # 6. Update session bookkeeping (head_id, token tracking, model).
     # ``head_id`` is decided by the TurnWriter (turn_writer.py) — None
     # on a spawned turn, which update_session treats as "don't touch".
@@ -321,7 +350,7 @@ def finalize_turn(
                 req.session_id,
                 head_id=head_id,
                 last_prompt_tokens=prompt_tokens,
-                model=req.model_override or session.get("model"),
+                model=model_that_answered(req) or session.get("model"),
                 **TurnWriter(db, req).on_own_branch(),
             )
         except BranchConfigConflict:
@@ -497,6 +526,7 @@ def finalize_error_turn(
     all run. A retry then forks from this node's predecessor and
     the failed line stays visible without entering the retry's context.
     """
+    _tell_auto(req, "error")
     # Project auto-commit: the agent may well have edited files before
     # failing, and those edits are just as real as a successful turn's.
     try:

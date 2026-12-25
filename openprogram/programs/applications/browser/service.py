@@ -14,6 +14,8 @@ Members:
 - ``open_tab(url)``: open a web tab for the running conversation.
 - ``authorized_page(arguments, window_id)``: the App tab an interface
   command names, checked against the App, for a native presentation command.
+- ``open_fields(tab, fields, agent)``: the fields of a tab the person fills in
+  through the protected form (``approvals/secure_input.py``).
 - ``extension``: the user's own browsers, behind
   ``computer_use(type="browser", app=...)`` (``connect``,
   ``installed_browsers``, ``status``, ``label``, ``engine``, ``Unavailable``,
@@ -32,11 +34,22 @@ def _session() -> str:
     return get_current_session_id() or ""
 
 
+def _site_refusal(*urls: Any) -> str:
+    """Why the owner's rules per website keep these addresses from the running conversation, or an empty string."""
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    from openprogram.runtime.permissions import site_rules
+    gate = site_rules.gates("computer_use", _session(), get_turn_request())(())
+    return next(filter(None, (gate.refusal(url) for url in urls)), "") if gate is not None else ""
+
+
 def open_tab(url: str) -> dict[str, Any]:
     """Open ``url`` in a background tab of the App, as ``create_tab`` of the browser target does."""
     from openprogram.host.resources.providers.builtin import _require_tool
 
     _require_tool("computer_use")
+    refused = _site_refusal(url)
+    if refused:
+        return {"ok": False, "reason_code": "site_rule", "error": refused}
     return tabs.driver().run("create_tab", {"url": url}, _session())
 
 
@@ -65,8 +78,31 @@ def authorized_page(arguments: Mapping[str, Any], window_id: str):
     if (descriptor.get("tab_id") != tab.tab_id or (window_id and descriptor.get("window_id") != window_id)
             or not desktop_link.request_bound_tab(tab.binding_id).get("ok")):
         raise ValueError("page_context_stale")
+    refused = _site_refusal(tabs.driver().address(tab.id, _session())[0],
+                            *(value for value in args[1:] if isinstance(value, str) and "://" in value))
+    if refused:
+        raise ValueError(refused)
     session_id, _, _ = current_owner()
     yield {**descriptor, "session_id": session_id}
+
+
+def open_fields(tab: Any, fields: list[dict[str, str]], agent: str):
+    """The text fields of an App tab the person fills in through the protected form
+    (``secure_fields.py``); ``ValueError`` when the running turn may not use that page."""
+    from openprogram.host.resources.providers.builtin import _require_tool
+
+    # Which page the person is asked about is an act on it, as for the screen tool.
+    _require_tool("computer_use")
+    try:
+        form = tabs.driver().open_fields(tab, fields, _session(), agent)
+    except tabs.BrowserError as exc:
+        from openprogram.programs.tools.computer_use.computer_use.providers.browser.built_in import render
+        raise ValueError(render(exc.result())) from None
+    refused = _site_refusal(form.url)
+    if refused:
+        tabs.driver().close_fields(form)
+        raise ValueError(refused)
+    return form
 
 
 class BrowserService:
@@ -77,6 +113,7 @@ class BrowserService:
     extension = extension
 
     open_tab = staticmethod(open_tab)
+    open_fields = staticmethod(open_fields)
     authorized_page = staticmethod(authorized_page)
 
 

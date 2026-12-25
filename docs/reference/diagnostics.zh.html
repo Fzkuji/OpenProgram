@@ -5,6 +5,7 @@
 <pre translate="no"><code>openprogram diagnostics                           # ./openprogram-diagnostics-&lt;date&gt;.zip
 openprogram diagnostics --output report.zip</code></pre>
 <p class="note">命令会打印写入的文件。</p>
+<p>在 App 里：侧边栏底部账户菜单、命令面板或 设置 → 版本与更新 里的<strong>报告问题…</strong>。<strong>保存诊断文件</strong>生成同样的 zip。<strong>打开 GitHub 表单</strong>会在浏览器里打开问题表单，并填好你的描述、版本、操作系统和 Python 版本。你在那里提交之前不会发送任何内容；zip 由你自己附上。</p>
 
 <h2>内容</h2>
 <table class="stack fixed">
@@ -28,7 +29,7 @@ openprogram diagnostics --output report.zip</code></pre>
 <tr><th scope="row">凭据文件</th><td>从不读取。<code translate="no">credentials.json</code> 来自列出认证存储下的目录名。</td></tr>
 </tbody>
 </table>
-<p class="note">两层都作用于每个文本文件，包括日志和堆栈。它们无法判断路径、项目名或提示词片段对你是否敏感：贴到公开 issue 前先读一遍 zip。</p>
+<p class="note">所有文件里，用户主目录写作 <code translate="no">~</code>。两层都作用于每个文本文件，包括日志和堆栈。它们无法判断路径、项目名或提示词片段对你是否敏感：贴到公开 issue 前先读一遍 zip。</p>
 
 <p class="next"><a href="cli.zh.html">CLI 参考</a> · <a href="config.zh.html">配置参考</a></p>
 

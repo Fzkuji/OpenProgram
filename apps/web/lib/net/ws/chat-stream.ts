@@ -49,6 +49,8 @@ import { offSelectedBranch } from "../../chat/run/selected-branch.ts";
 import { noteToolProgress } from "../../chat/tool-progress.ts";
 import { appendCredentialNotice, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
 import { normalizeCitations } from "../../chat/transcript/web-sources.ts";
+import { diskFullRefusal } from "../../settings/disk-full.ts";
+import { translateText } from "../../i18n/index.ts";
 
 function requestExecutionStreamSnapshot(event: {
   session_id: string;
@@ -100,8 +102,9 @@ interface StreamEvent {
   citations?: unknown;
   /** retry with reason credential / credential_wait: the credential switch. */
   credential?: { to?: string; from?: string; cause?: string };
-  /** tool_progress: the call. */
+  /** tool_progress: the call, and its words in Chinese where the tool has them. */
   tool_call_id?: string | null;
+  text_zh?: string;
 }
 
 interface ChatResponseData {
@@ -325,15 +328,17 @@ function handleResponse(d: ChatResponseData | undefined): void {
   // again; the composer cleanup callback is deliberately discarded.
   if (d.type === "error" && answersSend) {
     const hadSend = !!pendingId || hasPendingUserText(sid);
+    // With a notice that names the page that frees space.
+    const diskFull = diskFullRefusal(d.code, translateText);
     if (pendingId) useSessionStore.getState().applyLocalChange(sid, {
       kind: "local_patch", rowId: pendingId,
-      fields: { status: "error", rawType: "error", errorReason: d.reason, errorRetryable: d.retryable, ...notSentDetail(d) },
+      fields: { status: "error", rawType: "error", errorReason: diskFull ? "disk_full" : d.reason, errorRetryable: d.retryable, ...notSentDetail(d) },
     });
     // With no bubble to carry "Not sent", the refusal would be invisible:
     // the draft just stays in the composer. Say why.
     if (!pendingId) {
       void import("@/lib/format-utils/toast").then((m) =>
-        m.showToast(String(d.content || "The message was not sent."), { tone: "error" }),
+        m.showToast(diskFull ?? String(d.content || "The message was not sent."), { tone: "error" }),
       );
     }
     useCenterTabs.getState().markSessionSent(sid, false);
@@ -353,7 +358,7 @@ function notSentDetail(d: ChatResponseData): { errorDetail?: string } {
 
 function applyStreamFrame(d: ChatResponseData, event: StreamEvent): void {
   if (event.tool_call_id && event.type === "tool_progress") {
-    if (event.text) noteToolProgress(d.session_id, event.tool_call_id, event.text);
+    if (event.text) noteToolProgress(d.session_id, event.tool_call_id, translateText(event.text, event.text_zh || event.text));
     return;
   }
   if (d.row_id && d.item_id) {

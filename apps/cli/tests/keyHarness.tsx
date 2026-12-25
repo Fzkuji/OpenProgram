@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Stream } from 'stream';
 import { renderSync } from '../src/runtime/index';
+import type { FindCovered } from '../src/runtime/ink/coverText.js';
 import instances from '../src/runtime/ink/instances.js';
 
 /**
@@ -44,6 +45,8 @@ export function renderWithKeys(node: ReactNode) {
     },
     /** Draws every cell again: a frame holds only the cells that changed. */
     repaint: () => instances.get(stdout)?.forceRedraw(),
+    /** What `useCoveredText` does for the real terminal. */
+    cover: (find: FindCovered | null) => instances.get(stdout)?.setCovered(find),
     rerender: (next: ReactNode) => instance.rerender(next),
     settle,
     /** Whether the tree left by itself (`app.exit()`). */

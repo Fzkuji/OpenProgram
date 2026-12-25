@@ -1,86 +1,67 @@
 "use client";
 
 /**
- * Import settings — bring Claude Code and Codex conversations in as
- * sessions. Lists what /api/sessions/import/candidates finds on this
+ * Import settings — the setup of other agents first (`ImportSetupSection`),
+ * then Claude Code and Codex conversations as sessions, then those the ACP
+ * agents keep (`ImportAgentSection`). Lists what
+ * /api/sessions/import/candidates finds on this
  * machine, one section per agent, and imports through
  * /api/sessions/import (store/session/external_import on the server).
  * Re-importing is safe server-side, so "Import new" just sends every
  * new or updated transcript.
  */
 import { jsonFetch } from "@/lib/net/fetch-client";
-import { refreshSettings, revalidateSettings, useSettingsData } from "@/lib/prefs/settings-cache";
+import { refreshSettings, revalidateSettings, useSettingsData, useSettingsFailure } from "@/lib/prefs/settings-cache";
 import { IMPORT_CANDIDATES_URL } from "@/lib/settings/settings-urls";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
-import { pushPath } from "@/lib/nav/shallow-nav";
+import { harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
+import { countResults, type ImportResult } from "@/lib/settings/session-import";
+import { ReadFailed } from "../read-failed";
 import { SettingsPage, SettingsSection } from "../settings-ui";
+import { ImportAgentSection } from "./import-agent-section";
+import { ImportRow, PREVIEW_ROWS, pending, type Candidate } from "./import-row";
+import { ImportSetupSection } from "./import-setup-section";
 
 type Agent = "claude-code" | "codex";
-type State = "new" | "updated" | "imported" | "empty";
-
-interface Candidate {
-  agent: Agent;
-  agent_label: string;
-  source_id: string;
-  path: string;
-  cwd: string | null;
-  title: string;
-  updated_at: number;
-  state: State;
-  session_id: string | null;
-}
-
-interface ImportResult {
-  status: "created" | "appended" | "unchanged" | "empty" | "failed";
-}
 
 const AGENTS: { id: Agent; label: string }[] = [
   { id: "claude-code", label: "Claude Code" },
   { id: "codex", label: "Codex" },
 ];
 
-/** Rows shown per agent before "Show all". */
-const PREVIEW_ROWS = 8;
-
-const pending = (c: Candidate) => c.state === "new" || c.state === "updated";
-
-function folderName(cwd: string | null): string {
-  if (!cwd) return "";
-  const parts = cwd.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? "";
-}
-
 export function ImportSettings() {
   const { t, text, locale } = useTranslation();
   // Kept across visits: a revisit shows the last scan at once and scans again
   // behind it; a scan that fails keeps the last list and is retried quietly.
   const rows = useSettingsData<{ candidates?: Candidate[] }>(IMPORT_CANDIDATES_URL)?.candidates;
+  const failure = useSettingsFailure(IMPORT_CANDIDATES_URL);
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<Agent>>(new Set());
+
+  const listed = useQuery({ queryKey: harnessQueryKey(null), queryFn: () => listHarnesses(null), staleTime: 60_000 }).data;
 
   const load = useCallback(() => refreshSettings(IMPORT_CANDIDATES_URL), []);
   // Conversations change on disk outside OpenProgram: scan on every visit
   // (joining the scan the page's own mount just started, not a second one).
   useEffect(() => { void revalidateSettings(IMPORT_CANDIDATES_URL); }, []);
 
-  async function runImport(paths: string[]) {
-    if (!paths.length) return;
+  /** Imports the transcripts and answers with the sessions it made. */
+  async function runImport(paths: string[]): Promise<string[]> {
+    if (!paths.length) return [];
     setBusy((b) => new Set([...b, ...paths]));
     try {
       const { results } = await jsonFetch<{ results: ImportResult[] }>("/api/sessions/import", {
         method: "POST",
         body: JSON.stringify({ paths }),
       });
-      const count = (s: ImportResult["status"]) => results.filter((r) => r.status === s).length;
-      const done = count("created") + count("appended");
-      const errors = count("failed");
+      const { done, failed: errors } = countResults(results);
       if (errors) {
         showToast(text(
           `Imported ${done}. ${errors} couldn't be read.`,
@@ -91,8 +72,10 @@ export function ImportSettings() {
           ? text(`Imported ${done} conversation${done === 1 ? "" : "s"}`, `已导入 ${done} 个对话`)
           : text("Already up to date", "已是最新"));
       }
+      return results.flatMap((r) => (r.status === "created" && r.session_id ? [r.session_id] : []));
     } catch {
       showToast(text("Couldn't import. Try again.", "导入失败，请重试。"), { tone: "error" });
+      return [];
     } finally {
       setBusy((b) => new Set([...b].filter((p) => !paths.includes(p))));
       await load();
@@ -113,11 +96,24 @@ export function ImportSettings() {
     <SettingsPage
       title={t("settings.tab.import")}
       description={text(
-        "Bring conversations from Claude Code and Codex into OpenProgram. Importing again adds only new turns.",
-        "把 Claude Code 和 Codex 的对话导入 OpenProgram。再次导入只会补充新增的回合。",
+        "Bring your setup and conversations from other apps into OpenProgram. Importing again adds only what is new.",
+        "把其他应用的配置和对话导入 OpenProgram。再次导入只补充新内容。",
       )}
     >
-      {!rows ? <DelayedLoading delayMs={180} rows={4} /> : (
+      <ImportSetupSection
+        conversations={AGENTS.map(({ id, label }) => ({
+          app: id, label, paths: (rows ?? []).filter((c) => c.agent === id && pending(c)).map((c) => c.path),
+        }))}
+        importConversations={runImport}
+        refreshConversations={async () => { await load(); }}
+      />
+      {!rows ? (failure ? (
+        <SettingsSection title={text("Conversations", "对话")}>
+          <ReadFailed url={IMPORT_CANDIDATES_URL} reason={failure}>
+            {text("Couldn't look for the conversations of Claude Code and Codex.", "无法查找 Claude Code 和 Codex 的对话。")}
+          </ReadFailed>
+        </SettingsSection>
+      ) : <DelayedLoading delayMs={180} rows={4} />) : (
         AGENTS.map(({ id, label }) => {
           const list = rows.filter((c) => c.agent === id);
           const todo = list.filter(pending).map((c) => c.path);
@@ -127,7 +123,7 @@ export function ImportSettings() {
           return (
             <SettingsSection
               key={id}
-              title={label}
+              title={text(`${label} conversations`, `${label} 对话`)}
               description={describe(list)}
               action={todo.length ? (
                 <Button variant="elevated" disabled={importingAll} onClick={() => void runImport(todo)}>
@@ -176,6 +172,7 @@ export function ImportSettings() {
           );
         })
       )}
+      {(listed ?? []).filter((h) => h.signIn && h.installed && h.listsSessions !== false).map((h) => <ImportAgentSection key={h.id} agent={h} />)}
       {rows?.length ? (
         <p className="text-fs-base text-text-muted">
           {text(
@@ -185,48 +182,5 @@ export function ImportSettings() {
         </p>
       ) : null}
     </SettingsPage>
-  );
-}
-
-function ImportRow({
-  row,
-  busy,
-  when,
-  onImport,
-}: {
-  row: Candidate;
-  busy: boolean;
-  when: string;
-  onImport: () => void;
-}) {
-  const { text } = useTranslation();
-  const folder = folderName(row.cwd);
-  return (
-    <div className="flex items-center gap-3 py-3">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className={"truncate text-fs-base " + (row.state === "empty" ? "text-text-muted" : "text-text-primary")}>
-          {row.title || text("Untitled", "未命名")}
-        </span>
-        <span className="truncate text-fs-xs text-text-muted">
-          {folder ? `${when} · ${folder}` : when}
-        </span>
-      </div>
-      {row.state === "updated" ? (
-        <Badge variant="secondary">{text("New turns", "有新内容")}</Badge>
-      ) : null}
-      {row.state === "empty" ? (
-        <span className="shrink-0 text-fs-xs text-text-muted">{text("No replies", "没有回复")}</span>
-      ) : row.state === "imported" && row.session_id ? (
-        <Button variant="ghost" onClick={() => pushPath(`/s/${encodeURIComponent(row.session_id!)}`)}>
-          {text("Open", "打开")}
-        </Button>
-      ) : (
-        <Button variant="elevated" disabled={busy} onClick={onImport}>
-          {busy
-            ? text("Importing…", "正在导入…")
-            : row.state === "updated" ? text("Update", "更新") : text("Import", "导入")}
-        </Button>
-      )}
-    </div>
   );
 }

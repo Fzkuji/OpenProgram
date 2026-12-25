@@ -14,6 +14,11 @@ On Windows a long command is written to the client's stdin
 (``base.long_command``): the recoverable-delete prelude alone is longer than
 the argument Git's ``ssh`` passes on whole.
 
+``sshd`` hands a command to the account's login shell. What the agent or the person
+runs is meant for that shell; OpenProgram's own scripts are written for a POSIX ``sh``
+and run in one (``_sh_client``), since ``zsh`` splits no unquoted variable and ends at a
+pattern that matches no file.
+
 The remote side speaks UTF-8 whatever this machine's code page is, and the
 client never opens a console window of its own.
 """
@@ -25,7 +30,7 @@ import subprocess
 
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.host.backend.base import (
-    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, write_script,
+    Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, start_feed, write_script,
 )
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 
@@ -40,6 +45,11 @@ def _control_dir() -> str | None:
         return None
 
 
+def client() -> list[str]:
+    """The ``ssh`` to start. Tests put a stand-in here."""
+    return ["ssh"]
+
+
 class SshBackend(Backend):
     backend_id = "ssh"
 
@@ -47,7 +57,7 @@ class SshBackend(Backend):
         if not target:
             raise RuntimeError(
                 "ssh backend: no SSH target. Add an SSH machine in "
-                "Settings > Machines or with `openprogram machines add --shell ssh target=...`."
+                "Settings > Devices or with `openprogram machines add <id> ssh target=...`."
             )
         self.target = target
         self.workdir = workdir
@@ -83,8 +93,18 @@ class SshBackend(Backend):
         return remote_delete.wrap(self._remote_command(command, cwd), remote_delete.SSH_TRASH_BASE,
                                   origin={"machine": self.machine_id or self.target})
 
+    def _sh_client(self, command: str, *options: str) -> tuple[list[str], bytes | None]:
+        """``long_command`` for a script of OpenProgram's own, which a POSIX ``sh`` there runs."""
+        from openprogram.host.backend.program import reading_shell
+        client_argv = [*client(), *self._options(), *options, self.target]
+        argv, script = long_command([*client_argv, f"exec sh -c {shlex.quote(command)}"])
+        if script is None:
+            return argv, None
+        script = command.encode("utf-8")
+        return [*client_argv, f"exec sh -c {shlex.quote(reading_shell(script))}"], script
+
     def _ssh_argv(self, command: str, cwd: str | None = None) -> list[str]:
-        return ["ssh", *self._options(), self.target, self._agent_command(command, cwd)]
+        return [*client(), *self._options(), self.target, self._agent_command(command, cwd)]
 
     def run(self, command: str, timeout: float,
             cwd: str | None = None) -> RunResult:
@@ -116,7 +136,7 @@ class SshBackend(Backend):
 
     def run_bytes(self, command: str, *, data: bytes | None = None,
                   timeout: float = 60.0) -> tuple[int, bytes, bytes]:
-        """Run ``command`` remotely with raw bytes in and out.
+        """Run ``command`` in a POSIX ``sh`` there with raw bytes in and out.
 
         File tools use this to move file contents without any text
         decoding on the way. Returns ``(exit_code, stdout, stderr)``;
@@ -126,7 +146,7 @@ class SshBackend(Backend):
             return self._run_bytes(command, data, timeout)
 
     def _run_bytes(self, command: str, data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
-        argv, script = long_command(["ssh", *self._options(), self.target, command])
+        argv, script = self._sh_client(command)
         try:
             proc = subprocess.run(
                 argv,
@@ -141,8 +161,32 @@ class SshBackend(Backend):
         except FileNotFoundError:
             return 127, b"", b"ssh CLI not on PATH"
 
+    def feed(self, command: str) -> subprocess.Popen:
+        # A connection it opens itself finds out within a minute that the host is gone.
+        argv, script = self._sh_client(command, "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
+                                       "-o", "ServerAliveCountMax=3")
+        try:
+            return start_feed(self.machine_id, argv, script, creationflags=no_window_creation_flags())
+        except FileNotFoundError as exc:
+            raise RuntimeError("ssh CLI not on PATH") from exc
+
+    def program_client(self, command: str) -> tuple[list[str], dict[str, str] | None]:
+        # A connection of its own (``-S none``) that finds out within a minute that the host is gone:
+        # the shared one never asks, and a program that says nothing would be waited for.
+        return [*client(), "-T", "-S", "none", "-o", "ControlMaster=no", "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                self.target, f"exec sh -c {shlex.quote(command)}"], None
+
+    def marked(self, command: str) -> tuple[str, dict | None]:
+        from openprogram.host.backend.program import marked_command
+        run, end = marked_command(command)
+        argv, script = self._sh_client(end, "-T")
+        return run, {"args": argv, "creationflags": no_window_creation_flags(),
+                     **({"_stdin": script.decode("utf-8")} if script is not None else {})}
+
     def spawn_spec(self, command: str, cwd: str | None = None) -> dict:
-        argv, script = long_command(["ssh", "-T", *self._options(), self.target,
+        argv, script = long_command([*client(), "-T", *self._options(), self.target,
                                      self._agent_command(command, cwd)])
         spec = {"args": argv, "creationflags": no_window_creation_flags()}
         if script is not None:

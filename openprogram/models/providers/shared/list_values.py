@@ -151,7 +151,9 @@ class ListView:
 
     def each(self, fn: Callable[[Any], Any]) -> list[Any]:
         """``fn`` of every item, in order. ``fn`` must be a function that
-        depends on the item alone; it names the column."""
+        depends on the item alone; it names the column. A callable object may
+        also depend on its own values, when it equals only one that holds the
+        same."""
         kept, length = self._kept, self._length
         with kept.lock:
             column = kept.columns.setdefault(fn, [])
@@ -206,9 +208,10 @@ class ListView:
 
 def _compare(fn: Callable[[Any], Any], values: list[Any], fresh: list[Any]) -> None:
     if values != fresh:
+        name = getattr(fn, "__qualname__", type(fn).__qualname__)
         at = next((i for i, (a, b) in enumerate(zip(values, fresh)) if a != b), min(len(values), len(fresh)))
         raise AssertionError(
-            f"the kept {fn.__module__}.{fn.__qualname__} of item {at} is not what it is now: "
+            f"the kept {fn.__module__}.{name} of item {at} is not what it is now: "
             f"the item was altered in place after it was read")
 
 

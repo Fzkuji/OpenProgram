@@ -189,6 +189,11 @@ class Search(Derived):
             "SELECT id FROM node WHERE n=?", (known.last,)).fetchone() != (known.last_id,))
         if known is not None and not anew and (known.stamp, known.after) == (stamp, _ALL):
             return known, None
+        if reading.item(db, "field", "arriving"):
+            return known, None      # it is looked at once it is complete
+        if reading.item(db, "field", "private"):
+            # No word of a private conversation is indexed; the cursor alone says it was looked at.
+            return known, _Page(id, False, [], [], False, (stamp, _ALL, last, last_id), True)
         at = (0, 0) if known is None or anew else (known.stamp, known.after)
         nodes = [reading.node_of(row) for row in db.execute(
             f"SELECT {reading.NODE} FROM node WHERE changed>=?1 AND (changed>?1 OR n>?2) ORDER BY changed, n LIMIT ?3",

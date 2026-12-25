@@ -99,12 +99,18 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   nativeControl: (data) => ipcRenderer.send("native:control", data),
   // The keys in force, for the App menu, the screenshot key and web pages (main/keybindings.js).
   setKeybindings: (payload) => ipcRenderer.send("keybindings:set", payload),
-  // The floating bar of a demonstration recording (macOS only).
-  recording: process.platform === "darwin" ? {
+  // The floating bar of a demonstration recording: of the App's browser
+  // everywhere, of the whole computer on macOS (lib/recording/).
+  recording: {
+    browser: true,
     openBar: (options) => ipcRenderer.invoke("recording:open-bar", options),
+    barOpen: () => ipcRenderer.invoke("recording:bar-open"),
+    flush: () => ipcRenderer.invoke("recording:flush"),
+    askStop: () => ipcRenderer.invoke("recording:ask-stop"),
+    onStopAsked: (cb) => fanOut("recording:stop-asked", cb),
     finish: (result) => ipcRenderer.send("recording:finish", result),
     onFinished: (cb) => fanOut("recording:finished", cb),
-  } : undefined,
+  },
   // The screenshot tool (main/windows/screenshot.js). An App page starts it
   // and hears the screenshots sent to its conversation; the overlay and pin
   // pages use the rest, and the main process answers only them.
@@ -140,8 +146,31 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
       return stop;
     },
   },
-  // Floating Live Control / Frameless Floating Composer (main/windows/live-control-bar.js, macOS only).
-  liveControl: process.platform === "darwin" ? {
+  // Dictation in any program (main/windows/dictation.js).
+  dictation: {
+    current: () => ipcRenderer.invoke("dictation:current"),
+    insert: (payload) => ipcRenderer.invoke("dictation:insert", payload),
+    failed: (id) => ipcRenderer.send("dictation:failed", id),
+    close: () => ipcRenderer.send("dictation:close"),
+    openSettings: (page) => ipcRenderer.send("dictation:settings", page),
+    onRun: (cb) => fanOut("dictation:run", cb),
+    onFinish: (cb) => fanOut("dictation:finish", cb),
+  },
+  // Floating Live Control / Frameless Floating Composer (main/windows/live-control-bar.js, macOS and Windows).
+  // The toolbar beside text selected in any program (main/windows/selection-toolbar.js).
+  selectionToolbar: {
+    settings: (patch) => ipcRenderer.invoke("selection-toolbar:settings", patch),
+    onChanged: (cb) => fanOut("selection-toolbar:changed", cb),
+    // The toolbar's own page.
+    ready: () => ipcRenderer.invoke("selection-toolbar:current"),
+    onRun: (cb) => fanOut("selection-toolbar:run", cb),
+    resize: (id, size) => ipcRenderer.send("selection-toolbar:resize", id, size),
+    hover: (over) => ipcRenderer.send("selection-toolbar:hover", over === true),
+    act: (id, action) => ipcRenderer.send("selection-toolbar:act", id, action),
+    copy: (text) => ipcRenderer.send("selection-toolbar:copy", text),
+    replace: (id, text) => ipcRenderer.invoke("selection-toolbar:replace", id, text),
+  },
+  liveControl: process.platform === "darwin" || process.platform === "win32" ? {
     openBar: (options) => ipcRenderer.invoke("live-control:open-bar", options),
     enterFloating: (options) => ipcRenderer.invoke("live-control:enter-floating", options),
     exitFloating: (payload) => ipcRenderer.invoke("live-control:exit-floating", payload),
@@ -183,6 +212,41 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   openExternal: (url) => ipcRenderer.send("desktop:open-external", url),
   openFileInDefaultApp: (filePath) => ipcRenderer.invoke("files:open-default", filePath),
+  // The code editors installed on this computer; `open` takes a file, at a
+  // line where one is known, or a folder.
+  editors: {
+    list: () => ipcRenderer.invoke("editors:list"),
+    choose: (id) => ipcRenderer.invoke("editors:choose", id),
+    // One more editor, described by the user: `{name, command}`, or null to remove it.
+    setCustom: (editor) => ipcRenderer.invoke("editors:set-custom", editor),
+    pickProgram: () => ipcRenderer.invoke("editors:pick-program"),
+    open: (target, options) => ipcRenderer.invoke("editors:open", target, options),
+  },
+  // The language chosen in the page, for the tray menu (main/app-language.js).
+  setLanguage: (language) => ipcRenderer.send("app:language", language),
+  // The view and the hiding of personal information, for the check marks of
+  // the native menus, which ask the page to switch them (main/app-interface.js).
+  interfaceView: {
+    set: (state) => ipcRenderer.send("interface:state", state),
+    onToggle: (cb) => fanOut("interface:toggle", cb),
+  },
+  // Folders and files opened from the Explorer menu (main/windows/open-path.js).
+  onChatLink: (cb) => fanOut("chat-link:deliver", cb),
+  // A conversation in a small window above other programs (main/windows/small-window.js).
+  openSmallWindow: (sessionId, holders, onlyOpen) =>
+    ipcRenderer.invoke("window:open-small", sessionId, holders, onlyOpen === true),
+  // The window closed last, when it closed after `newerThan` (main/windows/closed-windows.js).
+  reopenClosedWindow: (newerThan) => ipcRenderer.invoke("window:reopen-closed", newerThan),
+  knownWindows: () => ipcRenderer.invoke("window:known-ids"),
+  onOpenPath: (cb) => fanOut("open-path:deliver", cb),
+  // A settings page another surface of the App asks for (main/windows/dictation.js).
+  onOpenSettings: (cb) => fanOut("settings:open", cb),
+  // main/windows/window-shell.js. Without a value they answer the state; the last two are on Windows only.
+  pinWindow: (pinned) => ipcRenderer.invoke("window:pin", pinned),
+  startAtLogin: process.platform === "win32"
+    ? (enabled) => ipcRenderer.invoke("app:start-at-login", enabled) : undefined,
+  explorerMenu: process.platform === "win32"
+    ? (enabled) => ipcRenderer.invoke("app:explorer-menu", enabled) : undefined,
   // Close this window (Chrome parity: closing the last tab closes the window).
   closeWindow: () => ipcRenderer.send("window:close-self"),
   // Move this window by a pixel delta (single-tab drag = move the window).
@@ -332,6 +396,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     onPrefs: (cb) => fanOut("attention:prefs", cb),
     notify: (request) => ipcRenderer.send("attention:notify", request),
     reportBusy: (busy) => ipcRenderer.send("attention:busy", Boolean(busy)),
+    reportWaiting: (count) => ipcRenderer.send("attention:waiting", Number(count) || 0),
     onOpenSession: (cb) => fanOut("attention:open-session", cb),
   },
   updates: {
@@ -369,6 +434,14 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     write: (id, data) => ipcRenderer.send("terminal:write", id, data),
     resize: (id, cols, rows) => ipcRenderer.send("terminal:resize", id, cols, rows),
     stop: (id) => ipcRenderer.send("terminal:stop", id),
+    // What earlier runs of the App left of a terminal's text, and its end.
+    history: (id) => ipcRenderer.invoke("terminal:history", id),
+    forget: (id) => ipcRenderer.send("terminal:forget", id),
+    shells: () => ipcRenderer.invoke("terminal:shells"),
+    setDefaultShell: (id) => ipcRenderer.invoke("terminal:set-default-shell", id),
+    setClaudeShell: (id) => ipcRenderer.invoke("terminal:set-claude-shell", id),
+    // Whether the text and the folder are kept for the next start; without a value the state.
+    keepText: (keep) => ipcRenderer.invoke("terminal:keep-text", keep),
     onData: (cb) => {
       const listener = (_event, payload) => cb(payload);
       ipcRenderer.on("terminal:data", listener);
@@ -415,7 +488,8 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     destinationUndone: (token, ok) =>
       ipcRenderer.invoke("tab-transfer:destination-undone", token, ok),
     cancel: (token) => ipcRenderer.invoke("tab-transfer:cancel", token),
-    detach: (token) => ipcRenderer.invoke("tab-transfer:detach", token),
+    detach: (token, small) => ipcRenderer.invoke("tab-transfer:detach", token, small === true),
+    deliverToMain: (token) => ipcRenderer.invoke("tab-transfer:deliver-main", token),
     windowAtCursor: () => ipcRenderer.invoke("tab-transfer:window-at-cursor"),
     deliver: (token, targetWindowId) =>
       ipcRenderer.invoke("tab-transfer:deliver", token, targetWindowId),

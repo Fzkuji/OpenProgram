@@ -143,13 +143,15 @@ def _changed(candidate: Candidate, entry: dict[str, Any]) -> bool:
 
 
 def _state(candidate: Candidate, entry: dict[str, Any], store) -> str:
+    # Some ACP agents do not say when a session was last active: only reading it tells whether it went on.
+    same = "" if candidate.updated_at else "unchecked"
     if entry.get("empty"):
-        return "new" if _changed(candidate, entry) else "empty"
+        return "new" if _changed(candidate, entry) else same or "empty"
     if entry.get("deleted") or store.get_session(entry.get("session_id") or "") is None:
         return "new"
     if entry.get("engine"):
         return "imported"       # a session an engine ran here: in its conversation already, kept up by the sync
-    return "updated" if _changed(candidate, entry) else "imported"
+    return "updated" if _changed(candidate, entry) else same or "imported"
 
 
 def list_candidates(
@@ -184,6 +186,52 @@ def list_candidates(
         rows.append(row)
     rows.sort(key=lambda r: r["updated_at"], reverse=True)
     return rows
+
+
+def with_state(candidates: Iterable[Candidate], label: str, *, store=None) -> list[dict[str, Any]]:
+    """Conversations an agent named itself (over ACP), newest first, as :func:`list_candidates` answers.
+
+    One more ``state`` is ``unchecked``: looked at before, and the agent gives
+    no time by which to see whether it went on. An import reads it.
+    """
+    store = store or _default_store()
+    followed = Followed(store)
+    known: dict[str, dict[str, dict[str, Any]]] = {}
+    rows = []
+    for candidate in candidates:
+        if candidate.agent not in known:
+            known[candidate.agent] = followed.all(candidate.agent)
+        entry = known[candidate.agent].get(candidate.source_id) or {}
+        state = _state(candidate, entry, store)
+        rows.append({**candidate.to_dict(), "title": remove_secret_values(candidate.title), "agent_label": label,
+                     "state": state,
+                     "session_id": entry.get("session_id") if state in ("imported", "updated", "unchecked") else None})
+    return sorted(rows, key=lambda row: row["updated_at"], reverse=True)
+
+
+def import_given(candidates: Iterable[Candidate], read: Callable[[Candidate], ExternalSession], *, store=None,
+                 agent_id: Optional[str] = None) -> list[dict[str, Any]]:
+    """Import conversations an agent named itself, each as ``read`` gives it whole; rows as
+    :func:`import_transcripts` answers."""
+    store = store or _default_store()
+    agent_id = agent_id or _default_agent_id()
+    results = []
+    for candidate in candidates:
+        try:
+            sessions: list[ExternalSession] = []
+
+            def news(entry: dict[str, Any], candidate: Candidate = candidate, sessions=sessions) -> News:
+                if not sessions:
+                    sessions.append(read(candidate))
+                return since(sessions[0], entry) or everything(sessions[0])
+
+            results.append(_import_one(store, candidate, agent_id, news))
+        except Wanted:
+            results.append({**_result(candidate), "status": "failed", "error": "another process is writing it"})
+        except Exception as exc:  # noqa: BLE001 - one that cannot be read must not stop the rest
+            _log.warning("import of %s %s failed", candidate.agent, candidate.source_id, exc_info=True)
+            results.append({**_result(candidate), "status": "failed", "error": remove_secret_values(str(exc))})
+    return results
 
 
 def _project_for(cwd: Optional[str]) -> Optional[str]:
@@ -341,6 +389,8 @@ def _import_one(store, candidate: Candidate, agent_id: str, read: Callable[[dict
     if state == "imported":
         return {**result, "status": "unchanged", "session_id": entry["session_id"],
                 "moved": _place(store, entry["session_id"], candidate.cwd)}
+    if state == "unchecked":
+        state = "new" if entry.get("empty") else "updated"
     item = _item(store, candidate, entry)
     reading = Reading(item.stamp(), 0, entry_state(entry))
     if item.provider:

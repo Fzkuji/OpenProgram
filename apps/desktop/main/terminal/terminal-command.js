@@ -81,6 +81,36 @@ function resolveTerminalCommand(
   };
 }
 
+const WSL_DISTRIBUTION = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/** A terminal in a folder of a WSL distribution: its user's login shell there.
+ * The folder is an argument of the shell line, never part of its text. */
+function resolveWslTerminalCommand(
+  preset,
+  { distribution, folder },
+  {
+    platform = process.platform,
+    env = process.env,
+    existsSync = fs.existsSync,
+  } = {},
+) {
+  if (preset !== "shell" && preset !== "claude") {
+    throw new Error(`unsupported terminal preset: ${preset}`);
+  }
+  if (platform !== "win32") throw new Error("WSL exists on Windows only");
+  if (typeof distribution !== "string" || !WSL_DISTRIBUTION.test(distribution)) throw new Error("invalid WSL distribution");
+  if (folder && (typeof folder !== "string" || !folder.startsWith("/") || folder.includes("\0"))) throw new Error("invalid_cwd");
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
+  const command = existingAbsolute(path.win32.join(systemRoot, "System32", "wsl.exe"), existsSync, path.win32) || "wsl.exe";
+  const start = preset === "claude" ? "-l -i -c 'exec claude'" : "-l";
+  return {
+    command,
+    args: ["--distribution", distribution, "--exec", "sh", "-c",
+      `cd "\${1:-$HOME}" || cd; exec "\${SHELL:-/bin/sh}" ${start}`, "sh", folder || ""],
+    useConpty: true,
+  };
+}
+
 async function waitForTerminalPid(
   terminal,
   {
@@ -125,5 +155,7 @@ function killWindowsProcessTree(
 module.exports = {
   killWindowsProcessTree,
   resolveTerminalCommand,
+  resolveWslTerminalCommand,
   waitForTerminalPid,
+  windowsProgramName,
 };

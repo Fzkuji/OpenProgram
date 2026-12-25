@@ -811,6 +811,8 @@ def test_killswitch_cancels_lock_wait_within_200ms_and_dry_run_skips_locks(monke
             start_capture=False,
             start_input_tap=False,
         )
+        # Which program it is was asked before: this is about the wait for the lock.
+        session.executor.ask_program = None
         tripped_at = [0.0]
 
         async def scenario():
@@ -1044,3 +1046,128 @@ def test_drive_executor_delegates_layout_double_space_shift_drag_and_mid_drag_st
     on_post_cb[0] = None
     assert len([e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseDragged]) == 1
     assert len([e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp]) == 1
+
+
+# -- OpenProgram's own page in a browser on macOS ---------------------------------------------------------------
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """Safari with one window at the point, and TextEdit; what Accessibility and the window list say of them."""
+    from openprogram.programs.applications.live_control import own_page
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as fw_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+
+    state = SimpleNamespace(title="OpenProgram", document="", front=7, posted=[], tree={}, answers=True, notices=[])
+
+    def attribute(element, name, _out):
+        if not state.answers:
+            return -25204, None
+        found = {
+            "AXFocusedWindow": "window", "AXWindow": "window", "AXWindows": ["window"], "AXTitle": state.title,
+            "AXDocument": state.document,
+        }.get(name)
+        if name in ("AXRole", "AXChildren", "AXURL", "AXValue"):
+            found = state.tree.get(element, {}).get(name)
+        return (0, found) if found else (-25212, None)
+
+    ax = SimpleNamespace(
+        AXIsProcessTrusted=lambda: True, AXUIElementCreateApplication=lambda pid: pid,
+        AXUIElementCreateSystemWide=lambda: "system", AXUIElementSetMessagingTimeout=lambda *_args: 0,
+        AXUIElementCopyElementAtPosition=lambda *_args: (0, "button"), AXUIElementCopyAttributeValue=attribute)
+    cg = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1, kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda *_args: [{
+            "kCGWindowOwnerPID": 7, "kCGWindowLayer": 0, "kCGWindowNumber": 11, "kCGWindowAlpha": 1.0,
+            "kCGWindowName": state.title, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 400}}])
+    monkeypatch.setattr(screen_mod, "_frameworks", lambda: (None, ax, cg, None))
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, ax, cg, None))
+    owners = {7: screen_mod.Owner(7, "com.apple.Safari", "Safari"), 8: screen_mod.Owner(8, "com.apple.TextEdit", "TextEdit")}
+    screen = SimpleNamespace(
+        secure_input=lambda: False, focus_is_password=lambda: False, pointer=lambda: (10.0, 10.0),
+        owner_at=lambda point: owners[7 if point[0] < 500 else 8], front=lambda: owners[state.front],
+        _owner=lambda pid, name="": owners[pid])
+    monkeypatch.setattr(screen_mod, "backend", lambda: screen)
+    monkeypatch.setattr(own_page, "_kept", {})
+    monkeypatch.setattr(own_page, "_KEEP_SECONDS", {True: -1.0, False: -1.0})
+    return state
+
+
+def _mac_executor(mac, mode):
+    executor = LiveExecutor(mode=mode, drive_consent=mode == "drive", refused=frozenset())
+    executor.on_notice = lambda code, app: mac.notices.append((code, app))
+
+    class Driver:
+        _held_mouse = None
+
+        def __getattr__(self, name):
+            return lambda *args, **_options: mac.posted.append((name, *args)) or (10.0, 10.0)
+
+    executor._drive_screen = lambda _probe: Driver()
+    executor._screen = Driver()
+    return executor
+
+
+@pytest.mark.parametrize("line", ["click 100 100", "scroll 100 100 0 50", "drag 600 100 100 100", 'type "x"',
+                                  "press return", "hold shift", "hold mouse"])
+def test_no_step_goes_into_openprograms_page_on_macos(mac, line):
+    executor = _mac_executor(mac, "drive")
+    result = asyncio.run(executor.execute(parse_line(line), None))
+    assert not result.ok and result.error.startswith(("covered", "own_page"))
+    assert [name for name, *_ in mac.posted if name != "pointer"] == []
+    assert mac.notices and mac.notices[0][0] in ("covered", "own_page") and mac.notices[0][1] == "Safari"
+    # Another page, and another program.
+    mac.title = "Mail"
+    assert asyncio.run(executor.execute(parse_line(line), None)).ok
+
+
+def test_the_background_steps_on_macos_leave_the_page_alone_too(mac, monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as comp_mod
+    computer = SimpleNamespace(click_point=lambda *args, **_options: mac.posted.append(("click_point", *args)),
+                               type_into=lambda *args, **_options: mac.posted.append(("type_into", *args)))
+    monkeypatch.setattr(comp_mod, "backend", lambda: computer)
+    executor = _mac_executor(mac, "background")
+    assert asyncio.run(executor.execute(parse_line("click 100 100"), None)).error.startswith("covered")
+    mac.title = "Mail"
+    assert asyncio.run(executor.execute(parse_line("click 100 100"), None)).ok
+    # The tab that was clicked shows OpenProgram now.
+    mac.title = "OpenProgram"
+    assert asyncio.run(executor.execute(parse_line('type "x"'), None)).error.startswith("own_page")
+    assert [name for name, *_ in mac.posted] == ["click_point"]
+
+
+def test_a_held_key_is_let_go_whatever_is_in_front_on_macos(mac):
+    mac.title = "Mail"
+    executor = _mac_executor(mac, "drive")
+
+    async def session():
+        assert (await executor.execute(parse_line("hold shift"), None)).ok
+        mac.title = "OpenProgram"
+        assert (await executor.execute(parse_line("release shift"), None)).ok
+
+    asyncio.run(session())
+    assert [name for name, *_ in mac.posted] == ["hold", "release"] and executor._held_stack is None
+
+
+@pytest.mark.parametrize(("document", "tree", "own"), [
+    ("http://127.0.0.1:18100/chat", {}, True),
+    ("https://example.com/openprogram", {}, False),
+    ("", {"window": {"AXChildren": ["group"]}, "group": {"AXChildren": ["page"]},
+          "page": {"AXRole": "AXWebArea", "AXURL": "https://example.com/"}}, False),
+    ("", {"window": {"AXChildren": ["bar"]}, "bar": {"AXRole": "AXTextField", "AXValue": "localhost:18100/chat"}}, True),
+    ("", {"window": {"AXChildren": ["bar"]}, "bar": {"AXRole": "AXTextField", "AXValue": "example.com/chat"}}, False),
+    ("", {}, True),
+])
+def test_macos_tells_the_page_by_its_address_where_the_browser_gives_one(mac, monkeypatch, document, tree, own):
+    from openprogram.programs.applications.live_control import host, own_page
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
+    monkeypatch.setattr(host, "system", lambda: "darwin")
+    monkeypatch.setattr(own_page, "_published_hosts", lambda: set())
+    owner = [screen_mod.Owner(7, "com.apple.Safari", "Safari")]
+    monkeypatch.setattr(screen_mod.MacScreen, "owner_at", lambda _self, _point: owner[0])
+    monkeypatch.setattr(screen_mod.MacScreen, "front", lambda _self: owner[0])
+    mac.document, mac.tree = document, tree
+    assert host.own_window_at((1, 1)) is own and host.own_window_in_front() is own
+    mac.title = "Mail"
+    assert not host.own_window_at((1, 1))
+    owner[0] = screen_mod.Owner(8, "ai.openprogram.desktop", "OpenProgram")
+    assert host.own_window_at((1, 1))

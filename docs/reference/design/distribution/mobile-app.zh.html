@@ -96,6 +96,8 @@
 <tr><th scope="row">权限审批与提问</th><td>以 Telegram 机器人消息配原生内联键盘（<code translate="no">replyInlineMarkup</code> 与 <code translate="no">messages.getBotCallbackAnswer</code>）渲染：点击允许一次、本对话允许、始终允许、选项或拒绝会通过 <code translate="no">execution.wait.answer</code> / <code translate="no">execution.wait.decline</code> 回传，并以“正在发送…”替换按钮。几个问题<a href="#chat">依次提问</a>。Worker 以 <code translate="no">generation</code> 读取等待的代次；仅在这两条命令中，也接受已发布版本使用的字段名 <code translate="no">wait_generation</code></td></tr>
 <tr><th scope="row">回答的结果</th><td><code translate="no">execution.command.updated</code> 按 <code translate="no">command_id</code> 对应到该命令并报告 accepted 或 applied 后，才显示为已处理。被拒绝或 30 秒内没有结果时，按钮连同原因一起恢复；电脑上已不再等待的请求显示为已结束，不带按钮。重新连接后，未得到结果的命令以同一 id 再次发送。这些命令和消息的字段来自生成的 <code translate="no">Wire</code> 类型（<a href="../ui/transcript-model/wire.zh.html#frame-definition">定义</a>）。</td></tr>
 <tr><th scope="row">对话设置、改动与文件</th><td>从话题/项目资料页或机器人命令（<code translate="no">/settings</code>、<code translate="no">/changes</code>、<code translate="no">/files</code>）推入 Telegram 原生 <code translate="no">ItemListController</code> 页面：切换执行器、模型、智能体、思考强度、权限与开关，查看工作区 Diff 与项目文件。由命令开始的对话叫“新会话”，不用命令当名字。OpenProgram 全局设置从 设置 → OpenProgram 设置 进入</td></tr>
+<tr><th scope="row">文件夹带有的文件</th><td>发送消息后，以及使用 <code translate="no">/trust</code> 时，应用读取 <code translate="no">/api/folder-trust</code>。等待决定的文件显示在系统自己的提示框（<code translate="no">FolderTrustAlert</code>）中，包括文件内容和与 App 相同的选项；应用运行期间，相同的文件只询问一次。规则见<a href="../runtime/execution/project-folder.zh.html">项目文件夹：命令与信任</a></td></tr>
+<tr><th scope="row">分享与导出</th><td><code translate="no">/share</code>、<code translate="no">/export</code> 和对话设置的最后两行：系统提示框询问<a href="../ui/share-by-link.zh.html">链接</a>包含什么、谁可以打开、有效期和密码，地址或导出的文件交给系统分享菜单</td></tr>
 <tr><th scope="row">文件或差异</th><td>文件夹和文件用 Telegram 的同一种行，互相对齐：文件夹通向下一级，文件在右侧写出大小。文本、Markdown、PDF 和 Office 文件在 Telegram 的浏览器里打开，其他文件用系统的查看器打开，和 Telegram 打开文档的方式一样（<code translate="no">ComputerFiles</code>）。文件保留原来的名字：任何类型的文本都以 <code translate="no">text/plain</code> 交给浏览器（<code translate="no">BrowserUI.patch</code>）。改动的差异也在这个浏览器里，显示为一个代码块。</td></tr>
 <tr><th scope="row">在对话设置里做的选择</th><td>立即显示，电脑的回答里写着这个值才保留（<code translate="no">TelegramWorld.choose</code>）。电脑拒绝，或者没有及时回答时，恢复原来的值，提示框说明原因。电脑没有连接时什么都不改，提示框也会说明。App 不认识的权限模式显示它自己的名字，还没有读到的显示“未知”</td></tr>
 <tr><th scope="row">对话设置里的列表</th><td>立即打开，先显示 Telegram 的加载标志，电脑回答多少就显示多少：各个提供商的模型读到一个显示一个。思考强度列出“默认”和这个对话的模型支持的级别</td></tr>
@@ -135,7 +137,7 @@
 <tbody>
 <tr><th scope="row">项目列表的一行</th><td>一个项目，或几台电脑上的同一个项目：各台电脑的 Worker 给出相同的 <code translate="no">same_as</code> 才算同一个，名字相同不算。几行合成一行时保留最小的论坛编号，其余的对话在这个论坛里编号；一行分成两行时，第一台电脑的项目保留原编号。用过的编号不会再给出</td></tr>
 <tr><th scope="row">编号文件里对话的名字</th><td>电脑的 id 加上对话在那台电脑上的 id，因为两台电脑上的对话可能有相同的 id。以前写下的文件在 App 启动时转换，所有编号不变</td></tr>
-<tr><th scope="row">手机为一台电脑保存的内容</th><td>Application Support 下它自己的文件夹（<code translate="no">TelegramKept</code>）：最近一次的列表，最近打开的 30 个对话各自的最后一页（每页最多 4 MB），文件信息，以及电脑还没有的内容：<a href="#changes">它还没有确认的更改</a>、已读标记和在手机上开始的对话。忘掉这台电脑时文件夹一起删除，也不进入备份。Telegram 自己的数据库在每次启动时丢掉第一次回答里没有的内容</td></tr>
+<tr><th scope="row">手机为一台电脑保存的内容</th><td>Application Support 下它自己的文件夹（<code translate="no">TelegramKept</code>）：最近一次的列表，最近打开的 30 个对话各自的最后一页（每页最多 4 MB），文件信息，以及电脑还没有的内容：<a href="#changes">它还没有确认的更改</a>、已读标记和在手机上开始的对话。应用离开前台时，等待写入的内容和消息编号都会先写完，之后 iOS 才可能结束它。忘掉这台电脑时文件夹一起删除，也不进入备份。Telegram 自己的数据库在每次启动时丢掉第一次回答里没有的内容</td></tr>
 <tr><th scope="row">电脑关着时启动</th><td>App 立即用保存的列表和页回答：项目、对话，以及最近打开过的对话的最后一页。连上电脑后换成电脑的列表，打开的对话重新读取。没有为某台电脑保存过内容时，第一次尝试没有任何地址应答后列表为空，连上后填入</td></tr>
 <tr><th scope="row">电脑关着时开始的对话</th><td>写过内容、由用户起过名字，或在对话设置里选过什么之后，连同编号一起保存。这些选择随第一条消息发出；之后各轮的模型和“无人值守”在电脑有了这个对话之后设置。App 关闭后重新打开，Telegram 会再次发出等待中的消息，消息进入同一个对话</td></tr>
 <tr><th scope="row">电脑关着时读过的对话</th><td>连同最后一条消息的时间一起保存，在收到电脑下一次的列表后告诉它。在那之后写下的回复仍然未读。用的操作是 <code translate="no">mark_sessions_read</code>，它不表示手机正显示这个对话。电脑还没有把对话列为已读、连接就断开时，标记会再告诉一次</td></tr>
@@ -147,7 +149,7 @@
 <tr><th scope="row">列表里只有一个对话变了</th><td>只把这个对话告诉 Telegram；行没有变化的对话不再比较</td></tr>
 </tbody>
 </table>
-<p class="note">测试：<code translate="no">tests/integration/mobile/test_ios_send.py</code> 为 macOS 编译这些文件，让它们连接测试自己的 Worker：一台、两台，以及五台中有三台不应答。<code translate="no">test_ios_lists.py</code> 同样测试列表：未读、置顶和静音的行，对话下面的一行，以及搜索。<code translate="no">test_ios_live_worker.py</code> 让它们连接真实的 Worker。<code translate="no">test_ios_waits.py</code> 回答每一种审批和提问。</p>
+<p class="note">测试：<code translate="no">tests/integration/mobile/test_ios_send.py</code> 为 macOS 编译这些文件，让它们连接测试自己的 Worker：一台、两台，以及五台中有三台不应答。<code translate="no">test_ios_lists.py</code> 同样测试列表：未读、置顶和静音的行，对话下面的一行，以及搜索。<code translate="no">test_ios_live_worker.py</code> 让它们连接真实的 Worker。<code translate="no">test_ios_my_devices.py</code> 同样测试本人设备的列表。<code translate="no">test_ios_waits.py</code> 回答每一种审批和提问。</p>
 
 <h3 id="chat">在对话里书写和回答</h3>
 <p>正在写的回复分两部分转换（<code translate="no">TelegramPassage</code>）：最后一个空行之前的段落只转换一次，它后面的部分随每次到达的内容重新转换。</p>
@@ -165,6 +167,7 @@
 <tr><th scope="row">审批</th><td>标题用回复里步骤的说法，如“修改 auth.py”“运行命令”，命令要离开沙箱时也写在标题里。下面逐行写出请求的内容，每行有名称：路径、目录、修改前和修改后、完整的命令（<code translate="no">TelegramApproval</code>）。App 没有名称的字段用它自己的名字。内容不当作 Markdown 解析，电脑重复发来的只显示一次。一开始显示前 16,000 个字符，余下的写出字数，用“显示更多”看完</td></tr>
 <tr><th scope="row">提问</th><td>选项是按钮；可以多选时是勾选项和“提交”。只有一个等待中的问题接受文字时，发送的消息就是它的答案</td></tr>
 <tr><th scope="row">几个问题、表单</th><td>在同一条消息里依次提问，可以回到上一题，可省略的字段可以不填。答案一起发出，类型和各字段一致</td></tr>
+<tr><th scope="row">受保护的表单</th><td>写明是哪个页面或命令在询问，带“填写”按钮。按钮打开系统自己的提示框（<code translate="no">SecureFormAlert</code>），其中的内容发到 <code translate="no">POST /api/execution/wait/secure-input</code>，不进入任何消息。网页或手机的连接未加密（<code translate="no">http</code>）时，先有一个提示框说明同一网络中的其他人可能读到输入的内容，选择“继续”后才出现输入框。这期间发到聊天里的消息交给 agent</td></tr>
 <tr><th scope="row">系统授权、接手电脑</th><td>没有按钮：都要在电脑上完成</td></tr>
 </tbody>
 </table>
@@ -174,11 +177,25 @@
 <thead><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">是哪台电脑</th><td>看它永久的 <code translate="no">host.id</code>。重新配对时，原有条目得到新的地址和凭证。两个条目后来发现是同一台电脑时，合并为较早的那个</td></tr>
+<tr><th scope="row">是哪部手机</th><td>随机生成一次的 id，存在这部手机的钥匙串里，不进入备份。电脑声明了 <code translate="no">my_devices</code> 时，手机在每条直接连接上说明这个 id，<a href="../ui/remote-web-access.zh.html#paired-devices">电脑的设备列表</a>因此把它显示为一台设备。经另一台电脑连接时不说明：那时手机是以那台电脑的身份登录的</td></tr>
 <tr><th scope="row">相连的电脑</th><td>已配对的电脑所连接的电脑也列为手机的一台，经由已配对电脑的 <a href="../integrations/remote-openprogram.zh.html#passage"><code translate="no">/via/&lt;machine&gt;</code></a> 访问，使用后者的凭证。它自己也配对后，同一条目有两条路径。在手机上移除后，不会因为相连电脑的列表而重新出现，直到那台电脑有一次不再列出它</td></tr>
 <tr><th scope="row">一台电脑有几条路径</th><td>同时询问所有路径。本地网络优先于其他直接地址，直接地址优先于经由另一台电脑。路径改变时列表不变</td></tr>
 <tr><th scope="row">一台电脑不应答</th><td>5、10、20、40 秒后重试，此后每分钟一次；网络变化、回到 App 或打开它的对话时立即重试。它的行保持手机保存的内容，其他电脑的行不重新生成</td></tr>
 <tr><th scope="row">给未连接的电脑发消息</th><td>消息带着 Telegram 的时钟标记等待，电脑在 App 打开期间应答后发出。开始等待的时间会保存，所以 24 小时后标为未发出，App 重启过也一样。在此之前可以删除</td></tr>
 <tr><th scope="row">手机的访问被吊销</th><td>只有电脑自己<a href="../ui/remote-web-access.zh.html#device-challenge">证明</a>这部手机已不再配对才算。它的对话离开手机，提示框说明一次；如果它是最后一台，由配对界面说明。其他拒绝可能来自该地址上的另一台设备：条目保留，按不应答的电脑重试，状态里写明它的地址不接受这台手机</td></tr>
+</tbody>
+</table>
+
+<h3 id="my-devices">我的设备</h3>
+<p>手机是<a href="../integrations/remote-openprogram.zh.html#my-devices">同一个列表</a>里的一台设备（<code translate="no">Backend/MyDevices.swift</code>）。和一台电脑配对后，它能打开全部电脑。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">手机的密钥</th><td>一个 Ed25519 密钥，和手机的 id 一起存在钥匙串里。手机在已有的配对连接上证明它，并且只向声明了 <code translate="no">device_keys</code> 的电脑证明；其他电脑收到的内容和从前一样</td></tr>
+<tr><th scope="row">列表</th><td>按电脑签名的原样保存，不解读，并传给每台电脑。设置 → 设备 显示的内容来自列表里的一台电脑，其他手机也列在那里</td></tr>
+<tr><th scope="row">从没见过的电脑</th><td>那台电脑<a href="../ui/remote-web-access.zh.html#join">证明自己的密钥</a>之后，手机在它名片上的地址取得凭证。没有地址应答时，和从前一样经由另一台电脑访问</td></tr>
+<tr><th scope="row">又配对了一台电脑</th><td>手机先问它是不是本人的，并说明那样它就能打开全部设备。回答“是”后它加入其他设备，否则只有这台 iPhone 能打开它。手机还没有其他设备时不问。两组设备只有在本人同意后才合为一组</td></tr>
+<tr><th scope="row">移除，以及“是我的”</th><td>先要求面容 ID 或手机密码。移除会把设备从全部设备中去掉</td></tr>
 </tbody>
 </table>
 
@@ -219,7 +236,7 @@
 <tr><th scope="row">智能体</th><td>内置智能体不论在哪些电脑上都只有一行：Worker 用 <code translate="no">builtin</code> 标出它。用户自己创建的智能体每台电脑一行</td></tr>
 <tr><th scope="row">OpenProgram 设置</th><td>有几台电脑时先询问是哪一台，并在标题下写出它的名字。没有连接的电脑会写明，它回来后再读取设置。每项设置的名称、说明和选项来自 <code translate="no">openprogram/state/settings.py</code>，使用 App 的语言。</td></tr>
 <tr><th scope="row">更改一项设置</th><td>立即显示；电脑拒绝或没有回应时，这一行恢复原值并说明原因，之后也不会再发送。会改变电脑地址的设置（端口、监听地址、随处访问）先询问</td></tr>
-<tr><th scope="row">文件、改动和对话设置</th><td>作用于对话所在的电脑</td></tr>
+<tr><th scope="row">文件、改动、对话设置、分享和导出</th><td>作用于对话所在的电脑</td></tr>
 </tbody>
 </table>
 
@@ -269,7 +286,7 @@
 <tr><th scope="row">兑换</th><td>不带 <code translate="no">Origin</code> 的 <code translate="no">POST /api/auth/pair</code> 返回 <code translate="no">{"device_id","token","host"}</code>，不是 cookie；<code translate="no">host</code> 说明是哪台电脑</td></tr>
 <tr><th scope="row">凭证</th><td>就是<a href="../ui/remote-web-access.zh.html#paired-devices">配对设备</a>的设备凭证：兑换一次，在 设置 → 设备 里吊销，闲置 30 天后失效。存在这部手机的钥匙串里，首次解锁后才可读。恢复到另一部手机的备份里没有它，所以启动时会去掉那些电脑并显示配对界面。被替换或移除的凭证由手机吊销。只有一个地址刚刚<a href="../ui/remote-web-access.zh.html#device-challenge">证明</a>自己就是发出凭证的那台电脑，才会把凭证发给它。</td></tr>
 <tr><th scope="row">不会证明自己的 Worker</th><td>在这台电脑第一次证明自己之前仍带凭证询问。此后它的地址上不再接受任何旧版 Worker，所以退回旧版本的电脑需要重新配对</td></tr>
-<tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方）。App 同时向每个地址要求电脑的证明（<code translate="no">/api/auth/challenge</code>），用第一个给出证明的；本地地址只要比远程晚不超过 300ms 仍然优先。不需要人来选地址</td></tr>
+<tr><th scope="row">选地址</th><td>链接里有这台电脑所有已打开的地址（同一 Wi-Fi、任何地方、自己的地址）。App 同时向每个地址要求电脑的证明（<code translate="no">/api/auth/challenge</code>），用第一个给出证明的；本地地址只要比远程晚不超过 300ms 仍然优先。不需要人来选地址</td></tr>
 <tr><th scope="row">WebSocket</th><td>和每台电脑各保持一条连到 <code translate="no">/ws</code> 的 socket，承载列表、对话和命令。文件、智能体和设置走 HTTP 请求。两者都在 <code translate="no">Authorization</code> 头里带凭证。读取智能体失败时，在连接期间重复读取</td></tr>
 <tr><th scope="row">网络变化或回到 App</th><td>回到 App、网络变化和打开对话时，立即检验开着的 socket：它要在 3 秒内答复心跳，在本地网络上途中每有 1 MiB 再多等一秒。两次尝试之间的等待随即结束；回到 App 或网络变化时，还在打开中的 socket 也会放弃。</td></tr>
 <tr><th scope="row">网络变化后的地址</th><td>从上次应答的地址开始查找；失败绝不显示成登录问题。下一条连接和所有 HTTP 调用都用找到的地址</td></tr>
@@ -285,9 +302,11 @@
 <tr><th scope="row">Telegram 独有的界面</th><td>Telegram 里在这边没有对应物的部分（通话、动态、Premium、钱包）代码还在；用户够得到的那些，已按<a href="#left-out">上文</a>的办法关掉。</td></tr>
 <tr><th scope="row">一条消息的文件</th><td>一条消息最多带 20 个文件，合计 64 MB，这是电脑自己的限制：选择文件时选不了更多，超过十个的排在同一个相册里。</td></tr>
 <tr><th scope="row">文件</th><td>ISO BMFF 视频（<code translate="no">.mp4</code>、<code translate="no">.mov</code>）从 <code translate="no">mvhd</code>/<code translate="no">tkhd</code> 解析时长与尺寸，按 Telegram 原生视频气泡展示。超过 32 MB 的文件会被拒绝，和电脑拒绝它一样；附件提示文案已同步改为 32 MB。手机发出心跳后 10 秒内没有收到任何内容，就认为连接已断。心跳排在上传后面，所以途中每有 64 KiB 就多等一秒。</td></tr>
+<tr><th scope="row">文件搜索</th><td>文件界面还没有搜索，只列出文件夹。网页的手机布局可以搜索名称和内容。</td></tr>
 <tr><th scope="row">多台电脑</th><td>已按<a href="#connected">上文</a>做好。只是被发现、既未相连也未配对的电脑，在“设备”里会提到名字，但不显示它的内容。</td></tr>
 <tr><th scope="row">通知</th><td>商店 App 的推送要经苹果的服务，所需的密钥不能放在用户的电脑上，所以需要一个小中继。App 关闭时不发任何通知。</td></tr>
 <tr><th scope="row">Android</th><td>还没开始；Telegram 的 Android App 是同样的许可证。</td></tr>
+<tr><th scope="row">模拟器</th><td><code translate="no">apps/mobile/scripts/simulator-build.sh</code> 构建未签名的 App 并打印它的位置。所有检出都在 <code translate="no">~/Library/Caches/openprogram-vendor</code> 下的同一个文件夹里构建，那里只写入有变化的文件，因此 Xcode 只编译改过的部分，不会把整个 Telegram 重新编译。</td></tr>
 <tr><th scope="row">TestFlight</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> 在需要时复制 Telegram 的源码，归档 App 并上传；构建号由 App Store Connect 编。需要 Xcode 登录团队账号，以及 App 在 App Store Connect 里的记录。内部测试者不经审核即可安装。</td></tr>
 <tr><th scope="row">构建的日志和内存测量</th><td>只有调试构建会自行写日志、每秒测两次内存占用。Telegram 自己的代码在 TestFlight 安装里也这样做，并且在所有构建里把每次调用和数据库的每一步写进第二份日志；<code translate="no">TelegramUI.patch</code> 和 <code translate="no">TelegramCore.patch</code> 去掉了这些</td></tr>
 <tr><th scope="row">签名</th><td>归档时不签名，所以脚本先用工程的权限文件给归档里的 App 做一次临时签名，导出时再换成商店签名：Telegram 把数据放在 App 的群组里，而导出只认归档里已有的权限。</td></tr>

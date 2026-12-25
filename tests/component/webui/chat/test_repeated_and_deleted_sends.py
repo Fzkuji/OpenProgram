@@ -309,8 +309,8 @@ def test_a_send_whose_message_could_not_be_written_can_be_sent_again(real_agent_
 
     with monkeypatch.context() as patch:
         patch.setattr(h.server, "_append_msg", full)
-        with pytest.raises(OSError):
-            _send(h, "do it", "req-1")
+        refused = _send(h, "do it", "req-1")
+    assert (refused["data"]["code"], refused["data"]["retryable"]) == ("disk_full", True)
     assert (_user_texts(h), h.store.list_inputs_for_session(h.session_id)) == ([], [])
     h.provider.add_response(ScriptedText("done"))
     _send(h, "do it", "req-1")

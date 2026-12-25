@@ -1,0 +1,131 @@
+<title>知识库</title>
+<meta name="description" content="把文件、文件夹、网页和笔记收集一次，任何会话、项目或 Agent 都可以搜索。">
+<h1>知识库</h1>
+<p>知识库保存你添加一次的文件、文件夹、网页和笔记。会话会搜索它，并链接到答案所在的页、工作表或行。</p>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="来源（文件、文件夹、网页和笔记）读取到这台电脑上的搜索索引。会话用 search_knowledge 搜索索引，并链接所用段落的页、幻灯片、工作表或行。">
+  <defs><marker id="kc-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="66">来源</text>
+  <text class="t-soft" x="0" y="88">文件、文件夹、网页、笔记</text>
+  <line class="ln" x1="214" y1="62" x2="256" y2="62" marker-end="url(#kc-a)"/>
+  <text class="t-big" x="268" y="66">索引</text>
+  <text class="t-soft" x="268" y="88">在这台电脑上</text>
+  <line class="ln" x1="384" y1="62" x2="426" y2="62" marker-end="url(#kc-a)"/>
+  <text class="t-big" x="438" y="66">会话</text>
+  <text class="t-soft" x="438" y="88">带页、工作表或行的段落</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>来源</strong><small>文件、文件夹、网页、笔记</small></li>
+  <li><strong>索引</strong><small>在这台电脑上</small></li>
+  <li class="flow-end"><strong>会话</strong><small>带页、工作表或行的段落</small></li>
+</ol>
+</figure>
+<h2 id="make-a-collection">新建知识库</h2>
+<ol>
+<li>打开<strong>能力 → 知识库</strong>，选择<strong>新建知识库</strong>。模型根据名称和说明判断何时搜索它。</li>
+<li>添加<strong>文件</strong>、<strong>文件夹</strong>或<strong>笔记</strong>，或输入网址或路径。也可以把文件拖放到页面上。</li>
+<li>页面显示读取进度和当前文件。<strong>停止</strong>会结束读取；已读取的内容保留，<strong>更新</strong>读取其余内容。</li>
+<li>在会话中提问。新知识库供所有会话使用；可在<strong>使用者</strong>中限制。</li>
+</ol>
+<p class="note">文件和文件夹在原位置读取，不会被改动。桌面 App 按路径添加文件；浏览器会发送文件，由知识库保存副本。要在浏览器中按路径添加文件，请输入路径。</p>
+<h2 id="sources">读取哪些内容</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">来源</th><th scope="col">段落标明的位置</th></tr></thead>
+<tbody>
+<tr><th scope="row">PDF</th><td>页。扫描页的文字在你的电脑上识别。</td></tr>
+<tr><th scope="row">PowerPoint 和 OpenDocument 演示文稿</th><td>幻灯片，包括其中图片里的文字</td></tr>
+<tr><th scope="row">Excel 和 OpenDocument 电子表格</th><td>工作表和行；每个段落以标题行开头。图片中的文字标明图片起始的行</td></tr>
+<tr><th scope="row">Word 和 OpenDocument 文本、EPUB、Jupyter notebook</th><td>标题、章或单元格。Word 和 OpenDocument 文件中图片里的文字位于图片所在的行</td></tr>
+<tr><th scope="row">Markdown、纯文本、代码、CSV</th><td>行。可识别 UTF-8、UTF-16、GB 18030、Big5、Shift JIS 等编码。</td></tr>
+<tr><th scope="row">作为文件添加的 PNG、JPEG、WebP、BMP、GIF 和 TIFF 图片</th><td>无位置；其中的文字在你的电脑上识别</td></tr>
+<tr><th scope="row">网页</th><td>网址。只抓取该网页本身，不抓取它链接的网页。</td></tr>
+</tbody>
+</table>
+<details>
+<summary>文件夹中不读取的内容和限制</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项目</th><th scope="col">说明</th></tr></thead>
+<tbody>
+<tr><th scope="row">文件夹中不读取</th><td>图片、音频、视频、压缩包、程序、生成的文件、以及包含密钥或密码的文件（例如 <code translate="no">.env</code>）；页面会显示数量。仓库中被 Git 忽略的文件不会列出。</td></tr>
+<tr><th scope="row">文件大小</th><td>200 MB，文本文件 16 MB</td></tr>
+<tr><th scope="row">单个文档</th><td>前 5,000 个段落，约 170 万 token</td></tr>
+<tr><th scope="row">单个文件夹</th><td>50,000 个文件</td></tr>
+<tr><th scope="row">单个知识库</th><td>1,000 个来源；一个文件夹算一个来源</td></tr>
+<tr><th scope="row">不接受</th><td>主文件夹、磁盘根目录和 OpenProgram 自身的数据文件夹</td></tr>
+</tbody>
+</table>
+</details>
+<h3 id="scans">扫描页和图片</h3>
+<p>文字识别使用系统自带的功能，只能识别系统支持的语言。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">系统</th><th scope="col">文字识别</th></tr></thead>
+<tbody>
+<tr><th scope="row">Windows</th><td>“设置 → 时间和语言 → 语言和区域”中带有<strong>光学字符识别</strong>的语言</td></tr>
+<tr><th scope="row">macOS</th><td>系统内置</td></tr>
+<tr><th scope="row">Linux</th><td>已安装的 <code translate="no">tesseract</code> 及其语言包</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Office 文件中的图片</th><th scope="col">读取的内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">Word、PowerPoint、Excel 或 OpenDocument 文件中的图片</th><td>其中的文字，按图片在文件中显示的样子读取：方向与显示一致，不含裁剪掉的部分。同一图片只读取一次</td></tr>
+<tr><th scope="row">小于 200 × 200 像素、位于页眉或幻灯片版式中的图片</th><td>不读取：这些是徽标和装饰</td></tr>
+<tr><th scope="row">矢量图（EMF、WMF）</th><td>不读取。文档含有大于 5 × 5 厘米的矢量图时，会列在<strong>未完整读取</strong>中</td></tr>
+<tr><th scope="row">.doc、.xls、.ppt 或 .rtf 文件中的图片</th><td>不读取。请将文件另存为当前格式</td></tr>
+</tbody>
+</table>
+<p class="note">一个文档最多识别 1,000 个扫描页或图片。添加语言后，请点击<strong>更新</strong>以重新读取这些文档。</p>
+<h2 id="choose">选择会话搜索哪些知识库</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">知识库的<strong>使用者</strong></th><td>所有会话，或所勾选项目和 Agent 的会话</td></tr>
+<tr><th scope="row">项目设置，以及 Agent 的<strong>知识库</strong>标签页</th><td>同一选择，从项目或 Agent 一侧设置</td></tr>
+<tr><th scope="row">输入框选项菜单中的<strong>知识库</strong></th><td>只影响此会话。<strong>跟随项目和 Agent </strong>会取消单独的选择。在手机上位于会话设置中。</td></tr>
+</tbody>
+</table>
+<p class="note">模型会随你的消息收到这些知识库的名称和说明，并用 <code translate="no">search_knowledge</code> 搜索。找到的段落会发送给你使用的模型，文档保留在你的电脑上。</p>
+<p class="note">Claude Code、Codex 以及可在会话中接收 MCP 服务器的 Agent 也能搜索；Cursor、Antigravity 和 Pi 不能，因为它们不在会话中接收 MCP 服务器；另一台机器上的 Agent 也不能。这些情况下输入框不提供该选项。iPhone App 没有对应的开关，请在对话中使用 <code translate="no">/knowledge use NAME</code>。</p>
+<h2 id="follow-a-link">打开链接指向的位置</h2>
+<p>回复中的链接会在对话旁打开文件：PDF 打开到该页，文本打开到该行，演示文稿或工作簿打开到该幻灯片或该工作表和行，notebook 打开到该单元格。ONLYOFFICE 从开头打开文件，上方的提示栏会标明幻灯片或行。没有查看器的文件类型（例如 EPUB）由提示栏标明章。</p>
+<h2 id="keep-a-reply">保存回复</h2>
+<p>回复下方的<strong>添加到知识库</strong>把回复保存为笔记，保存前可以编辑。在对话中，<code translate="no">/knowledge note NAME</code> 不带正文时保存最近一条回复。</p>
+<p>编辑笔记时，如果它在另一个窗口中被修改，会同时显示两份内容，在你选择之前不会替换任何内容：</p>
+<dl class="pairs">
+<dt>两者都保留</dt><dd>把你的内容保存为新笔记</dd>
+<dt>用我的内容替换</dt><dd>用你的内容替换原笔记</dd>
+<dt>改用此内容继续编辑</dt><dd>把另一份内容放入编辑器。<strong>恢复我的内容</strong>可换回你的内容</dd>
+</dl>
+<p>如果笔记或知识库在此期间被移除，你的内容可以保存为新笔记。</p>
+<h2 id="updates">更新</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">时机</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">会话搜索知识库</th><td>立即从索引给出结果。随后，如果距上次检查超过十分钟，重新读取改动的文件；超过一天则重新抓取网页，没有响应的网页在一小时后重试。可在<strong>设置 → 记忆 → 知识库</strong>中关闭。</td></tr>
+<tr><th scope="row"><strong>更新</strong></th><td>读取改动的内容，重新抓取所有网页，并重试未能读取的内容</td></tr>
+<tr><th scope="row">来源已不存在，或所在磁盘没有连接</th><td>标记为<strong>未找到</strong>。其段落保留，并说明文件无法访问。</td></tr>
+<tr><th scope="row">文件夹突然变空</th><td>段落保留，因为所在磁盘可能没有连接。点击<strong>更新</strong>会移除它们。</td></tr>
+<tr><th scope="row">文件夹中的文件被删除</th><td>下次更新时移除其段落</td></tr>
+<tr><th scope="row">OpenProgram 在更新期间退出</th><td>知识库标记为<strong>已中断</strong>。下次搜索或点击<strong>更新</strong>时继续。</td></tr>
+<tr><th scope="row">你停止更新</th><td>知识库标记为<strong>已停止</strong>。只有点击<strong>更新</strong>才会继续。</td></tr>
+</tbody>
+</table>
+<h2 id="problems">搜索不到内容时</h2>
+<ol>
+<li>打开知识库，查看<strong>未完整读取</strong>：每个文档都有原因，例如密码保护、超过大小限制，或内容只在云端。</li>
+<li>用<strong>试搜索</strong>输入问题中的词，显示的就是会话得到的段落。</li>
+<li>选择文档，查看从中读取的文字。</li>
+</ol>
+<p class="note">搜索方式是全文搜索：按词查找，不按含义查找。模型会把问题改写为文档可能使用的词。中文、日文和韩文按单字和相邻两字查找，不需要词典。</p>
+<h2 id="remove">移除</h2>
+<p>移除来源或知识库不影响你的文件。已移除的知识库在 30 天内可从<strong>已移除</strong>中恢复，之后其笔记和副本会被删除。从知识库中移除笔记或文件副本时，确认后立即删除；在命令行中可用 <code translate="no">--yes</code> 直接确认。</p>
+<h2 id="command-line">命令行</h2>
+<dl class="commands">
+<dt><code translate="no">openprogram knowledge add Manuals ~/manuals https://example.com/guide</code></dt><dd>知识库不存在时新建，并读取这些来源</dd>
+<dt><code translate="no">openprogram knowledge search "replace the filter"</code></dt><dd>输出段落及其位置</dd>
+<dt><code translate="no">/knowledge use Manuals</code></dt><dd>在对话或终端界面中：此会话只搜索这个知识库。也可以用 <code translate="no">none</code> 和 <code translate="no">default</code>。</dd>
+</dl>
+<p class="note">全部命令：<code translate="no">openprogram knowledge --help</code>，在对话中使用 <code translate="no">/knowledge help</code>。不需要启动 App。</p>
+<h2 id="storage">存储</h2>
+<p>所有内容保存在状态目录（默认 <code translate="no">~/.openprogram</code>）的 <code translate="no">knowledge/</code> 中。<a href="../server/backup.zh.html">备份</a>包含来源列表、笔记和文件副本，索引据此重新建立。<strong>设置 → 存储</strong>显示占用空间。</p>
+<p class="next"><a href="memory.zh.html">记忆</a>：OpenProgram 自动从会话中记住的内容</p>

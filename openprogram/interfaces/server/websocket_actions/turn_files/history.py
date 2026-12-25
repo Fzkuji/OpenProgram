@@ -31,6 +31,7 @@ from .diff import _render_workspace_content_diff
 from .diff import _unlisted_scope
 from .diff import _workspace_file_diff
 from .diff import _workspace_scope
+from .machine_folder import MachineFolder, project_folder
 from .diff import _workspace_sides
 
 _log = logging.getLogger(__name__)
@@ -41,22 +42,25 @@ async def _run(fn) -> Any:
     return await loop.run_in_executor(None, fn)
 
 
-def _working_folders(ws, session_id: str) -> list[Path]:
-    """The conversation's folders beside its project's, where this computer has them.
+def _named_folder(session_id: str, path: str) -> Path | MachineFolder:
+    """A folder of the conversation, on the machine that keeps its project's."""
+    return project_folder(session_id, path) or Path(path).expanduser().resolve()
+
+
+def _working_folders(ws, session_id: str) -> list[Path | MachineFolder]:
+    """The conversation's folders beside its project's, on the machine of the project.
 
     Only for a caller who may choose them. A message can bring a list of its
     own, so for anyone else it is no sign that the owner opened a folder.
     """
     from openprogram.interfaces.server.rbac import authorize_ws_action
     from openprogram.runtime.conversation.session_settings.session_config import load_session_run_config
-    from openprogram.state.store.project import project_store
 
     allowed, _reason = authorize_ws_action(getattr(ws, "scope", None), "set_working_dirs")
-    # They are on the machine of the project.
-    if not allowed or not project_store.folder_is_here(project_store.project_for_session(session_id)):
+    if not allowed:
         return []
     folders = load_session_run_config(session_id).additional_working_dirs
-    return [Path(folder).expanduser().resolve() for folder in folders]
+    return [_named_folder(session_id, folder) for folder in folders]
 
 
 def _current_scope(ws, values: dict) -> dict:
@@ -68,11 +72,29 @@ def _current_scope(ws, values: dict) -> dict:
     if scope == "branch":
         return _branch_scope(session_id, **filters)
     if scope in _WORKSPACE_SCOPES:
-        folder = Path(values["folder"]).expanduser().resolve() if values["folder"] else None
+        folder = _named_folder(session_id, values["folder"]) if values["folder"] else None
         if folder and folder not in _working_folders(ws, session_id):
             return _unlisted_scope(scope, "no_folder", "not a folder of this conversation")
         return _workspace_scope(session_id, segment=scope, folder=folder, **filters)
     return {"status": "error", "error": f"unknown review scope {scope!r}"}
+
+
+def _scope_of_diff(ws, values: dict) -> dict:
+    """The scope the file of a diff is in, as it is now.
+
+    For a folder on another machine it is the listing the page has, while that is kept: another one takes
+    several connections, and ``_workspace_file_diff`` asks there whether the file itself is as listed.
+    """
+    session_id, scope = values["session_id"], values["scope"]
+    if scope in _WORKSPACE_SCOPES:
+        folder = _named_folder(session_id, values["folder"]) if values["folder"] else project_folder(session_id)
+        saved = _get_review_snapshot(values["snapshot_id"])
+        if (isinstance(folder, MachineFolder) and saved is not None and saved.get("scope") == scope
+                and saved.get("owner") == {"session_id": session_id, "root": str(folder)}
+                and all(saved.get(name) == values[name] for name in ("category", "query", "sort"))
+                and (not values["folder"] or folder in _working_folders(ws, session_id))):
+            return {**saved["payload"], "files": saved["files"]}
+    return _current_scope(ws, values)
 
 
 def _operation_receipt(session_id: str, direction: str, msg_id: str, key: str, operation_id: object) -> dict:
@@ -285,7 +307,7 @@ async def handle_review_file_diff(ws, cmd: dict) -> None:
         result = {"diff": "", "diff_state": "unavailable", "error": "session_id and path are required"}
     else:
         try:
-            current_scope = await _run(lambda: _current_scope(ws, values))
+            current_scope = await _run(lambda: _scope_of_diff(ws, values))
             saved_snapshot = _get_review_snapshot(snapshot_id)
             member = next(
                 (row for row in current_scope.get("files", []) if row.get("path") == path),
@@ -481,7 +503,9 @@ async def handle_review_revert_hunk(ws, cmd: dict) -> None:
     """Put one hunk of a Review diff back to its old side in the working file.
 
     Only a file in the review scope the client is showing can be written;
-    a stale scope snapshot or a running turn refuses the edit.
+    a stale scope snapshot or a running turn refuses the edit. ``undo`` takes
+    back a revert with the hunk its answer gave: the scope has changed since,
+    so what counts is that the file still is what the revert left.
     """
     values, validation_error = _review_request_values(cmd, include_path=True)
     session_id = values["session_id"]
@@ -498,9 +522,10 @@ async def handle_review_revert_hunk(ws, cmd: dict) -> None:
         result = {"status": "blocked", "error_code": "RUN_ACTIVE", "error": "run_active"}
     else:
         try:
-            current_scope = await _run(lambda: _current_scope(ws, values))
-            in_scope = any(row.get("path") == path for row in current_scope.get("files", []))
-            if current_scope.get("status") != "ready" or current_scope.get("snapshot_id") != snapshot_id:
+            undo = cmd.get("undo") is True and isinstance(hunk.get("text_digest"), str) and bool(hunk["text_digest"])
+            current_scope = {} if undo else await _run(lambda: _current_scope(ws, values))
+            in_scope = undo or any(row.get("path") == path for row in current_scope.get("files", []))
+            if not undo and (current_scope.get("status") != "ready" or current_scope.get("snapshot_id") != snapshot_id):
                 result = {"status": "error", "error_code": "STALE_SNAPSHOT", "error": "STALE_SNAPSHOT"}
             elif not in_scope:
                 result = {"status": "error", "error_code": "INVALID_REQUEST", "error": "path is not in review scope"}
@@ -553,11 +578,11 @@ async def handle_review_stage(ws, cmd: dict) -> None:
                 result = {"status": "error", "error_code": "INVALID_REQUEST", "error": "path is not in review scope"}
             else:
                 from .stage import stage_change
-                root = Path(current_scope.get("root") or "")
                 snapshot = _get_review_snapshot(snapshot_id) or {}
                 content = snapshot.get("workspace", {}).get("candidates", {}).get(path) or {}
                 result = await _run(lambda: stage_change(
-                    root, scope, member, hunk, _workspace_sides(content, scope),
+                    _named_folder(session_id, str(current_scope.get("root") or "")),
+                    scope, member, hunk, _workspace_sides(content, scope),
                 ))
         except Exception as exc:
             result = {"status": "error", "error_code": "UNAVAILABLE", "error": str(exc)}

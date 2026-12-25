@@ -4,9 +4,10 @@ A pin names one text by its SHA-256. Three kinds of source have them:
 
 * ``project`` — the text comes with a repository and is held to the rule for
   every file of a project that gives instructions
-  (``state.safeguards.project_files``): only the person makes its pin, from
-  the Skills page, ``openprogram skills trust`` or ``openprogram projects
-  trust``, never opening, installing or the ``warn`` mode below.
+  (``state.safeguards.project_files``): only the person agrees to it, on the
+  Skills page, with ``openprogram skills trust`` or ``openprogram projects
+  trust``, or in the review of the folder's files; never opening, installing
+  or the ``warn`` mode below.
 * ``remote-cache`` — pinned when it is installed or updated, which the
   person asks for; one installed before pins existed is pinned as it is
   first opened.
@@ -61,7 +62,9 @@ def may_open(skill: Any) -> bool:
 
 def trust(skill: Any) -> None:
     """Pin the text ``skill`` was read with; the person's decision only."""
-    if pinned(skill.source):
+    if skill.source == "project":
+        project_files.trust("skill", skill.path, skill.sha256)
+    elif pinned(skill.source):
         _store().record_pin("skill", pin_key(skill), skill.sha256, source=skill.source)
 
 

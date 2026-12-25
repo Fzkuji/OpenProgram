@@ -16,6 +16,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
+from openprogram.runtime.permissions.site_rules import Gate, Site
 
 from . import errors
 from .routing.locks import Locks
@@ -35,10 +36,13 @@ class Approval:
     that was set up is operated without asking, and a deny rule can name it.
     ``also`` holds the further keys of what the call operates (``window
     mspaint`` for ``window paint``): deny and ask rules hold for each of them.
+    ``earlier`` is ``rule`` under the ids the device had before
+    (``machines.merge_machines``): the same thing, so every rule holds for it.
     """
     shown: str | None = None
     rule: str | None = None
     also: tuple[str, ...] = ()
+    earlier: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,8 @@ class Call:
     check_cancelled: Callable[[], None] | None = None
     # False when the caller reads text only (code): states come without a screenshot.
     images: bool = True
+    # The owner's rules per website, checked against each page a step touches; None when no rule is set.
+    sites: Gate | None = None
 
     def check(self) -> None:
         """Raise when the call was cancelled, or ``TIMEOUT:`` once its deadline has passed."""
@@ -170,6 +176,11 @@ class Provider:
     def approval(self, subject: dict, steps: Steps) -> Approval | None:
         """What these steps ask the user, or nothing."""
         return None
+
+    def page_address(self, tab: str, conversation: str, agent: str) -> Site:
+        """The page a browser's tab showed last (``tab`` empty: the agent's current one), without asking the
+        browser; an empty address when it was not seen yet."""
+        return Site("")
 
     def authority(self, steps: Steps, code: bool) -> str:
         """The capability the call needs (``openprogram.state.authority``): ``browser.control`` for a call

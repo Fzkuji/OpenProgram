@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from scripts.benchmarks import frontier_eval as fe
+from tests.support.started_command import command_file
 
 
 def _target(name: str = "fh-v1-tb21") -> dict:
@@ -433,20 +434,23 @@ def test_mcnemar_is_the_exact_binomial_test_of_the_discordant_pairs():
 
 def test_wall_time_reads_harbors_local_start_against_its_utc_update(tmp_path, monkeypatch):
     import time
+    from datetime import datetime, timezone
     monkeypatch.setenv("TZ", "America/Los_Angeles")
-    time.tzset()
+    zone_set = getattr(time, "tzset", lambda: None)  # Windows keeps the time zone of the computer
+    zone_set()
     try:
+        started = datetime(2026, 11, 12, 11, 0, 0, 1, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
         job = tmp_path / "jobs" / "j1"
         _trial(job, "fix-git__a", "fix-git", reward=1.0)
         # A running job as Harbor 0.25 writes it: local start, UTC update.
         (job / "result.json").write_text(json.dumps({
-            "started_at": "2026-11-12T03:00:00.000001",
+            "started_at": started.isoformat(),
             "updated_at": "2026-11-12T11:30:00.000001Z", "finished_at": None}),
             encoding="utf-8")
         assert fe.summarize(job, {})["wall_min"] == 30.0
     finally:
         monkeypatch.delenv("TZ")
-        time.tzset()
+        zone_set()
 
 
 def test_the_summary_is_written_beside_harbors_files(tmp_path):
@@ -474,9 +478,7 @@ def test_resume_refuses_a_changed_wheel(tmp_path):
 def test_check_names_the_harbor_version_it_found(tmp_path, monkeypatch, capsys):
     # `check --allow-harbor-version` on another release used to report the
     # pinned release as the one that was ready.
-    harbor = tmp_path / "harbor"
-    harbor.write_text("#!/bin/sh\necho 'harbor 0.26.1'\n", encoding="utf-8")
-    harbor.chmod(0o755)
+    harbor = command_file(tmp_path, "harbor", says="harbor 0.26.1")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     # The free-space check reads the real disk; this test is only about the
     # version, so it must not depend on the machine running it.

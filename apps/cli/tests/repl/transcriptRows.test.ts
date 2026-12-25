@@ -287,3 +287,17 @@ describe('TranscriptRows', () => {
     expect(rows.streaming?.text).toBe('going on still');
   });
 });
+
+describe('a reply on Auto', () => {
+  const footnote = (extra: Frame, status = 'done') => {
+    const rows = new TranscriptRows(vi.fn());
+    rows.load({ turns: [{ id: 'u', rows: [user('u'), { ...answer('a', status), modelRef: 'acme/one', ...extra }] as any }], window: window(0, 1) }, false);
+    return [...rows.drawn.committed, ...(rows.drawn.streaming ? [rows.drawn.streaming] : [])].find((turn) => turn.id === 'a')?.footnote;
+  };
+  it('names its model and why in one line', () => {
+    expect(footnote({ autoChoice: { tier: 'balanced', why: 'ordinary' } })).toBe('one · Auto: for an ordinary message');
+    expect(footnote({ autoChoice: { tier: 'fast', why: 'backup' }, modelSwitch: [{ model: 'other/big', reason: 'overloaded' }] }))
+      .toBe('Auto: in place of the one chosen first · one answered: big was overloaded');
+    expect(footnote({})).toBeUndefined();
+  });
+});

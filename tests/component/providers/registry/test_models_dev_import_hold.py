@@ -98,7 +98,7 @@ def test_importing_a_utils_module_first_with_a_stale_catalogue(tmp_path):
         print("imported")
         """
     )
-    env = {**os.environ, "HOME": str(home), "PYTHONPATH": str(REPO_ROOT)}
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(REPO_ROOT)}
     env.pop("OPENPROGRAM_PROFILE", None)
     result = subprocess.run(
         [sys.executable, "-c", script],

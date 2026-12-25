@@ -9,7 +9,7 @@ change nothing.
 
 ====================  ========================================================
 ``start``             from the process's first import until the port is open
-``first_page``        what the page asks for on a cold start: 25 reads over
+``first_page``        what the page asks for on a cold start: 27 reads over
                       HTTP, then its socket and its first actions
 ``open_short_cold``   a conversation of 4 turns nobody opened since the start
 ``open_short_warm``   the same one again
@@ -68,17 +68,21 @@ IN_ALL = ("nodes_read", "files_opened", "bytes_read", "bytes_written", "fsyncs",
 #: What the page reads on a cold start, in the order the ``cold_start``
 #: scenario (``scenarios.py``) records them; ``{sid}`` is the open conversation.
 FIRST_READS = (
-    "/api/keybindings", "/api/settings", "/api/commands", "/api/always-on/pending", "/api/agents",
-    "/api/models/enabled", "/api/skills", "/api/agent_settings", "/api/programs/meta",
-    "/api/sessions/{sid}/context-range", "/api/sessions/{sid}/context", "/api/questions?session_id={sid}", "/api/providers/list",
-    "/api/programs/explorer", "/api/versions/notices", "/api/system/access/waits?session_id={sid}",
-    "/api/session/{sid}/resources", "/api/plugins", "/api/mcp/servers", "/api/applications", "/api/memory/topics",
-    "/api/memory/timeline", "/api/memory/recent", "/api/memory/core", "/api/scheduler/tasks",
+    "/api/keybindings", "/api/settings?scope=interface", "/api/always-on/pending", "/api/agents", "/api/models/enabled",
+    "/api/auth/session", "/api/programs/meta", "/api/questions?session_id={sid}", "/api/system/access/waits?session_id={sid}",
+    "/api/sessions/{sid}/context?figures=1", "/api/commands?session_id={sid}", "/api/session/{sid}/native-window",
+    "/api/session/{sid}/resources", "/api/chat-folder?session_id={sid}", "/api/versions/notices", "/api/agent_settings",
+    "/api/providers/list", "/api/programs/explorer?path=", "/api/plugins", "/api/skills", "/api/mcp/servers",
+    "/api/applications", "/api/memory/topics", "/api/memory/timeline", "/api/memory/recent", "/api/memory/core",
+    "/api/scheduler/tasks",
 )
 #: Threads that load the turn's code after the first page.
 WARMING = ("provider-warmup", "openprogram-tokenizer-load", "openprogram-functions-warm")
-#: The page's own request for its list.
-LIST = {"history_version": 2, "include_archived": False, "limit": 150}
+#: The page's own request for its list; the fields are those of ``SESSION_LIST_FIELDS`` (``session-list-requests.ts``).
+LIST = {"history_version": 3, "include_archived": False, "limit": 150, "fields": [
+    "id", "title", "created_at", "updated_at", "sort_at", "sort_since", "channel", "harness", "model", "account_id",
+    "peer", "peer_display", "source", "origin", "agent_id", "preview", "pinned", "archived", "group", "status", "unread",
+    "project", "machine_id", "not_converted", "app_activity"]}
 
 
 class Worker:
@@ -227,7 +231,7 @@ def _first_page(worker: Worker) -> None:
     worker.ask(path, "load_session", "session_loaded", session_id=world.FIRST, history_version=3)
     worker.ask(path, "list_branches", "branches_list", over=lambda _data: True, session_id=world.FIRST)
     answered = {url: worker.get(url.format(sid=world.FIRST), path) for url in FIRST_READS}
-    if refused := {url: status for url, status in answered.items() if status != 200}:
+    if refused := {url: status for url, status in answered.items() if status not in (200, 204)}:
         raise RuntimeError(f"the first page asks for these (FIRST_READS), which were not answered: {refused}")
 
 

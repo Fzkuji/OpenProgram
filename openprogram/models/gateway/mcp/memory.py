@@ -598,8 +598,9 @@ def _said(c: Caller, text: str) -> str:
         "speaker_kind": "agent", "speaker_id": f"gateway/{agent}", "speaker_display": agent,
         "principal_id": "owner/local", "authority_tier": "owner", "interaction": "non-interactive",
     })
-    if hasattr(store, "append_message"):
-        store.append_message(session, message)
+    if hasattr(store, "append_after_head"):
+        # After the agent's earlier saves: only a session's first message needs no predecessor.
+        store.append_after_head(session, message)
     else:
         store.say(session, message_id, message["content"], **{k: v for k, v in message.items()
                                                                if k not in ("id", "role", "content")})
@@ -717,6 +718,41 @@ def save(c: Caller, args: dict[str, Any]) -> str:
     named = (("project:" if in_project else "") + topic + "#^" + blocks[-1]) if blocks else topic
     path = ("project:" if in_project else "") + topic
     return "Remembered: " + _line(named, path, body, c) + _project_files_note(c, path, kind)
+
+
+#: At most this many records go into one change of the workspace.
+RECORDS_AT_ONCE = 40
+#: A link of another app's notes: to a file beside them, or ``[[name]]``.
+_OTHER_LINK = re.compile(r"\[\[([^\]]+)\]\]|\[([^\]]+)\]\((?!https?://)[^)]*\)")
+
+
+def save_records(c: Caller, texts: list[str], kind: str) -> list[str]:
+    """Keeps records another app has already written, at most ``RECORDS_AT_ONCE``,
+    as one change: in the memory of ``c``'s project, else the personal one.
+    Returns their ids, by which :func:`forget` takes them back."""
+    _enabled()
+    lines = []
+    for text in texts:
+        text = _OTHER_LINK.sub(lambda link: link.group(1) or link.group(2), text)
+        line = _clean(text).lstrip("# ")
+        if line:
+            lines.append(line)
+    if not lines:
+        return []
+    from openprogram.state.memory import store
+    root = c.project.root if c.project is not None else store.ensure()
+    source = _said(c, "\n\n".join(lines))
+    destination = {"topic_path": "topics/" + KIND_TOPICS[kind], "headings": [], "position": "end"}
+    with _workspace(root, c.project is not None) as space:
+        space.update(
+            memory_changes=[{"op": "create_record", "content": line, "time": None, "destination": destination,
+                             "sources": [{"source": source, "label": "import"}]} for line in lines],
+            commit_message=f"memory: {len(lines)} records of {c.agent} imported", current_ref=source)
+    # By the message they cite, which no other record does: a text alone can be that of an older record.
+    from openprogram.state.memory.markdown.parser import read_topic_tree
+    layer = "project:" if c.project is not None else ""
+    return [f"{layer}topics/{unit.topic_path.removeprefix('topics/')}#^{unit.memory_id}"
+            for unit in read_topic_tree(root / "topics").units if source in unit.source_refs]
 
 
 def _already(root: Path, text: str) -> str:

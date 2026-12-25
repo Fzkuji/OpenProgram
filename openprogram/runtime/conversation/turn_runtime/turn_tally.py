@@ -127,8 +127,8 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
                      model=None) -> None:
     """Fold one provider call's message into the turn's text, usage and ordered cards.
 
-    ``model`` is the Model the turn resolved; its context-usage report names
-    it and its window, so occupancy shows the window compaction reads.
+    ``model`` is the Model the turn resolved. The context-usage report names
+    it and its window, or those of the backup that answered in its place.
     """
     tally.usage_total["provider_request_count"] += 1
     tally.usage_total["agent_iteration_count"] += 1
@@ -141,6 +141,8 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
         )
     if getattr(msg, "stop_reason", None) == "error":
         _raise_provider_error(msg)
+    _note_switch(req, msg, model)
+    model = _answering_model(req, msg, model)
     text = _extract_text(msg)
     _add_response_text(tally, msg)
     if text:
@@ -193,6 +195,33 @@ def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out
     # called a tool, then kept narrating.
     if ordered_blocks_out is not None and msg is not None:
         _append_response_blocks(msg, tally, ordered_blocks_out)
+
+
+def _note_switch(req, msg, model=None) -> None:
+    """Keep which models failed before this response and which one wrote it, for the reply's row.
+
+    A turn on a model picked by name asks that ``model`` first in every round, so it may write
+    the later responses after a backup wrote an earlier one."""
+    tried = getattr(msg, "failover", None)
+    if not tried:
+        switch, wrote = getattr(req, "model_switch", None), (getattr(msg, "provider", None), getattr(msg, "model", None))
+        if switch and model is not None and wrote == (getattr(model, "provider", ""), getattr(model, "id", "")):
+            req.model_switch = {**switch, "answered": f"{wrote[0]}/{wrote[1]}"}
+        return
+    before = (getattr(req, "model_switch", None) or {}).get("tried") or []
+    now = [{"model": f"{item.get('provider')}/{item.get('model')}", "reason": str(item.get("reason") or "")}
+           for item in tried]
+    req.model_switch = {"tried": [*before, *(item for item in now if item not in before)],
+                        "answered": f"{msg.provider}/{msg.model}"}
+
+
+def _answering_model(req, msg, model):
+    """The Model that wrote this response: ``model``, or the backup the turn went on to."""
+    switch = getattr(req, "model_switch", None)
+    if not switch or switch["answered"] != f"{getattr(msg, 'provider', '')}/{getattr(msg, 'model', '')}":
+        return model
+    from openprogram.models.providers.catalog.models import get_model
+    return get_model(msg.provider, msg.model) or model
 
 
 def _add_response_text(tally: _TurnTally, msg) -> None:

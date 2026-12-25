@@ -2,16 +2,19 @@
 
 /** A background program: how far it is, its command, its output against time. */
 import { processIsActive, stopProcess, type ManagedProcess } from "@/lib/net/execution/process-client";
+import { absRawFileUrl } from "@/lib/files/files-shared";
+import { openWebPreview, reachesPreviews } from "@/lib/execution/web-preview";
+import { pushPath } from "@/lib/nav/shallow-nav";
 import { updatedTime } from "../../debugger/debugger-presentation";
 import type { ActivityPageProps, ActivityPanelContext, ActivityTone } from "./activity-page-types";
-import { CircleX } from "lucide-react";
+import { AppWindow, CircleX, LogIn } from "lucide-react";
 import { activityGoneFrame, ActivityPageFrame } from "./activity-page";
 import { barOf, programAxis, tickOf } from "./activity-page-geometry";
 import { ActivityActionRow, ActivityDayRow, ActivityDetail, ActivityInListReact, ActivityKeyValue, ActivityNote, ActivityRow } from "./activity-page-row";
 import { clockTime, dayName, durationWords } from "./activity-run-wording";
 import { clock, ProgramOutput, ProgressBar, progressLook, type ProgressLook } from "../program-progress";
 import { Glyph } from "../running-rows";
-import { commandLine, programBarTone, programName, programState, programStatus, programTitle, programTone } from "../running-format";
+import { commandLine, programBarTone, programLastLine, programName, programState, programStatus, programTitle, programTone, waitsForServer } from "../running-format";
 import styles from "./activity-page.module.css";
 
 const failedProgram = (item: ManagedProcess) => item.status === "failed" || (item.exit_code != null && item.exit_code !== 0);
@@ -63,6 +66,10 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
   const showsProgress = active || look !== null;
   return <ActivityPageFrame kind={<Glyph name="code-square" tone="shell" large />} title={programTitle(item, text)} status={head.label} tone={head.tone} headExtra={bar} axis={axis}>
     {["unknown", "lost"].includes(item.status) ? <ActivityDetail><ActivityNote>{text("The program's supervisor is unavailable, so whether it is still running is not known.", "程序的监督进程不可用，不知道它是否还在运行。")}</ActivityNote></ActivityDetail> : null}
+    {active && item.page && context.sessionId && reachesPreviews() ? <ActivityActionRow icon={AppWindow} label={text("Show the page", "显示页面")} note={item.page}
+      onClick={() => openWebPreview(context.sessionId!, { url: item.page!, name: programTitle(item, text) })} /> : null}
+    {waitsForServer(item)?.signIn ? <ActivityActionRow icon={LogIn} label={text("Sign in", "登录")} note={text("Opens the MCP page", "打开 MCP 页面")}
+      onClick={() => pushPath("/mcp")} /> : null}
     {processIsActive(item) ? <ActivityActionRow icon={CircleX} label={text("Stop program", "停止程序")} note={text("Stops only this program", "只停止这个程序")}
       disabled={processes.stale || item.can_stop === false} busy={context.pendingKey === pendingKey} onClick={stop} /> : null}
     <ActivityInListReact.Provider value={true}>
@@ -70,7 +77,7 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
       {showsProgress ? <ActivityRow id="progress" status={`${text("Progress", "进度")}: ${[look?.stage, progressWords, look?.fraction != null ? `${Math.floor(look.fraction * 100)}%` : ""].filter(Boolean).join(" · ")}`}>
         {() => <ActivityDetail>
           {figures.map(([label, value]) => <ActivityKeyValue key={label} label={label} value={value} />)}
-          {active && item.last_line ? <ActivityKeyValue label={text("Last line", "最后一行")} value={item.last_line} mono /> : null}
+          {active && item.last_line ? <ActivityKeyValue label={text("Last line", "最后一行")} value={programLastLine(item, text)} mono /> : null}
         </ActivityDetail>}
       </ActivityRow> : null}
       <ActivityRow id="command" status={`${text("Command", "命令")}: ${commandLine(item)}`} time={time} mark={{ kind: "tick", ...tickOf(0, axis), tone: "muted" }}>
@@ -83,6 +90,10 @@ export function ProgramPage({ target, context }: ActivityPageProps<"program">) {
           <div className={styles.programOutput}>
             <ProgramOutput output={processes.detail?.output} live={active} empty={processes.detail ? text("No output yet.", "还没有输出。") : ""} />
           </div>
+          {item.images?.map((image, index) => (
+            <img key={image.path} src={absRawFileUrl(image.path, context.sessionId)} alt={text(`Image ${index + 1} of the result`, `结果图片 ${index + 1}`)}
+              className="mt-2 block h-auto max-w-full rounded-md border border-border" loading="lazy" />
+          ))}
         </ActivityDetail>}
       </ActivityRow>
       <ActivityRow id="technical" status={text("Technical details", "技术详情")}>

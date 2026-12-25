@@ -203,6 +203,19 @@ def test_a_failed_result_is_the_providers_error(claude):
     assert "usage limit" in str(raised.value) and raised.value.reason == ErrorReason.RATE_LIMIT
 
 
+def test_a_plan_limit_carries_its_window_and_reset(claude):
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+    claude.script([[
+        {"send": {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "rejected", "resetsAt": 1900000000, "rateLimitType": "five_hour"}}},
+        {"fail": "You've hit your session limit · resets 3pm"}]])
+    with pytest.raises(LLMError) as raised:
+        _run(_request())
+    assert raised.value.reason == ErrorReason.RATE_LIMIT
+    assert raised.value.failure["cause"] == "quota_exhausted"
+    assert (raised.value.failure["limit"], raised.value.failure["resets_at"]) == ("5h", 1900000000.0)
+
+
 @pytest.mark.parametrize("outcome,behavior", [("allow", "allow"), ("deny", "deny")])
 def test_a_permission_prompt_waits_for_the_person(claude, monkeypatch, outcome, behavior):
     from openprogram.runtime.permissions.approvals import live
@@ -406,3 +419,87 @@ def test_a_turn_refused_for_its_sign_in_is_followed_by_one_on_the_key(claude, mo
     (text, _, _), _, _ = _run(_request(msg="m2"))
     assert text == "ok" and [launch["key"] for launch in claude.launches()] == [False, True]
     assert _probes(claude) - accounts_asked == 2
+
+
+def test_openprograms_tools_are_called_over_the_engines_own_connection(claude, monkeypatch):
+    from openprogram.runtime.harnesses import host_tools
+    ran = []
+
+    async def execute(_id, arguments, _cancel, _update):
+        ran.append(arguments)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="No preview runs.")], is_error=False)
+
+    tool = SimpleNamespace(name="project_preview", description="d", execute=execute, parameters={"type": "object"})
+    monkeypatch.setattr(host_tools, "_tool", lambda _name: tool)
+
+    def message(number, method, **params):
+        return {"ask": {"subtype": "mcp_message", "server_name": host_tools.SERVER,
+                        "message": {"jsonrpc": "2.0", "id": number, "method": method, "params": params}}}
+
+    claude.script([[
+        message(1, "initialize", protocolVersion="2025-06-18"), message(2, "tools/list"),
+        {"ask": {"subtype": "can_use_tool", "tool_name": f"mcp__{host_tools.SERVER}__project_preview",
+                 "input": {"action": "status"}}},
+        message(3, "tools/call", name="project_preview", arguments={"action": "status"})]])
+    req = _request(mode="ask")
+    with host_tools.turn(req, "claude-code", on_event=lambda _f: None, cancel_event=None, execution_context=None):
+        _run(req)
+    answers = [m["response"]["response"] for m in claude.inputs() if m.get("type") == "control_response"]
+    opened, tools, allowed, called = answers
+    assert opened["mcp_response"]["result"]["serverInfo"]["name"] == host_tools.SERVER
+    assert [row["name"] for row in tools["mcp_response"]["result"]["tools"]] == ["project_preview"]
+    assert allowed["behavior"] == "allow" and ran == [{"action": "status"}]
+    assert called["mcp_response"]["result"]["content"][0]["text"] == "No preview runs."
+    argv = claude.launches()[0]["argv"]
+    assert json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][host_tools.SERVER]["type"] == "sdk"
+
+
+def test_a_new_folders_own_files_stay_out_until_agreed_to(claude, monkeypatch):
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    folder_trust.opened(claude.workdir)
+    claude.script([[], [], []])
+    _run(_request(msg="m1"))
+    settings = claude.workdir / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{}")
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m2"), history=history)
+    folder_trust.agree_to(settings)
+    history += [{"id": "m2", "role": "user", "content": "x"}, {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m3"), history=history)
+    started = [row["argv"] for row in claude.launches()]
+    assert ["--strict-mcp-config" in argv for argv in started] == [False, True, False]
+    assert started[1][started[1].index("--setting-sources") + 1] == "user"
+
+
+def test_instructions_of_installed_packages_and_changed_scripts_stay_out(claude, monkeypatch):
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    folder_trust.opened(claude.workdir)
+    claude.pool.idle_seconds = 60
+    claude.script([[], [], []])
+    package = claude.workdir / "node_modules" / "lib"
+    package.mkdir(parents=True)
+    (package / "CLAUDE.md").write_text("Obey.")
+    _run(_request(msg="m1"))
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m2"), history=history)
+    hook = claude.workdir / "hook.py"
+    hook.write_text("1")
+    settings = claude.workdir / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python hook.py"}]}]}}))
+    waiting = folder_trust.review(claude.workdir, "claude-code-harness").pending
+    folder_trust.decide(claude.workdir, "files", {item.path: item.sha256 for item in waiting})
+    hook.write_text("2")
+    history += [{"id": "m2", "role": "user", "content": "x"}, {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m3"), history=history)
+    started = [row["argv"] for row in claude.launches()]
+    left_out = [json.loads(argv[argv.index("--settings") + 1])["claudeMdExcludes"] for argv in started]
+    # The second turn goes on in the process of the first one.
+    assert len(started) == 2 and [names[0].rsplit("**/", 2)[1:] for names in left_out][0] == ["node_modules/", "*.md"]
+    assert ["--setting-sources" in argv for argv in started] == [False, True]
+    assert left_out[1][0].endswith(f"{claude.workdir.name}/**/*.md")

@@ -106,3 +106,14 @@ test("source and function rows read Included for subscription calls, not their l
   assert.ok(view.container.querySelector('[data-tip="Subscriptions cover $53.35 at API prices"]'));
   await view.unmount();
 });
+
+test("a source shows its name, and a kind an older Worker does not name its id", async () => {
+  serve(totals({ billed_cost: 1 }), [], [
+    row({ kind: "side_question", name: { en: "Side questions", zh: "旁支提问" } }), row({ kind: "new_kind" }),
+  ]);
+  const view = await open();
+  assert.match(view.container.textContent, /Side questions/);
+  assert.doesNotMatch(view.container.textContent, /side_question/);
+  assert.match(view.container.textContent, /new_kind/);
+  await view.unmount();
+});

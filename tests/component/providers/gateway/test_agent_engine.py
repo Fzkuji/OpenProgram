@@ -109,10 +109,17 @@ def test_claude_settings_keep_order_indent_and_come_back(homes) -> None:
     original = json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "env": {"CLAUDE_CODE_USE_BEDROCK": "1", "FOO": "bar"},
                            "theme": "dark"}, indent=4) + "\n"
     real.write_text(original, encoding="utf-8")
-    os.symlink(real, homes / "claude" / "settings.json")
+    settings = homes / "claude" / "settings.json"
+    try:
+        os.symlink(real, settings)
+    except OSError as refused:
+        if getattr(refused, "winerror", None) != 1314:
+            raise
+        real = real.rename(settings)  # a Windows account without the right to make links has no such file
+    linked = settings.is_symlink()
 
     engine.connect("claude_code", {"model": "zai/glm-5", "haiku": "deepseek/deepseek-chat"})
-    assert (homes / "claude" / "settings.json").is_symlink()
+    assert settings.is_symlink() == linked
     text = real.read_text(encoding="utf-8")
     data = json.loads(text)
     # a new key goes in as its object's first member, at the file's indent (magpie insertKey)

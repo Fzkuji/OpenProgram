@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from openprogram.host import sandbox
+from openprogram.host._platform.command_shell import msys_path
 from openprogram.state.worktree.context import reset_worktree, set_worktree
 from openprogram.state.worktree.manager import WorktreeManager, _reset_manager_for_tests
 from openprogram.state.worktree.types import WorktreeStatus
@@ -29,6 +31,9 @@ def _git(cwd, *args) -> str:
 def _init_repo(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     _git(path, "init", "-q")
+    # Who commits, where Git makes no name of the account up, as on Windows.
+    _git(path, "config", "user.name", "t")
+    _git(path, "config", "user.email", "t@t")
     (path / "a.txt").write_text("alpha\n")
     (path / "src").mkdir()
     (path / "src" / "app.py").write_text("print('hi')\n")
@@ -178,7 +183,9 @@ def test_bash_starts_in_the_worktree(bound):
     from openprogram.programs.tools.files.bash.bash import bash
 
     out = _tool_text(bash, {"command": "pwd"})
-    assert Path(out.strip().splitlines()[-1]).resolve() == Path(bound.worktree_path).resolve()
+    folder, worktree = out.strip().splitlines()[-1], Path(bound.worktree_path).resolve()
+    # Git Bash names the drive C: of Windows /c.
+    assert folder == msys_path(str(worktree)) if os.name == "nt" else Path(folder).resolve() == worktree
 
 
 def test_a_relative_read_is_checked_where_it_is_read(bound, monkeypatch):
@@ -277,6 +284,24 @@ def test_branch_worktree_actions(state, repo, monkeypatch):
     assert again["worktree"]["id"] == first["worktree"]["id"]
     rows = actions.session_worktrees_payload("s1")["worktrees"]
     assert [(row["parent_branch"], row["summary"]["files"]) for row in rows] == [("b1", [])]
+
+    from tests.support.owner_client import OWNER_SCOPE
+
+    ran = []
+    monkeypatch.setattr("openprogram.interfaces.server.routes.project_folder.prepare_worktree",
+                        lambda *args, **_kw: ran.append(args[0]))
+
+    class Socket:
+        async def send_text(self, _text):
+            pass
+
+    # The project's command for new worktrees runs for the owner alone.
+    for branch, scope in (("b3", {}), ("b4", OWNER_SCOPE)):
+        ws = Socket()
+        ws.scope = scope
+        asyncio.run(actions.handle_create_branch_worktree(ws, {"session_id": branch, "branch_id": branch}))
+        assert actions.session_worktrees_payload(branch)["worktrees"]
+    assert ran == ["b4"]
 
     monkeypatch.setattr("openprogram.runtime.conversation.session_settings.workdir.project_workdir_for",
                         lambda _sid: Path("/"))

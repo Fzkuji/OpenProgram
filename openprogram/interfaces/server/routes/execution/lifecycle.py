@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import asdict
+import json
 import logging
 from typing import Annotated, Any, Literal
 
@@ -21,6 +22,9 @@ from openprogram.runtime.events import emit_ws_frame
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 _log = logging.getLogger(__name__)
+
+#: A protected form has at most six values of 500 bytes.
+_SECURE_INPUT_BYTES = 16 * 1024
 
 
 class CounterfactualReplayRequest(BaseModel):
@@ -271,7 +275,7 @@ def register(app):
             return JSONResponse({"error": exc.code}, status_code=status)
         return JSONResponse({**state, "data": state})
 
-    async def _command(request: Request, body: dict, operation: str):
+    async def _command(request: Request, body: dict, operation: str, before_answer=None):
         payload = body or {}
         from openprogram.runtime.execution.control.submission import (
             rejected_command,
@@ -300,6 +304,7 @@ def register(app):
                 surface="rest",
                 conversation_session_id=conv_session_id,
                 prepare_steer=prepare_steer_payload,
+                before_answer=before_answer,
             )
         command_data = command.to_dict() if hasattr(command, "to_dict") else dict(command)
         has_public_snapshot = hasattr(execution, "execution_id")
@@ -343,6 +348,37 @@ def register(app):
 
         endpoint.__name__ = f"api_execution_{operation}"
         app.post(f"/api/execution/wait/{path}")(endpoint)
+
+    @app.post("/api/execution/wait/secure-input")
+    async def api_execution_wait_secure_input(request: Request):
+        """Fill in a protected form: ``values`` of a ``wait.answer`` command.
+
+        The values go to the page or command that waits for them and are left
+        out of everything else: of the command, its events, the logs and the
+        refusals. They are read here rather than by the framework, whose
+        answer to a malformed body quotes it.
+        """
+        from openprogram.runtime.execution.waits import SECURE_INPUT_ANSWER
+        from openprogram.runtime.permissions.approvals import secure_input
+
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > _SECURE_INPUT_BYTES:
+                return JSONResponse({"error": "request_too_large"}, status_code=413)
+        try:
+            body = json.loads(raw)
+            values, payload = body.pop("values"), dict(body["payload"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return JSONResponse({"error": "invalid_command"}, status_code=400)
+        body["payload"] = {**payload, "answer": dict(SECURE_INPUT_ANSWER)}
+
+        def fill_in(store, command: dict) -> None:
+            wait = command["payload"]
+            secure_input.submit(store, execution_id=command["execution_id"], wait_id=wait["wait_id"],
+                                generation=wait["generation"], values=values)
+
+        return await _command(request, body, "wait_answer", fill_in)
 
     @app.post("/api/execution/revision/draft")
     async def api_revision_draft_create(request: Request, body: dict = None):

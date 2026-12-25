@@ -15,6 +15,7 @@
  * payload is, and the preview is rebuilt from it on load.
  */
 
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import type { ChatAttachment } from "../submit/send-chat-message";
 import type { PendingImage } from "./image/image-attach";
 import type { PendingDoc } from "./strip/file-tiles";
@@ -202,7 +203,7 @@ export async function saveAttachments(
   sessionId: string,
   data: StoredAttachments,
 ): Promise<void> {
-  return putRecord(sessionId, data, () => attachmentOwnerIsClosed(sessionId));
+  return putRecord(sessionId, data, () => attachmentOwnerIsClosed(sessionId) || isPrivateChat(sessionId));
 }
 
 export async function loadAttachments(
@@ -212,6 +213,12 @@ export async function loadAttachments(
     ?? { images: [], docs: [] };
 }
 
+/** Remove the stored copy alone: the composer keeps its files and takes more. */
+export function forgetStoredAttachments(sessionId: string): Promise<void> {
+  return deleteRecord(sessionId);
+}
+
+/** Remove the attachments of a closed chat, in the composer and in the store. */
 export async function deleteAttachments(sessionId: string): Promise<void> {
   markAttachmentOwnerClosed(sessionId);
   return deleteRecord(sessionId);

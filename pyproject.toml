@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.16.1"
+version = "1.17.0"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -131,6 +131,11 @@ dependencies = [
     # searching memory need this; only writing needs the agent SDK, which
     # is imported where a writer is actually constructed.
     "tiktoken>=0.7",
+    # The ripgrep program (``rg``) the search tools run when the computer has
+    # none of its own (openprogram/host/_platform/ripgrep.py). BurntSushi/ripgrep
+    # built unmodified by Bing-su/pip-binary-factory; its own project publishes
+    # no wheels. Its major version is held because its output is parsed.
+    "ripgrep-bin>=16.0.0,<17",
 ]
 
 [project.optional-dependencies]
@@ -296,12 +301,16 @@ include = ["openprogram", "openprogram.*"]
     "programs/_host/framework/interface_commands.json",
     # The keyboard action table every surface shares (state/user/keybindings.py).
     "state/user/keybinding_actions.json",
+    # The Chinese help of the command line (interfaces/cli/help_language.py).
+    "interfaces/cli/help_zh.json",
     # The vocabulary of the tokenizer (state/tokenizer).
     "state/tokenizer/o200k_base.tiktoken",
     "host/sandbox/shims/*.cjs",
     "host/sandbox/shims/*.py",
     "host/sandbox/shims/*.sh",
     "programs/applications/browser/*.cjs",
+    # The plugin that tells what is selected in the ONLYOFFICE editor (office_editor/host.py).
+    "programs/applications/office_editor/selection/*",
     # The Meetings application package: manifest, backend and its built window
     # (the folder is not a Python package; the runner loads it from its path).
     "programs/applications/meeting/application.json",
@@ -315,6 +324,9 @@ include = ["openprogram", "openprogram.*"]
     "programs/tools/computer_use/computer_use/guides/*.md",
     # Base prompt and on-demand channel guides (runtime/context/prompt_assembly/components.py).
     "runtime/context/prompt_assembly/guides/*.md",
+    # The skills every installation has (extensions/skills/loader.py).
+    "extensions/skills/builtin/*/SKILL.md",
+    "extensions/skills/builtin/*/scripts/*.py",
     # Provider registry — endpoints/model metadata read by
     # models/providers/catalog/metadata.py and enabled_models.py.
     "models/providers/adapters/*/provider.json",
@@ -413,6 +425,7 @@ extend-immutable-calls = [
 # `openprogram worker ...` commands (worker_print is the worker's own status
 # line format) and the upgrade commands.
 "openprogram/interfaces/cli/**" = ["T201"]
+"openprogram/extensions/skills/builtin/**" = ["T201"]
 "openprogram/operations/self_update/control/dev_release.py" = ["T201"]
 "openprogram/operations/worker/lifecycle.py" = ["T201"]
 "openprogram/operations/worker/runner.py" = ["T201"]

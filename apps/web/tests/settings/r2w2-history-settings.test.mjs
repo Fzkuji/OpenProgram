@@ -45,7 +45,7 @@ installLoader({
     "/components/ui/copy-button.tsx": `import { createElement as h } from "react"; export const CopyButton = ({ value, label }) => h("button", { type: "button", "aria-label": label, "data-copy": value }, "Copy");`,
     "/components/ui/checkbox.tsx": `import { createElement as h } from "react"; export const Checkbox = ({ checked, onCheckedChange, ...p }) => h("input", { type: "checkbox", checked: Boolean(checked), onChange: (e) => onCheckedChange?.(e.target.checked), ...p });`,
     "/components/ui/confirm-dialog.tsx": `export const ConfirmDialog = () => null; export const confirmAction = async () => true;`,
-    "/lib/net/fetch-client.ts": `export const jsonFetch = async (url, init) => {
+    "/lib/net/fetch-client.ts": `export class HttpError extends Error {} export const jsonFetch = async (url, init) => {
       const r = await globalThis.fetch(url, init);
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();

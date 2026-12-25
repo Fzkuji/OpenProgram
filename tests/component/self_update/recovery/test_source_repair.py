@@ -10,6 +10,7 @@ import pytest
 from tests.component.self_update.verification import test_diagnosis as _test_diagnosis
 from tests.component.agent import async_job_support as _async_job_support
 from tests.component.programs.tools import test_self_update_tools as _test_self_update_tools
+from tests.support.needs import macos_source_update
 from tests.support.waiting import wait_until
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
@@ -47,6 +48,7 @@ def _start():
     assert recover_pending_updates() is True
 
 
+@macos_source_update
 def test_diagnosis_continues_to_isolated_source_repair(diagnosis_environment, monkeypatch):
     store, runner, calls, update_id = diagnosis_environment
     _turn(diagnosis_environment, monkeypatch)
@@ -89,6 +91,7 @@ def test_owner_approved_protected_paths_do_not_block_an_in_scope_repair(diagnosi
     assert set(result["candidate"]["changed_paths"]) == {"feature.txt", "scripts/release/owner.sh"}
 
 
+@macos_source_update
 @pytest.mark.parametrize("diagnosis_environment", [{"owner_protected_change": True}], indirect=True)
 def test_repair_may_edit_what_used_to_be_a_protected_path(diagnosis_environment, monkeypatch):
     _turn(diagnosis_environment, monkeypatch, edit=dict(
@@ -98,6 +101,7 @@ def test_repair_may_edit_what_used_to_be_a_protected_path(diagnosis_environment,
     assert "protected" not in str(result.get("reason", "")), result
 
 
+@macos_source_update
 @pytest.mark.parametrize("edit", [
     dict(path="../outside", old_text=None, new_text="bad"),
     dict(path=".git/config", old_text=None, new_text="bad"),
@@ -168,6 +172,7 @@ def test_stopping_after_model_completion_reaps_test(diagnosis_environment, monke
     assert store.load(update_id).state.phase.value == "rolled_back"
 
 
+@macos_source_update
 def test_expired_repair_never_resets_deadline(diagnosis_environment, monkeypatch):
     from types import SimpleNamespace
     from openprogram.operations.self_update.repair import source_repair
@@ -181,6 +186,7 @@ def test_expired_repair_never_resets_deadline(diagnosis_environment, monkeypatch
     assert _result(diagnosis_environment) == result
 
 
+@macos_source_update
 def test_legacy_request_does_not_acquire_repair_permissions(diagnosis_environment, monkeypatch):
     from openprogram.operations.self_update.repair import source_repair
     store, _, _, update_id = diagnosis_environment
@@ -202,6 +208,7 @@ def test_legacy_request_does_not_acquire_repair_permissions(diagnosis_environmen
     assert not source_repair._path(store, record, "request").exists()
 
 
+@macos_source_update
 @pytest.mark.parametrize("damage", ["claim", "prompt", "tools", "owner", "followup", "valid"])
 def test_restored_repair_queue_checks_frozen_authority(diagnosis_environment, monkeypatch, damage):
     from openprogram.runtime.jobs.runner import JobRunner
@@ -241,6 +248,7 @@ def test_restored_repair_queue_checks_frozen_authority(diagnosis_environment, mo
         recovered.shutdown()
 
 
+@macos_source_update
 def test_partial_materialization_is_retained_and_not_replayed(diagnosis_environment, monkeypatch):
     from openprogram.operations.self_update.repair import repair_candidate
     store, _, _, update_id = diagnosis_environment
@@ -318,6 +326,7 @@ def test_source_repair_has_only_pinned_read_tools():
                              source="self_update_repair", exposure_filter=False) == []
 
 
+@macos_source_update
 def test_corrupt_pointer_still_cancels_running_repair_job(diagnosis_environment, monkeypatch):
     import threading
     from openprogram.runtime.conversation.turn_runtime import TurnResult
@@ -367,6 +376,7 @@ def test_packaged_python_can_run_read_only_candidate_tests(diagnosis_environment
     assert result["status"] == "candidate_ready", result
 
 
+@macos_source_update
 def test_restart_reconciles_completed_diagnosis_before_clearing_pointer(diagnosis_environment, monkeypatch):
     from openprogram.operations.self_update.repair import diagnosis
     from openprogram.operations.self_update.repair import source_repair

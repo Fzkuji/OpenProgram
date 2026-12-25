@@ -1,0 +1,142 @@
+<title>用户自己的多台电脑</title>
+<meta name="description" content="已配对的电脑如何通过逐项三方比较保持相同配置，以及会话如何连同记录、文件和项目在它们之间移动。">
+<h1>用户自己的多台电脑</h1>
+<p>两台已配对的电脑可以保持相同配置，会话也可以从一台移动到另一台。两者都使用<a href="remote-openprogram.html">配对</a>得到的设备凭据，在两个 Worker 之间直接进行。用户的操作和所见，参见<a href="../../../interfaces/your-computers.html">你的多台电脑</a>。</p>
+
+<h2 id="who">哪些电脑，由哪一方执行</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">问题</th><th scope="col">回答</th></tr></thead>
+<tbody>
+<tr><th scope="row">什么是自己的电脑？</th><td>已配对、并且用户说过是自己的 OpenProgram：该机器的 <code translate="no">mine</code> 为 true，与<a href="remote-openprogram.html#my-devices">我的设备</a>使用同一个答复，没有第二份列表。只在 mesh 中出现的电脑不属于此列</td></tr>
+<tr><th scope="row">还没有说过是谁的？</th><td>不提供这台电脑；页面、终端和命令行会说明，并指向<strong>设置 → 设备</strong>中的提问（<code translate="no">not_asked</code>）。只连接这台电脑的配对完全不提供（<code translate="no">not_mine</code>）。开发版不保存设备列表，因此既不提问，也不提供任何电脑</td></tr>
+<tr><th scope="row">谁能得到密钥？</th><td>只有在响应方的设备列表中 <code translate="no">mine</code> 也为 true 的电脑。对其他电脑，比较会在不含密钥的情况下继续，并说明原因（<code translate="no">not_mine_there</code>）</td></tr>
+<tr><th scope="row">凭据发往哪里？</th><td>只发往刚刚证明凭据由自己签发的那台电脑所在的地址（<a href="remote-openprogram.html#identity">证明</a>）。旧地址上的其他电脑不会收到任何内容。每次请求前都会重新读取这台电脑是谁的、是否仍在列表中，因此移除也会终止正在进行的移动</td></tr>
+<tr><th scope="row">由哪一方执行？</th><td>持有凭据的一方，两个方向都由它执行。另一方只响应请求，因此配对一次即可，两方不会互相冲突</td></tr>
+<tr><th scope="row">两方都持有凭据？</th><td>先开启的一方执行；另一方会被 <code translate="no">other_side</code> 拒绝</td></tr>
+<tr><th scope="row">谁可以启动？</th><td>这台电脑的所有者。页面使用的路由不会转发到其他机器。所有路由都需要所有者的完整权限：受限密钥或只用于一个会话的连接会被拒绝</td></tr>
+</tbody>
+</table>
+
+<h2 id="parts">组成</h2>
+<p>全部位于 <code translate="no">openprogram/operations/own_computers/</code>；路由、命令行和自动执行都调用它。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">模块</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">items</code></th><td>哪些内容可以共享，逐项读写，以及某项不同步的原因</td></tr>
+<tr><th scope="row"><code translate="no">sharing</code> <code translate="no">answers</code></th><td>执行方的比较、写入和撤销；另一方的响应</td></tr>
+<tr><th scope="row"><code translate="no">conversation</code> <code translate="no">project_files</code></th><td>把会话打包为一个文件，把其项目的 Git 状态或文件打包为另一个文件</td></tr>
+<tr><th scope="row"><code translate="no">departures</code> <code translate="no">arrivals</code> <code translate="no">moves</code></th><td>移出、接收，以及连接两者的移动过程</td></tr>
+<tr><th scope="row"><code translate="no">kept</code> <code translate="no">computer</code></th><td>保存的状态；发往另一台电脑的请求</td></tr>
+</tbody>
+</table>
+
+<h2 id="setup">相同配置</h2>
+<p>一个项目是一项设置、一个技能文件夹、一个命令文件、一个 MCP 服务器、一个指令文件、一个模型服务或一个密钥。执行方为每个项目保存两台电脑上次共有的摘要，即<em>基准</em>，然后比较三个值：这里、那里和基准。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">相对基准的改动</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">只有这里</th><td>发送；移除也是一种改动</td></tr>
+<tr><th scope="row">只有那里</th><td>接收</td></tr>
+<tr><th scope="row">两边都有，或没有基准且内容不同</th><td>等待选择。不以时间戳决定，因为两台电脑的时钟不同</td></tr>
+<tr><th scope="row">没有基准且只有一边有</th><td>发送到缺少它的一边，绝不视为移除</td></tr>
+</tbody>
+</table>
+<p>先比较摘要，只传输有改动的项目的内容。只有当摘要仍与比较时相同才会写入，因此期间的改动会保留，并等待下一次。</p>
+<p>移除超过十项，或移除三项以上且该类别一项不剩时，会等待查看，因为丢失的文件夹看起来与移除相同。用户看过比较结果后才会执行这些移除。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪些设置</th><td>每项设置都在 <code translate="no">items</code> 的共享列表或本机列表中；两者都没有时测试失败</td></tr>
+<tr><th scope="row">两个版本</th><td>每一方都列出自己认识的设置。只有较新一方才有的设置保持不动，因此缺少它不算移除</td></tr>
+<tr><th scope="row">无法读取的文件</th><td>两边都不处理该类别，并在 <code translate="no">notices</code> 中注明；基准保持不变</td></tr>
+<tr><th scope="row">链接</th><td>不会通过技能或命令文件夹中的链接写入。链接形式的 <code translate="no">AGENTS.md</code> 写入其实际所在位置</td></tr>
+<tr><th scope="row">hook</th><td>如果其中按路径指定的程序在接收方不存在，则不同步</td></tr>
+<tr><th scope="row">项目中的机密</th><td>MCP 服务器不含机密的值，只列出其名称。变量和请求头按名称（<code translate="no">PGPASSWORD</code>、<code translate="no">MYSQL_PWD</code>）或按内容形式判断是否为机密。命令、地址或 hook 如果给这类名称赋值，例如 <code translate="no">--password x</code>，在共享密钥之前整项不同步；含有可识别密钥的文本也是如此。用已知程序的短选项给出密码的命令同样如此，例如 <code translate="no">mysql -px</code> 和 <code translate="no">sshpass -p x</code>。给其他程序的、旁边没有名称的密码无法识别</td></tr>
+<tr><th scope="row">密钥</th><td>只在自己的电脑之间，且须满足三个条件：在这里选择、那里打开 <code translate="no">own_computers.give_keys</code>、使用 https 或环回地址。响应方自行检查其设置。从不提供登录状态：两台电脑续期同一登录会使对方失效</td></tr>
+<tr><th scope="row">撤销</th><td>每次执行都保存被替换的内容，两边各自保存自己的。撤销只写回仍为该次写入值的项目，并标记为保持不同</td></tr>
+<tr><th scope="row">时机</th><td>连接时、共享的主题最后一次改动五秒后，以及连接期间每五分钟。没有开启共享的配对时不运行任何任务</td></tr>
+</tbody>
+</table>
+
+<h2 id="move">移动会话</h2>
+<ol class="flow fig-narrow">
+  <li><strong>计划</strong><small>哪些一起移动，哪些留下，项目可以放在哪里；不写入任何内容</small></li>
+  <li><strong>打包</strong><small>会话，以及另一方没有的提交</small></li>
+  <li><strong>传输</strong><small>每部分 8 MB；中断后从已到达的部分继续</small></li>
+  <li><strong>写入</strong><small>先以新的 id 写入会话，再写入项目</small></li>
+  <li class="flow-end"><strong>归档</strong><small>来源归档，并注明新的位置</small></li>
+</ol>
+<p>只有在另一方确认之后，来源才会归档。重复执行完成步骤会得到相同结果，因此丢失的响应可以再次请求；取消时也会询问，会话已到达时拒绝取消。</p>
+<p>随进程中断的完成步骤会继续：在 Worker 下次启动之后（<code translate="no">arrivals.go_on</code>，仅当 <code translate="no">arriving</code> 中仍有内容时），或在再次请求时；项目就位之后，取消也会使它继续。<code translate="no">making.json</code> 记录进行到哪一步。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">中断时机</th><th scope="col">下一次执行的处理</th></tr></thead>
+<tbody>
+<tr><th scope="row">正在生成会话</th><td>重新生成。会话在最后一步之前带有字段 <code translate="no">arriving</code>，不出现在任何列表和搜索中</td></tr>
+<tr><th scope="row">正在放置项目</th><td>移除已开始创建、尚未告知任何人的新文件夹或 worktree，然后重新创建。对于只需前进的项目，如果文件已是传来的内容，则视为已放置</td></tr>
+<tr><th scope="row">项目已就位</th><td>保留文件夹，完成其余步骤</td></tr>
+</tbody>
+</table>
+<p>对同一次移动，Worker 只自动执行一次；失败后等待重试。如果消息或文件有改动，重试时会重新打包，除非项目已经就位。如果来源期间有新消息或文件有变化，则不归档，并在结果中说明。</p>
+
+<h3 id="conversation">会话</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">形式</th><td>包含记录行和已保存文件的 ZIP 文件，使用<a href="../runtime/README.html">记录存储</a>的导出功能。字段、空间和文档都在列表中列明；其余内容留下</td></tr>
+<tr><th scope="row">消息中的文件夹</th><td>会话自己的文件夹在打包时替换为标记，到达后替换为当地文件夹和当地的路径分隔符。其他路径保持原文</td></tr>
+<tr><th scope="row">不适用的内容</th><td>那台电脑没有的模型、智能体或权限模式，会替换为它的默认值。外部智能体的会话留下；它以文本形式得到历史</td></tr>
+<tr><th scope="row">智能体</th><td>随下一条消息得知一次新的电脑、系统和文件夹</td></tr>
+<tr><th scope="row">移回</th><td>只有当移回的会话包含已归档那份的每一条消息时，才移除那一份</td></tr>
+</tbody>
+</table>
+
+<h3 id="project">项目</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">打包</th><td>用一个临时裸仓库借用项目的对象。未提交和未跟踪的文件在其中成为一个提交，再由 Git bundle 连同分支一起带走，不含另一方已列出的提交。不改动项目的索引、引用和 hook</td></tr>
+<tr><th scope="row">不包含</th><td>文件夹中的其他仓库、贮藏（stash）、其他分支，以及 Git 忽略的内容。未提交的文件超过 4 GB 时，在打包之前就会拒绝</td></tr>
+<tr><th scope="row">可选的被忽略文件</th><td>单个文件最大 1 MB，最多 40 个，以及 <code translate="no">.openprogram</code> 中项目自己的命令。它们使用单独的包，只通过 https 或环回地址传输，并且只在没有同名文件时写入</td></tr>
+<tr><th scope="row">信任</th><td>对项目自带指令和命令的答复，在那里适用于一起移动过去的文件。原本就在那里的项目保留对其他文件的答复</td></tr>
+<tr><th scope="row">那里的同一项目</th><td>按历史中最初的提交查找，不按文件夹名称</td></tr>
+<tr><th scope="row"><code translate="no">forward</code></th><td>仅当那里没有改动、分支相同，且其提交是祖先时可用。写入前会再检查一次。如果会替换那里未提交的文件，包括被 Git 忽略的文件，则不改动任何内容（<code translate="no">in_the_way</code>），由用户选择其他位置</td></tr>
+<tr><th scope="row"><code translate="no">worktree</code></th><td>在项目旁新建分支和文件夹</td></tr>
+<tr><th scope="row"><code translate="no">new</code></th><td>新建的或空的文件夹，包含分支和去除凭据的远程地址。已存在且有内容的文件夹会被拒绝</td></tr>
+<tr><th scope="row">没有 Git</th><td>文件作为一个提交传输，新文件夹带有包含该提交的 Git 历史。移回时，只有原文件夹此后没有改动，才会替换它</td></tr>
+</tbody>
+</table>
+<p>未提交的文件到达后仍是未提交状态。不会带走来源仓库的 hook 和过滤器。</p>
+
+<h2 id="state">保存的状态</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">位置</th><th scope="col">内容</th><th scope="col">包含在备份中</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">own-computers.json</code></th><td>每台电脑：是否开启、共享的内容、基准摘要、上次结果</td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">own-computers/runs</code></th><td>最近 20 次执行，以及它们替换的内容</td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">own-computers/moves</code> <code translate="no">arriving</code> <code translate="no">leaving</code></th><td>移动记录，保留 30 天；传输中的部分，保留七天</td><td>否</td></tr>
+<tr><th scope="row">会话字段</th><td><code translate="no">continued_on</code> 和 <code translate="no">continued_from</code></td><td>随会话</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">取舍</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">未采用</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">经过账号或存储服务</th><td>OpenProgram 不运营任何服务，而服务会保存这些内容</td></tr>
+<tr><th scope="row">以最新的改动为准</th><td>会不加提示地丢失另一处改动，而且时钟不同</td></tr>
+<tr><th scope="row">同一会话在两台电脑上同时写入</th><td>运行中的命令、文件和权限属于一台电脑。需要实时查看时，直接打开那台电脑上的会话</td></tr>
+<tr><th scope="row">一次移动多个会话</th><td>每次移动都要决定项目放在哪里，而同一项目的两个会话会需要同一个位置</td></tr>
+<tr><th scope="row">会话的其他工作文件夹</th><td>每个都是在那里有自己位置和改动的项目。计划中会列出它们，在那边重新添加即可</td></tr>
+<tr><th scope="row">用户创建的智能体</th><td>它们的记忆、常驻工作和聊天应用属于一台电脑，否则会重复运行</td></tr>
+<tr><th scope="row">把分支推送到 Git 托管服务</th><td>需要远程仓库，并会公开未完成的工作</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">实现状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">已实现</th><td>相同配置和会话移动，适用于网页、桌面 App、手机布局、终端界面和命令行</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="remote-openprogram.html">远程 OpenProgram 机器</a> · <a href="../../../interfaces/your-computers.html">你的多台电脑</a></p>

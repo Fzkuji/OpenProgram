@@ -3,8 +3,9 @@
 // An Input for a secret (an API key, a token): masked, in the mono face, with
 // an icon button at its end that shows or hides what was typed. While it is
 // masked, a value of eight characters or more shows its last four before the
-// button, so a pasted key can be told from another. The value stays in the
-// field; nothing here reads a stored secret back.
+// button, so a pasted key can be told from another; `ending={false}` leaves
+// them out, for a password. The value stays in the field; nothing here reads a
+// stored secret back.
 import * as React from "react"
 import { EyeIcon, EyeOffIcon } from "lucide-react"
 
@@ -15,12 +16,12 @@ import { cn } from "@/lib/utils"
 
 const SecretInput = React.forwardRef<
   HTMLInputElement,
-  Omit<React.ComponentProps<"input">, "type">
->(({ className, ...props }, ref) => {
+  Omit<React.ComponentProps<"input">, "type"> & { ending?: boolean }
+>(({ className, ending = true, ...props }, ref) => {
   const { text } = useTranslation()
   const [shown, setShown] = React.useState(false)
   const value = typeof props.value === "string" ? props.value : ""
-  const tail = !shown && value.length >= 8 ? value.slice(-4) : ""
+  const tail = ending && !shown && value.length >= 8 ? value.slice(-4) : ""
   return (
     <div data-slot="secret-input" className="relative w-full min-w-0">
       <Input

@@ -984,7 +984,8 @@
   color: var(--text-bright);
   background: var(--bg-hover);
 }
-.overviewBtn + .menuBtn { margin-left: 0; }
+.overviewBtn + .menuBtn,
+.menuBtn + .menuBtn { margin-left: 0; }
 /* 主菜单 ⋮ —— Chrome 右端那颗。占据 strip 最右预留列：margin-left:auto
    把它推到右缘（＋号因此回到紧跟末位 tab 的自然位置），几何与 ＋号同款
    （28px 圆钮、居中、悬停才有底色）。 */
@@ -1005,6 +1006,7 @@
   flex-shrink: 0; /* tab 压缩时菜单钮不缩、永远可见 */
 }
 .menuBtn:hover,
+.menuBtn[aria-pressed="true"],
 .menuBtn[data-state="open"] {
   color: var(--text-bright);
   background: var(--bg-hover);

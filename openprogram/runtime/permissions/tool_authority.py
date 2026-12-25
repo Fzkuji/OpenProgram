@@ -18,6 +18,8 @@ from openprogram.state.authority import AuthorityDecision, decide_capability, no
 _READ_TOOLS = {
     "read", "read_file", "grep", "glob", "list", "list_files",
     "read_conversation", "list_agents", "list_jobs",
+    # Passages of the files, pages and notes the owner added to a collection.
+    "search_knowledge",
     # Attaching a file to the turn's own conversation is replying with it,
     # not a send to a third party. It shows the file's bytes to whoever
     # the turn answers, the same reach as reading it and quoting it, so it
@@ -30,7 +32,7 @@ _READ_TOOLS = {
 # ``fs.read``.
 _MEMORY_READ_TOOLS = {"memory_search", "memory_get"}
 _WRITE_TOOLS = {
-    "write", "write_file", "edit", "edit_file", "apply_patch",
+    "write", "write_file", "edit", "edit_file", "apply_patch", "translate_document",
     "worktree_create", "worktree_merge", "worktree_discard", "worktree_keep",
 }
 _PROCESS_TOOLS = {
@@ -45,8 +47,8 @@ _NETWORK_TOOLS = {
 _CHAT_REPLY_TOOLS = {"chat_send"}
 _REPLY_LOCAL_TOOLS = {
     "task_start", "task_step", "task_list", "open_work", "enter_plan_mode",
-    "exit_plan_mode", "clarify", "skill", "help", "tool_search", "job_output",
-    "job_stop", "close_agent",
+    "exit_plan_mode", "clarify", "request_secure_input", "skill", "help", "tool_search", "job_output",
+    "job_stop", "close_agent", "research_plan", "research_sources", "research_report",
 }
 
 

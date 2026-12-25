@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import io
 import itertools
 import logging
 import mimetypes
@@ -16,7 +17,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.text_encoding import wide_encoding
+from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
 from openprogram.state.worktree.path_resolve import resolve_path
 
 _log = logging.getLogger(__name__)
@@ -48,6 +49,9 @@ _DESCRIPTION = (
     "- PDF files are read as extracted text, one `[page N]` block per page. "
     "For PDFs `offset` and `limit` are PAGES (1-based; default: first "
     f"{PDF_PAGES_DEFAULT} pages).\n"
+    "- Word, OpenDocument text and RTF files are read as Markdown lines, presentations (.pptx, .ppt, .odp) as one "
+    "block per slide with speaker notes (`offset` and `limit` are SLIDES), workbooks (.xlsx, .xls, .ods) as rows "
+    "with each cell's value and formula, then merged ranges, comments and charts (`cells` picks a sheet and range).\n"
     "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, on macOS HEIC) are shown to you. A large one is scaled down, and the "
     "result says its original size; `region` then shows one part in full size.\n"
     "- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents."
@@ -137,6 +141,7 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
     the line default gets the first PDF_PAGES_DEFAULT pages."""
     try:
         from pypdf import PdfReader
+        from pypdf.errors import FileNotDecryptedError
     except ImportError:
         return (
             "Error: PDF reading is unavailable in this installation; "
@@ -146,6 +151,9 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
     try:
         reader = PdfReader(filesystem_path(file_path))
         total = len(reader.pages)
+    except FileNotDecryptedError:
+        from ._office import PASSWORD
+        return f"# {file_path} (PDF)\nIts text cannot be read: {PASSWORD}."
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
 
@@ -194,9 +202,11 @@ def _read_pdf(file_path: str, offset: int, limit: int) -> str:
         used_q += joined_q
 
     if not any_text:
-        return (f"Error: {file_path}: PDF 无文本层 — pages {start + 1}-{end} "
+        return (f"Error: {file_path}: this PDF has no text layer — pages {start + 1}-{end} "
                 f"of {total} contain no extractable text (likely a scanned "
-                "image PDF; OCR is required to read it).")
+                "image PDF; OCR is required to read it). To see the pages, "
+                "draw them as pictures with convert.pages of the office-files "
+                "skill and read those.")
 
     shown_end = truncated_at or end
     body = "\n\n".join(chunks)
@@ -299,7 +309,8 @@ def _mark_read_baseline(file_path: str) -> None:
 def execute(file_path: str,
             offset: int | None = 1,
             limit: int | None = MAX_LINES_DEFAULT,
-            region: list[int] | None = None) -> Any:
+            region: list[int] | None = None,
+            cells: str | None = None) -> Any:
     """Read a file and return its contents with line numbers.
 
     Args:
@@ -310,6 +321,8 @@ def execute(file_path: str,
             For PDF files this is the number of PAGES (default 20).
         region: For an image: [left, top, right, bottom] in pixels of the
             original, to see that part in full size. Null shows it all.
+        cells: For a workbook: "Sheet1", "A1:F40" or "Sheet1!A1:F40".
+            Null shows every sheet from its first row.
     """
     if region is not None and len(region) != 4:
         return "Error: region is [left, top, right, bottom], in pixels of the image"
@@ -321,9 +334,13 @@ def execute(file_path: str,
     # An SSH conversation reads the remote disk.
     from ._remote import is_mesh_uri, mesh_read, remote_target
     _remote_fs = remote_target()
-    if _remote_fs is not None:
-        from . import _remote
-        return _remote.read(_remote_fs, file_path, offset, limit, region)
+    from . import _remote
+    # A file attached to the conversation is on this computer, wherever the conversation works.
+    kept = _remote.kept_here(file_path) if _remote_fs is not None else None
+    if kept is not None:
+        file_path = kept
+    elif _remote_fs is not None:
+        return _remote.read(_remote_fs, file_path, offset, limit, region, cells)
     if is_mesh_uri(file_path):
         if region is not None:
             return _NO_REGION.format(file_path)
@@ -381,6 +398,14 @@ def execute(file_path: str,
         return numbered_page(
             fifo_out.splitlines(), offset, limit,
             shown=file_path, path=file_path, warning=outside_warning)
+
+    from . import _office
+    if _office.is_office(file_path, native):
+        _mark_read_baseline(file_path)
+        return _office.read_office(native, st.st_size, offset, limit, cells,
+                                   shown=file_path, path=file_path, warning=outside_warning)
+    if cells:
+        return _office.NO_CELLS.format(file_path)
 
     if _is_pdf(file_path):
         _mark_read_baseline(file_path)
@@ -487,6 +512,38 @@ def _is_not_utf8(file_path: str, lines: int) -> bool:
     return False
 
 
+def _legacy_text(file_path: str) -> tuple[str, str] | None:
+    """``(text, what the model is told)`` of a file that is not UTF-8 and whose encoding is
+    declared or is the system's code page. ``None`` for UTF-8 and for an unknown encoding."""
+    native = filesystem_path(file_path)
+    try:
+        utf8 = codecs.getincrementaldecoder("utf-8")()
+        with open(native, "rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                utf8.decode(chunk)
+        utf8.decode(b"", final=True)
+        return None
+    except UnicodeDecodeError:
+        pass
+    with open(native, "rb") as stream:
+        return legacy_text(stream.read())
+
+
+def legacy_text(raw: bytes) -> tuple[str, str] | None:
+    """:func:`_legacy_text` for bytes known not to be UTF-8."""
+    try:
+        file = file_text(raw)
+    except UndecodableText as exc:
+        return (decoded(raw), f"[this file {exc}]") if exc.mixed else None
+    if file.declared:
+        return file.text, f"[this file is in {file.name}, as it declares; an edit keeps this encoding]"
+    note = f"this file is not UTF-8 and states no encoding; it is shown in {file.name}"
+    if file.also:
+        return file.text, (f"[{note}, the code page of this system. Its bytes fit {' and '.join(file.also)} too, "
+                           "so text that looks garbled is in one of these]")
+    return file.text, f"[{note}, and an edit keeps this encoding]"
+
+
 def _read_text_streamed(
     file_path: str,
     offset: int,
@@ -516,7 +573,11 @@ def _read_text_streamed(
         wide = wide_encoding(first)
         # Each of these reads the byte order mark and leaves it out, as edit does.
         encoding = wide[0][:6] if wide else "utf-8-sig" if first.startswith(codecs.BOM_UTF8) else "utf-8"
-        with open(filesystem_path(file_path), "r", encoding=encoding, errors="replace") as f:
+        legacy = _legacy_text(file_path) if encoding == "utf-8" and file_size <= _MAX_BASELINE_BYTES else None
+        if legacy:
+            warning = f"{warning}\n{legacy[1]}" if warning else legacy[1]
+        with (io.StringIO(legacy[0], newline=None) if legacy
+              else open(filesystem_path(file_path), "r", encoding=encoding, errors="replace")) as f:
             for line_idx, (line_text, raw_chars) in enumerate(_iter_bounded_lines(f, MAX_LINE_LENGTH + 1)):
                 total = line_idx + 1
                 if line_idx < start:
@@ -535,7 +596,7 @@ def _read_text_streamed(
     except Exception as e:
         return f"Error reading {file_path}: {type(e).__name__}: {e}"
 
-    if not wide and any("\ufffd" in text for text in window) and _is_not_utf8(file_path, start + len(window)):
+    if not wide and not legacy and any("\ufffd" in text for text in window) and _is_not_utf8(file_path, start + len(window)):
         warning = f"{warning}\n{_NOT_UTF8}" if warning else _NOT_UTF8
 
     # Record the full-file baseline whenever the file is within the bounded fingerprint size

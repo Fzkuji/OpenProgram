@@ -76,11 +76,20 @@ def _cmd_add(
         )
     except (WorktreeError, ValueError) as exc:
         return emit_error(str(exc), as_json=as_json)
+    from openprogram.interfaces.cli.commands.conversations.project_folder import prepare_made_worktree
     if as_json:
-        emit_json(wt.to_dict())
+        emit_json({**wt.to_dict(), "prepare": prepare_made_worktree(wt.worktree_path, follow_output=False)})
     else:
-        print(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})")
+        print(f"Created worktree {wt.id} on branch {wt.branch_name} ({wt.worktree_path})", flush=True)
+        prepare_made_worktree(wt.worktree_path, follow_output=True)
     return 0
+
+
+def _tell_results(wt) -> None:
+    from openprogram.state.worktree.results import told
+
+    if said := told(wt):
+        print(said)
 
 
 def _cmd_merge(
@@ -109,6 +118,7 @@ def _cmd_merge(
         emit_json(wt.to_dict())
     else:
         print(f"Merged worktree {wt.id} ({wt.status.value}, sha={wt.merge_sha or '-'})")
+        _tell_results(wt)
     return 0
 
 
@@ -123,13 +133,14 @@ def _cmd_discard(
 
     mgr = get_manager()
     try:
-        wt = mgr.discard_worktree(worktree_id, force=force, delete_branch=not keep_branch)
+        wt = mgr.discard_worktree(worktree_id, force=force, delete_branch=not keep_branch, keep_results=True)
     except (WorktreeError, ValueError) as exc:
         return emit_error(str(exc), as_json=as_json)
     if as_json:
         emit_json(wt.to_dict())
     else:
         print(f"Discarded worktree {wt.id} ({wt.status.value})")
+        _tell_results(wt)
     return 0
 
 

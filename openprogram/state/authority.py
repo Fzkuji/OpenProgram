@@ -211,7 +211,7 @@ _AUTHORITY_FIELDS = (
 
 def normalize_authority(value: Mapping[str, Any] | Any) -> dict[str, Any]:
     """Validate and copy authority fields; return {} when incomplete."""
-    raw = value if isinstance(value, Mapping) else {
+    raw = value if isinstance(value, (dict, Mapping)) else {
         key: getattr(value, key, None) for key in _AUTHORITY_FIELDS
     }
     strings = {key: raw.get(key) for key in _AUTHORITY_FIELDS}
@@ -317,7 +317,18 @@ def render_model_input(
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+#: On a user node: why a hook kept the message from the model (``turn_runtime.hook_context``).
+REFUSED_BY_HOOK = "refused_by_hook"
+
+
+def refused_text(value: Mapping[str, Any] | Any) -> str:
+    """What a request says in place of a message a hook refused, ``""`` for any other message."""
+    reason = value.get(REFUSED_BY_HOOK) if isinstance(value, (dict, Mapping)) else None
+    return f"[A hook kept this message from you: {reason}]" if reason else ""
+
+
 def render_model_input_from(value: Mapping[str, Any] | Any, content: str) -> str:
+    content = refused_text(value) or content
     # The JSON envelope exists to attribute channel speech; a node with no
     # authority metadata is the local owner's own turn (or pre-authority
     # history) and renders as plain text — wrapping it would present the
@@ -340,6 +351,7 @@ def render_outside_input(value: Mapping[str, Any] | Any, content: str) -> str:
     keeps the message in its own transcript, where the person reads it again.
     Anyone else's, a channel's full-access members' included, still go in the
     envelope, so the agent can tell who spoke and no one passes for the owner."""
+    content = refused_text(value) or content
     authority = normalize_authority(value)
     if not authority or authority.get("speaker_id") == LOCAL_OWNER_SPEAKER:
         return content

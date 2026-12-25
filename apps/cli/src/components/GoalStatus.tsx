@@ -4,6 +4,7 @@ import type { BackendClient, ConnectionState } from '../ws/client.js';
 import { backendBase, backendFetch } from '../utils/backend.js';
 import { usePanelWidth } from '../utils/useTerminalWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
+import { tr } from '../i18n.js';
 
 interface GoalSnapshot {
   execution_id?: string;
@@ -62,10 +63,10 @@ function useGoalView(client: BackendClient, sessionId?: string): GoalView {
         const response = await backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
           signal: AbortSignal.any([own.signal, AbortSignal.timeout(10000)]),
         });
-        if (!response.ok && response.status !== 404) throw new Error('Goal read failed');
+        if (!response.ok && response.status !== 404) throw new Error(tr('Goal read failed', '读取目标失败'));
         const body = response.status === 404 ? null : await response.json() as { goal?: unknown; execution?: GoalView['execution'] } | null;
         const value = response.status === 404 ? null : snapshot(body?.goal);
-        if (value === undefined) throw new Error('Invalid Goal snapshot');
+        if (value === undefined) throw new Error(tr('Invalid Goal snapshot', '目标快照无效'));
         if (!alive || current !== request || own.signal.aborted) return;
         // An unversioned absence cannot erase a live update received in flight.
         if (value !== null || events === atStart) apply(value, body?.execution);
@@ -125,9 +126,9 @@ export function GoalStatus({ client, sessionId }: { client: BackendClient; sessi
   const finished = Number(task?.done) || 0;
   const progress = task ? (step ? `${step} ${Math.min(finished + 1, Number(task.total))}/${task.total}` : `${finished}/${task.total}`)
     : checklist.length ? `${checklist.filter((item) => item?.done).length}/${checklist.length}` : '';
-  const saved = g ? 'last confirmed' : 'no snapshot';
-  const freshness = view.connection !== 'connected' ? `offline · ${saved}`
-    : view.failed ? `refresh failed · ${saved}` : view.loading ? 'refreshing' : '';
+  const saved = g ? tr('last confirmed', '上次确认') : tr('no snapshot', '没有快照');
+  const freshness = view.connection !== 'connected' ? tr(`offline · ${saved}`, `离线 · ${saved}`)
+    : view.failed ? tr(`refresh failed · ${saved}`, `刷新失败 · ${saved}`) : view.loading ? tr('refreshing', '正在刷新') : '';
   const doneCount = task ? finished : checklist.filter((item) => item?.done).length;
   const totalCount = task ? Number(task.total) : checklist.length;
   const barWidth = 6;
@@ -150,7 +151,7 @@ export function GoalStatus({ client, sessionId }: { client: BackendClient; sessi
     >
       <Box>
         <Text color={warn ? colors.warning : colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">
-          {['Goal', g ? clean(g.status) : '', typeof g?.phase === 'string' ? clean(g.phase) : '', progress, pending ? `${pending} pending` : '', freshness].filter(Boolean).join(' · ')}
+          {[tr('Goal', '目标'), g ? clean(g.status) : '', typeof g?.phase === 'string' ? clean(g.phase) : '', progress, pending ? tr(`${pending} pending`, `${pending} 个待处理`) : '', freshness].filter(Boolean).join(' · ')}
         </Text>
         {totalCount > 0 ? (
           <Box marginLeft={1} flexShrink={0}>
@@ -159,13 +160,13 @@ export function GoalStatus({ client, sessionId }: { client: BackendClient; sessi
           </Box>
         ) : null}
       </Box>
-      <Text backgroundColor={colors.surface.subtle} wrap="truncate-end">{typeof g?.text === 'string' ? clean(g.text) : 'Goal status unavailable'}</Text>
+      <Text backgroundColor={colors.surface.subtle} wrap="truncate-end">{typeof g?.text === 'string' ? clean(g.text) : tr('Goal status unavailable', '目标状态不可用')}</Text>
       {g?.execution_id ? <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">{
-        view.connection !== 'connected' || view.failed || view.loading || !view.execution || view.execution.status === 'unavailable' ? 'Execution status unknown'
-          : stopped ? 'Execution stopped' : view.execution.status === 'cancelling' ? 'Stopping'
-          : stopPending ? 'Stop not confirmed' : `Execution: ${clean(view.execution.status ?? 'unknown')}`
+        view.connection !== 'connected' || view.failed || view.loading || !view.execution || view.execution.status === 'unavailable' ? tr('Execution status unknown', '执行状态未知')
+          : stopped ? tr('Execution stopped', '执行已停止') : view.execution.status === 'cancelling' ? tr('Stopping', '正在停止')
+          : stopPending ? tr('Stop not confirmed', '停止未得到确认') : tr(`Execution: ${clean(view.execution.status ?? 'unknown')}`, `执行：${clean(view.execution.status ?? 'unknown')}`)
       }</Text> : null}
-      <Text color={colors.muted} backgroundColor={colors.surface.subtle}>{stopPending ? 'Details: /goal · Retry stop: /goal stop' : 'Details and controls: /goal'}</Text>
+      <Text color={colors.muted} backgroundColor={colors.surface.subtle}>{stopPending ? tr('Details: /goal · Retry stop: /goal stop', '详情：/goal · 重试停止：/goal stop') : tr('Details and controls: /goal', '详情和控制：/goal')}</Text>
     </Box>
   );
 }

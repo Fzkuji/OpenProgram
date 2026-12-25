@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { SecretInput } from "@/components/ui/secret-input";
 import { useTranslation } from "@/lib/i18n";
@@ -11,9 +12,10 @@ import { showToast } from "@/lib/format-utils/toast";
 import { errorDetailText } from "@/lib/net/error-text";
 import { normalizeSecretReplacement } from "@/lib/net/auth/secret-replacement";
 
-/** Single API-key input — masked status plus explicit replacement. Used by
- *  web-search providers (Tavily / Exa / …). LLM providers use the
- *  Credentials section instead, which manages one-or-many keys as a list. */
+/** Single API-key input — masked status, explicit replacement and removal.
+ *  Used by web-search providers (Tavily / Exa / …) and the speech service of
+ *  Settings → Voice. LLM providers use the Credentials section instead, which
+ *  manages one-or-many keys as a list. */
 export function ApiKey({
   envVar,
   configured,
@@ -30,6 +32,7 @@ export function ApiKey({
   const { text } = useTranslation();
   const [replacement, setReplacement] = useState("");
   const [masked, setMasked] = useState("");
+  const [removing, setRemoving] = useState(false);
 
   const loadPreview = useCallback(async () => {
     try {
@@ -69,6 +72,18 @@ export function ApiKey({
     }
   }
 
+  async function remove() {
+    setRemoving(false);
+    const removed = await fetch(`/api/config/key/${encodeURIComponent(envVar)}`, { method: "DELETE" })
+      .then((r) => r.ok, () => false);
+    if (!removed) {
+      showToast(text("Could not remove the key.", "无法移除密钥。"), { tone: "error" });
+      return;
+    }
+    onChanged();
+    void loadPreview();
+  }
+
   const id = `api-key-${envVar}`;
   return (
     <Field>
@@ -90,7 +105,21 @@ export function ApiKey({
         <Button variant="elevated" onClick={save} disabled={!replacement.trim()}>
           {text("Save", "保存")}
         </Button>
+        {masked ? (
+          <Button variant="ghost" onClick={() => setRemoving(true)}>{text("Remove", "移除")}</Button>
+        ) : null}
       </div>
+      {removing ? (
+        <ConfirmDialog
+          destructive
+          title={text("Remove this API key?", "移除这个 API key？")}
+          description={text("OpenProgram deletes its copy. The key itself stays valid at the service.",
+            "OpenProgram 会删除保存的密钥，该密钥在服务商处仍然有效。")}
+          confirmLabel={text("Remove", "移除")}
+          onConfirm={() => void remove()}
+          onCancel={() => setRemoving(false)}
+        />
+      ) : null}
     </Field>
   );
 }

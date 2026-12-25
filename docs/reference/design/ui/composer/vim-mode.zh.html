@@ -39,7 +39,7 @@
 <tr><th scope="row">Escape</th><td>从 INSERT 到 NORMAL；NORMAL 里取消未完成的命令，否则交给输入框：网页和 TUI 停止正在运行的这一轮。空闲时 TUI 什么也不做，而不是像普通 Esc 那样清空草稿。</td></tr>
 <tr><th scope="row">撤销</th><td>状态机自己保存快照，没有撤销的 TUI 和网页编辑器表现一致。一段 INSERT 输入算一步。发送或切换草稿后清空历史并回到 INSERT；粘贴寄存器保留。</td></tr>
 <tr><th scope="row"><code translate="no">.</code></th><td>在当前文字上重放上一次修改的按键，加上它那段 INSERT 输入的文字；带次数时替换原来的次数。</td></tr>
-<tr><th scope="row">设置</th><td><code translate="no">editor.vim_mode</code>，即时生效的开关，默认关闭。<code translate="no">/vim</code> 是共享内置命令（<code translate="no">openprogram/runtime/commands/vim_mode.py</code>），写入设置并发出 <code translate="no">settings</code> 变化。网页经设置缓存读 <code translate="no">/api/settings?scope=editor</code>；TUI 在连接时、收到 <code translate="no">settings</code> 的 <code translate="no">changed</code> 帧时和收到 <code translate="no">/vim</code> 回复时读取。</td></tr>
+<tr><th scope="row">设置</th><td><code translate="no">editor.vim_mode</code>，即时生效的开关，默认关闭。<code translate="no">/vim</code> 是共享内置命令（<code translate="no">openprogram/runtime/commands/vim_mode.py</code>），写入设置并发出 <code translate="no">settings</code> 变化。网页经设置缓存读 <code translate="no">/api/settings?scope=interface</code>；TUI 在连接时、收到 <code translate="no">settings</code> 的 <code translate="no">changed</code> 帧时和收到 <code translate="no">/vim</code> 回复时读取。</td></tr>
 <tr><th scope="row">标签</th><td>唯一的视觉变化。网页：Nova Badge 放在输入框第一行末尾，NORMAL 用 <code translate="no">accent</code>，INSERT 用 <code translate="no">secondary</code>。TUI：模式显示在输入框右端、其他提示之后，NORMAL 用强调色。关闭时两边都不画。</td></tr>
 </tbody>
 </table>

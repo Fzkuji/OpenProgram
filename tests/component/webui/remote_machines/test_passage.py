@@ -324,6 +324,16 @@ async def test_how_the_other_computer_signs_devices_in_is_not_reached(workers, p
     assert workers.there.requests == []
 
 
+@pytest.mark.anyio
+async def test_a_link_of_the_other_computer_is_shared_there(workers):
+    # ``http_proxy`` keeps these here for a page that names no computer; a passage names one.
+    paths = ("/api/shares", "/api/shares/s1/update")
+    async with http() as client:
+        for path in paths:
+            assert (await client.get(workers.via + path, headers=bearer(workers.phone))).status_code == 200
+    assert [request.path for request in workers.there.requests] == list(paths)
+
+
 # ---- one step ------------------------------------------------------------------
 
 

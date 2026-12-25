@@ -39,8 +39,9 @@ import threading
 import time
 from typing import Any, Callable, Iterable
 
-from ..cross_platform.base import BadArgument, ComputerUseError, check_cancelled
+from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
 from ..cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
+from .send_input import INPUT_TAG
 
 _log = logging.getLogger(__name__)
 
@@ -50,8 +51,6 @@ SELECT_ALL = "ctrl+a"
 SUBMIT = "Return"
 # Windows 10 version 2004: the first build with WDA_EXCLUDEFROMCAPTURE.
 MIN_BUILD = 19041
-# The value every event of this driver carries in dwExtraInfo ('OPCU', as on macOS).
-INPUT_TAG = 0x4F504355
 # OpenProgram's executables (the App, the worker's runtime) start with this name.
 OWN_PREFIX = "openprogram"
 MAX_DRAG_STEPS = 48
@@ -117,6 +116,7 @@ class TopWindow:
     rect: tuple[int, int, int, int]   # left, top, width, height
     click_through: bool = False       # WS_EX_TRANSPARENT: an overlay that takes no input
     cloaked: bool = False             # DWM keeps it off screen
+    excluded: bool = False            # WDA_EXCLUDEFROMCAPTURE: no capture shows it, what lies beneath shows instead
 
 
 def support_for(system: str, build: int, uia: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -195,11 +195,23 @@ class Image:
         from .formats import png_encode
         return png_encode(self.width, self.height, bytes(self.pixels))
 
+    def jpeg(self, quality: int = 80) -> bytes:
+        import io
+        from PIL import Image as Pillow
+        out = io.BytesIO()
+        Pillow.frombuffer("RGB", (self.width, self.height), bytes(self.pixels), "raw", "BGRX", 0, 1).save(
+            out, "JPEG", quality=quality)
+        return out.getvalue()
+
 
 class System:
-    """The Win32 calls the driver makes; tests replace it with a fake."""
+    """The Win32 calls the driver makes; tests replace it with a fake.
 
-    def __init__(self) -> None:
+    ``input_tag`` is what every event sent through it carries in ``dwExtraInfo``.
+    """
+
+    def __init__(self, input_tag: int = INPUT_TAG) -> None:
+        self.input_tag = int(input_tag)
         self._dlls: dict[str, Any] = {}
         self._dll_lock = threading.Lock()
         self._automation: Any = None
@@ -233,6 +245,7 @@ class System:
                     (user32, "GetWindowLongW", ctypes.c_long, [handle, ctypes.c_int]),
                     (user32, "GetWindowRect", wintypes.BOOL, [handle, pointer]),
                     (user32, "SetWindowDisplayAffinity", wintypes.BOOL, [handle, wintypes.DWORD]),
+                    (user32, "GetWindowDisplayAffinity", wintypes.BOOL, [handle, pointer]),
                     (user32, "GetDC", handle, [handle]),
                     (user32, "ReleaseDC", ctypes.c_int, [handle, handle]),
                     (gdi32, "CreateCompatibleDC", handle, [handle]),
@@ -348,6 +361,19 @@ class System:
         hwnd = user32.WindowFromPoint(wintypes.POINT(int(round(point[0])), int(round(point[1]))))
         return int(user32.GetAncestor(hwnd, 2) or 0) if hwnd else 0  # GA_ROOT
 
+    def described(self, hwnd: int) -> tuple[str, str, bool]:
+        """``(window class, title, tool window)`` of a top-level window; a dialog has its owner's title without one."""
+        from . import win32
+        user32 = win32._user32()
+        title = win32._text(hwnd) or win32._text(user32.GetWindow(hwnd, 4) or 0)  # GW_OWNER
+        return win32._class(hwnd), title, bool(user32.GetWindowLongW(hwnd, -20) & 0x80)  # WS_EX_TOOLWINDOW
+
+    def bring_forward(self, hwnd: int) -> None:
+        from openprogram.host._platform import front
+        from .send_input import _Forward
+        with front.forward():
+            _Forward.restore(hwnd)
+
     def foreground(self) -> int:
         return int(self._dll("user32").GetForegroundWindow() or 0)
 
@@ -386,9 +412,12 @@ class System:
             cloaked = wintypes.DWORD()
             dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))  # DWMWA_CLOAKED
             style = int(user32.GetWindowLongW(hwnd, -20))  # GWL_EXSTYLE
+            affinity = wintypes.DWORD()
+            user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
             found.append(TopWindow(int(hwnd), self.window_pid(int(hwnd)),
                                    (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
-                                   bool(style & 0x20), bool(cloaked.value)))
+                                   bool(style & 0x20), bool(cloaked.value),
+                                   affinity.value == WDA_EXCLUDEFROMCAPTURE))
             return True
 
         if not user32.EnumWindows(visit, 0):
@@ -466,19 +495,21 @@ class System:
         return int(self._dll("user32").VkKeyScanW(char))
 
     def send(self, events: list[tuple]) -> None:
-        """Send events in one ``SendInput`` call, each tagged with INPUT_TAG.
+        """Send events in one ``SendInput`` call, each tagged with ``input_tag``.
 
         ``("mouse", flags, dx, dy, data)`` and ``("key", vk, up)`` or ``("unicode", unit, up)``.
         """
+        from . import send_input
         from .send_input import _INPUT
         from .win32 import _EXTENDED_VKS
+        send_input.last_sent = time.monotonic()
         inputs = []
         for event in events:
             if event[0] == "mouse":
                 item = _INPUT(type=0)
                 _, flags, dx, dy, data = event
                 item.mi.dx, item.mi.dy, item.mi.mouseData, item.mi.dwFlags = dx, dy, data & 0xFFFFFFFF, flags
-                item.mi.dwExtraInfo = INPUT_TAG
+                item.mi.dwExtraInfo = self.input_tag
             else:
                 item = _INPUT(type=1)
                 kind, code, up = event
@@ -487,14 +518,18 @@ class System:
                 else:
                     item.ki.wVk = code
                     item.ki.dwFlags = (0x2 if up else 0) | (0x1 if code in _EXTENDED_VKS else 0)
-                item.ki.dwExtraInfo = INPUT_TAG
+                item.ki.dwExtraInfo = self.input_tag
             inputs.append(item)
         if not inputs:
             return
         array = (_INPUT * len(inputs))(*inputs)
-        sent = int(self._dll("user32").SendInput(len(inputs), array, ctypes.sizeof(_INPUT)))
+        from ..cross_platform import held_input
         from .delivery import check_accepted
-        check_accepted(sent, len(inputs))
+        user32 = self._dll("user32")
+        with held_input.sending((change for item in inputs for change in send_input.held_changes(item)), through=user32):
+            sent = int(user32.SendInput(len(inputs), array, ctypes.sizeof(_INPUT)))
+            send_input.last_sent = time.monotonic()
+            check_accepted(sent, len(inputs))
 
     def clipboard_text(self) -> str | None:
         from .clipboard import _clipboard_text
@@ -592,6 +627,17 @@ class WindowsScreen:
         The windows of the applications ``hidden`` names are painted black.
         When the windows on screen cannot be listed, no screenshot is taken.
         """
+        return self.picture(display, scale, region=region, hidden=hidden).png()
+
+    def picture(self, display: Display, scale: float, *, region: tuple[float, float, float, float] | None = None,
+                hidden: Callable[[Owner], bool] = lambda owner: False, overlays: bool = False) -> Image:
+        """The pixels :meth:`capture` encodes, with the hidden applications already painted black.
+
+        ``overlays`` leaves OpenProgram's own click-through windows as they
+        are. They cover a whole display with a border and hints, so painting
+        one black, where Windows did not take it out of the capture, would
+        leave nothing to see.
+        """
         try:
             windows = list(self._system.windows())
         except Exception as exc:  # noqa: BLE001 - without the list, nothing can be left out
@@ -606,17 +652,50 @@ class WindowsScreen:
         sx, sy = out_width / width, out_height / height
         owners: dict[int, Owner] = {}
         for window in windows:
-            if window.cloaked or not hidden(self._owner(window.pid, owners)):
+            # A window no capture shows left nothing to paint over: what lies beneath it is in the picture.
+            if window.cloaked or window.excluded or not hidden(self._owner(window.pid, owners)):
                 continue
             # Only skip painting an own click-through overlay when Windows already excluded it from capture.
-            if window.click_through and window.hwnd in excluded:
+            if window.click_through and (window.hwnd in excluded
+                                         or overlays and self._owner(window.pid, owners).own):
                 continue
             wx, wy, ww, wh = window.rect
             # Rounded outwards: a hidden window is never left with an uncovered edge.
             x0, y0 = math.floor((wx - left) * sx), math.floor((wy - top) * sy)
             x1, y1 = math.ceil((wx + ww - left) * sx), math.ceil((wy + wh - top) * sy)
             image.blank(x0, y0, x1 - x0, y1 - y0)
-        return image.png()
+        return image
+
+    def front_window(self) -> int:
+        """The window that has the keyboard; 0 while none does."""
+        return self._system.foreground()
+
+    def window_at(self, point: tuple[float, float]) -> int:
+        """The top-level window that takes a click at ``point``; 0 for none."""
+        return self._system.root_at(point)
+
+    def owner_of(self, hwnd: int) -> Owner:
+        return self._owner(self._system.window_pid(hwnd))
+
+    def shown_windows(self) -> list[TopWindow]:
+        """The windows on screen that take input, front to back."""
+        return [window for window in self._system.windows() if not window.cloaked and not window.click_through]
+
+    def described(self, hwnd: int) -> tuple[str, str, bool]:
+        """``(window class, title, tool window)`` of a window."""
+        return self._system.described(hwnd)
+
+    def bring_forward(self, hwnd: int) -> None:
+        """Give a window the keyboard."""
+        self._system.bring_forward(hwnd)
+
+    def elevated(self, owner: Owner) -> bool:
+        """Whether an application runs with higher privileges than OpenProgram, so Windows drops input to it."""
+        try:
+            self._check_privilege(owner.pid, owner.label)
+        except NotDispatched:
+            return True
+        return False
 
     def front(self) -> Owner | None:
         """The application whose window has the keyboard."""

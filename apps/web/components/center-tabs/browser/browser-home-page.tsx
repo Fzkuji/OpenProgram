@@ -143,6 +143,9 @@ export function BrowserImportDialog({
   const [expanded, setExpanded] = useState(false);
   // Cookies need the source browser's key in the macOS keychain: only when the user ticks them.
   const usesKeychain = desktopBridge()?.platform === "darwin";
+  // Chrome on Windows encrypts its cookies for its own use only: they are not ticked, and the dialog says so.
+  const onWindows = desktopBridge()?.platform === "win32";
+  const protectsCookies = (id: string | undefined) => onWindows && id === "chrome";
   const [selected, setSelected] = useState({ history: true, bookmarks: true, cookies: !usesKeychain });
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -156,8 +159,9 @@ export function BrowserImportDialog({
       const first = items[0];
       setBrowserId(first?.id ?? "");
       setProfileId(first?.profiles[0]?.id ?? "");
+      if (onWindows) setSelected((value) => ({ ...value, cookies: first?.id !== "chrome" }));
     }).catch(() => setSources([]));
-  }, [api]);
+  }, [api, onWindows]);
 
   const browser = sources.find((item) => item.id === browserId) ?? sources[0];
   const profile = browser?.profiles.find((item) => item.id === profileId) ?? browser?.profiles[0];
@@ -229,7 +233,9 @@ export function BrowserImportDialog({
       <BrowserGlyph size={28} />
       <div className={styles.browserImportBody} data-import-slot="body">
         <strong>{text("Import data from your browser", "从浏览器导入资料")}</strong>
-        <span>{text("Bring over history, bookmarks, and signed-in cookies", "导入历史、书签和登录 Cookie")}</span>
+        <span>{onWindows
+          ? text("Bring over history and bookmarks, and cookies from browsers that let them be read", "导入历史和书签；浏览器允许读取时也导入 Cookie")
+          : text("Bring over history, bookmarks, and signed-in cookies", "导入历史、书签和登录 Cookie")}</span>
         {expanded && (
           <div className={`${styles.browserImportOptions} flex flex-wrap items-center gap-[8px_12px] mt-[10px]`}>
             {sources.length === 0 ? (
@@ -242,6 +248,7 @@ export function BrowserImportDialog({
                     const next = sources.find((item) => item.id === value);
                     setBrowserId(value);
                     setProfileId(next?.profiles[0]?.id ?? "");
+                    if (onWindows) setSelected((items) => ({ ...items, cookies: !protectsCookies(value) }));
                   }}
                   className="max-w-[190px]"
                   aria-label={text("Source browser", "来源浏览器")}
@@ -268,6 +275,12 @@ export function BrowserImportDialog({
                         : "Cookies"}
                   </label>
                 ))}
+                {protectsCookies(browser?.id) && (
+                  <span>{text(
+                    `${browser?.name ?? "Google Chrome"} on Windows does not let other programs read its cookies, so its sign-ins do not come over. Sign in to your sites again here, or let the Agent use your own browser (Settings → Browser → Your browsers).`,
+                    `Windows 上的 ${browser?.name ?? "Google Chrome"} 不允许其他程序读取它的 Cookie，所以它的登录状态不会导入。请在这里重新登录网站，或让 Agent 使用你自己的浏览器（设置 → 浏览器 → 你的浏览器）。`,
+                  )}</span>
+                )}
                 {usesKeychain && profile?.available.cookies && (
                   <span>{text(
                     `Cookies are encrypted. To import them, ${browser?.name ?? "the browser"} is started in the background and reads its own key from the macOS keychain. macOS may ask for the password of the “login” keychain first: the password you log in to this Mac with. It goes to macOS, not to OpenProgram. History and bookmarks don't need this.`,

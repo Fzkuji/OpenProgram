@@ -10,7 +10,7 @@ from openprogram.host._platform.filesystem import (
     copy_junction, copy_tree, filesystem_path, is_directory_link, remove_file, remove_tree, resolved_path,
 )
 
-from openprogram.state.files.text_encoding import wide_encoding
+from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
 
 from .shared import _BINARY_SNIFF_BYTES
 from .shared import _READ_MAX_BYTES
@@ -52,23 +52,29 @@ def _read_file(project_id: str, path: str) -> dict:
                 return result
     except OSError as e:
         return {"error": f"{type(e).__name__}: {e}"}
-    encoding, mark = wide or ("utf-8", b"")
-    result["content"] = raw[len(mark):].decode(encoding, errors="replace")
+    try:
+        result["content"] = file_text(raw).text
+    except UndecodableText:
+        result["content"] = decoded(raw)  # To look at; _encoded_like refuses to save it.
     result["revision"] = hashlib.sha256(raw).hexdigest()
     return result
 
 
 def _encoded_like(target: str, content: str) -> bytes:
-    """``content`` in the encoding of the file it replaces: UTF-8, or the wide one its byte order mark states."""
+    """``content`` in the encoding of the file it replaces; UTF-8 for a new file.
+
+    ``ValueError`` when the encoding of that file is unknown or cannot hold ``content``.
+    """
     try:
         with _open(target, "rb") as stream:
-            wide = wide_encoding(stream.read(_BINARY_SNIFF_BYTES))
-    except OSError:
-        wide = None
-    if wide is None:
+            raw = stream.read(_READ_MAX_BYTES + 1)
+    except FileNotFoundError:
+        raw = b""
+    if len(raw) > _READ_MAX_BYTES:  # Too large to have been opened as text here.
         return content.encode("utf-8")
-    encoding, mark = wide
-    return mark + content.encode(encoding)
+    before = file_text(raw)
+    encoded = before.encoded(content.removeprefix("\ufeff") if before.mark else content)
+    return encoded.encode("utf-8") if isinstance(encoded, str) else encoded
 
 
 def _write_file(project_id: str, path: str, content: str,
@@ -82,7 +88,12 @@ def _write_file(project_id: str, path: str, content: str,
     target, error = _resolve(project_id, path)
     if error:
         return {"error": error}
-    raw = _encoded_like(target, content)
+    try:
+        raw = _encoded_like(target, content)
+    except ValueError as exc:
+        return {"error": f"{os.path.basename(target)} {exc}"}
+    except OSError as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
     if len(raw) > _WRITE_MAX_BYTES:
         return {"error": "content exceeds 5 MB"}
     from openprogram.state.store.document_history import DocumentHistory, DocumentHistoryError

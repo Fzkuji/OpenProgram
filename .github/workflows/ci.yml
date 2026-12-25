@@ -189,6 +189,12 @@ jobs:
       - uses: actions/checkout@v5
       - name: Typecheck the generated wire types of the iOS app
         run: swiftc -typecheck -swift-version 5 apps/mobile/ios/OpenProgram/Backend/Wire.generated.swift
+      - name: Typecheck the alerts of the iOS app that need no source of Telegram's
+        run: |
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios17.0 \
+            apps/mobile/ios/OpenProgram/Backend/Wire.generated.swift apps/mobile/ios/OpenProgram/Backend/AppLanguage.swift \
+            apps/mobile/ios/OpenProgram/Screens/SecureFormAlert.swift apps/mobile/ios/OpenProgram/Screens/ShareAlert.swift \
+            apps/mobile/ios/OpenProgram/Screens/FolderTrustAlert.swift
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -319,6 +325,7 @@ jobs:
           tests/component/store/file_history/test_long_windows_paths.py
           tests/component/programs/tools/test_command_sessions_windows.py
           tests/component/agent/security/test_find_delete_windows.py
+          tests/component/security/test_windows_write_limit.py
           tests/component/agent/security/test_trash_long_paths.py
           tests/component/agent/security/test_trash_entries.py
           tests/component/operations/test_mesh_sync_refused_names.py

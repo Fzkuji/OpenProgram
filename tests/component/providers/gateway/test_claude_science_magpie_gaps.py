@@ -6,6 +6,7 @@ there. After yetone/magpie's ``internal/agent/claudescience_test.go``,
 License, Copyright (c) yetone)."""
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
@@ -78,7 +79,7 @@ def test_launch_command(science) -> None:
     assert engine.status(cs.ID)["launch"] == ""
     engine.connect(cs.ID, {"model": "gateway-test/m1"})
     launch = engine.status(cs.ID)["launch"]
-    assert launch.startswith("'/bin/claude-science' stop; ANTHROPIC_BASE_URL=" + _keyed())
+    assert launch == cs.science_launch("/bin/claude-science", _keyed(), windows=os.name == "nt")
 
 
 # Its daemons in WSL distros

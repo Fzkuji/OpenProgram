@@ -71,6 +71,8 @@ function closeHiddenWindows(BrowserWindow, appWindows) {
  * the torn-off windows that were open at quit).
  * `appWindows` lists the main and torn-off windows; `getAllWindows()` also
  * holds the hidden helper windows, which are never the App's own window.
+ * `fullWindows` lists them without the small ones: starting the App again, or
+ * a click on its Dock icon, opens the main window beside a small one.
  *
  * @returns {{ primary: boolean }}
  */
@@ -83,6 +85,7 @@ function registerSingleMainWindow({
   afterFirstWindow,
   onSecondInstance,
   appWindows = () => BrowserWindow.getAllWindows(),
+  fullWindows = appWindows,
   singleInstance = true,
   platform = process.platform,
 }) {
@@ -98,7 +101,7 @@ function registerSingleMainWindow({
   }
 
   app.on("second-instance", (_event, argv = []) => {
-    const existing = appWindows().filter(windowIsLive);
+    const existing = fullWindows().filter(windowIsLive);
     if (existing.length === 0) {
       // A chat to open is recorded first, so the new window starts on it.
       if (typeof onSecondInstance === "function") onSecondInstance(argv);
@@ -130,7 +133,7 @@ function registerSingleMainWindow({
       return undefined;
     }).catch(() => {});
     app.on("activate", () => {
-      if (!appWindows().some(windowIsLive)) {
+      if (!fullWindows().some(windowIsLive)) {
         void ensureMainWindow();
       } else if (typeof recoverErroredWindows === "function") {
         recoverErroredWindows();

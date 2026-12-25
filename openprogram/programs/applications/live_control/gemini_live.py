@@ -20,7 +20,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from .frames import Frame
-from .realtime import LiveEvent
+from .realtime import LiveEvent, call_event
 
 _log = logging.getLogger(__name__)
 
@@ -593,30 +593,10 @@ class GeminiLiveBackend:
                 name = str(_attr(fc, "name") or "")
                 if call_id and call_id in self._cancelled_tool_ids:
                     continue
-                raw_args = _attr(fc, "args")
-                if isinstance(raw_args, dict):
-                    args = raw_args
-                elif isinstance(raw_args, str):
-                    try:
-                        parsed = json.loads(raw_args or "{}")
-                        args = parsed if isinstance(parsed, dict) else {}
-                    except ValueError:
-                        args = {}
-                else:
-                    args = {}
                 if call_id:
                     self._call_names[call_id] = name
                     self._in_flight_tools.add(call_id)
-                out.append(
-                    LiveEvent(
-                        kind="tool_call",
-                        call_id=call_id,
-                        name=name,
-                        arguments=args,
-                        role="assistant",
-                        item_id=call_id,
-                    )
-                )
+                out.append(call_event(call_id, name, _attr(fc, "args"), item_id=call_id))
 
         sc = _attr(msg, "server_content", "serverContent")
         if sc is not None:

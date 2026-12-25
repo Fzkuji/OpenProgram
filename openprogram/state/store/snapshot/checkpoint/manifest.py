@@ -187,7 +187,7 @@ def commit(
     entry = value.get("files", {}).get(backup_basename)
     if not entry:
         raise KeyError(f"no prepared mutation for {backup_basename}")
-    _pass_through(entry, found)
+    pass_through(entry, found)
     entry.pop("pending", None)
     entry.update({
         "status": "committed",
@@ -219,7 +219,7 @@ def content_key(state: dict | None) -> str | None:
     return state.get("digest") if state.get("kind") == "regular" and state.get("size") != 0 else None
 
 
-def _pass_through(entry: dict, found: dict | None) -> None:
+def pass_through(entry: dict, found: dict | None) -> None:
     """Note the contents that the next ``after`` of an entry replaces.
 
     An entry keeps one before and one after. ``between`` lists what the file
@@ -292,7 +292,7 @@ def mark_pending(manifest_path: Path, backup_basename: str, found: dict | None =
     value = load(manifest_path)
     entry = value["files"][backup_basename]
     held = list(entry.get("between") or [])
-    _pass_through(entry, found)
+    pass_through(entry, found)
     if not entry.get("pending") or held != (entry.get("between") or []):
         entry["pending"] = True
         save(manifest_path, value)

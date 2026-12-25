@@ -5,6 +5,7 @@ import os
 import pytest
 
 from openprogram.programs._host.ui import catalog
+from tests.support.links import folder_link
 
 
 def test_write_replaces_a_project_file_atomically(tmp_path):
@@ -45,10 +46,11 @@ def test_write_refuses_a_symlink_that_leaves_the_project(tmp_path):
     project.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    os.symlink(outside, project / "link")
+    folder_link(outside, project / "link")
     with pytest.raises(ValueError, match="escapes"):
         catalog.write_project_file(project, "link/file.txt", "x")
-    os.symlink(project / ".git", project / "git-link")
+    (project / ".git").mkdir()
+    folder_link(project / ".git", project / "git-link")
     with pytest.raises(PermissionError):
         catalog.write_project_file(project, "git-link/config", "x")
     assert list(outside.iterdir()) == []

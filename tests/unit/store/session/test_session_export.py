@@ -186,3 +186,12 @@ def test_renderers_share_one_turn_collection(session):
         for call in turn["calls"]:
             assert call["name"] in md
             assert call["name"] in doc
+
+
+def test_ordinary_words_are_not_taken_for_secrets():
+    from openprogram.state.secrets.removal import remove_secrets_from_prose
+
+    prose = "The key idea: basic usage of a token limit, and a bearer of good news."
+    assert remove_secrets_from_prose(prose) == prose
+    for secret in ("Bearer tok_secret_value_here", "token 9f8e7d6c5b4a39281706", "https://ann:hunter2@example.org"):
+        assert remove_secrets_from_prose(secret) != secret

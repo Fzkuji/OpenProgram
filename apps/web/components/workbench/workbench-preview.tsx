@@ -15,6 +15,7 @@ import { uploadFree } from "@/lib/files/upload-free";
 import { rawFileUrl } from "@/lib/files/files-shared";
 import { readProjectPaths } from "@/lib/files/project-path-drag";
 import { useProjectFileSearch } from "@/lib/files/use-project-file-search";
+import { searchProblemText } from "@/lib/files/search-problem";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { fittedSize, folderPath, isFileNode, isFolderPath, isLinkNode, parseCanvas, serializeCanvas, type CanvasDoc, type CanvasNode, type NewNode, type Point } from "@/lib/workbench/json-canvas";
 import { readLocal, writeLocal } from "@/lib/storage/local-storage";
@@ -169,7 +170,7 @@ function FilePicker({ projectId, api }: { projectId: string; api: WorkbenchApi }
   const { text } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const { searching, results, error, offerPath } = useProjectFileSearch(projectId, query, open, { folders: true });
+  const { searching, empty, results, problem, offerPath } = useProjectFileSearch(projectId, query, open, { folders: true });
 
   const add = async (file: string) => {
     const size = isFolderPath(file) ? fileCardSize(file) : (isPicture(file) ? await pictureCardSize(rawFileUrl(projectId, file)) : null) ?? fileCardSize(file);
@@ -209,7 +210,8 @@ function FilePicker({ projectId, api }: { projectId: string; api: WorkbenchApi }
           className="h-(--ui-button-h-sm) bg-bg-input text-fs-sm"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (results[0] || offerPath)) void add(results[0] ?? offerPath!);
+            const first = searching ? offerPath : results[0] ?? offerPath;
+            if (event.key === "Enter" && first) void add(first);
           }}
         />
         <div className="flex max-h-80 flex-col gap-0.5 overflow-y-auto">
@@ -224,17 +226,11 @@ function FilePicker({ projectId, api }: { projectId: string; api: WorkbenchApi }
               <span className={cn(styles.muted, "max-w-full truncate")}>{offerPath}</span>
             </button>
           )}
-          {error && (
-            <span className={cn(MENU_NOTE, "whitespace-normal")}>
-              {error === "LIMIT_EXCEEDED"
-                ? text("This project is too big to search; type the file's path from the project root instead.", "项目太大搜不了，可以直接输入从项目根开始的文件路径。")
-                : `${text("Search failed: ", "搜索失败：")}${error}`}
-            </span>
-          )}
-          {!error && searching && !results.length && !offerPath && (
+          {problem && <span role="status" className={cn(MENU_NOTE, "whitespace-normal")}>{searchProblemText(text, problem)}</span>}
+          {searching && !results.length && (
             <span className={MENU_NOTE}>{text("Searching…", "搜索中…")}</span>
           )}
-          {!error && !searching && !results.length && !offerPath && (
+          {empty && !offerPath && (
             <span className={MENU_NOTE}>{text("No files found", "没有找到文件")}</span>
           )}
           {results.map((file) => (

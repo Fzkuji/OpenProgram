@@ -39,6 +39,8 @@ class _AdmittedTurn:
     # The branch the turn was admitted on, selected then or not. It runs and
     # writes there whatever the person selects meanwhile.
     branch_id: Any = None
+    # For whom the turn runs; the other models of a comparison run for the same.
+    authority: Any = None
 
 
 def _emit_turn_state(_s, turn: "_AdmittedTurn", *, cleared: bool = False,

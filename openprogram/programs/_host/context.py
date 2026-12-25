@@ -274,17 +274,18 @@ class ProgramContext:
         self.commands.append({"name": name, "description": description, "prompt": prompt})
         self._record("commands", name)
 
-    def skills(self, directory: str | Path) -> Callable[[], None]:
-        """Add a directory of ``SKILL.md`` skills."""
+    def skills(self, directory: str | Path, *, number: int = 0) -> Callable[[], None]:
+        """Add a directory of ``SKILL.md`` skills; ``number`` tells one of several apart."""
         from openprogram.extensions.skills.loader import register_plugin_skills, unregister_plugin_skills
-        register_plugin_skills(self.name, self.path(directory))
+        name = f"{self.name}/{number + 1}" if number else self.name
+        register_plugin_skills(name, self.path(directory))
         self._record("skills", str(directory))
-        return self.effect(lambda: unregister_plugin_skills(self.name), "skills")
+        return self.effect(lambda: unregister_plugin_skills(name), "skills")
 
     # MCP, providers
 
     def mcp_server(self, name: str, config: dict[str, Any]) -> Callable[[], None]:
-        """Start an MCP server (``command``/``args``/``env`` or ``url``).
+        """Add an MCP server (``command``/``args``/``env`` or ``url``).
 
         It runs as ``<plugin>_<name>`` beside the servers in
         ``mcp_servers.json`` and is not written there: it lives exactly as
@@ -296,7 +297,7 @@ class ProgramContext:
         cfg = parse_entry(server, normalize_mcp_entry(config))
         if cfg is None:
             raise ValueError(f"MCP server {name!r} has no command or url")
-        if not _schedule(lambda: mcp_registry.add_server(cfg)):
+        if not _schedule(lambda: mcp_registry.add_server(cfg, from_cache=True)):
             self.log.info("MCP server %s starts when the worker runs this plugin", server)
         self._record("mcp", server)
         return self.effect(lambda: _schedule(lambda: mcp_registry.remove_server(server)),

@@ -15,18 +15,35 @@ address that answers redeems the code, and every address is kept: each
 connection tries them in order, so a laptop that leaves the home network
 reaches the same computer at that address.
 
+One computer is one entry here and one row in that computer's list. Pairing
+again renews both (``pair_link``), removing it ends both (``leave``), and a
+credential goes only to an address that is not known to be another
+computer's (``proof``). The permanent id a computer names is only what it
+says: an entry is renewed or merged once the computer has also proved that it
+gave the entry's credential.
+
+A computer in the list of the owner's own devices needs no link
+(``host/my_devices/join.py``).
+
 Design: docs/reference/design/integrations/remote-openprogram.html
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
+import time
+from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 from openprogram.host.machines import here
 from openprogram.host.machines.kinds import Kind, KindError, register
 
+_log = logging.getLogger(__name__)
+
 #: Seconds one address may take to answer before the next is tried.
 TIMEOUT_SECONDS = 6.0
+#: Seconds removing a computer waits for it in all.
+LEAVE_SECONDS = 6.0
 #: The connection method of a paired OpenProgram.
 METHOD = "openprogram"
 
@@ -105,7 +122,11 @@ def system_of(route: str, token: str) -> str:
     """The system the other computer runs, from a Worker too old to say it when it connects; "" unknown."""
     import httpx
 
+    from openprogram.host.machines import proof
+
     try:
+        if not proof.trusted(route, token):
+            return ""
         response = httpx.get(f"{route}/api/system/features", headers={"Authorization": f"Bearer {token}"},
                              timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
         return here.system_name(response.json().get("platform")) if response.status_code == 200 else ""
@@ -114,7 +135,13 @@ def system_of(route: str, token: str) -> str:
 
 
 def device_label() -> str:
-    name = here.own_name()
+    """How the other computer lists this one: with the profile when it is not the usual one, as
+    ``handshake.host_identity`` names it."""
+    from openprogram.state.paths import get_active_profile
+
+    name, profile = here.own_name(), get_active_profile()
+    if name and profile:
+        name = f"{name} ({'Dev' if profile.lower() == 'dev' else profile})"
     return f"OpenProgram on {name}" if name else "OpenProgram"
 
 
@@ -155,9 +182,22 @@ def _trust_env(route: str) -> bool:
         return True
 
 
+def host_facts(host: Any) -> dict[str, str]:
+    """What a machine entry keeps of the ``host`` the other OpenProgram names (``handshake.host_identity``):
+    its permanent id, its computer's and its profile; nothing when it names none."""
+    if not isinstance(host, dict) or not isinstance(host.get("id"), str) or not host["id"]:
+        return {}
+    name, profile = str(host.get("name") or ""), host.get("profile")
+    if not isinstance(profile, str):
+        # 1.16.1 names the profile only behind the computer's name: "Mac (Dev)".
+        profile = name.rpartition(" (")[2][:-1] if name.endswith(")") else ""
+    return {"host_id": host["id"][:64], "host_machine": str(host.get("machine") or "")[:64],
+            "host_profile": profile.lower()[:64]}
+
+
 def redeem(link: str, *, own_port: int | None = None) -> dict:
     """Redeem a pairing link: ``{"url", "routes", "token", "device_id"}`` from the first address that answers,
-    and ``host_id``, the other OpenProgram's permanent id, when it says one."""
+    and what the other OpenProgram says it is (``host_facts``)."""
     import httpx
 
     parsed = parse_link(link)
@@ -190,11 +230,262 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
         body = response.json()
         rest = [item for item in parsed.routes if item != route]
         paired = {"url": route, "routes": rest, "token": str(body["token"]), "device_id": str(body["device_id"])}
-        host = body.get("host")
-        if isinstance(host, dict) and isinstance(host.get("id"), str) and host["id"]:
-            paired["host_id"] = host["id"][:64]
-        return paired
+        return {**paired, **host_facts(body.get("host"))}
     raise PairingError("Could not pair with the other computer. " + ". ".join(failures) + ".")
+
+
+def same_id(one, other) -> bool:
+    """Both entries name the same permanent id. Two profiles have the same one when the data folder of one was
+    made from the other's, so their profiles tell them apart; an entry of 1.16.1 has the id alone."""
+    return (bool(one.host_id) and one.host_id == other.host_id
+            and (not (one.host_machine and other.host_machine) or one.host_profile == other.host_profile))
+
+
+def share_address(one, other) -> bool:
+    return bool(set(routes_of(one.connection.settings)).intersection(routes_of(other.connection.settings)))
+
+
+def share_name(one, other) -> bool:
+    """Both have the same ts.net address. Unlike an address of the home network, that name stays with one computer."""
+    from urllib.parse import urlsplit
+
+    names = [{host for route in routes_of(machine.connection.settings)
+              if (host := urlsplit(route).hostname or "").endswith(".ts.net")} for machine in (one, other)]
+    return bool(names[0] & names[1])
+
+
+def gave(route: str, machine) -> bool:
+    """The computer at ``route`` proves that it gave the entry's credential, still accepted or not."""
+    from openprogram.host.machines import proof
+
+    return proof.prove(route, credential(machine)[1]) != proof.UNKNOWN
+
+
+def _paired_before(new, route: str):
+    """The entry of the OpenProgram just paired as ``new`` at ``route``: the one with its permanent id, else one
+    without an id at one of its addresses.
+
+    A key it has proved decides first. An id can be said by any computer, and an address passes from one to
+    another, so the computer has to prove that it gave the entry's credential.
+    Only a Worker that names no id cannot; the address decides then, unless
+    the entry's computer could prove itself (it has an id, or has done so).
+    """
+    from openprogram.host.machines import list_machines
+
+    known = [machine for machine in list_machines() if is_paired(machine)]
+    if new.key:
+        if (same := next((machine for machine in known if machine.key == new.key), None)) is not None:
+            return same
+        known = [machine for machine in known if not machine.key]
+    likely = [machine for machine in known if same_id(machine, new)]
+    likely += [machine for machine in known
+               if not (machine.host_id and new.host_id) and share_address(machine, new)]
+    return next((machine for machine in likely
+                 if not (new.host_id or machine.host_id or machine.proves) or gave(route, machine)), None)
+
+
+def pair_link(link: str, expect_host: str = "", *, name: str = "", own_port: int | None = None,
+              mine: bool | None = True):
+    """Redeem a pairing link and keep that computer as a machine; returns the machine.
+
+    Pairing again with a computer already here (its pairing was revoked, its
+    link was pasted twice, its address changed) renews its entry, which keeps
+    its id and name, and ends the credential it had. With ``expect_host``
+    another OpenProgram than that one is not kept. ``mine``: the owner counts
+    it among their own devices, as far as the code says the same there; None
+    when they are still to be asked.
+    """
+    paired = redeem(link, own_port=own_port)
+    if expect_host and paired.get("host_id") != expect_host:
+        end_row(paired["url"], paired["token"], paired["device_id"])
+        raise PairingError("Another computer answered at that address.")
+    return keep(paired, name=name, mine=mine)
+
+
+def keep(paired: dict, *, name: str = "", key: str = "", mine: bool | None = True):
+    """Keep the computer just paired (``redeem``, ``my_devices/join.py``) as a machine: its entry renewed, or a new one."""
+    from openprogram.host import machines
+
+    connection = {"kind": METHOD, "url": paired["url"], "token": paired["token"], "device_id": paired["device_id"]}
+    if paired["routes"]:
+        connection["routes"] = paired["routes"]
+    routes = [paired["url"], *paired["routes"]]
+    facts = {field: value for field, value in paired.items() if field.startswith("host_")}
+    new = machines.Machine("new", "new", machines.Connection(METHOD, connection), **facts, key=key)
+    with machines.pairing_lock:
+        before = _paired_before(new, paired["url"])
+        held = credential(before)[1]
+        # In a copied data folder it is the credential of the computer it was copied from, which goes on using it.
+        copied = is_copied(before)
+        stale = set() if copied else rows_of(before)
+        # The new credential works already; the old one can end as soon as the entry says so.
+        renewed = machines.credential_replaced(held, paired["token"], routes)
+        # Its address names a new one until it connects and says its own name (remote_machines/links.py).
+        payload = {"name": name.strip() or (before.name if before is not None else computer_name(routes)),
+                   "connection": connection}
+        machine = machines.save_machine(payload if before is None else {**payload, "id": before.id})
+        if held and not renewed:
+            machines.owe(machine, [*machines.owed(machine), held])
+
+        def renew(raw: dict) -> None:
+            # Whether this credential's giver proves itself, and its key, is seen at the next connection.
+            raw.pop("copy_of", None)
+            raw.update(facts, holder=holder(), key=key, proves=bool(key), mine=mine)
+            raw["stale"] = sorted({*(() if copied else raw.get("stale") or ()), *stale} - {paired["device_id"]})
+
+        machines.change_entry(machine.id, renew)
+    end_stale(machines.get_machine(machine.id), paired["url"])
+    return machines.get_machine(machine.id)
+
+
+def may_be_one(before, new) -> bool:
+    """Two entries may be one computer, so the person is asked: one profile of one computer before and after its
+    data was lost (or two user accounts there), or an entry whose id is not known, at the same address or with a
+    credential that ``new`` gave."""
+    if not (is_paired(before) and is_paired(new)):
+        return False
+    if before.host_id and new.host_id:
+        return same_id(before, new) or (bool(before.host_machine) and (
+            before.host_machine, before.host_profile) == (new.host_machine, new.host_profile))
+    # At one address, one that could prove itself before and does not now is another computer.
+    return gave(new.connection.get("url"), before) or (
+        not (before.host_id or before.proves) and share_address(before, new))
+
+
+def holder() -> str:
+    """This computer and profile, as the holder of a credential; "" when the system names no computer."""
+    from openprogram.state.paths import get_active_profile
+
+    machine = here.hardware_id()
+    return f"{machine}/{(get_active_profile() or '').lower()}" if machine else ""
+
+
+def is_copied(machine) -> bool:
+    """The credential was given to another computer or profile, from whose data folder this one was made: it is
+    that one's to end. A folder copied from a version that did not note the holder is known only once the other
+    computer says so (``copy_of``)."""
+    return machine is not None and bool(
+        machine.copy_of or (machine.holder and holder() and machine.holder != holder()))
+
+
+def note_holder(machine) -> None:
+    """Note this computer as the holder of a credential from a version that did not."""
+    from openprogram.host.machines import change_entry
+
+    if not (machine.holder or machine.copy_of) and holder():
+        change_entry(machine.id, lambda raw: raw.update(holder=holder()))
+
+
+def rows_of(machine) -> set[str]:
+    """Every row this computer is known to have in that one's list for a machine: the one its entry names and
+    the one its credential names, which differ when a merge was cut short."""
+    from openprogram.host.machines import proof
+
+    if not is_paired(machine):
+        return set()
+    return {str(machine.connection.get("device_id")), proof.row_of(credential(machine)[1])} - {""}
+
+
+def own_row(machine) -> str:
+    """The row the credential in use stands under there."""
+    from openprogram.host.machines import proof
+
+    return proof.row_of(credential(machine)[1]) or str(machine.connection.get("device_id"))
+
+
+def listed_rows(route: str, token: str) -> set[str]:
+    """Every row in the list of the computer at ``route``; none when it does not say."""
+    import httpx
+
+    try:
+        response = httpx.get(f"{route}/api/auth/devices", headers={"Authorization": f"Bearer {token}"},
+                             timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+        return {str(row["id"]) for row in response.json()["devices"]} if response.status_code == 200 else set()
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def end_row(route: str, token: str, row_id: str, *, timeout: float = TIMEOUT_SECONDS) -> bool:
+    """End one row in the list of the computer at ``route``. True once that computer has it no more."""
+    return _delete_row(route, token, row_id, timeout) in (204, 404)
+
+
+def _delete_row(route: str, token: str, row_id: str, timeout: float) -> int:
+    """What the computer at ``route`` answers; 0 when it was not asked or did not answer."""
+    import httpx
+
+    from openprogram.host.machines import proof
+
+    try:
+        if not proof.trusted(route, token):
+            return 0
+        response = httpx.delete(f"{route}/api/auth/devices/{quote(row_id, safe='')}",
+                                headers={"Authorization": f"Bearer {token}"},
+                                timeout=timeout, trust_env=_trust_env(route))
+    except httpx.HTTPError as exc:
+        _log.info("%s did not end a pairing that was replaced: %s", route, exc.__class__.__name__)
+        return 0
+    return response.status_code
+
+
+def end_stale(machine, route: str) -> None:
+    """End the credentials a machine had before the one it has now (``stale``), signed in with that one at
+    ``route``. What is not ended now is tried again at the next connection, as is one of which a copy still has
+    to be renewed."""
+    from openprogram.host.machines import change_entry, owed, proof
+
+    if machine is None or not machine.stale or is_copied(machine):
+        return
+    token = credential(machine)[1]
+    in_use = own_row(machine)
+    needed = {proof.row_of(old) for old in owed(machine)}
+    left = [row for row in machine.stale
+            if row != in_use and (row in needed or not end_row(route, token, row))]
+    done = set(machine.stale) - set(left)
+    if done:
+        change_entry(machine.id, lambda raw: raw.update(
+            stale=[row for row in raw.get("stale") or () if row not in done]))
+
+
+def renew_copies(machine) -> None:
+    """Try again to renew the copies of the credentials a machine had before (``machines.owed``)."""
+    from openprogram.host.machines import credential_replaced, owe, owed
+
+    if waiting := owed(machine):
+        token = credential(machine)[1]
+        owe(machine, [old for old in waiting if not credential_replaced(old, token)])
+
+
+def leave(machine, route: str = "") -> bool:
+    """Have a computer that is about to be removed here list this one no more. ``route`` is the address in use.
+    False when it was not found, so it may still do."""
+    import httpx
+
+    from openprogram.host.machines import proof
+
+    if is_copied(machine):
+        return True  # That row is another computer's; this one has none.
+    routes, token = credential(machine)
+    # The row in use last: with it the others are ended.
+    own = own_row(machine)
+    rows = [*sorted({*machine.stale, *rows_of(machine)} - {own}), own]
+    until = time.monotonic() + LEAVE_SECONDS
+    for address in sorted(routes, key=lambda known: known != route):
+        left = until - time.monotonic()
+        if not token or not own or left <= 0:
+            break
+        try:
+            state = proof.ask(address, token, timeout=min(3.0, left))
+        except httpx.HTTPError:
+            continue
+        if state == proof.REVOKED:
+            return True
+        if state == proof.PAIRED or not machine.proves:
+            answers = [_delete_row(address, token, row, 3.0) for row in rows]
+            # 401: it does not accept this computer's credential, so it has dropped the row itself.
+            if 401 in answers or all(answer in (204, 404) for answer in answers):
+                return True
+    return False
 
 
 def is_paired(machine) -> bool:
@@ -217,12 +508,23 @@ def reachable(machine) -> tuple[str, str]:
 
     if not is_paired(machine):
         return "", "no OpenProgram connection"
+    from openprogram.host.machines import proof
+
     routes, token = credential(machine)
     if not token:
         return "", "not paired"
+    revoked = "the other computer revoked this one; pair again"
     reasons = []
     for route in routes:
         try:
+            state = proof.ask(route, token)
+            if state == proof.PAIRED:
+                return route, ""
+            if state == proof.REVOKED:
+                return "", revoked
+            if machine.proves:
+                reasons.append(f"{route}: another computer")
+                continue
             response = httpx.get(f"{route}/api/auth/session", headers={"Authorization": f"Bearer {token}"},
                                  timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
         except httpx.HTTPError as exc:
@@ -231,7 +533,7 @@ def reachable(machine) -> tuple[str, str]:
         if response.status_code == 204:
             return route, ""
         if response.status_code == 401:
-            return "", "the other computer revoked this one; pair again"
+            return "", revoked
         reasons.append(f"{route}: {response.status_code}")
     return "", "; ".join(reasons) or "no address"
 
@@ -274,5 +576,6 @@ register(Kind(
 
 
 __all__ = ["METHOD", "PairingError", "PairingLink", "TIMEOUT_SECONDS", "build_link", "computer_name", "credential",
-           "device_label", "is_paired", "named_by_address", "parse_link", "reachable", "redeem", "routes_of",
-           "system_of"]
+           "device_label", "end_row", "end_stale", "gave", "holder", "host_facts", "is_copied", "is_paired", "keep", "leave",
+           "listed_rows", "may_be_one", "named_by_address", "note_holder", "own_row", "pair_link", "parse_link",
+           "reachable", "redeem", "renew_copies", "routes_of", "rows_of", "same_id", "share_address", "share_name", "system_of"]

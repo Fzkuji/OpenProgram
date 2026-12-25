@@ -88,7 +88,7 @@
 <tr><th scope="row">注入传输，Bedrock</th><td>Bedrock 主机上的 <code translate="no">provider.amazon_bedrock.sdk</code>、<code translate="no">provider.openai.sdk</code>、<code translate="no">provider.anthropic.sdk</code></td><td>Bedrock 的 boto3 客户端在 botocore 的 <code translate="no">before-send</code> 把签好名的请求交给它端点来源的托管客户端，有 Bedrock API 密钥时不签名、作为 Bearer 发送，否则用环境变量或配置文件里 profile 的访问密钥签名，从不走凭据链的实例元数据、SSO 或 STS 调用。Bedrock 主机上的托管客户端（Mantle 的 OpenAI 和 Anthropic API）给带访问密钥哨兵值的请求签名，从不让密钥和签名同时出现（<code translate="no">shared/bedrock_auth.py</code>）</td></tr>
 <tr><th scope="row">精确来源</th><td>Telegram、微信、飞书、Matrix、Slack、Discord、固定和已配置 TTS、其他 REST 消费者</td><td>附加凭据前冻结来源；重定向不能带走凭据</td></tr>
 <tr><th scope="row">派生 URL 提取</th><td>附件、生成资产和图像结果消费者</td><td>SDK 或响应给出 URL，Runtime 通过专用托管消费者传输</td></tr>
-<tr><th scope="row">禁用</th><td><code translate="no">channel.slack.gateway_sdk</code>、<code translate="no">channel.discord.gateway_sdk</code>、<code translate="no">tts.edge_sdk</code></td><td>在导入或使用 SDK 前以 <code translate="no">UNMANAGED_TRANSPORT</code> 失败。</td></tr>
+<tr><th scope="row">禁用</th><td><code translate="no">channel.slack.gateway_sdk</code>、<code translate="no">channel.discord.gateway_sdk</code></td><td>在导入或使用 SDK 前以 <code translate="no">UNMANAGED_TRANSPORT</code> 失败。</td></tr>
 </tbody>
 </table>
 

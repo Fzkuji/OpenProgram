@@ -16,9 +16,8 @@ are closed locally:
   through unless the value happens to look like a key. Config files are
   exactly where such compound names live, so this module matches keys
   by substring as well.
-* its value patterns cover bearer / ``sk-`` / URL-embedded credentials,
-  which is right for HTTP recordings but misses the GitHub, AWS, Google
-  and JWT shapes that turn up in logs and user config.
+* it takes whole tokens, and a log line often holds the start of one, so
+  this module takes an issuer's prefix with ten more characters.
 """
 from __future__ import annotations
 
@@ -26,6 +25,7 @@ import re
 from typing import Any
 
 from openprogram.state.secrets.removal import PLACEHOLDER, SECRET_FIELD_NAMES, remove_secret_values
+from openprogram.state.secrets.shapes import SHAPES
 
 # Substring-matched against a lowercased mapping key, to catch the
 # compound names (``openai_api_key``, ``github_token``) that the
@@ -37,14 +37,13 @@ SENSITIVE_KEY_PARTS = tuple(SECRET_FIELD_NAMES) + (
     "access_key", "auth",
 )
 
-# Credential shapes the recorder's patterns don't cover.
+# A token's issuer prefix with less behind it than a whole token has: a log
+# line cuts a token off. The prefixes are the shared list's.
 EXTRA_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"),          # GitHub
-    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),        # Slack
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                  # AWS access key id
-    re.compile(r"\bAIza[A-Za-z0-9_-]{20,}"),              # Google API key
-    re.compile(                                            # JWT
-        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"),
+    re.compile(r"\b(?:" + "|".join(sorted(
+        {re.escape(needle) for shape in SHAPES for needle in shape.needles
+         if len(needle) >= 3 and re.sub(r"[-_.]", "", needle).isalnum() and needle not in ("sk-", "xox")},
+        key=len, reverse=True)) + r"|xox[a-z]-)[A-Za-z0-9_\-.]{10,}"),
 )
 
 # ``some_token: <opaque blob>`` in otherwise unstructured text, where

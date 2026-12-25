@@ -4,7 +4,8 @@ This is the server half: the live :class:`OwnerAuthState` (owner token,
 cookie derivation, single-process lock, state files on disk) and the
 :class:`OwnerAuthMiddleware` that authenticates every HTTP, SSE, and
 WebSocket request before route dispatch, including the ``/api/auth``
-challenge and cookie-bootstrap endpoints it serves itself.
+endpoints it serves itself: the challenge, the cookie bootstrap, pairing, and
+hello and join (``device_doors``).
 
 Origin and token vocabulary comes from :mod:`openprogram.host.security.backend_endpoint`,
 which clients also use to reach this server; the dependency runs one way.
@@ -25,7 +26,7 @@ import sys
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
-from typing import Any, Iterable, IO
+from typing import Any, Callable, Iterable, IO
 from urllib.parse import parse_qsl, urlsplit
 
 from openprogram.host._platform import locking
@@ -42,6 +43,7 @@ from openprogram.host.security.backend_endpoint import (
 from openprogram.interfaces.server.device_access import (
     DeviceRegistry,
     label_from_user_agent,
+    rights_of,
 )
 
 _log = logging.getLogger(__name__)
@@ -62,6 +64,7 @@ _PUBLIC_FRONTEND_ROUTES = frozenset(
         "/chats",
         "/functions",
         "/history",
+        "/knowledge",
         "/mcp",
         "/memory",
         "/pending",
@@ -69,12 +72,17 @@ _PUBLIC_FRONTEND_ROUTES = frozenset(
         "/programs",
         "/applications",
         "/projects",
+        "/research",
         "/scheduler",
         "/settings",
         "/skills",
         "/tasks",
     }
 )
+#: How many requests of devices that hold no credential (``device_doors``) are answered at a time.
+_MAX_DOORS = 4
+#: Seconds the owner's connections stay open after a new token, so the page that asked for it signs in with it.
+_RENEW_SECONDS = 5.0
 #: Answered without a credential: whether this server is up and ready.
 _PROBES = frozenset({"/healthz", "/readyz", "/healthz/live", "/healthz/ready"})
 _PUBLIC_STATIC_FILES = frozenset(
@@ -209,6 +217,8 @@ class OwnerAuthState:
     bind_host: str
     port: int
     effective_origins: frozenset[str]
+    # Those of ``effective_origins`` the owner set up for other devices (``ways_in``).
+    own_origins: frozenset[str] = frozenset()
     token_path: Path | None = None
     access_snapshot_path: Path | None = None
     _lock_handle: IO[str] | None = field(default=None, repr=False)
@@ -217,6 +227,8 @@ class OwnerAuthState:
     # Paired devices. In memory for a state built from a raw token (tests);
     # ``start`` gives it the profile's ``web/devices.json``.
     devices: DeviceRegistry = field(default_factory=DeviceRegistry, repr=False)
+    # What ends the owner's open connections (``renew_token``).
+    _sessions: set[Callable[[], None]] = field(default_factory=set, repr=False)
 
     @classmethod
     def from_raw_token(
@@ -232,7 +244,10 @@ class OwnerAuthState:
             raise OwnerAuthError("Web token must be exactly 32 bytes")
         if not re.fullmatch(r"owner/install/[0-9a-f]{16}", owner_principal_id):
             raise OwnerAuthError("owner principal ID is invalid")
+        from openprogram.host.security import ways_in
+
         normalized_bind_host = canonicalize_bind_host(bind_host)
+        allowed_origins = tuple(allowed_origins)
         return cls(
             _token_bytes=bytes(raw_token),
             owner_principal_id=owner_principal_id,
@@ -241,6 +256,7 @@ class OwnerAuthState:
             effective_origins=resolve_effective_origins(
                 normalized_bind_host, int(port), allowed_origins
             ),
+            own_origins=frozenset(ways_in.origins(allowed_origins)),
         )
 
     def allow_origins(self, added: Iterable[str] = (), removed: Iterable[str] = ()) -> None:
@@ -350,20 +366,7 @@ class OwnerAuthState:
                     if not reuse_existing or not token_path.exists():
                         _write_private_text(state.token_path, state.token)
                     if not reuse_existing or not access_snapshot_path.exists():
-                        _write_private_text(
-                            state.access_snapshot_path,
-                            json.dumps(
-                                {
-                                    "version": 1,
-                                    "bind_host": state.bind_host,
-                                    "port": state.port,
-                                    "effective_origins": sorted(state.effective_origins),
-                                    "token_fingerprint": state.fingerprint,
-                                },
-                                separators=(",", ":"),
-                                sort_keys=True,
-                            ),
-                        )
+                        state._write_access()
                     return state
                 finally:
                     try:
@@ -384,20 +387,7 @@ class OwnerAuthState:
             state._multi_worker = False
             state.devices = DeviceRegistry(root / "web" / "devices.json")
             _write_private_text(state.token_path, state.token)
-            _write_private_text(
-                state.access_snapshot_path,
-                json.dumps(
-                    {
-                        "version": 1,
-                        "bind_host": state.bind_host,
-                        "port": state.port,
-                        "effective_origins": sorted(state.effective_origins),
-                        "token_fingerprint": state.fingerprint,
-                    },
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ),
-            )
+            state._write_access()
             return state
         except Exception as exc:
             from openprogram.state.files.private import PrivateAtomicWriteError
@@ -418,6 +408,44 @@ class OwnerAuthState:
                 finally:
                     handle.close()
             raise
+
+    def _write_access(self) -> None:
+        _write_private_text(
+            self.access_snapshot_path,
+            json.dumps(
+                {
+                    "version": 1,
+                    "bind_host": self.bind_host,
+                    "port": self.port,
+                    "effective_origins": sorted(self.effective_origins),
+                    "token_fingerprint": self.fingerprint,
+                },
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        )
+
+    def renew_token(self) -> None:
+        """A new owner token, as at every start: the old one and its cookie are refused at once, and what is open with
+        them ends a moment later, when the page that asked has the new one (``renewed_token``). Several workers on one
+        state folder keep theirs, which each of them has read at its start."""
+        if self._multi_worker:
+            return
+        self._token_bytes = secrets.token_bytes(32)
+        if self.token_path is not None and self.access_snapshot_path is not None:
+            _write_private_text(self.token_path, self.token)
+            self._write_access()
+        sessions, self._sessions = self._sessions, set()
+        for end in sessions:
+            try:
+                end()
+            except RuntimeError:
+                _log.debug("a connection of the owner had ended", exc_info=True)
+
+    def watch_token(self, notify: Callable[[], None]) -> Callable[[], None]:
+        """Call ``notify`` once when the owner token is replaced; return an unwatch."""
+        self._sessions.add(notify)
+        return lambda: self._sessions.discard(notify)
 
     @property
     def token(self) -> str:
@@ -488,8 +516,15 @@ class OwnerAuthState:
         return raw is not None and hmac.compare_digest(raw, self._token_bytes)
 
     def verify_bearer(self, value: str) -> bool:
-        """The owner token or a paired device's credential."""
-        return self.verify_token(value) or self.devices.verify(value) is not None
+        """The owner token or the credential of a paired device that acts as the owner."""
+        if self.verify_token(value):
+            return True
+        device_id = self.devices.verify(value)
+        return device_id is not None and self.device_authority(device_id) == self.authority
+
+    def device_authority(self, device_id: str) -> dict | None:
+        """What a paired device may do here, None for nothing (``device_access.rights_of``)."""
+        return rights_of(self.devices.row(device_id), self.authority)
 
     def close(self) -> None:
         if self._lock_handle is None:
@@ -532,6 +567,17 @@ class OwnerAuthState:
                 locking.flock(handle.fileno(), locking.LOCK_UN)
         finally:
             handle.close()
+
+
+def renewed_token(scope, before: str) -> dict[str, str]:
+    """The owner token as ``token``, for the page of the owner whose request had it replaced; ``before`` was the old
+    one. Nobody else is told."""
+    from openprogram.interfaces.server.rbac import limited_access
+
+    token = scope["app"].state.owner_auth.token
+    if token == before or (scope.get("state") or {}).get("device_id") is not None or limited_access(scope):
+        return {}
+    return {"token": token}
 
 
 def _headers(scope) -> dict[str, list[str]]:
@@ -705,12 +751,12 @@ async def _empty_response(send, status: int) -> None:
     await send({"type": "http.response.body", "body": b""})
 
 
-async def _json_response(send, value: dict) -> None:
+async def _json_response(send, value: dict, status: int = 200) -> None:
     body = json.dumps(value, separators=(",", ":")).encode("utf-8")
     await send(
         {
             "type": "http.response.start",
-            "status": 200,
+            "status": status,
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(body)).encode("ascii")),
@@ -953,7 +999,7 @@ def _strict_json(body: bytes):
 
     try:
         return json.loads(body, object_pairs_hook=pairs)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
 
 
@@ -1218,11 +1264,24 @@ def _names_office_host(scope: dict[str, Any]) -> bool:
                for name, value in scope.get("headers") or ())
 
 
+def _shared_link(scope, headers: dict[str, list[str]]):
+    """What answers a request for a shared link here, or None (``share_app.py``)."""
+    from openprogram.interfaces.server.share_app import tailnet_request
+    return tailnet_request(scope, headers)
+
+
 def _this_computer() -> dict[str, str]:
     """This OpenProgram and its computer, as the handshake names them. Reads files."""
     from openprogram.interfaces.server.handshake import host_identity
 
     return host_identity()
+
+
+def _device_doors():
+    """The module ``device_doors``, loaded when a device first asks. Reads files."""
+    from openprogram.interfaces.server import device_doors
+
+    return device_doors
 
 
 class OwnerAuthMiddleware:
@@ -1235,6 +1294,7 @@ class OwnerAuthMiddleware:
         # application is disabled; then no Office host origin exists.
         self.office = office
         self.mesh_store = mesh_store
+        self._doors = asyncio.Semaphore(_MAX_DOORS)
 
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") not in {"http", "websocket"}:
@@ -1252,6 +1312,12 @@ class OwnerAuthMiddleware:
             await office.serve_asset(scope, receive, send, self.auth_state.port, frame_ancestors)
             return
         headers = _headers(scope)
+        if str(scope.get("path") or "").startswith("/share/"):
+            # A shared link opened from the owner's tailnet through the built-in Tailscale. It gets the
+            # links' own application, which knows no sign-in; anything else goes on as for any path.
+            if (shared := await asyncio.to_thread(_shared_link, scope, headers)) is not None:
+                await shared(scope, receive, send)
+                return
         app_bearer = _app_socket_bearer(scope, headers)
         if app_bearer is not None:
             # From here on the app socket is a native bearer client: no
@@ -1342,6 +1408,9 @@ class OwnerAuthMiddleware:
             return
         if scope["type"] == "http" and path == "/api/auth/pair":
             await self._pair(scope, receive, send, headers, request_origin, origin)
+            return
+        if scope["type"] == "http" and path in ("/api/auth/hello", "/api/auth/join"):
+            await self._door(scope, receive, send, headers, origin, path)
             return
 
         if scope["type"] == "http" and scope.get("method") == "POST" and (
@@ -1617,7 +1686,7 @@ class OwnerAuthMiddleware:
                     device_cookie = _cookie_value(headers, self.auth_state.device_cookie_name)
                 except OwnerAuthError:
                     device_cookie = None
-                device_id = self.auth_state.devices.verify(device_cookie)
+                device_id = self.auth_state.devices.verify(device_cookie, browser=True)
                 cookie_authenticated = device_id is not None
         if (bearer_provided and not bearer_authenticated) or (
             not bearer_provided and not cookie_authenticated
@@ -1679,6 +1748,16 @@ class OwnerAuthMiddleware:
             else:
                 await _http_response(send, 403, "request_origin_rejected",
                                      openai=_openai_path(scope))
+            return
+
+        authority = key_authority
+        if authority is None:
+            authority = self.auth_state.authority if device_id is None else self.auth_state.device_authority(device_id)
+        if authority is None:
+            if scope["type"] == "websocket":
+                await _websocket_response(send, 401, "authentication_required", scope)
+            else:
+                await _http_response(send, 401, "authentication_required", openai=_openai_path(scope))
             return
 
         if scope["type"] == "http" and path == "/api/auth/session":
@@ -1765,15 +1844,13 @@ class OwnerAuthMiddleware:
                 if not wildcard and not any(path == p or path.startswith(p) for p in _ALLOWED_PREFIXES):
                     await _http_response(send, 403, "api_key_scope_denied", openai=_openai_path(scope))
                     return
-        scope_state["authority"] = (
-            key_authority if key_authority is not None else dict(self.auth_state.authority)
-        )
+        scope_state["authority"] = authority
         scope_state["device_id"] = device_id
         sender = _response_sender(send, no_store=scope["type"] == "http", shell=False)
         from openprogram.interfaces.server.rbac import request_usage_scope
 
         with request_usage_scope(scope):
-            if device_id is not None:
+            if device_id is not None or key_authority is None and scope["type"] == "websocket":
                 await self._until_revoked(scope, receive, sender, device_id)
                 return
             await self.app(scope, receive, sender)
@@ -1815,8 +1892,9 @@ class OwnerAuthMiddleware:
             return any(verify_gateway_key(value) for value in query.get("key", [])[:1])
         return False
 
-    async def _until_revoked(self, scope, receive, send, device_id: str) -> None:
-        """Run a paired device's WebSocket or request; revoking the device ends it.
+    async def _until_revoked(self, scope, receive, send, device_id: str | None) -> None:
+        """Run a paired device's WebSocket or request; revoking the device ends it. The owner's WebSocket
+        (``device_id`` None) ends when the owner token is replaced.
 
         An event stream lasts as long as a WebSocket. Only an answer in parts
         is cut short: the answer of the request that revokes its own device is
@@ -1841,9 +1919,11 @@ class OwnerAuthMiddleware:
             for wait in waiting:
                 wait.reschedule(loop.time())
 
-        unwatch = self.auth_state.devices.watch(
-            device_id, lambda: loop.call_soon_threadsafe(revoke)
-        )
+        if device_id is None:
+            unwatch = self.auth_state.watch_token(
+                lambda: loop.call_soon_threadsafe(loop.call_later, _RENEW_SECONDS, revoke))
+        else:
+            unwatch = self.auth_state.devices.watch(device_id, lambda: loop.call_soon_threadsafe(revoke))
 
         async def guarded_receive():
             # ``receive`` is awaited here, not in a task of its own: a message
@@ -1890,7 +1970,7 @@ class OwnerAuthMiddleware:
                 (scope.get("query_string") or b"").decode("ascii"),
                 keep_blank_values=True,
                 strict_parsing=True,
-                max_num_fields=2,
+                max_num_fields=3,
             )
         except (UnicodeDecodeError, ValueError):
             pairs = []
@@ -1900,8 +1980,8 @@ class OwnerAuthMiddleware:
             if key in values:
                 failed = True
             values[key] = value
-        if not failed and set(values) == {"nonce", "device"}:
-            await self._device_challenge(send, values["device"], values["nonce"])
+        if not failed and {"nonce", "device"} <= set(values) <= {"nonce", "device", "at"}:
+            await self._device_challenge(send, values["device"], values["nonce"], values.get("at"))
             return
         if set(values) not in ({"nonce"}, {"nonce", "revision"}):
             failed = True
@@ -1925,10 +2005,18 @@ class OwnerAuthMiddleware:
             return
         await _json_response(send, {"proof": proof})
 
-    async def _device_challenge(self, send, device: str, nonce: str) -> None:
-        """Prove this server to a paired device before it sends its credential."""
+    async def _device_challenge(self, send, device: str, nonce: str, at: str | None) -> None:
+        """Prove this server to a paired device before it sends its credential.
+
+        A device that names the address it asks at (``at``) is answered only at
+        one of this computer's: another one may be passing the question on."""
+        if at is not None:
+            doors = await asyncio.to_thread(_device_doors)
+            if not await asyncio.to_thread(doors.is_here, at):
+                await _http_response(send, 421, "not_this_address")
+                return
         try:
-            proven = self.auth_state.devices.prove(device, nonce)
+            proven = self.auth_state.devices.prove(device, nonce, at or "")
         except OwnerAuthError:
             await _http_response(send, 400, "invalid_challenge")
             return
@@ -1937,6 +2025,28 @@ class OwnerAuthMiddleware:
             return
         state, proof = proven
         await _json_response(send, {"device": state, "proof": proof})
+
+    async def _door(self, scope, receive, send, headers: dict[str, list[str]], origin: str | None, path: str) -> None:
+        """Answer a device that has no credential here but may be one of the owner's (``device_doors``)."""
+        from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
+
+        if REMOTE_HOP_HEADER in headers:
+            await _http_response(send, 403, "passage_not_served")
+            return
+        doors = await asyncio.to_thread(_device_doors)
+        answer, limit = doors.DOORS[path]
+        body = await _read_small_body(receive, limit)
+        # No page asks here: a browser holds no key.
+        if scope.get("method") != "POST" or origin is not None or body is None:
+            await _http_response(send, 400, "invalid_request")
+            return
+        try:
+            async with self._doors:
+                said = await asyncio.to_thread(lambda: answer(_strict_json(body), self.auth_state.devices))
+        except doors.Refused as refused:
+            await _json_response(send, refused.said, refused.status)
+            return
+        await _json_response(send, said)
 
     async def _pair(
         self,
@@ -1950,7 +2060,8 @@ class OwnerAuthMiddleware:
         """Redeem a pairing code for a device credential.
 
         A browser (it sends ``Origin``) receives the credential as an
-        HttpOnly cookie; a native client receives it in the body.
+        HttpOnly cookie; a native client receives it in the body. A browser
+        that is paired already stays the device it is and gets its cookie again.
         """
         failed = scope.get("method") != "POST"
         try:
@@ -1971,8 +2082,16 @@ class OwnerAuthMiddleware:
             failed = True
         redeemed = None
         if not failed:
+            devices = self.auth_state.devices
             hint = payload.get("label") or label_from_user_agent(user_agent)
-            redeemed = self.auth_state.devices.redeem(payload["code"], label_hint=hint)
+            try:
+                held = _cookie_value(headers, self.auth_state.device_cookie_name) if origin is not None else None
+            except OwnerAuthError:
+                held = None
+            if devices.verify(held, browser=True) is None:
+                redeemed = devices.redeem(payload["code"], label_hint=hint, browser=origin is not None)
+            elif devices.spend(payload["code"]):
+                redeemed = None, held
         if redeemed is None:
             await _http_response(send, 401, "pairing_rejected")
             return
@@ -2153,5 +2272,6 @@ __all__ = [
     "OwnerAuthMiddleware",
     "OwnerAuthState",
     "is_local_loopback_request",
+    "renewed_token",
     "require_local_owner_request",
 ]

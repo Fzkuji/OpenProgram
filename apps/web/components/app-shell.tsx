@@ -3,7 +3,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { AfterStartup, AppNotices, FileTabPane, isChatRoute, PENDING_PANE, ReviewTabPane, useAppCore } from "./app-core";
+import { AfterStartup, AppNotices, FileTabPane, PENDING_PANE, ReviewTabPane, useAppCore } from "./app-core";
+import { isChatRoute } from "@/lib/tabs/navigation/chat-shown";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
 import { RightSidebar, loadOpenView } from "./right-sidebar/right-sidebar";
@@ -288,7 +289,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       );
     }
     if (tab.kind === "file" && tab.path && (tab.projectId || (tab.readOnly && tab.fileSessionId))) {
-      return <FileTabPane projectId={tab.projectId || ""} path={tab.path} sessionId={tab.fileSessionId} readOnly={tab.readOnly} previewSessionId={tab.previewOwnerSessionId} />;
+      return <FileTabPane projectId={tab.projectId || ""} path={tab.path} sessionId={tab.fileSessionId} readOnly={tab.readOnly} previewSessionId={tab.previewOwnerSessionId} line={tab.scrollToLine} lineSequence={tab.scrollSequence} />;
     }
     if (tab.kind === "web") {
       return <WebTabPane tabId={tab.id} url={tab.url ?? ""} suspended={!liveWebIds.has(tab.id)} />;
@@ -316,7 +317,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (tab.page === "terminal" && tab.terminalId) {
         return <AgentTerminalTab tabId={tab.id} terminalId={tab.terminalId} sessionId={tab.terminalSessionId} />;
       }
-      if (tab.page === "terminal") return <TerminalPage preset="shell" />;
+      if (tab.page === "terminal") return <TerminalPage key={tab.id} preset="shell" tab={tab.terminalTab} shell={tab.terminalShell} />;
       if (tab.page === "claude") return <TerminalPage preset="claude" />;
       return <BuiltinTabPane page={tab.page} />;
     }

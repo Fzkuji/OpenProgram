@@ -55,6 +55,9 @@ export async function requestSessionDeletion(sessionId: string, commit: () => vo
   } else {
     showToast(result.error_code === "forbidden"
       ? translateText("You do not have permission to delete this conversation.", "你没有删除该会话的权限。")
+      : result.error_code === "disk_full"
+      ? translateText("The disk is full and this conversation is in use, so it was not deleted. Clear something in Settings, Storage, then try again.",
+        "磁盘已满，且该会话正在使用，因此没有删除。请先在“设置”的“存储”里清理一些内容，再试一次。")
       : translateText("Could not delete this conversation.", "会话删除失败。"),
     { tone: "error", sessionId });
   }

@@ -25,6 +25,8 @@ from openprogram.state.store.snapshot.checkpoint.paths import (
 )
 from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import PromptCheckpoints
 from openprogram.state.store.snapshot.checkpoint.restore_plan import (
+    STATS_MAX_BYTES,
+    STATS_MAX_TOTAL,
     build_restore_plan,
     first_writes,
     writes_by_other_prompts,
@@ -32,9 +34,11 @@ from openprogram.state.store.snapshot.checkpoint.restore_plan import (
 from openprogram.state.store.snapshot.checkpoint.store import (
     folder_root, names_before, one_of, pair_moves, with_provenance,
 )
+from openprogram.state.store.snapshot.project_snapshots import contents as snapshot_contents
 
 from .history_ownership import unattributed_records
 from .rewind_marks import forget_read_baselines, rewind_meta_updates
+from .snapshot_facts import snapshot_facts
 
 _log = logging.getLogger(__name__)
 
@@ -45,7 +49,7 @@ MODES = (CODE_AND_CONVERSATION, CONVERSATION, CODE)
 JOB_RUNNING_MESSAGE = "A background task started in this conversation is still running."
 NO_CODE_RESTORE_MESSAGE = "Code can no longer be restored to this message."
 ARCHIVED_MESSAGE = "An archived conversation can't be rewound."
-_WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit"}
+_WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit", "translate_document"}
 
 
 def _active_chain(index, down_to: str | None = None) -> list:
@@ -189,6 +193,10 @@ def plan_rewind(
     ``observed`` lists the files that changed while a command ran. The plan
     leaves them as they are except for the paths in ``restore_observed``.
     """
+    if recover:
+        from openprogram.runtime.conversation.turn_runtime.finalize import record_left_running
+
+        record_left_running(session_id)
     plan = _build_plan(
         session_id, target_msg_id, mode, recover=recover, capture_current=False,
         restore_observed=restore_observed,
@@ -301,6 +309,8 @@ def _build_plan(
         selected |= more
         going |= more
     left_alone = {path: target for path, target in seen_changed.items() if path not in selected}
+    contents = _snapshot_contents(
+        session_dir, targets or {}, left_alone, copy=capture_current, read=not capture_current)
     targets = targets if targets is None else {
         path: target for path, target in targets.items() if path not in left_alone
     }
@@ -313,6 +323,7 @@ def _build_plan(
             capture_current=capture_current,
             with_stats=not capture_current,
             turn_ids_by_path=by_path,
+            contents=contents,
         )
     source_branch_id = index.meta.get("active_branch_id") or _branch_id(session_id, source_head)
     hashes = {
@@ -322,11 +333,15 @@ def _build_plan(
     }
     _, observed = build_restore_plan(
         journal, left_alone, capture_current=False,
-        with_stats=not capture_current, turn_ids_by_path=by_path,
+        with_stats=not capture_current, turn_ids_by_path=by_path, contents=contents,
     )
     gap_reasons, unsaved = PromptCheckpoints(session_dir).shell_gaps(
         [node.id for node in suffix if node.role == "user"],
     )
+    facts = snapshot_facts(
+        store, session_dir, (row for turn_id in turn_ids for row in journal.list_file_history(turn_id)),
+        user_ids=[node.id for node in suffix if node.role == "user"],
+    ) if not capture_current else {}
     known = set(targets or {}) | set(seen_changed)
     spelled = first_spelling(known)
     unsaved = sorted({spelled(path) for path in unsaved})
@@ -385,6 +400,7 @@ def _build_plan(
         "skipped": skipped,
         "observed": observed,
         "shell_gaps": gap_reasons,
+        **facts,
         "code_available": gap is None and not skipped,
         "code_unavailable_reason": gap or ("conflict" if skipped else None),
         "error_code": "file_conflict" if conflicts else None,
@@ -397,6 +413,28 @@ def _build_plan(
         "head_changed": False,
         "_actions": actions,
     }
+
+
+def _snapshot_contents(session_dir, targets: dict, left_alone: dict, *, copy: bool, read: bool) -> dict[str, bytes]:
+    """Make the contents a rewind restores from snapshots ready, and return those the plan counts lines of.
+
+    A content that is no longer stored makes its target ``unavailable``. With
+    ``copy`` the contents of ``targets`` are written beside those of the
+    checkpoints, where the restore reads them; without it nothing is written.
+    """
+    stored = [target for target in (*targets.values(), *left_alone.values()) if snapshot_contents.is_stored(target)]
+    if not stored:
+        return {}
+    there = snapshot_contents.available(stored)
+    if copy:
+        wanted = [target for target in targets.values() if snapshot_contents.is_stored(target)]
+        there -= {target["digest"] for target in wanted} - snapshot_contents.copy(
+            wanted, PromptCheckpoints(session_dir).blobs)
+    for listed in (targets, left_alone):
+        for path, target in listed.items():
+            if snapshot_contents.is_stored(target) and target["digest"] not in there:
+                listed[path] = {**target, "kind": "unavailable", "reason": "backup_missing"}
+    return snapshot_contents.read(stored, max_bytes=STATS_MAX_TOTAL, each=STATS_MAX_BYTES) if read else {}
 
 
 def _stands_changed(journal, path: str, target: dict) -> bool:
@@ -529,6 +567,9 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         latest, by_path, changed, observed = {}, {}, set(), set()
         folder_modes: dict[str, dict[str, str]] = {}
         first_before: dict[str, tuple[str, dict]] = {}
+        # Files a snapshot recorded are not in the checkpoints of the prompts: their state
+        # before the first command that changed them is in the record of that command.
+        read_at: dict[str, int] = {}
         roots: dict[str, str] = {}
         for turn, row in records:
             path = row.get("path")
@@ -539,6 +580,8 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
                 roots[path] = root
             folder_modes[path] = {**(row.get("folder_modes") or {}), **folder_modes.get(path, {})}
             before, after = row.get("before") or {}, row.get("after") or {}
+            if path not in first_before and isinstance(row.get("read_sequence"), int):
+                read_at[path] = row["read_sequence"]
             first_before.setdefault(path, (turn, before))
             if row.get("recoverability") == "observed":
                 observed.add(path)
@@ -547,10 +590,15 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
             if after.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}:
                 changed.add(path)
             latest[path] = after
-        foreign = set(changed)
+        foreign, permissions = set(changed), set()
         for path, after in latest.items():
-            if not journal._state_matches(journal._inspect_state(path), after):
+            now, (_, before) = journal._inspect_state(path), first_before[path]
+            if not journal._state_matches(now, after):
                 changed.add(path)
+            # Only a snapshot holds the bits of a file whose content stayed; those the user set since then stay.
+            elif before.get("snapshot") and after.get("mode") not in (None, before.get("mode")):
+                if now.get("mode") == after["mode"]:
+                    permissions.add(path)
         # Another branch's turns, or a scheduled run's, may have written the
         # same files: go back only as far as their work, and leave a file
         # alone when their write sits on top of this range's own edits.
@@ -564,12 +612,18 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         if others:
             beside, overwritten = PromptCheckpoints(session_dir).beside_other_prompts(
                 user_ids, first_writes([row for _, row in records]), others,
+                recorded={path: {**journal._state_with_blob(*first_before[path]), "captured_sequence": moment}
+                          for path, moment in read_at.items()},
             )
             states.update(beside)
             changed |= overwritten
             foreign |= overwritten
             # Between this range's own edits that write is a known conflict.
             observed -= overwritten & {row.get("path") for _, row in records if row.get("recorded_by") == "tool"}
+        for path, moment in read_at.items():
+            known = states.get(path)
+            if known is None or int(known.get("captured_sequence") or 0) > moment:
+                states[path] = {**journal._state_with_blob(*first_before[path]), "captured_sequence": moment}
         for path, (turn, before) in first_before.items():
             if (path in observed or before.get("kind") not in {"regular", "absent"}
                     or (states.get(path) or {}).get("kind") not in {"regular", "absent"}
@@ -587,6 +641,7 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
         targets = {path: {**states.get(path, {"kind": "unavailable"}),
                           "changed_since_edit": path in changed,
                           "observed": path in observed,
+                          "permissions": path in permissions,
                           "root": roots.get(path),
                           "folder_modes": folder_modes[path]}
                    for path in latest}
@@ -809,6 +864,8 @@ def _rewind_to_locked(
             custom_actions=plan["_actions"] if mode != CONVERSATION else [],
             action_planner=current_actions,
             intent_extra={"mode": mode, "skipped": skipped, "observed": plan["observed"],
+                          "empty_folders": journal.empty_folders(plan["turn_ids"]) if mode != CONVERSATION else [],
+                          "empty_folder_modes": journal.empty_folder_modes(plan["turn_ids"]) if mode != CONVERSATION else {},
                           "nodes_rewound": plan["nodes_rewound"] if moves_head else 0},
         )
     if result.get("status") == "blocked" and result.get("conflicts"):

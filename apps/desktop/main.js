@@ -32,14 +32,15 @@ const {
   ownerAuthTokenFromStartUrl,
 } = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
-const { SILENT_NOTICE_MS, hasServedWorkerPid, liveWorkerPid, probeLocalHealth, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
+const { SILENT_NOTICE_MS, hasServedWorkerPid, liveWorkerPid, probeLocalHealth, restoreRunning, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
 const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
 const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
 const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
 const uiVerificationGuard = createUiVerificationGuard(nativeIpcMain);
 const { ipcMain } = uiVerificationGuard;
 // The keys in force (Settings → Keyboard shortcuts), sent by the App windows.
-const keybindings = require("./main/keybindings").createKeybindings();
+const { createKeybindings, registerSystemShortcuts } = require("./main/keybindings");
+const keybindings = createKeybindings();
 const { resolvePackagedWorker } = require("./main/self-update/packaged-runtime");
 const { loadInstance, resolveInstanceWorker } = require("./main/instance");
 const { useBrowserUserAgent, forgetClearanceOnChange } = require("./main/web-views/webtab-user-agent");
@@ -109,12 +110,15 @@ const {
   applyRestoredChrome,
 } = require("./main/windows/window-state");
 const {
+  closeHiddenWindows,
   createMainWindowGate,
   focusExistingWindow,
   registerSingleMainWindow,
 } = require("./main/windows/window-lifecycle");
 const trialSandbox = require("./main/self-update/trial-sandbox");
 const sessionWindows = require("./main/windows/session-windows");
+const { FILE_NAME: CLOSED_WINDOWS_NAME, createClosedWindows } = require("./main/windows/closed-windows");
+const { isSmallWindow, newSmallWindowId, placeSmallWindow, smallWindowOptions } = require("./main/windows/small-window");
 const themeChrome = require("./main/windows/theme-chrome");
 const systemAppearance = require("./main/windows/system-appearance");
 const {
@@ -156,6 +160,7 @@ const {
   protocolSchemeForInstance,
   parseSessionFromUrl,
   parseOpenSessionArg,
+  createChatLinks,
   registerProtocolClient,
 } = require("./main/windows/deep-link");
 
@@ -165,17 +170,58 @@ if (typeof app.on === "function") {
     event?.preventDefault?.();
     const sid = parseSessionFromUrl(url);
     if (sid) openSessionInMainWindow(sid);
+    else chatLinks.open(url);
+  });
+}
+
+// Links that prepare a new conversation (openprogram://new?message=…); each waits until a page takes it.
+const chatLinks = createChatLinks({
+  argv: process.argv,
+  deliver: async (link) => {
+    const win = pageWindow() || (await ensureMainWindow())?.win;
+    await quickEntry?.deliver(win, "chat-link:deliver", link);
+  },
+});
+
+// Folders and files opened from the Explorer menu or Finder; each waits until a page takes it.
+const openPaths = require("./main/windows/open-path").createOpenPaths({
+  argv: process.argv,
+  deliver: async (target) => {
+    const win = pageWindow() || (await ensureMainWindow())?.win;
+    await quickEntry?.deliver(win, "open-path:deliver", target);
+  },
+});
+
+/** The App window that shows what comes from outside: the full one used last. Null when there is none. */
+function pageWindow() {
+  const open = fullWindows();
+  const focused = focusedContext()?.win;
+  return open.includes(focused) ? focused : open[0] || null;
+}
+
+/** Show a settings page, as "voice", in an App window. */
+async function openSettingsPage(page) {
+  const win = pageWindow() || (await ensureMainWindow())?.win;
+  await quickEntry?.deliver(win, "settings:open", page);
+}
+if (process.platform === "darwin" && typeof app.on === "function") {
+  app.on("open-file", (event, target) => {
+    event?.preventDefault?.();
+    openPaths.open(target);
   });
 }
 
 function applyPendingOpenSession(ctx, startUrl) {
-  if (ctx.id !== "main" || !pendingOpenSessionId || isErrorPageUrl(startUrl)) return startUrl;
+  // A small window can be made for a conversation no window shows (window:open-small).
+  const sessionId = ctx.id === "main" ? pendingOpenSessionId : ctx.openSession;
+  if (!sessionId || isErrorPageUrl(startUrl)) return startUrl;
   try {
     const parsed = new URL(startUrl);
     if (parsed.origin === UI_ORIGIN && (parsed.pathname === "/" || parsed.pathname === "/chat")) {
       parsed.pathname = "/chat";
-      parsed.searchParams.set("open_session", pendingOpenSessionId);
-      pendingOpenSessionId = null;
+      parsed.searchParams.set("open_session", sessionId);
+      if (ctx.id === "main") pendingOpenSessionId = null;
+      else ctx.openSession = null;
       return parsed.toString();
     }
   } catch {
@@ -190,9 +236,14 @@ function appWindows() {
   return [...windows.values()].map((ctx) => ctx.win).filter((win) => !win.isDestroyed());
 }
 
+/** The App windows without the small ones, each of which holds one conversation. */
+function fullWindows() {
+  return [...windows.values()].filter((ctx) => !isSmallWindow(ctx.id) && !ctx.win.isDestroyed()).map((ctx) => ctx.win);
+}
+
 function openSessionInMainWindow(sessionId) {
   if (!sessionId || !OPEN_SESSION_ID.test(sessionId)) return;
-  const win = windows.get("main")?.win || appWindows()[0];
+  const win = windows.get("main")?.win || fullWindows()[0];
   // A window still without an address takes the session with its start URL.
   const url = win && !win.isDestroyed() ? win.webContents.getURL() : "";
   if (url && !isErrorPageUrl(url)) {
@@ -204,6 +255,7 @@ function openSessionInMainWindow(sessionId) {
     return;
   }
   pendingOpenSessionId = sessionId;
+  if (!win && app.isReady()) void ensureMainWindow();
 }
 const HEALTH_URL = new URL("/healthz", START_URL).toString();
 const WORKER_COMMAND = "openprogram worker start";
@@ -225,6 +277,7 @@ const UPDATE_CHECK_INTERVAL_MS = 3600_000;
 
 let desktopUpdates = null;
 let desktopAttention = null;
+let taskbar = null;
 
 let menuReadyVersion = null;
 let menuRequiresRestart = true;
@@ -416,13 +469,7 @@ async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null,
 async function prepareForRelaunch() {
   appQuitting = true;
   flushHistorySync();
-  try {
-    sessionWindows.recordOpenWindows(sessionWindowsFile(), [...windows.values()]
-      .filter((ctx) => ctx.id !== "main" && !ctx.pendingTransferToken && !ctx.win.isDestroyed())
-      .map((ctx) => ({ windowId: ctx.id, bounds: ctx.win.getBounds() })));
-  } catch (error) {
-    console.error(`[desktop] could not record open windows: ${error.message}`);
-  }
+  recordSessionWindows();
   try {
     await embeddedWindows?.releaseAll?.();
   } catch (_error) {
@@ -768,11 +815,22 @@ function registerAttentionIpc() {
     notificationsSupported: () => Notification.isSupported(),
     powerSaveBlocker,
     isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
-    onBusyChange: (busy) => { desktopUpdates?.notifyBusyChanged(busy); },
+    onBusyChange: (busy) => {
+      desktopUpdates?.notifyBusyChanged(busy);
+      taskbar?.setBusy(busy);
+    },
+    onWaitingChange: (count) => { taskbar?.setWaiting(count); },
+    onAttention: (senderId) => {
+      const open = appWindows();
+      taskbar?.flash(open.find((win) => win.webContents.id === senderId) || open[0]);
+    },
     openSession: (senderId, sessionId) => {
-      const win = BrowserWindow.getAllWindows().find((candidate) =>
+      const sender = BrowserWindow.getAllWindows().find((candidate) =>
         !candidate.isDestroyed() && candidate.webContents.id === senderId,
-      ) || appWindows()[0];
+      );
+      // Any window can be the first to report. The page of a full window brings the small one forward that has it.
+      const small = sender && isSmallWindow(contextsByBrowserWindowId.get(sender.id)?.id);
+      const win = (small ? pageWindow() : sender) || sender || appWindows()[0];
       if (!win) return;
       if (win.isMinimized()) win.restore();
       win.show();
@@ -816,6 +874,11 @@ function registerAttentionIpc() {
     if (!appDocumentWindow(event)) return;
     attention.notify(event.sender.id, request);
   });
+  ipcMain.on("attention:waiting", (event, count) => {
+    if (!appDocumentWindow(event)) return;
+    track(event.sender);
+    attention.reportWaiting(event.sender.id, count);
+  });
   ipcMain.on("attention:busy", (event, busy) => {
     if (!appDocumentWindow(event)) return;
     track(event.sender);
@@ -829,8 +892,8 @@ function registerAttentionIpc() {
 // An update's trial leaves the port to the running App (main/self-update/trial-sandbox.js).
 if (!trialSandbox.inTrial()) app.commandLine.appendSwitch("remote-debugging-port", String(INSTANCE.debugPort));
 
-// Nothing here is encrypted with a key of the user's keychain (no safeStorage,
-// cookie encryption off): Chromium is never to look for one there, or in the
+// Nothing here is encrypted with a key of the user's keychain (safeStorage on
+// Windows only, main/terminal/terminal-text-cipher.js; cookie encryption off): Chromium is never to look for one there, or in the
 // password store of a Linux desktop, nor the system to ask the user for it.
 if (process.platform === "darwin") app.commandLine.appendSwitch("use-mock-keychain");
 if (process.platform === "linux") app.commandLine.appendSwitch("password-store", "basic");
@@ -887,7 +950,7 @@ function errorPageUrl(phase = "waiting") {
     port: WEB_PORT,
     holder: portHeldBy,
     setting: WEB_PORT_CHOICE.source,
-    chinese: /^zh/i.test(app.getLocale?.() || ""),
+    chinese: Boolean(appLanguage?.chinese()),
     snapshot: phase === "waiting" ? readUpdateSnapshot() : null,
   });
 }
@@ -1454,6 +1517,7 @@ async function runWindowRecoveryProbe(ctx) {
     const reachable = healthy && !heldByOther;
     const installing = !reachable && appInstallInProgress();
     const workerPid = reachable ? null : liveWorkerPid(stateDirForEnv());
+    const restoring = !installing && restoreRunning(stateDirForEnv(), workerPid, Date.now());
     const action = finishRecoveryProbe(
       state,
       recoveryCoordinator,
@@ -1461,19 +1525,19 @@ async function runWindowRecoveryProbe(ctx) {
       !!authenticated,
       Date.now(),
       RECOVERY_INTERVAL_MS,
-      installing,
+      installing || restoring,
       workerPid,
     );
     // Replacing a hung worker gives the new one a fresh outage: no recovery
     // page appears while the old process stops.
-    watchManagedRecovery(reachable || (action === "restart" && workerPid !== null), installing, workerPid);
-    if (action === "installing") {
+    watchManagedRecovery(reachable || (action === "restart" && workerPid !== null), installing || restoring, workerPid);
+    if (installing && action === "installing") {
       showWaitPage(ctx, "updating");
     } else if (!reachable && !ctx.win.isDestroyed() && isErrorPageUrl(ctx.win.webContents.getURL?.())) {
       // The installer is done (or was never there): back to the plain wait,
       // or to the page that offers a restart once a live worker stays silent.
       const silent = recoveryCoordinator.silentMs >= SILENT_NOTICE_MS && workerRestartSettled() && !workerVersionRestart;
-      showWaitPage(ctx, silent ? "silent" : "waiting");
+      showWaitPage(ctx, restoring ? "restoring" : silent ? "silent" : "waiting");
     }
     if (action === "spawn" || action === "restart") {
       spawnWorker(action === "restart" ? "restart" : "start");
@@ -1658,6 +1722,7 @@ const {
   TRANSFER_TIMEOUT_MS,
   ackTransferDecision,
   centerHiddenWindowOnCursor: (...args) => centerHiddenWindowOnCursor(...args),
+  setUpSmallWindow: (...args) => setUpSmallWindow(...args),
   clearActionCue: (...args) => clearActionCue(...args),
   clearTimeout,
   closeActionCueWindow: (...args) => closeActionCueWindow(...args),
@@ -1680,6 +1745,8 @@ const tabTransfers = makeTransferCoordinator();
 let embeddedWindows = null;
 let screenshots = null;
 let quickEntry = null;
+let dictation = null;
+let selectionToolbar = null;
 let liveControlBar = null;
 let appQuitting = false;
 
@@ -1822,6 +1889,8 @@ const agentControl = require("./main/worker/agent-control").createAgentControl({
   setTimeout,
   clearTimeout,
 });
+// Live Control's border and hints on Windows, a window for each display.
+let displayOverlays = null;
 
 const {
   sendState,
@@ -1870,9 +1939,15 @@ const {
   safeRecordVisit: (...args) => safeRecordVisit(...args),
   withDebugger: (...args) => withDebugger(...args),
   tabTransfers,
-  onViewCreated: (ctx) => scheduleLivePageBudget(ctx),
+  onViewCreated: (ctx, record) => {
+    scheduleLivePageBudget(ctx);
+    webTabRecorder?.viewCreated(record);
+  },
   keybindings,
 });
+
+// A demonstration in the App's browser (main/web-views/webtab-recorder.js).
+let webTabRecorder = null;
 
 // Annotate mode runs in the pickers' isolated world (PICKER_WORLD in
 // web-views.js), so starting either one ends the other.
@@ -2279,6 +2354,7 @@ function registerWebTabIpc() {
   });
   ipcMain.on("native:action-cue", (event, cue) => {
     if (!contextForSender(event) && !liveControlBar?.ownsSender?.(event)) return;
+    if (displayOverlays?.showAction(cue)) return;
     agentControl.showAction(cue);
   });
   ipcMain.on("keybindings:set", (event, payload) => {
@@ -2287,10 +2363,11 @@ function registerWebTabIpc() {
   });
   ipcMain.on("native:control", (event, data) => {
     if (!contextForSender(event) && !liveControlBar?.ownsSender?.(event)) return;
+    if (displayOverlays?.showControl(data)) return;
     agentControl.showControl(data);
   });
   ipcMain.on("agent-control:ready", (event) => {
-    if (agentControl.markReady(event)) return;
+    if (displayOverlays?.markReady(event) || agentControl.markReady(event)) return;
     // The same overlay page over a web page the Agent operates.
     const owner = actionCueOwner(event);
     if (!owner) return;
@@ -2459,6 +2536,8 @@ function registerWebTabIpc() {
   // One native terminal resource, shared by manual views and Agent bindings.
   // The existing guarded IPC dispatcher continues to enforce UI verification.
   const terminalResourceIpc = require("./main/terminal/terminal-resource-ipc");
+  const { createTerminalShells } = require("./main/terminal/terminal-shells");
+  const { createTerminalHistory, DIRECTORY_NAME: TERMINAL_HISTORY } = require("./main/terminal/terminal-history");
   terminalResourceIpc.registerTerminalResourceIpc({
     ipcMain, app, contextForSender, origin: UI_ORIGIN,
     getOwnerToken: async () => ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl()),
@@ -2467,6 +2546,13 @@ function registerWebTabIpc() {
     kill: (pid, signal) => process.kill(pid, signal),
     listProcesses: () => terminalResourceIpc.listProcessTable(execFile),
     windowsKill: killWindowsProcessTree, waitForPid: waitForTerminalPid,
+    shells: createTerminalShells({ directory: app.getPath("userData") }),
+    history: createTerminalHistory({
+      directory: path.join(app.getPath("userData"), TERMINAL_HISTORY),
+      cipher: require("./main/terminal/terminal-text-cipher").createTextCipher({
+        storage: process.platform === "win32" ? require("electron").safeStorage : null,
+      }),
+    }),
     timers: { setTimeout, clearTimeout, setInterval, clearInterval },
   });
 
@@ -2601,10 +2687,17 @@ function registerTabTransferIpc() {
     const ctx = contextForSender(event);
     return !!ctx && tabTransfers.cancel(ctx, token);
   });
-  ipcMain.handle("tab-transfer:detach", (event, token) => {
+  ipcMain.handle("tab-transfer:detach", (event, token, small) => {
     setTransferHoverTarget(null); // detached into a new window — clear highlight
     const ctx = contextForSender(event);
-    return ctx ? tabTransfers.detach(ctx, token) : null;
+    return ctx ? tabTransfers.detach(ctx, token, { small: small === true }) : null;
+  });
+  // Hand a prepared tab to the main window, which is opened when it is closed.
+  ipcMain.handle("tab-transfer:deliver-main", async (event, token) => {
+    const ctx = contextForSender(event);
+    if (!ctx || ctx.id === "main" || !quickEntry) return false;
+    const target = await Promise.resolve(ensureMainWindow()).catch(() => null);
+    return quickEntry.deliver(target?.win, "tab-transfer:stage-incoming", { token });
   });
   ipcMain.handle("tab-transfer:claim-pending", (event, windowId) => {
     const ctx = contextForSender(event);
@@ -2761,7 +2854,16 @@ function buildMenu() {
         { label: "New Tab", accelerator: keys("tabs.new"), click: send("menu:new-tab") },
         // Close Tab goes to the renderer; window close is Cmd+Shift+W.
         { label: "Close Tab", accelerator: keys("tabs.close"), click: send("menu:close-tab") },
-        { label: "Reopen Closed Tab", accelerator: keys("tabs.reopen"), click: shortcut({ action: "reopen-tab" }) },
+        {
+          label: "Reopen Closed Tab or Window",
+          accelerator: keys("tabs.reopen"),
+          // The page compares its last closed tab with the last closed window. Without a window (macOS) there is no page to ask.
+          click: () => {
+            if (appWindows().length) shortcut({ action: "reopen-tab" })();
+            else void reopenClosedWindow().then((reopened) => reopened || ensureMainWindow());
+          },
+        },
+        { label: "Move Conversation to a Small Window or Back", accelerator: keys("tabs.smallWindow"), click: shortcut({ action: "small-window" }) },
         { type: "separator" },
         { role: "close", accelerator: "Shift+CmdOrCtrl+W" },
         // Windows and Linux have no application menu: Settings sits here.
@@ -2778,6 +2880,7 @@ function buildMenu() {
         // The sidebar's list shows only the unread chats, and all again.
         { label: "Unread Chats", accelerator: keys("app.toggleActivity"), click: shortcut({ action: "toggle-activity" }) },
         { type: "separator" },
+        ...(appInterface ? [...appInterface.menuItems({ accelerator: keys, localized: true }), { type: "separator" }] : []),
         { label: "Reload", accelerator: keys("app.reload"), click: send("menu:reload") },
         { label: "Force Reload", accelerator: keys("app.forceReload"), click: send("menu:force-reload") },
         { role: "toggleDevTools" },
@@ -2801,7 +2904,8 @@ function buildMenu() {
     },
     { role: "windowMenu" },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  const { menuInLanguage } = require("./main/menu-language");
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuInLanguage(template, { chinese: Boolean(appLanguage?.chinese()), mac: isMac })));
 }
 
 // --------------------------------------------------------------------- boot
@@ -2891,7 +2995,7 @@ async function createWindow(options = {}) {
   // the main window's persisted chrome / normal bounds.
   const detached = options.detached === true;
   const revealOnReady = !detached && options.show !== false;
-  const restored = browserWindowOptionsForPlan(state, { detached });
+  const restored = { ...browserWindowOptionsForPlan(state, { detached }), ...options.size };
   const win = new BrowserWindow({
     ...restored,
     // Main stays hidden until chrome is applied and the first frame is
@@ -2929,6 +3033,8 @@ async function createWindow(options = {}) {
     }
   }
   const ctx = makeWindowContext(windowId, win);
+  ctx.openSession = options.openSession || null;
+  ctx.madeAt = Date.now();
   win.webContents.on("zoom-changed", (_event, direction) => {
     applyWindowZoom(ctx, direction === "in" ? "in" : "out");
   });
@@ -2971,6 +3077,10 @@ async function createWindow(options = {}) {
   }
   windows.set(windowId, ctx);
   contextsByBrowserWindowId.set(win.id, ctx);
+  if (windowId !== "main") {
+    recordSessionWindowsSoon();
+    for (const change of ["move", "resize", "closed"]) win.on(change, recordSessionWindowsSoon);
+  }
   win.on("focus", () => { lastFocusedWindowId = ctx.id; });
   // The main-menu overlay is anchored to the ⋮ button; a window blur or
   // resize invalidates its position — dismiss it. (Its own view blur
@@ -2983,7 +3093,9 @@ async function createWindow(options = {}) {
       if (appQuitting) app.quit();
       else if (!win.isDestroyed()) win.close();
     })) return;
-    tabTransfers.windowClosing(ctx, event);
+    if (tabTransfers.windowClosing(ctx, event)) return;
+    // Its place, for opening it again; a window its last tab moved out of is done.
+    ctx.closedBounds = tabTransfers.closesWindow(ctx.id) ? null : win.getNormalBounds?.() || null;
   });
   win.on("closed", () => {
     clearInitialLoadStallTimer();
@@ -2992,6 +3104,7 @@ async function createWindow(options = {}) {
       firstWindowLoaded();
     }
     cleanupWindowContext(ctx);
+    if (ctx.closedBounds && !appQuitting) closedWindows().record(ctx.id, ctx.closedBounds);
   });
   // Tear-offs may be revealed mid-drag before the commit path would
   // have shown them. Main also waits here so the first visible frame
@@ -3123,17 +3236,39 @@ function registerFileDirectoryListing() {
 // Torn-off windows open at quit come back on the next launch, with their
 // tabs (each window's tabs persist under its id in the renderer).
 const sessionWindowsFile = () => path.join(app.getPath("userData"), sessionWindows.FILE_NAME);
+let sessionWindowsWaiting = []; // of the last run, not opened again yet
+let sessionWindowsTimer = null;
+
+function recordSessionWindows() {
+  clearTimeout(sessionWindowsTimer);
+  sessionWindowsTimer = null;
+  try {
+    sessionWindows.recordOpenWindows(sessionWindowsFile(), [
+      ...[...windows.values()]
+        .filter((ctx) => ctx.id !== "main" && !ctx.pendingTransferToken && !ctx.win.isDestroyed())
+        // A minimized window's own bounds are off the screen.
+        .map((ctx) => ({ windowId: ctx.id, bounds: ctx.win.getNormalBounds?.() || ctx.win.getBounds() })),
+      ...sessionWindowsWaiting,
+    ]);
+  } catch (error) {
+    console.error(`[desktop] could not record open windows: ${error.message}`);
+  }
+}
+
+/** Windows ends the App at sign-out and shutdown without `before-quit`, as a crash does, so the list is also
+ *  written while the App runs: a few seconds after a window opened, moved or closed. The wait keeps a window
+ *  the App crashes on at once out of the next start. */
+function recordSessionWindowsSoon() {
+  if (appQuitting || sessionWindowsTimer) return;
+  sessionWindowsTimer = setTimeout(recordSessionWindows, 5000);
+  sessionWindowsTimer.unref?.();
+}
+
 app.on("before-quit", () => {
   appQuitting = true;
   // Browsing history is written asynchronously; what is pending goes now.
   flushHistorySync();
-  try {
-    sessionWindows.recordOpenWindows(sessionWindowsFile(), [...windows.values()]
-      .filter((ctx) => ctx.id !== "main" && !ctx.pendingTransferToken && !ctx.win.isDestroyed())
-      .map((ctx) => ({ windowId: ctx.id, bounds: ctx.win.getBounds() })));
-  } catch (error) {
-    console.error(`[desktop] could not record open windows: ${error.message}`);
-  }
+  recordSessionWindows();
 });
 
 function boundsOnScreen(bounds) {
@@ -3142,18 +3277,103 @@ function boundsOnScreen(bounds) {
     && Math.min(bounds.y + bounds.height, area.y + area.height) - Math.max(bounds.y, area.y) >= 100);
 }
 
+let sessionWindowsReopened = null;
+const sessionWindowsDone = new Promise((resolve) => { sessionWindowsReopened = resolve; });
+
 async function reopenSessionWindows() {
-  for (const entry of sessionWindows.takeOpenWindows(sessionWindowsFile())) {
-    if (windows.has(entry.windowId)) continue;
-    try {
-      const ctx = await createWindow({ windowId: entry.windowId, detached: true, show: false });
-      if (boundsOnScreen(entry.bounds)) ctx.win.setBounds(entry.bounds);
-      const reveal = () => { if (!ctx.win.isDestroyed()) ctx.win.showInactive(); };
-      if (ctx.readyToShow) reveal(); else ctx.win.once("ready-to-show", reveal);
-    } catch (error) {
-      console.error(`[desktop] could not reopen window ${entry.windowId}: ${error.message}`);
-    }
+  sessionWindowsWaiting = sessionWindows.takeOpenWindows(sessionWindowsFile());
+  while (sessionWindowsWaiting.length) {
+    const [entry] = sessionWindowsWaiting;
+    if (!windows.has(entry.windowId)) await reopenWindow(entry, { focus: false });
+    sessionWindowsWaiting = sessionWindowsWaiting.slice(1);
   }
+  sessionWindowsReopened();
+}
+
+/** Open a window again under its id, which brings its tabs back; false when that failed. */
+async function reopenWindow(entry, { focus }) {
+  try {
+    const ctx = entry.windowId === "main" ? await ensureMainWindow() : await createWindow({
+      windowId: entry.windowId, detached: true, show: false,
+      size: isSmallWindow(entry.windowId) ? smallWindowOptions() : undefined,
+    });
+    // The main window keeps its own place (window-state.js).
+    if (entry.windowId !== "main") {
+      if (boundsOnScreen(entry.bounds)) ctx.win.setBounds(entry.bounds);
+      const reveal = () => {
+        if (ctx.win.isDestroyed()) return;
+        if (focus) focusExistingWindow(ctx.win); else ctx.win.showInactive();
+      };
+      if (ctx.readyToShow) reveal(); else ctx.win.once("ready-to-show", reveal);
+    }
+    return true;
+  } catch (error) {
+    console.error(`[desktop] could not reopen window ${entry.windowId}: ${error.message}`);
+    // It keeps its tabs and drafts, and "Reopen Closed Tab or Window" tries it again.
+    closedWindows().record(entry.windowId, entry.bounds);
+    return false;
+  }
+}
+
+let closedWindowList = null;
+const closedWindows = () => closedWindowList ??= createClosedWindows({
+  filePath: path.join(app.getPath("userData"), CLOSED_WINDOWS_NAME),
+});
+
+/** Open the window closed last, unless something newer than `newerThan` was; false when there is none. */
+async function reopenClosedWindow(newerThan = 0) {
+  const entry = closedWindows().take({ newerThan, isOpen: (id) => windows.has(id) });
+  return entry ? reopenWindow(entry, { focus: true }) : false;
+}
+
+/** Place a new small window beside the window it comes from and keep it above others. */
+function setUpSmallWindow(ctx, beside) {
+  const others = [...windows.keys()].filter((id) => id !== ctx.id && isSmallWindow(id)).length;
+  placeSmallWindow(ctx.win, { screen: require("electron").screen, beside, others });
+  windowPins?.pin(ctx.win, ctx.id);
+}
+
+/** Show a conversation no tab of the asking window has: in the small window that has it, else in a new one. */
+async function openSmallWindow(source, sessionId, holders, onlyOpen = false) {
+  if (typeof sessionId !== "string" || !OPEN_SESSION_ID.test(sessionId)) return false;
+  const holder = (Array.isArray(holders) ? holders : [])
+    .map((id) => (isSmallWindow(id) ? windows.get(id) : null)).find((ctx) => ctx && !ctx.win.isDestroyed());
+  if (holder) {
+    focusExistingWindow(holder.win);
+    return true;
+  }
+  if (onlyOpen) return false;
+  // Until its page has saved its tabs, `holders` does not name the window made for it a moment ago.
+  const made = [...windows.values()].find((ctx) => isSmallWindow(ctx.id) && ctx.openSession === sessionId
+    && Date.now() - ctx.madeAt < 15_000 && !ctx.win.isDestroyed());
+  if (made) {
+    focusExistingWindow(made.win);
+    return true;
+  }
+  const ctx = await createWindow({
+    windowId: newSmallWindowId(), detached: true, show: false, size: smallWindowOptions(), openSession: sessionId,
+  });
+  setUpSmallWindow(ctx, source.win);
+  const reveal = () => focusExistingWindow(ctx.win);
+  if (ctx.readyToShow) reveal(); else ctx.win.once("ready-to-show", reveal);
+  return true;
+}
+
+function registerSmallWindowIpc() {
+  ipcMain.handle("window:open-small", (event, sessionId, holders, onlyOpen) => {
+    const ctx = contextForSender(event);
+    return ctx ? openSmallWindow(ctx, sessionId, holders, onlyOpen === true) : false;
+  });
+  ipcMain.handle("window:reopen-closed", (event, newerThan) =>
+    contextForSender(event) ? reopenClosedWindow(Number(newerThan) || 0) : false);
+  // The windows whose tabs are still wanted; the main window's page removes what is kept for any other.
+  ipcMain.handle("window:known-ids", async (event) => {
+    if (contextForSender(event)?.id !== "main") return null;
+    await sessionWindowsDone;
+    const known = [...windows.keys(), ...closedWindows().ids()];
+    windowPins?.keep(known);
+    return known;
+  });
 }
 
 let webTabPermissionDecisions = null;
@@ -3210,9 +3430,14 @@ function initDeferredDesktopServices() {
   require("./main/windows/pointer-follow").createPointerFollow({
     ipcMain, screen: require("electron").screen, spawn: require("node:child_process").spawn, ownsPage,
   });
+  webTabRecorder = require("./main/web-views/webtab-recorder").createWebTabRecorder({
+    views: () => [...windows.values()].flatMap((ctx) => [...ctx.views.values()]),
+    ownerOf,
+    postJson: (...args) => postWorkerJson(...args),
+  });
   require("./main/windows/recording-bar").createRecordingBar({
     BrowserWindow, ipcMain, path, screen: require("electron").screen,
-    uiOrigin: overlayUiOrigin, ownsPage,
+    uiOrigin: overlayUiOrigin, ownsPage, pages: webTabRecorder,
   });
   const stopLiveControlSession = async () => {
     try {
@@ -3236,11 +3461,29 @@ function initDeferredDesktopServices() {
       });
     } catch (_error) { /* best effort */ }
   };
-  if (process.platform === "darwin") {
+  if (process.platform === "win32") {
+    displayOverlays = require("./main/worker/display-overlays").createDisplayOverlays({
+      BrowserWindow, nativeTheme, screen: require("electron").screen, overlayUiOrigin, path, setTimeout, clearTimeout,
+    });
+  }
+  if (process.platform === "darwin" || process.platform === "win32") {
     liveControlBar = require("./main/windows/live-control-bar").createLiveControlBar({
       BrowserWindow, ipcMain, path, screen: require("electron").screen,
       uiOrigin: overlayUiOrigin, ownsPage,
-      onCloseSession: stopLiveControlSession,
+      app, globalShortcut: require("electron").globalShortcut,
+      onCloseSession: () => {
+        // The page that would report the end is the one that closes.
+        displayOverlays?.closeAll();
+        return stopLiveControlSession();
+      },
+      onChange: () => workerTray?.render?.(),
+      onShortcutRefused: (accelerator) => {
+        if (!Notification.isSupported()) return;
+        new Notification({ title: "OpenProgram", body: appLanguage?.chinese()
+          ? `${accelerator} 已被其他程序占用，请在 设置 → 快捷键 里为实时控制换一个。`
+          : `Another program uses ${accelerator}. Choose another Live Control shortcut in Settings → Keyboard shortcuts.`,
+        }).show();
+      },
       ensureMainWindow: () => ensureMainWindow(),
       deliver: (...message) => quickEntry.deliver(...message),
       targetWindow: () => focusedContext()?.win
@@ -3270,6 +3513,41 @@ function initDeferredDesktopServices() {
       });
     } catch (_error) { /* best effort */ }
   };
+  const workerJson = async (route, timeoutMs = 4000) => {
+    const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+    return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, timeoutMs);
+  };
+  /** POST to the Worker; its JSON answer, or null when it does not answer with one. */
+  const postWorkerJson = async (route, payload, { signal } = {}) => {
+    const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+    const target = new URL(route, START_URL);
+    const mod = target.protocol === "https:" ? https : http;
+    const body = JSON.stringify(payload);
+    return new Promise((resolve) => {
+      const req = mod.request(target, {
+        method: "POST",
+        timeout: 20_000,
+        signal,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          Origin: START_URL,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      }, (res) => {
+        let answer = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { answer += chunk; });
+        res.on("error", () => resolve(null));
+        res.on("end", () => {
+          try { resolve(res.statusCode === 200 ? JSON.parse(answer) : null); } catch (_error) { resolve(null); }
+        });
+      });
+      req.on("timeout", () => req.destroy(new Error("timeout")));
+      req.on("error", () => resolve(null));
+      req.end(body);
+    });
+  };
   screenshots = require("./main/windows/screenshot").createScreenshot({
     app, BrowserWindow, Menu, ipcMain, clipboard, dialog, path, fs,
     globalShortcut: require("electron").globalShortcut,
@@ -3280,34 +3558,71 @@ function initDeferredDesktopServices() {
     requestScreenPermission,
     uiOrigin: overlayUiOrigin,
     ownsPage,
-    fetchJson: async (route) => {
-      const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
-      return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
-    },
+    chinese: () => Boolean(appLanguage?.chinese()),
+    fetchJson: workerJson,
     // The App window the user was last in gets a screenshot sent to its conversation.
     targetWindow: () => focusedContext()?.win
       || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
   });
-  screenshots.registerShortcut(keybindings.accelerator("app.screenshot"));
   quickEntry = require("./main/windows/quick-entry").createQuickEntry({
     app,
     BrowserWindow,
     ipcMain,
     globalShortcut: require("electron").globalShortcut,
     screen: require("electron").screen,
+    desktopCapturer: require("electron").desktopCapturer,
+    fetchJson: workerJson,
     path,
     uiOrigin: overlayUiOrigin,
     ownsPage,
-    targetWindow: () => focusedContext()?.win
-      || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
+    targetWindow: pageWindow,
     ensureMainWindow: () => ensureMainWindow(),
   });
-  quickEntry.registerShortcut(keybindings.accelerator("app.quickEntry"));
-  // A changed shortcut rebuilds the menu and moves the system-wide key.
+  /** A notification of the system; `page` is the settings page a click on it opens. */
+  const systemNotice = (body, page) => {
+    if (!Notification.isSupported()) return;
+    const notice = new Notification({ title: "OpenProgram", body });
+    if (page) notice.on("click", () => { void openSettingsPage(page); });
+    notice.show();
+  };
+  dictation = require("./main/windows/dictation").createDictation({
+    app, BrowserWindow, ipcMain, clipboard, path,
+    globalShortcut: require("electron").globalShortcut,
+    screen: require("electron").screen,
+    uiOrigin: overlayUiOrigin,
+    fetchJson: workerJson,
+    postJson: postWorkerJson,
+    chinese: () => Boolean(appLanguage?.chinese()),
+    openSettings: openSettingsPage,
+    notify: systemNotice,
+  });
+  const selectionBar = require("./main/windows/selection-toolbar");
+  selectionToolbar = selectionBar.createSelectionToolbar({
+    app, BrowserWindow, ipcMain, clipboard, path,
+    globalShortcut: require("electron").globalShortcut,
+    screen: require("electron").screen,
+    uiOrigin: overlayUiOrigin,
+    settings: selectionBar.createSettings({ filePath: path.join(app.getPath("userData"), selectionBar.FILE_NAME) }),
+    ownsPage,
+    fetchJson: workerJson,
+    postJson: postWorkerJson,
+    rewrite: (target) => dictation.rewrite(target),
+    ask: (context) => quickEntry.open(context),
+    chinese: () => Boolean(appLanguage?.chinese()),
+    openSettings: openSettingsPage,
+    notify: systemNotice,
+    // The App's last window can have closed while the toolbar was open; off macOS the App then quits.
+    onHidden: () => { if (process.platform !== "darwin") closeHiddenWindows(BrowserWindow, appWindows); },
+    onChange: (settings) => {
+      workerTray?.render?.();
+      for (const win of appWindows()) win.webContents.send("selection-toolbar:changed", settings);
+    },
+  });
+  registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation, selectionToolbar, liveControl: liveControlBar });
+  // A changed shortcut rebuilds the menu and moves the system-wide keys.
   keybindings.onChange(() => {
     buildMenu();
-    screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
-    quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry"));
+    registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation, selectionToolbar, liveControl: liveControlBar });
     workerTray?.render?.();
   });
   embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
@@ -3343,13 +3658,19 @@ const registerMainWindow = () => registerSingleMainWindow({
   ensureMainWindow,
   afterFirstWindow: async () => {
     initDeferredDesktopServices();
+    void openPaths.start().catch(() => {});
+    void chatLinks.start().catch(() => {});
+    void refreshExplorerMenu?.();
     await reopenSessionWindows();
   },
   recoverErroredWindows,
   appWindows,
+  fullWindows,
   onSecondInstance: (argv) => {
     const sid = parseOpenSessionArg(argv);
     if (sid) openSessionInMainWindow(sid);
+    else chatLinks.add(argv);
+    openPaths.add(argv);
   },
   singleInstance: !trialSandbox.inTrial(),
   async onReady() {
@@ -3365,15 +3686,35 @@ const registerMainWindow = () => registerSingleMainWindow({
       app, session: session.defaultSession, webContents: require("electron").webContents,
     });
     session.fromPartition("persist:webtabs").registerPreloadScript({ type: "frame", id: "webtab-pinch", filePath: path.join(__dirname, "main", "web-views", "webtab-preload.js") });
+    session.fromPartition("persist:webtabs").registerPreloadScript({ type: "frame", id: "webtab-recorder", filePath: path.join(__dirname, "main", "web-views", "webtab-recorder-preload.js") });
     registerDownloads(undefined, { deferLoad: true });
     registerWebTabIpc();
     registerTabTransferIpc();
+    registerSmallWindowIpc();
     registerOwnerAuthIpc();
+    const editorFiles = require("./main/files/open-in-editor");
+    const editors = editorFiles.createEditorService({
+      fs, path, platform: process.platform, env: process.env, home: app.getPath("home"), spawn, execFile,
+      prefsPath: path.join(app.getPath("userData"), editorFiles.PREFS_FILE),
+    });
+    editorFiles.registerEditorIpc({
+      ipcMain, contextForSender, service: editors,
+      pickProgram: async (win) => {
+        const windows = process.platform === "win32";
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+          properties: ["openFile"],
+          defaultPath: windows ? process.env.ProgramFiles : process.platform === "darwin" ? "/Applications" : "/usr/bin",
+          filters: windows ? [{ name: appLanguage?.chinese() ? "程序" : "Programs", extensions: ["exe"] }] : [],
+        });
+        return canceled ? null : filePaths[0] || null;
+      },
+    });
     require("./main/files/open-default").registerOpenFileIpc({
-      ipcMain, shell, fs, path, platform: process.platform, contextForSender,
+      ipcMain, shell, fs, path, platform: process.platform, contextForSender, openText: editors.openText,
     });
     registerUpdateIpc();
     registerAttentionIpc();
+    registerAppShell();
     registerNativeTitleBarIpc({ ipcMain, BrowserWindow, platform: process.platform, getChrome: () => currentChrome });
     registerWindowZoomIpc({
       ipcMain,
@@ -3430,6 +3771,54 @@ const registerMainWindow = () => registerSingleMainWindow({
 // "Stop background" stops the worker the way switching versions does, then
 // quits, because the App's windows would otherwise start it again.
 let workerTray = null;
+let appLanguage = null;
+let appInterface = null;
+let refreshExplorerMenu = null;
+let windowPins = null;
+
+/** The App's language, its taskbar button, and the pin and sign-in switches. */
+function registerAppShell() {
+  const language = require("./main/app-language");
+  appLanguage = language.createAppLanguage({
+    filePath: path.join(app.getPath("userData"), language.FILE_NAME),
+    systemLocale: app.getLocale?.() || "",
+  });
+  appLanguage.onChange(() => { buildMenu(); workerTray?.render?.(); });
+  ipcMain.on("app:language", (event, next) => {
+    if (appDocumentWindow(event)) appLanguage.set(next);
+  });
+  const interfaceView = require("./main/app-interface");
+  appInterface = interfaceView.createAppInterface({
+    filePath: path.join(app.getPath("userData"), interfaceView.FILE_NAME),
+    chinese: () => appLanguage.chinese(),
+    pages: () => [focusedContext()?.win, ...appWindows()].filter(Boolean).map((win) => win.webContents),
+  });
+  appInterface.onChange(() => { buildMenu(); workerTray?.render?.(); });
+  ipcMain.on("interface:state", (event, state) => {
+    if (appDocumentWindow(event)) appInterface.told(state, event.sender);
+  });
+  // The View menu was built before its two check boxes were known.
+  buildMenu();
+  taskbar = require("./main/windows/taskbar").createTaskbar({
+    nativeImage: require("electron").nativeImage, appWindows, chinese: () => appLanguage.chinese(),
+  });
+  if (taskbar) app.on("browser-window-created", (_event, win) => taskbar.adopt(win));
+  const explorer = require("./main/windows/explorer-menu");
+  const explorerMenu = explorer.createExplorerMenu({
+    offered: process.platform === "win32" && app.isPackaged && !INSTANCE.development && !trialSandbox.inTrial(),
+    settingPath: path.join(app.getPath("userData"), explorer.FILE_NAME), chinese: () => appLanguage.chinese(),
+  });
+  appLanguage.onChange(() => { void explorerMenu.refresh(); });
+  refreshExplorerMenu = explorerMenu.refresh;
+  const windowShell = require("./main/windows/window-shell");
+  windowPins = windowShell.createWindowPins({ filePath: path.join(app.getPath("userData"), windowShell.PINS_NAME) });
+  windowShell.registerWindowShellIpc({
+    ipcMain, app, appDocumentWindow, development: INSTANCE.development, explorerMenu,
+    windowId: (win) => contextsByBrowserWindowId.get(win.id)?.id || null,
+    pins: windowPins,
+  });
+}
+
 function showMainWindow() {
   const ctx = windows.get("main");
   // One still loading shows itself with its first frame.
@@ -3445,16 +3834,20 @@ function createBackgroundTray() {
     Menu,
     nativeImage: electron.nativeImage,
     nativeTheme: electron.nativeTheme,
+    language: () => appLanguage?.get() || "en",
     iconRoot: path.join(__dirname, "main", "worker", "tray"),
     probe: async () => ({ running: await probe(HEALTH_URL, 1000) }),
     open: showMainWindow,
     screenshot: () => { void screenshots?.start(); },
     screenshotAccelerator: () => keybindings.accelerator("app.screenshot"),
-    liveControl: process.platform === "darwin" ? () => {
-      void Promise.resolve(ensureMainWindow())
-        .then((context) => quickEntry?.deliver(context?.win, "live-control:toggle-inline"))
-        .catch(() => {});
-    } : undefined,
+    selectionToolbar: selectionToolbar && {
+      enabled: () => selectionToolbar.settings().enabled,
+      set: (enabled) => selectionToolbar.set({ enabled }),
+    },
+    interfaceItems: () => appInterface?.menuItems({ accelerator: (id) => keybindings.accelerator(id), localized: true }) || [],
+    liveControl: liveControlBar ? () => { void liveControlBar.startOrStop().catch(() => {}); } : undefined,
+    liveControlOn: () => Boolean(liveControlBar?.isOpen()),
+    liveControlAccelerator: () => keybindings.accelerator("app.liveControl"),
     stop: async () => {
       invalidateWorkerStartUrlCache();
       if (shellContext) await shellContext.stopWorker();

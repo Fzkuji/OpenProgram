@@ -27,6 +27,7 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Precedence, lowest first</th><th scope="col">Location</th></tr></thead>
 <tbody>
+<tr><th scope="row">Built in</th><td><code translate="no">openprogram/extensions/skills/builtin/&lt;name&gt;/</code>, part of the package, read-only and not watched. Its scripts use the standard library only and import nothing of <code translate="no">openprogram</code></td></tr>
 <tr><th scope="row">Remote cache</th><td><code translate="no">~/.openprogram/cache/skills/&lt;name&gt;/</code>, pulled from a remote index</td></tr>
 <tr><th scope="row">Plugin</th><td>Contributed by enabled plugins</td></tr>
 <tr><th scope="row">Another OpenProgram's Library</th><td><code translate="no">~/.openprogram/cache/openprogram-remotes/&lt;id&gt;/</code>, the user's own skills of a remote OpenProgram provider with <code translate="no">library</code> on, replaced on each read (<code translate="no">remote_library.py</code>, <a href="../model-gateway.html#remote">remote OpenProgram</a>)</td></tr>
@@ -43,7 +44,7 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Trust is a pin</th><td><code translate="no">extension-pins.json</code> records the SHA-256 of one <code translate="no">SKILL.md</code> by its path. Any change of the file ends the trust, and a skill of the same name in another project is not covered. The pin does not cover the files beside <code translate="no">SKILL.md</code></td></tr>
+<tr><th scope="row">Trust is a pin</th><td><code translate="no">extension-pins.json</code> records the SHA-256 of one <code translate="no">SKILL.md</code> by its path. Any change of the file ends the trust, and a skill of the same name in another project is not covered. The scripts of the folder that it names are recorded with it, in <code translate="no">folder-trust.json</code>; other files beside <code translate="no">SKILL.md</code> are not covered. Agreement in the <a href="../../runtime/execution/project-folder.html#trust">review of the folder</a> counts as well</td></tr>
 <tr><th scope="row">Without a matching pin</th><td>The skill appears in the interface only, marked not trusted: the Skills page, the <code translate="no">/</code> menu, <code translate="no">openprogram skills list</code>. It is in no prompt and no command list, and it does not replace a skill of the same name from another source</td></tr>
 <tr><th scope="row">Giving trust</th><td>"Trust this skill" on its page, which shows the raw text, or <code translate="no">openprogram skills trust &lt;name&gt;</code> in a terminal, which prints the text first. The request names the hash of the text that was shown; when the file has changed since, the answer is 409 and nothing is trusted. API keys and signed-in users with limited rights cannot give it</td></tr>
 <tr><th scope="row">Links</th><td>A <code translate="no">skills</code> folder or a <code translate="no">SKILL.md</code> that is a link out of the project's folder is left out: it could name any folder or file of this computer</td></tr>

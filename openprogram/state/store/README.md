@@ -77,6 +77,8 @@ store/
                             a file the agent never read / that changed on
                             disk since (Claude-Code-style)
      checkpoint/            exact per-turn mutation receipts + snapshots
+     project_snapshots/     the project folder before and after a command, in a
+                            private Git repository; read by a rewind
        store.py               prepare/commit/inspect + legacy restore entry
        manifest.py            atomic prepared/committed receipt persistence
        paths.py               layout + backup-name hashing

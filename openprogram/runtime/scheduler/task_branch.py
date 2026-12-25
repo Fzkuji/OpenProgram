@@ -156,8 +156,10 @@ def _preference_note(agent_id: str | None) -> str:
 
 
 def run_note(session_id: str, placement: Placement, db: Any = None, *,
-             agent_id: str | None = None) -> str:
-    """What the model is told beside the task; the branch shows only the task."""
+             agent_id: str | None = None, report: bool = False) -> str:
+    """What the model is told beside the task; the branch shows only the task.
+
+    ``report``: the run writes a report (``turn_hooks`` ``task_command``), so it always has something to say."""
     previous = last_result(session_id, placement.tip, db)
     parts = []
     if previous:
@@ -166,6 +168,10 @@ def run_note(session_id: str, placement: Placement, db: Any = None, *,
     preferences = _preference_note(agent_id)
     if preferences:
         parts.append(preferences + "\nWhat they asked to leave out counts as nothing new.")
+    if report:
+        parts.append("Your last reply is sent to the user as a chat message beside the report: say in at most five sentences what you "
+                     "found and what is new, in the language of the task.")
+        return "\n\n".join(parts)
     parts.append(f"If there is nothing new worth telling the user, reply with exactly {QUIET_MARK} "
                  "and nothing else; the user is then not disturbed.")
     parts.append(f"If you could not do the check (a page would not open, a tool failed), reply with "

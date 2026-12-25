@@ -11,7 +11,8 @@ Wire format::
 
     in:  {"action": "project_file_search", "project_id": "...", "path": "",
           "query": "needle", "mode"?: "contains", "type"?: "all",
-          "page_size"?: 100, "cursor"?: "opaque"}
+          "sort"?: "rank_path"|"recent",
+          "include_ignored"?: false, "page_size"?: 100, "cursor"?: "opaque"}
     out: {"type": "project_file_search_result",
           "data": {"project_id", "path", "results": [{"name", "path",
                    "type": "file"|"dir", "size", "mtime"}],
@@ -60,6 +61,8 @@ are paginated at 100 entries. Directory and recursive project search pages
 use immutable snapshots and opaque cursors; changing the candidate basis or
 any cursor-bound query property returns ``STALE_SNAPSHOT``. Search matches
 names and project-relative paths without requiring the tree to be expanded.
+With ``mode`` "suffix" the query is the endings looked for, with spaces
+between them; ``sort`` "recent" puts the last changed first.
 It skips ignored build directories and never follows symlinks. Dotfiles are
 included. Reads are capped at 1 MB (beyond → no content,
 ``too_large``) and binary files (NUL byte in the first 8 KiB) return
@@ -115,10 +118,8 @@ _QUERY_MAX_TOTAL_ITEMS = 50_000
 _QUERY_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 _QUERY_MAX_CURSORS = 100_000
 _QUERY_SNAPSHOT_TTL = 300.0
-_SEARCH_IGNORED_DIRS = frozenset({
-    "node_modules", ".git", "dist", ".next", "__pycache__",
-    ".venv", "venv", ".cache", "target", "build",
-})
+#: Files and folders one search looks at. More than this is an answer nobody waits for.
+_SEARCH_MAX_ENTRIES = 200_000
 
 
 def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:
@@ -130,6 +131,9 @@ def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:
     proj = _projects.get_project(project_id)
     if proj is None or not proj.path:
         return None, f"unknown project {project_id!r}"
+    if not _projects.folder_is_here(proj):
+        # A path of the machine that keeps the folder names another file here (``remote`` reads it there).
+        return None, "project location unavailable: the folder is on another machine"
     if not getattr(proj, "is_default", False):
         from openprogram.state.store.project.location import (
             bound_execution_state, refresh_project_location,

@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import importlib
 import json
+import threading
+import uuid
 from typing import Any
 
+from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.interfaces.server.server_runtime import private_chats
 from openprogram.interfaces.server.ws_errors import OperationError, safe_operation_metadata
 from openprogram.state.store.session.conversation_work import run_for_conversation
 from openprogram.state.store.session.read_marks import read_by, valid_time
@@ -18,6 +23,9 @@ _log = logging.getLogger(__name__)
 def _close_browser_tabs(session_id: str) -> None:
     from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
     close_conversation_tabs_soon(session_id)
+    # The servers of its web previews end with it, like the pages that show them.
+    from openprogram.host.web_preview import stop_conversation
+    stop_conversation(session_id)
 
 
 def _remove_conversation_instances(*session_ids: str) -> None:
@@ -56,12 +64,17 @@ async def handle_delete_session(ws, cmd: dict):
     request_id = safe_operation_metadata(cmd.get("request_id"))
     if "request_id" in cmd and not (request_id or "").strip():
         raise OperationError("invalid_request", scope="session")
-    status = "failed"
-    if isinstance(session_id, str) and session_id.strip():
+    status, reason = "failed", {}
+    if cmd.get("unless_open") is True and isinstance(session_id, str) and private_chats.is_open(session_id, beside=ws):
+        # Its tab was closed in one window; another window still shows it.
+        status = "open"
+    elif isinstance(session_id, str) and session_id.strip():
         try:
             await delete_session_now(session_id)
         except Exception as exc:
             _s._log(f"[delete_session] {session_id}: {type(exc).__name__}")
+            if is_disk_full(exc):
+                reason = {"error_code": "disk_full"}
             if not request_id:
                 # Callers without receipts can only reconcile from the list.
                 await handle_list_sessions(ws, {})
@@ -73,10 +86,43 @@ async def handle_delete_session(ws, cmd: dict):
                 "type": "session_delete_result",
                 "data": {"action": "delete_session", "request_id": request_id,
                          "session_id": session_id if isinstance(session_id, str) else None,
-                         "status": status},
+                         "status": status, **reason},
             }))
         except Exception:
             _s._log("[delete_session] reply not delivered")
+
+
+async def handle_private_chats_open(ws, cmd: dict):
+    """The private chats this window has in a tab (``server_runtime.private_chats``)."""
+    private_chats.set_open(ws, cmd.get("session_ids"))
+
+
+async def end_pull_request_repairs(*session_ids: str) -> None:
+    """The automatic repair of a pull request ends with the conversation it runs in."""
+    def end() -> None:
+        from openprogram.operations.pull_request_repair import end_for_sessions
+
+        end_for_sessions(session_ids)
+
+    try:
+        await run_for_conversation(session_ids[0], end)
+    except Exception:
+        _log.warning("pull request repairs of deleted sessions not ended", exc_info=True)
+
+
+async def end_shared_links(*session_ids: str) -> None:
+    """The links that show the deleted conversations end with them."""
+    def listener():
+        from openprogram.state.paths import get_state_dir
+
+        if not (get_state_dir() / "shares" / "shares.json").is_file():
+            return None
+        from openprogram.interfaces.server import share_listener
+        return share_listener
+
+    share_listener = await asyncio.to_thread(listener)
+    if share_listener is not None:
+        await share_listener.conversations_deleted(*session_ids)
 
 
 async def delete_session_now(session_id: str) -> None:
@@ -89,6 +135,12 @@ async def delete_session_now(session_id: str) -> None:
     """
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
+
+    def private_traces() -> tuple[list[str], list[private_chats.EngineSession]] | None:
+        """What a private conversation leaves beside its own folder; None for any other."""
+        if not private_chats.is_private(session_id):
+            return None
+        return private_chats.started_from(session_id), private_chats.engine_sessions(session_id)
 
     with _s._deleting_sessions(session_id):
         # A running turn, its approval prompts and its queued messages go with
@@ -104,6 +156,8 @@ async def delete_session_now(session_id: str) -> None:
             if conv.get("runtime") and hasattr(conv["runtime"], "close"):
                 conv["runtime"].close()
             _s._cleanup_session_resources(session_id, conv)
+        # Read once its turn has ended: until then the turn can add to them.
+        private = await run_for_conversation(session_id, private_traces)
         await run_for_conversation(session_id, default_db().delete_session, session_id)
     # The store has committed. Independent cleanup and notifications cannot
     # turn a successful delete into a failure, even if the requester left.
@@ -117,10 +171,18 @@ async def delete_session_now(session_id: str) -> None:
             cleanup(session_id)
         except Exception:
             _log.warning("cleanup failed for deleted session %s", session_id, exc_info=True)
+    await end_pull_request_repairs(session_id)
+    await end_shared_links(session_id)
     try:
         _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
     except Exception:
         _log.warning("delete broadcast failed for session %s", session_id, exc_info=True)
+    if private is not None:
+        started, sessions = private
+        threading.Thread(target=private_chats.forget_traces, args=(session_id, sessions),
+                         name="private-chat-traces", daemon=True).start()
+        for child in started:
+            await delete_session_now(child)
 
 
 _rename_tasks: set[asyncio.Task] = set()
@@ -177,6 +239,10 @@ async def handle_rename_session(ws, cmd: dict):
         await reply("failed", code="invalid_request")
         return
     title = (title or "").strip()
+    if before.get("private"):
+        # Its title says that it is private and nothing else.
+        await reply("failed", code="invalid_request")
+        return
     async def finish():
         nonlocal title
         generated = not title
@@ -282,13 +348,85 @@ async def handle_predict_next_prompt(ws, cmd: dict):
         try:
             await ws.send_text(json.dumps({
                 "type": "next_prompt_prediction",
-                "data": {"session_id": session_id, "request_id": cmd.get("request_id"), "text": text},
+                "data": {"action": "predict_next_prompt", "session_id": session_id,
+                         "request_id": cmd.get("request_id"), "text": text},
             }))
         except Exception:
             # The requesting socket closed; the prediction is only a
             # suggestion.
             _log.debug(
                 "next prompt prediction not delivered for session %s", session_id, exc_info=True)
+
+    task = asyncio.create_task(run())
+    _rename_tasks.add(task)
+    task.add_done_callback(_rename_tasks.discard)
+    return task
+
+
+#: The side questions being answered, by connection and the page's own id of each; set to end one.
+_side_questions: dict[tuple[int, str], threading.Event] = {}
+
+
+def stop_side_questions(ws, question_id=None) -> None:
+    """End the side question ``question_id`` of this connection, or all of them when it closed."""
+    for (connection, asked), stop in list(_side_questions.items()):
+        if connection == id(ws) and question_id in (None, asked):
+            stop.set()
+
+
+async def handle_side_question(ws, cmd: dict):
+    """Answer one question about a conversation beside whatever it runs.
+
+    The answer goes to the asking page as ``side_question_answer`` with
+    ``text`` and the ``model`` that gave it, or ``error_code`` (for ``failed``
+    with the model asked last and the ``error_reason``): nothing is written to the conversation
+    and its turn is not interrupted. ``earlier`` holds the page's own earlier
+    side questions, ``[{"question", "answer"}]``, for a follow-up.
+    ``question_id`` is the page's id of this one: a frame with ``stop`` set to
+    it ends the request, as the end of the connection does. Runs in the
+    background so the socket stays free.
+    """
+    from openprogram.interfaces.server import server as _s
+
+    if isinstance(cmd.get("stop"), str):
+        stop_side_questions(ws, cmd["stop"])
+        return None
+    session_id = cmd.get("session_id")
+    question_id = cmd.get("question_id") if isinstance(cmd.get("question_id"), str) else uuid.uuid4().hex
+    stop = _side_questions[(id(ws), question_id)] = threading.Event()
+
+    async def run():
+        reply: dict = {}
+        # A page may ask before the first turn has loaded what a turn needs.
+        side_question = await asyncio.to_thread(
+            importlib.import_module, "openprogram.runtime.conversation.turn_runtime.side_question")
+        try:
+            reply["text"], reply["model"] = await asyncio.wait_for(
+                asyncio.to_thread(side_question.answer_by_model, session_id, cmd.get("question"), cmd.get("earlier"),
+                                  stopped=stop.is_set),
+                side_question.ANSWER_SECONDS)
+        except side_question.SideQuestionError as exc:
+            reply["error_code"] = exc.code
+            if exc.code == "failed":
+                _s._log(f"[side_question] {session_id}: {type(exc.__cause__).__name__}")
+                reply.update({key: value for key, value in (("model", exc.model), ("error_reason", exc.reason)) if value})
+        except TimeoutError:
+            reply["error_code"] = "timeout"
+        except Exception as exc:
+            _s._log(f"[side_question] {session_id}: {type(exc).__name__}")
+            reply["error_code"] = "failed"
+        finally:
+            stop.set()      # after a timeout the request must not go on
+            _side_questions.pop((id(ws), question_id), None)
+        try:
+            await ws.send_text(json.dumps({
+                "type": "side_question_answer",
+                "data": {"action": "side_question", "session_id": session_id,
+                         "request_id": cmd.get("request_id"), **reply},
+            }))
+        except Exception:
+            # The asking page closed; the answer belongs to it alone.
+            _log.debug("side question answer not delivered for session %s", session_id, exc_info=True)
 
     task = asyncio.create_task(run())
     _rename_tasks.add(task)
@@ -492,6 +630,7 @@ async def handle_clear_sessions(ws, cmd: dict):
             except Exception as e:
                 _s._log(f"[clear_sessions] delete {cid}: {e}")
     _remove_conversation_instances(*deleted)
+    await end_shared_links(*deleted)
 
     # 删完回发一次真实列表（应为空），让发起方立刻看到清空结果，不靠刷新。
     await handle_list_sessions(ws, {})

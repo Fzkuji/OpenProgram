@@ -36,6 +36,16 @@ from typing import Callable, Iterable
 from openprogram.host._platform.filesystem import deep_directory, filesystem_path, on_disk_path
 
 
+#: How the path of a file that is not on this computer's disk starts: on a paired computer, or on the
+#: machine a project's folder is on (``machine://<id>/<absolute path there>``).
+ELSEWHERE = ("mesh://", "machine://")
+
+
+def is_elsewhere(path: object) -> bool:
+    """Whether a recorded path names a file that is not on this computer's disk."""
+    return str(path).startswith(ELSEWHERE)
+
+
 def session_backup_root(session_dir: Path) -> Path:
     """What files were before the conversation changed them: beside its record, so it goes where the record goes.
 
@@ -102,22 +112,30 @@ def _macos_key(path: str) -> str:
     return given if folded == given or _names_matter(path) else folded
 
 
+def listed_key(path: str) -> str:
+    """What the spellings of one path as the disk lists it and as a tool names it share, without asking the disk.
+
+    Two files can share it too: :func:`names_one_file` tells.
+    """
+    return os.path.normcase(path) if os.name == "nt" else _folded(path) if one_file_has_many_paths() else path
+
+
 def recorded_path(path: str, seen: dict[str, str] | None = None) -> str:
     """The one spelling a file is recorded and compared under.
 
     A tool names a file the way the model wrote it and a shell scan names it
     the way the disk does. On Windows the two differ by separator, case and
     8.3 names for one file (:func:`filesystem.on_disk_path`). POSIX paths and
-    ``mesh://`` URIs are recorded as given; macOS spellings are only compared.
+    the paths of files elsewhere are recorded as given; macOS spellings are only compared.
     """
-    if os.name != "nt" or path.startswith("mesh://"):
+    if os.name != "nt" or is_elsewhere(path):
         return path
     return on_disk_path(path, seen)
 
 
 def path_key(path: str) -> str:
     """What two recorded paths of one file have in common."""
-    if not one_file_has_many_paths() or path.startswith("mesh://"):
+    if not one_file_has_many_paths() or is_elsewhere(path):
         return path
     return os.path.normcase(on_disk_path(path)) if os.name == "nt" else _macos_key(path)
 
@@ -129,19 +147,26 @@ def file_key(path: str, seen: dict[str, str] | None = None) -> str:
     files apart in a Windows folder set to tell names apart by case. The disk
     no longer names a file that is gone, so its paths are compared without
     case: a file renamed from ``a.py`` to ``A.py`` and then deleted is one file.
-    On macOS the volume says whether case matters.
+    On macOS the volume says whether case matters. ``seen`` belongs to one reading,
+    which asks the disk once for each path.
     """
-    if os.name != "nt" or path.startswith("mesh://"):
+    if os.name != "nt" or is_elsewhere(path):
         return path_key(path)
+    asked = f"{path}\0key"     # no path has this name
+    if seen is not None and asked in seen:
+        return seen[asked]
     listed = on_disk_path(path, seen)
-    return listed if os.path.lexists(filesystem_path(listed)) else os.path.normcase(listed)
+    key = listed if os.path.lexists(filesystem_path(listed)) else os.path.normcase(listed)
+    if seen is not None:
+        seen[asked] = key
+    return key
 
 
 def names_one_file(first: str, second: str) -> bool:
     """Whether two recorded paths name one file."""
     if first == second:
         return True
-    if not one_file_has_many_paths() or first.startswith("mesh://") or second.startswith("mesh://"):
+    if not one_file_has_many_paths() or is_elsewhere(first) or is_elsewhere(second):
         return False
     if os.name != "nt":
         return _folded(first) == _folded(second) and path_key(first) == path_key(second)

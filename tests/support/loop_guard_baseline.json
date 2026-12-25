@@ -87,9 +87,6 @@
   "openprogram/interfaces/server/routes/files/file_search.py": {
     "register.<locals>.file_search import": 1
   },
-  "openprogram/interfaces/server/routes/files/upload.py": {
-    "register.<locals>.upload file": 1
-  },
   "openprogram/interfaces/server/routes/identity/devices.py": {
     "create_pairing import": 1
   },

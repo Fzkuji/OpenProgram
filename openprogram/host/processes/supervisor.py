@@ -15,6 +15,9 @@ The control loop sleeps until something wakes it, never on a tick:
   exit and the end of its output;
 * a stop, interrupt or stdin row: its writer connects to this supervisor's
   doorbell (``channel.Doorbell``) after inserting it;
+* a value the person typed into the protected form: it comes over the
+  doorbell itself, is typed at once and is stored nowhere; the output pump
+  leaves it out of the record where the terminal echoes it;
 * a blocked stdin write: the pipe becoming writable (POSIX), or the console
   having taken it (Windows, ``TerminalProcess``);
 * the end of a stop's five-second grace, the one deadline.
@@ -62,6 +65,8 @@ from .store import ProcessStore, process_identity
 
 #: A stopped command's group has this long after SIGTERM before SIGKILL.
 STOP_GRACE_SECONDS = 5.0
+#: How long ending a stopped command on another machine may take.
+END_THERE_SECONDS = 30.0
 
 
 def wait_timeout(stopping_at: float | None, killed: bool, now: float) -> float | None:
@@ -178,6 +183,19 @@ def _feed(stream, data: bytes) -> None:
         pass
 
 
+def end_on_machine(launch: dict) -> bool:
+    """End a stopped command on the machine it runs on: the end of the client here
+    does not reach it. ``launch`` is the one of ``Backend.marked``. Whether the
+    machine carried it out."""
+    launch = dict(launch)
+    script = launch.pop("_stdin", "")
+    try:
+        return subprocess.run(**launch, input=script.encode("utf-8"), stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=END_THERE_SECONDS).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False  # the machine does not answer; the command ends when it finds its connection gone
+
+
 def supervise(store_path: str, process_id: str, read_launch) -> None:
     """Run one command to its end. ``read_launch`` gives its launch data; a
     failure of it is recorded as any other."""
@@ -190,6 +208,8 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
     stop_members = None
     selector = None
     ctl_w = None
+    ending = None
+    endings: list[threading.Thread] = []
     wake = _Wake()
     bell = Doorbell()
     if os.name == "nt":
@@ -215,6 +235,7 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
     try:
         launch = read_launch()
         launch.pop("sandboxed", None)
+        ending = launch.pop("_end", None)
         expected_scope = launch.pop("_supervisor_scope", None)
         if expected_scope is not None:
             cgroups = Path("/proc/self/cgroup").read_text(encoding="utf-8")
@@ -271,7 +292,9 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
         store.update(process_id, status="running", pid=proc.pid,
                      pid_identity=process_identity(proc.pid), supervisor_pid=os.getpid(),
                      supervisor_start=process_identity(os.getpid()),
-                     notify_port=bell.port, notify_token=bell.token)
+                     notify_port=bell.port, notify_token=bell.token,
+                     # The doorbell takes a private value (``channel.type_private``).
+                     private_input=terminal is not None or ctl_w is not None)
         _announce_ready()
 
         def keep(chunk):
@@ -290,8 +313,14 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
         if proc.stdin is not None:
             os.set_blocking(proc.stdin.fileno(), False)
 
+        def end_there():
+            if ending is not None and not endings:
+                endings.append(threading.Thread(target=end_on_machine, args=(ending,), daemon=True, name="end-there"))
+                endings[0].start()
+
         def begin_stop():
             nonlocal stopping_at
+            end_there()
             if os.name == "posix":
                 _signal_group(proc.pid, signal.SIGTERM)
             else:
@@ -336,6 +365,7 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
                         # Ctrl-C for a command without a terminal: SIGINT to its
                         # group. A terminal's Ctrl-C arrives as written input.
                         if stopping_at is None and members_alive():
+                            end_there()
                             if os.name == "posix":
                                 _signal_group(proc.pid, signal.SIGINT)
                             else:
@@ -394,12 +424,32 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
                     acted = True
             return acted, write_blocked
 
+        def type_private_values():
+            """Type the values brought over the doorbell, each with the Enter key."""
+            for conn, value in bell.private_values():
+                if stopping_at is not None or write_offsets or (terminal is None and ctl_w is None):
+                    bell.answer(conn, False)
+                    continue
+                pump.hide(value.encode("utf-8"))
+                if terminal is not None:
+                    terminal.write(value + "\n", done=lambda conn=conn: bell.answer(conn, True))
+                    continue
+                # The Enter key is a carriage return; the terminal turns it into the
+                # end of a line unless the program reads single keys.
+                typed = (value + "\r").encode("utf-8")
+                try:
+                    # Short enough that a pipe takes all of it or, being full, nothing.
+                    bell.answer(conn, os.write(proc.stdin.fileno(), typed) == len(typed))
+                except OSError:
+                    bell.answer(conn, False)
+
         selector = selectors.DefaultSelector()
         selector.register(wake.read, selectors.EVENT_READ)
         bell.register(selector)
         watching_stdin = False
         while members_alive():
             acted, write_blocked = apply_commands()
+            type_private_values()
             # Only a read that worked says so; one that fails raises.
             if stopping_at is None and store.get(process_id) is None:
                 begin_stop()
@@ -483,6 +533,8 @@ def supervise(store_path: str, process_id: str, read_launch) -> None:
                   exit_code=proc.returncode if proc else None)
         bell.ring()
     finally:
+        for thread in endings:
+            thread.join(END_THERE_SECONDS + 5)
         if stop_members is not None:
             stop_members()
         if terminal is not None:

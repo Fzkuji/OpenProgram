@@ -17,7 +17,7 @@ def test_goal_launcher_keeps_original_prompt_schema_through_ownership_wrapper():
     )
     assert row["category"] == "tool"
     assert "prompt" in row["params"]
-    assert row["filepath"].endswith("/goal/goal.py")
+    assert Path(row["filepath"]).as_posix().endswith("/goal/goal.py")
 
 
 def test_workflow_category_has_no_authoring_entries() -> None:

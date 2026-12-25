@@ -12,6 +12,7 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { EditorContextItems, type EditorTarget } from "../open-in-editor";
 
 /** Cut/copy source, module-level so it survives menu close and spans
  *  tree instances. Cleared after a cut-paste lands. */
@@ -24,10 +25,18 @@ export interface TreeContextMenuProps {
   /** Rows the copy, cut and delete items act on; rename needs exactly one. */
   count?: number;
   revealLabel: string;
+  /** The row's file or folder, for the code editor; null, and no
+   *  `onReveal`, where the project is not on this computer. */
+  editorTarget: EditorTarget | null;
   onInfo: () => void;
-  onReveal: () => void;
+  onReveal?: () => void;
+  /** Folders: limits the search of the panel to this one. */
+  onSearchIn?: () => void;
   onNewFile: () => void;
   onNewFolder: () => void;
+  /** Copies of files from the computer the page is open on. */
+  onAddFiles: () => void;
+  onAddFolder: () => void;
   onCopyPath: () => void;
   onCopyRelativePath: () => void;
   onCut: () => void;
@@ -45,10 +54,14 @@ export function TreeContextMenu(props: TreeContextMenuProps) {
     // to the row on close would steal it back.
     <ContextMenuContent className="min-w-[200px]" onCloseAutoFocus={(e) => e.preventDefault()}>
       <ContextMenuItem onSelect={props.onInfo}><MenuRow glyph="info-circle" label={text("Get Info", "查看详细信息")} /></ContextMenuItem>
-      <ContextMenuItem onSelect={props.onReveal}><MenuRow glyph="folder-path-connect" label={props.revealLabel} /></ContextMenuItem>
+      {props.onReveal ? <ContextMenuItem onSelect={props.onReveal}><MenuRow glyph="folder-path-connect" label={props.revealLabel} /></ContextMenuItem> : null}
+      {props.editorTarget ? <EditorContextItems {...props.editorTarget} /> : null}
+      {props.onSearchIn ? <ContextMenuItem onSelect={props.onSearchIn}><MenuRow glyph="magnifier" label={text("Search in Folder", "在文件夹中搜索")} /></ContextMenuItem> : null}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onNewFile}><MenuRow glyph="document-add" label={text("New File", "新建文件")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onNewFolder}><MenuRow glyph="add-folder" label={text("New Folder", "新建文件夹")} /></ContextMenuItem>
+      <ContextMenuItem onSelect={props.onAddFiles}><MenuRow glyph="import" label={text("Add Files…", "添加文件…")} /></ContextMenuItem>
+      <ContextMenuItem onSelect={props.onAddFolder}><MenuRow glyph="folder-with-files" label={text("Add Folder…", "添加文件夹…")} /></ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={props.onCopyPath}><MenuRow glyph="copy" label={text("Copy Path", "复制路径")} /></ContextMenuItem>
       <ContextMenuItem onSelect={props.onCopyRelativePath}><MenuRow glyph="copy" label={text("Copy Relative Path", "复制相对路径")} /></ContextMenuItem>

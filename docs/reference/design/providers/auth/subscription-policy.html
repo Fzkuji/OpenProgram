@@ -41,8 +41,8 @@
 </table>
 
 <h2 id="codex-quota">Codex harness quota</h2>
-<p>The Codex harness reports its own limits: its app-server's <code translate="no">account/rateLimits/read</code> when a process starts, then each <code translate="no">account/rateLimits/updated</code> merged in for the same <code translate="no">CODEX_HOME</code> (<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/harnesses/codex/rate_limits.py"><code translate="no">rate_limits.py</code></a>), and the <code translate="no">rate_limits</code> in the <code translate="no">token_count</code> events of its own rollout files.</p>
-<p>Only the plan's <code translate="no">codex</code> limit family counts, and the newer reading wins. It is kept in <code translate="no">harnesses.db</code> and shown on the <a href="../../integrations/third-party-harnesses.html">Third-party harnesses</a> usage page.</p>
+<p>The Codex harness reports its own limits: its app-server's <code translate="no">account/rateLimits/read</code> when a process starts for a conversation or to check Codex, then each <code translate="no">account/rateLimits/updated</code> merged in for the same <code translate="no">CODEX_HOME</code> (<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/harnesses/codex/rate_limits.py"><code translate="no">rate_limits.py</code></a>), and the <code translate="no">rate_limits</code> in the <code translate="no">token_count</code> events of its own rollout files.</p>
+<p>Only the plan's <code translate="no">codex</code> limit family counts, and the newer reading wins. It is kept in <code translate="no">harnesses.db</code> and shown on the <a href="../../integrations/third-party-harnesses.html">Third-party harnesses</a> usage page. The same reading names the limit a turn ran into and when it resets. A Codex on another machine is read for that alone: its limits are not stored.</p>
 
 <h2 id="peers">Peers</h2>
 <table class="stack fixed">

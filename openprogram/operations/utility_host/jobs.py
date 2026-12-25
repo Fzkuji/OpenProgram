@@ -41,6 +41,12 @@ PROCESSES = {
     "convert": Limits(resident=300 * _MB, hard=2048 * _MB, idle=600.0),
     # Lives for one documentation build of a source checkout.
     "docs": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
+    # Lives for one backup.
+    "backup": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
+    # Lives until the knowledge collections that wait are updated.
+    "knowledge": Limits(resident=600 * _MB, hard=2048 * _MB, idle=60.0),
+    # Lives for one measurement of the disk use.
+    "storage": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
 }
 
 
@@ -49,7 +55,7 @@ class Job:
     target: str
     """``module:function``."""
     limit: float
-    """Seconds one call may take before the child is ended."""
+    """Seconds one call may take before the child is ended; with ``reports``, from one report to the next."""
     process: str = "bulk"
     reads_files: bool = False
     """The function takes ``starting``: it calls ``starting(path)`` before it
@@ -65,6 +71,10 @@ class Job:
     here_when_off: bool = False
     """A ``child_only`` job that the Worker does all the same with ``OPENPROGRAM_UTILITY_HOST=off``: there
     is no child to wait for, and nothing else would do it."""
+    reports: bool = False
+    """The function takes ``report``: it calls ``report(value)`` with how far it is, a plain JSON
+    value the Worker reads with ``UtilityHost.progress``. In the Worker the call raises once the
+    host stops, which ends the run."""
     told: str = ""
     """``module:function`` for what the Worker says to the child in the middle of a run."""
 
@@ -112,6 +122,16 @@ JOBS: dict[str, Job] = {
     # The documentation site of a source checkout whose pages changed. In a process of
     # its own: in ``bulk`` the search index and the import list waited 15 s behind it.
     "docs.build": Job("openprogram.interfaces.server.routes.docs:build_site", 300, process="docs"),
+    # One archive of the whole profile, made and read back. In a process of its own: it takes minutes.
+    # The limit leaves room for one database or file of many gigabytes, which is one step.
+    "backup.make": Job("openprogram.operations.backup_requests:make", 3600, process="backup", reports=True),
+    # What each kind of data takes on the disk. In a process of its own: with hundreds of thousands of files
+    # it takes minutes. The limit is from one report to the next.
+    "storage.measure": Job("openprogram.operations.storage.measure:measure", 600, process="storage", reports=True),
+    # The documents of one knowledge collection that are new or changed. In a process of its own: a first
+    # reading takes minutes, and a document that ends it is left out. The limit is for one part of one document.
+    "knowledge.update": Job("openprogram.programs.tools.knowledge.collections.updating:update", 180,
+                            process="knowledge", reads_files=True, reports=True),
     # Where the project markers under the registered projects' parents are.
     "project.markers": Job("openprogram.state.store.project.discovery:walk_markers", 30),
 }

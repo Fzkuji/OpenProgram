@@ -6,6 +6,8 @@ from functools import cache
 import os
 from pathlib import Path
 import sys
+import threading
+import time
 
 import pytest
 
@@ -44,6 +46,13 @@ from tests.support import host_guard as _host_guard  # noqa: E402
 
 for _var in _host_guard.GIT_LOCATION_VARIABLES:
     os.environ.pop(_var, None)
+
+# Tests that replace what the sandbox reports about WSL2 mean the only sandbox
+# there is; the one that limits writing would run in its place on Windows.
+# tests/component/security/test_windows_write_limit.py turns it on.
+os.environ["OPENPROGRAM_WINDOWS_SANDBOX"] = "off"
+# No test starts Microsoft Office: Windows starts it outside the test, and it goes on with the user's licence and settings.
+os.environ["OPENPROGRAM_OFFICE_PROGRAMS"] = "off"
 
 # Git looks for work to tidy up after every commit and fetch, in processes of its own.
 os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false")
@@ -139,6 +148,17 @@ def _other_computers_stay_in_their_test():
         mesh.reset_mesh_state_store()
         for name in ("", "-wal", "-shm"):
             database.with_name(database.name + name).unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_language_of_an_earlier_command():
+    """A command run in this process chooses the process's language; the next test begins without one."""
+    import sys
+
+    yield
+    language = sys.modules.get("openprogram.host._platform.language")
+    if language is not None:
+        language.use_for_process("")
 
 
 @pytest.fixture(autouse=True)
@@ -247,23 +267,25 @@ def _configuration_kept():
     project unless it points the state elsewhere. What a test leaves there
     (the model used last, the default permission) would decide what a later
     test's new conversation starts with."""
+    from openprogram.host._platform.filesystem import retry_sharing_violation
     from openprogram.state.paths import get_state_dir
     from openprogram.state.store.project import project_store
     from openprogram.state.user import config
 
     def content(path):
-        return path.read_bytes() if path.exists() else None
+        return retry_sharing_violation(path.read_bytes) if path.exists() else None
 
     project = get_state_dir() / "projects" / project_store.DEFAULT_PROJECT_ID / "settings.json"
     before = {path: content(path) for path in (config.get_config_path(), project)}
     yield
     left = [path for path in before if content(path) != before[path]]
     for path in left:
+        # Windows refuses both while another thread, or a scanner, has the file open for a moment.
         if before[path] is None:
-            path.unlink()
+            retry_sharing_violation(lambda path=path: path.unlink(missing_ok=True))
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(before[path])
+            retry_sharing_violation(lambda path=path: path.write_bytes(before[path]))
     if left:
         config.clear_config_cache()
         project_store.clear_project_settings_cache()
@@ -347,6 +369,11 @@ if os.environ.get("OPENPROGRAM_TEST_LIVE") != "1":
     # replaced is seen; tests of the process itself start their own host
     # (tests/component/worker/test_utility_host.py).
     os.environ["OPENPROGRAM_UTILITY_HOST"] = "off"
+
+    # Projects are made of the test's own folders, whose files take effect at
+    # once. The question about a new folder's files has tests of its own
+    # (tests/unit/state/test_folder_trust.py), which take this away.
+    os.environ["OPENPROGRAM_TRUST_FOLDERS"] = "1"
 
     # The Codex adapter speaks the ChatGPT backend's WebSocket before HTTP;
     # the tests' fakes of the backend speak HTTP, and a test never reaches
@@ -568,6 +595,17 @@ def pytest_configure(config):
             _HOST_GUARD.allow(_path)
 
 
+@pytest.fixture
+def allow_writes_below():
+    """Let the run write below a folder the test itself made, which it names.
+
+    Only for a folder another program places, such as one ``mktemp`` makes in
+    Git Bash: its ``/tmp`` is the account's temporary folder even in a run
+    whose ``TEMP`` names another one.
+    """
+    return _HOST_GUARD.allow
+
+
 # ---------------------------------------------------------------------------
 # Shipped-tool registry safety net
 # ---------------------------------------------------------------------------
@@ -603,6 +641,9 @@ def _capture_shipped_registry():
 _SHIPPED_REGISTRY = _capture_shipped_registry()
 
 
+_ON_WINDOWS = sys.platform == "win32"  # before a test gives itself another platform
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
     """Treat WinError 1314 as a missing test-host capability.
@@ -613,7 +654,7 @@ def pytest_runtest_call(item):
     Patch only during the test call: pytest itself creates best-effort temp-dir
     symlinks while setting up ``tmp_path`` and already handles that failure.
     """
-    if sys.platform != "win32":
+    if not _ON_WINDOWS:
         yield
         return
 
@@ -838,7 +879,7 @@ def _subprocess_entry_stays_in_its_test():
     from openprogram.runtime.execution import worker_calls
 
     worker_calls.use_worker_calls(None)
-    questions._send_live_question_to_parent = None
+    questions.send_live_questions_to_parent(None)
 
 
 @pytest.fixture(autouse=True)
@@ -903,6 +944,11 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
     sits outside ``tmp_path`` so tests that list their own temporary
     directory do not see it. Most tests record nothing: the folder is made
     when the path is first asked for.
+
+    The thread of an Agent turn still releases its attempt after the
+    execution is recorded as over. It finds the store by the state directory
+    of that moment, so in the next test it would read the previous test's
+    session "p1" into the next test's tables. The test ends after it.
     """
     from openprogram.state import paths
 
@@ -919,6 +965,19 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
         return Path(state) / "executions.db"
 
     monkeypatch.setattr(paths, "get_run_state_path", execution_db_path)
+    yield
+    _agent_threads_end()
+
+
+def _agent_threads_end(wait: float = 10.0) -> None:
+    """Wait for the threads of Agent turns (named in ``production_driver/activation.py``).
+
+    One that a test left blocked is given up after ``wait`` seconds in all.
+    """
+    end = time.monotonic() + wait
+    for thread in threading.enumerate():
+        if thread.name.startswith("openprogram-agent-"):
+            thread.join(max(0.0, end - time.monotonic()))
 
 
 @pytest.fixture(autouse=True)
@@ -940,12 +999,13 @@ def _runs_beside_their_messages(monkeypatch):
         store = session_database.default_db()
         shared = isinstance(store, SessionStore) and store._explicit_root
         chosen = store if shared else own(records)
-        if chosen is not getattr(records, "_chosen_by_test", chosen):
+        before = getattr(records, "_chosen_by_test", chosen)
+        records._chosen_by_test = chosen    # first: making the tables asks for the sessions as well
+        if chosen is not before:
             # The test named its session store after the first run. What was read stays known: the other
             # folder is no backup put back in the place of the first (run_tables._follow).
             for held in run_tables.tables_for(records)._held.values():
                 held.file = None
-        records._chosen_by_test = chosen
         return chosen
 
     monkeypatch.setattr(RunRecords, "sessions", property(sessions))

@@ -51,8 +51,10 @@ WRITABLE = {
     "search.default_provider": "the search a model that can't search the web is searched for with",
     "model_fallback.mode": "whether a request that fails on its model is sent on to the fallback models",
     "model_fallback.models": "the models a failed request is sent on to, in order",
+    "auto_model.exclude": "the enabled models Auto does not choose",
     "models.prompt_cache_ttl": "how long a provider keeps a prompt's cache",
     "context.auto_compact_percent": "how full a context window is before it is compacted",
+    "context.auto_compact_token_limit": "the tokens at which a conversation is compacted at the latest, 0 for no limit",
     "harnesses.context_cap": "the largest context window the gateway tells an outside agent of, 0 for none",
 }
 _SECRET_WORDS = ("key", "secret", "token", "login", "account", "password", "cookie", "auth")
@@ -224,7 +226,7 @@ def setting_rows(query: str = "") -> list[dict[str, Any]]:
             row["value"] = HIDDEN_VALUE
         else:
             row["value"] = settings.setting_value(spec.key)
-            row["default"] = spec.default
+            row["default"] = settings.setting_default(spec.key)
         if spec.choices is not None:
             try:
                 row["choices"] = list(spec.choices())
@@ -253,6 +255,10 @@ def set_setting(key: str, value: Any) -> str:
             raise mcp_serve.ToolFailed(f"{key} is changed in OpenProgram's Settings, not here: nothing was changed")
         raise mcp_serve.ToolFailed(f"no setting {key!r} (list_settings names them): nothing was changed")
     was = settings.setting_value(key)
+    if value is None and spec.default_from is not None:
+        # Written down, today's default would stop following the setting it depends on.
+        settings.forget_setting(key)
+        return _json({"key": key, "was": was, "now": settings.setting_value(key)})
     if value is None:
         value = spec.default
     elif isinstance(value, str) and spec.widget == "toggle":

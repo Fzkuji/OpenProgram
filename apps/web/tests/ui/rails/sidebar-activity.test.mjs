@@ -75,6 +75,7 @@ test("a two-line row is the chat row with the project, the status word and the t
   });
   const { window } = parseHTML("<html><body></body></html>");
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.location ??= new URL('http://127.0.0.1/');
   Object.assign(globalThis, {
     window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },

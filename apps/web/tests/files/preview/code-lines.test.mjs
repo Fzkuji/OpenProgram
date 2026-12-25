@@ -74,3 +74,14 @@ test("a file with Windows line ends holds the same text in both forms", async ()
   assert.ok(!view.container.textContent.includes("\r"));
   assert.equal(blocks().length, 400);
 });
+
+test("a file opened at a line draws, marks and scrolls to it", async () => {
+  const shown = [];
+  window.HTMLElement.prototype.scrollIntoView = function scrollIntoView() { shown.push(this.textContent); };
+  view = await render(h(NumberedCode, { content: text, path: "big.txt", line: 12_346 }));
+  assert.deepEqual(shown, ["12346line 12345"]);
+  assert.deepEqual([...view.container.querySelectorAll(".codeLineMatch")].map((line) => line.textContent), ["12346line 12345"]);
+  await view.unmount();
+  view = await render(h(NumberedCode, { content: "a\nb", path: "short.txt", line: 9 }));
+  assert.equal(shown.at(-1), "2b", "a line past the end is the last one");
+});

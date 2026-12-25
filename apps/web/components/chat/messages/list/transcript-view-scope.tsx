@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranscriptView, type TranscriptView } from "@/lib/prefs/transcript-view";
 
@@ -29,6 +30,9 @@ export function useRowSessionId(override?: string | null): string | null {
   return override ?? scope?.sessionId ?? focused;
 }
 
+/** The simple view folds the steps of every conversation, whatever its own
+ *  choice; that choice holds again in the full view. */
 export function useTranscriptViewHere(): TranscriptView {
-  return useTranscriptView(useRowSessionId());
+  const view = useTranscriptView(useRowSessionId());
+  return useSimpleView() ? "normal" : view;
 }

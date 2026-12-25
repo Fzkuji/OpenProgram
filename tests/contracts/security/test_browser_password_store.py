@@ -15,7 +15,9 @@ from tests.support.repository import ROOT, tracked_source_files
 
 FOLDERS = ("openprogram", "apps", "scripts", "examples", "website")
 #: Files that start a browser on a profile OpenProgram made, with the arguments above.
-OWN = {"openprogram/host/backend/visual_runtime.py"}
+OWN = {"openprogram/host/backend/visual_runtime.py", "openprogram/host/resources/page_pdf.py"}
+#: The same in a skill's script, which runs without OpenProgram and names both arguments itself.
+OWN_SCRIPTS = {"openprogram/extensions/skills/builtin/office-files/scripts/convert.py"}
 #: Files that start a browser with the person's own key, each with the reason.
 WITH_THE_PERSONS_KEY = {
     "apps/desktop/main/web-views/browser-profile-import.js":
@@ -53,11 +55,13 @@ def test_every_browser_started_on_a_profile_of_ours_has_the_fixed_key() -> None:
     sources = _sources()
     starts = {name for name, source in sources.items()
               if _STARTS.search(source) and _STARTS.search(_command_text(name, source))}
-    assert starts - OWN - WITH_THE_PERSONS_KEY.keys() == set(), (
+    assert starts - OWN - OWN_SCRIPTS - WITH_THE_PERSONS_KEY.keys() == set(), (
         "start it through Playwright's launch or with own_browser.own_profile_arguments()")
-    assert (OWN | WITH_THE_PERSONS_KEY.keys()) - starts == set(), "these start no browser any more"
+    assert (OWN | OWN_SCRIPTS | WITH_THE_PERSONS_KEY.keys()) - starts == set(), "these start no browser any more"
     for name in OWN:
         assert "*own_profile_arguments()," in sources[name], name
+    for name in OWN_SCRIPTS:
+        assert '"--use-mock-keychain", "--password-store=basic", f"--user-data-dir=' in sources[name], name
 
 
 def test_playwright_keeps_the_arguments_it_gives_every_browser() -> None:
@@ -72,6 +76,7 @@ def test_the_desktop_app_has_the_fixed_key() -> None:
     # Statements of the module itself: it is loaded before the App is ready, as a switch needs (shell/loader.js).
     assert {mac, linux} <= set(main.splitlines())
     # With these no cookie may be encrypted: an earlier start wrote none that needs the real key.
+    # ``safeStorage`` is taken on Windows only (test_keychain_boundary.py).
     assert not any("safeStorage." in source or "enableCookieEncryption" in source
                    for name, source in _sources().items() if name.startswith("apps/desktop/"))
 

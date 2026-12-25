@@ -12,6 +12,7 @@ import subprocess
 import threading
 from typing import Any, Callable, Mapping
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.host.security.webhook_signatures import verify_provider_signature
 from openprogram.operations.forge import (
@@ -33,6 +34,8 @@ from openprogram.state.forge_connections import (
     has_initialized_forge_store,
 )
 from openprogram.state.secrets.vault import SecretVaultStore
+
+pull_request_repair = on_use("openprogram.operations.pull_request_repair")
 
 _log = logging.getLogger(__name__)
 _PLANE_LOCK = threading.Lock()
@@ -1064,8 +1067,10 @@ class ForgeControlPlaneService:
         if not has_initialized_forge_store():
             return 0
         fstore = self.store()
-        polled = 0
-        for binding in fstore.list_pr_bindings(status="active", limit=limit):
+        polled = pull_request_repair.check_all()
+        bindings = [binding for binding in fstore.list_pr_bindings(status="active", limit=500)
+                    if binding["installation_id"] != pull_request_repair.INSTALLATION_ID]
+        for binding in bindings[:limit]:
             meta = binding.get("metadata") or {}
             if not meta.get("auto_heal_ci"):
                 continue

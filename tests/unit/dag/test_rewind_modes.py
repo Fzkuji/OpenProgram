@@ -198,7 +198,7 @@ def test_unsafe_path_blocks_the_whole_restore(seeded, tmp_path):
     a.unlink()
     a.symlink_to(target)
     plan, result = plan_rewind("s", "u1"), rewind_to("s", "u1")
-    assert [(r["path"], r["reason"]) for r in plan["skipped"]] == [(str(a), "unsafe_path")]
+    assert [(r["path"], r["reason"]) for r in plan["skipped"]] == [(str(a), "in_the_way")]
     assert b.read_text() == "b1\n" and target.read_text() == "elsewhere\n"
     assert result["status"] == "blocked"
 

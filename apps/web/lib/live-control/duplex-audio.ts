@@ -6,6 +6,8 @@
  * and plays model PCM16 output at `outputRate` with exact heard-duration
  * accounting for barge-in truncation (`conversation.item.truncate`).
  */
+import { chosenMicrophone } from "../voice/microphone-choice.ts";
+import { dictating } from "../voice/microphone-use.ts";
 
 export const WORKLET_URL = "/audio/pcm-capture.worklet.js";
 const WORKLET_PROCESSOR_NAME = "pcm-capture-processor";
@@ -68,6 +70,7 @@ export function buildMicConstraints(inputRate: number): MediaStreamConstraints {
       autoGainControl: true,
       channelCount: 1,
       sampleRate: { ideal: inputRate },
+      ...chosenMicrophone(),
     },
     video: false,
   };
@@ -720,7 +723,8 @@ export class DuplexVoiceController {
         stream,
         onChunk: (pcm) => {
           if (ws && ws.readyState === WS_OPEN) {
-            ws.send(pcm);
+            // What someone dictates is not for the session: it hears silence.
+            ws.send(dictating() ? new ArrayBuffer(pcm.byteLength) : pcm);
           }
         },
         onLevel: args.onLevel,

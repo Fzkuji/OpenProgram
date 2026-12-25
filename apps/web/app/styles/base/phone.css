@@ -140,7 +140,7 @@
     background: var(--bg-primary);
     border-bottom: 0.5px solid var(--border-light);
   }
-  .app [data-center-tab-strip] > :is([role="tablist"], [role="group"], [data-tab-list-toggle], [data-overview-toggle], [data-main-menu]),
+  .app [data-center-tab-strip] > :is([role="tablist"], [role="group"], [data-tab-list-toggle], [data-overview-toggle], [data-window-pin], [data-main-menu]),
   .app [data-center-tab-strip] [data-main-menu] {
     display: none !important;
   }
@@ -549,4 +549,41 @@
 
 @media (max-width: 760px) and (pointer: coarse) and (prefers-reduced-motion: reduce) {
   [data-phone-sheet][data-state] { animation-duration: 1ms !important; }
+}
+
+/* --- The desktop App at this width ----------------------------------- */
+/* A small window (components/center-tabs/tab-actions/small-window.ts), or any
+   window with a large interface zoom. The strip is the window's title row
+   above `.app`, with the system's window buttons in it, so it stays 40px high
+   and the page and its drawers begin below it. It shows what the phone's
+   navigation bar shows, and the window's own two buttons. */
+@media (max-width: 760px) {
+  html.is-desktop .app {
+    position: relative;
+    top: auto;
+    left: auto;
+    padding: 0;
+  }
+  html.is-desktop #sidebar#sidebar,
+  html.is-desktop .app .right-sidebar.right-sidebar,
+  html.is-desktop .phone-scrim { top: 40px; }
+  /* The title row has the drawer's button on every page. */
+  html.is-desktop .app .phone-only.phone-header-button { display: none !important; }
+  .desktop-tab-row [data-center-tab-strip] { gap: 2px; padding: 0 4px; }
+  .desktop-tab-row [data-center-tab-strip] > :is([role="tablist"], [role="group"], [data-overview-toggle], [data-main-menu]),
+  .desktop-tab-row [data-center-tab-strip] [data-main-menu] { display: none !important; }
+  .desktop-tab-row .phone-header-button.phone-header-button { width: 32px; height: var(--ui-button-h-lg); -webkit-app-region: no-drag; }
+  .desktop-tab-row .phone-nav-title.phone-nav-title {
+    position: static;
+    flex: 1 1 0;
+    justify-content: flex-start;
+  }
+  .desktop-tab-row .phone-nav-title-button {
+    height: 28px;
+    padding: 0 6px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-sm);
+    -webkit-app-region: no-drag;
+  }
+  .desktop-tab-row .phone-nav-title > .phone-nav-title-text { height: auto; padding: 0 6px; font-size: var(--fs-sm); }
 }

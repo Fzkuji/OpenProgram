@@ -76,7 +76,7 @@ def test_the_old_files_are_removed_and_a_whole_backup_is_kept(tmp_path):
     # Inside auth/, which the sandbox never lets a tool read.
     assert report.backup == auth / co.BACKUP_DIR
     assert sorted(p.relative_to(report.backup) for p in report.backup.rglob("*.json")) == before
-    left = sorted(str(p.relative_to(auth)) for p in auth.rglob("*.json")
+    left = sorted(p.relative_to(auth).as_posix() for p in auth.rglob("*.json")
                   if co.BACKUP_DIR not in p.parts)
     assert left == ["deepseek/credentials.json", "openai-codex/credentials.json", "openai/credentials.json"]
 

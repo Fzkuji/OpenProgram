@@ -120,7 +120,9 @@ def _stop_session_work(session_id: str, *, reason: str) -> list[str]:
     from openprogram.runtime.execution.run_control.cancellation import (
         _cancel_canonical_execution,
     )
+    from openprogram.state import disk_reserve
 
+    disk_reserve.use()      # on a full disk the cancels are written with the space kept for deleting
     cancelled: list[str] = []
     try:
         store = default_store()
@@ -1706,6 +1708,10 @@ class ServerRunSlot:
 
     def reserve(self, session_id: str, owner: str, *,
                 lock_wait: float | None = None, branch_id: str | None = None) -> bool:
+        if lock_wait is not None and lock_wait <= 0 and _session_deleted(session_id):
+            # A turn the runtime starts on its own (a notice, a continuation)
+            # does not begin while the conversation is being deleted.
+            return False
         where = _slot_of_branch(session_id, branch_id)
         if where != SELECTED:
             if lock_wait is not None and lock_wait <= 0:

@@ -286,3 +286,37 @@ def test_increments_of_a_supervisor_of_an_earlier_version(store, record):
         db.execute("UPDATE processes SET output=?,output_start=5", (b"line\n 10%",))
     part = store.output_since(record["id"], 0)
     assert part.segments == ((5, 10, "line\n"),) and (part.next, part.open, part.end) == (10, " 10%", 14)
+
+
+def test_a_hidden_value_is_left_out_also_when_it_arrives_in_pieces():
+    """What the person typed through the protected form is echoed by a terminal."""
+    secret = "hunter2 密码".encode()
+    printed = b"Password: " + secret + b"\r\ngot:" + secret + b"!\r\nhunter is no secret\r\n"
+    for size in (1, 3, 7, 1000):
+        source, stored, ready = io.BytesIO(printed), [], threading.Event()
+        pump = output.OutputPump(lambda _size: (ready.wait(10), source.read(size))[1], stored.append)
+        pump.hide(secret)
+        ready.set()
+        assert pump.finish(20)
+        assert b"".join(stored) == printed.replace(secret, output.HIDDEN), size
+
+
+def test_output_that_only_begins_like_a_hidden_value_is_kept():
+    source, stored, ready = io.BytesIO(b"hunt"), [], threading.Event()
+    pump = output.OutputPump(lambda size: (ready.wait(10), source.read(size))[1], stored.append)
+    pump.hide(b"hunter2")
+    ready.set()
+    assert pump.finish(20) and b"".join(stored) == b"hunt"
+    assert output.begins_at_end(b"a hun", [b"hunter2", b"unit"]) == 3
+    assert output.begins_at_end(b"hunter2", [b"hunter2"]) == 0
+
+
+def test_a_short_hidden_value_is_hidden_only_while_it_may_be_echoed(monkeypatch):
+    now = [100.0]
+    pump = output.OutputPump(lambda _size: b"", lambda _chunk: None)
+    assert pump.finish(20)
+    monkeypatch.setattr(output.time, "monotonic", lambda: now[0])
+    pump.hide(b"42")
+    assert pump._without_hidden(b"PIN 42 ok") == (b"PIN " + output.HIDDEN + b" ok", b"")
+    now[0] += output.SHORT_HIDDEN_SECONDS + 1
+    assert pump._without_hidden(b"42 files") == (b"42 files", b"")

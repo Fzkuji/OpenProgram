@@ -1,0 +1,131 @@
+<title>Knowledge collections</title>
+<meta name="description" content="Collect files, folders, web pages and notes once, and let any conversation, project or Agent search them.">
+<h1>Knowledge collections</h1>
+<p>A collection holds files, folders, web pages and notes you add once. Conversations search it and link the page, sheet or line an answer comes from.</p>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 150" role="img" aria-label="Sources, which are files, folders, web pages and notes, are read into a search index on this computer. A conversation searches the index with search_knowledge and links the page, slide, sheet or line of each passage it uses.">
+  <defs><marker id="kc-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="66">Sources</text>
+  <text class="t-soft" x="0" y="88">files, folders, web pages, notes</text>
+  <line class="ln" x1="214" y1="62" x2="256" y2="62" marker-end="url(#kc-a)"/>
+  <text class="t-big" x="268" y="66">Index</text>
+  <text class="t-soft" x="268" y="88">on this computer</text>
+  <line class="ln" x1="384" y1="62" x2="426" y2="62" marker-end="url(#kc-a)"/>
+  <text class="t-big" x="438" y="66">Conversation</text>
+  <text class="t-soft" x="438" y="88">passages with page, sheet or line</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Sources</strong><small>files, folders, web pages, notes</small></li>
+  <li><strong>Index</strong><small>on this computer</small></li>
+  <li class="flow-end"><strong>Conversation</strong><small>passages with page, sheet or line</small></li>
+</ol>
+</figure>
+<h2 id="make-a-collection">Make a collection</h2>
+<ol>
+<li>Open <strong>Abilities → Knowledge</strong> and select <strong>New collection</strong>. The model reads the name and the description to decide when to search it.</li>
+<li>Add <strong>Files</strong>, a <strong>Folder</strong>, a <strong>Note</strong>, or enter a web address or a path. Files can also be dropped on the page.</li>
+<li>The page shows how far reading is and which file it is at. <strong>Stop</strong> ends it; what was read stays, and <strong>Update</strong> reads the rest.</li>
+<li>Ask a question in a conversation. A new collection is used by every conversation; <strong>Used by</strong> limits it.</li>
+</ol>
+<p class="note">Files and folders are read where they are and are not changed. The desktop App adds a file by its path; a browser sends the file, and the collection keeps the copy. To add a file by its path from a browser, enter the path.</p>
+<h2 id="sources">What is read</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Source</th><th scope="col">Place a passage names</th></tr></thead>
+<tbody>
+<tr><th scope="row">PDF</th><td>Page. The text of scanned pages is recognized on your computer.</td></tr>
+<tr><th scope="row">PowerPoint and OpenDocument presentations</th><td>Slide, with the text in its pictures</td></tr>
+<tr><th scope="row">Excel and OpenDocument spreadsheets</th><td>Sheet and rows; each passage starts with the header row. The text in pictures has the row the picture begins at</td></tr>
+<tr><th scope="row">Word and OpenDocument text, EPUB, Jupyter notebooks</th><td>Heading, chapter or cell. In Word and OpenDocument files the text in a picture is found at the line of the picture</td></tr>
+<tr><th scope="row">Markdown, plain text, code, CSV</th><td>Lines. UTF-8, UTF-16, GB 18030, Big5, Shift JIS and other encodings are recognised.</td></tr>
+<tr><th scope="row">PNG, JPEG, WebP, BMP, GIF and TIFF pictures you add as files</th><td>No place; their text is recognized on your computer</td></tr>
+<tr><th scope="row">Web pages</th><td>Address. The page is fetched by itself, without the pages it links to.</td></tr>
+</tbody>
+</table>
+<details>
+<summary>What a folder leaves out, and the limits</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Left out of a folder</th><td>Pictures, sound, video, archives, programs, generated files and files with keys or passwords such as <code translate="no">.env</code>; the page says how many. Files that Git ignores in a repository are not listed at all.</td></tr>
+<tr><th scope="row">File size</th><td>200 MB, text files 16 MB</td></tr>
+<tr><th scope="row">One document</th><td>The first 5,000 passages, about 1.7 million tokens</td></tr>
+<tr><th scope="row">One folder</th><td>50,000 files</td></tr>
+<tr><th scope="row">One collection</th><td>1,000 sources; a folder is one source</td></tr>
+<tr><th scope="row">Not accepted</th><td>The home folder, the root of a drive and OpenProgram's own data folder</td></tr>
+</tbody>
+</table>
+</details>
+<h3 id="scans">Scanned pages and pictures</h3>
+<p>Text recognition uses what the system has, and reads only its languages.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">System</th><th scope="col">Recognition</th></tr></thead>
+<tbody>
+<tr><th scope="row">Windows</th><td>The languages with <strong>Optical character recognition</strong> under Settings → Time &amp; language → Language &amp; region</td></tr>
+<tr><th scope="row">macOS</th><td>Built in</td></tr>
+<tr><th scope="row">Linux</th><td><code translate="no">tesseract</code> with its language packs, when it is installed</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Picture in an Office file</th><th scope="col">What is read</th></tr></thead>
+<tbody>
+<tr><th scope="row">In a Word, PowerPoint, Excel or OpenDocument file</th><td>Its text, as the picture is shown there: turned, and without the part that is cut off. The same picture is read once</td></tr>
+<tr><th scope="row">Smaller than 200 × 200 pixels, in a page header or in a slide layout</th><td>Nothing: these are logos and decoration</td></tr>
+<tr><th scope="row">Drawing (EMF, WMF)</th><td>Nothing. A document with a drawing of more than 5 × 5 cm is listed under <strong>Not fully read</strong></td></tr>
+<tr><th scope="row">In a .doc, .xls, .ppt or .rtf file</th><td>Nothing. Save the file in the present format</td></tr>
+</tbody>
+</table>
+<p class="note">A document of more than 1,000 scanned pages or pictures is recognized up to there. After you add a language, select <strong>Update</strong> to read these documents again.</p>
+<h2 id="choose">Choose what a conversation searches</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">The collection, <strong>Used by</strong></th><td>Every conversation, or those of the projects and Agents you check</td></tr>
+<tr><th scope="row">Project settings, and the Agent's <strong>Knowledge</strong> tab</th><td>The same choice, seen from the project or the Agent</td></tr>
+<tr><th scope="row">Options menu of the message box, <strong>Knowledge</strong></th><td>The collections of this conversation alone. <strong>As the project and Agent</strong> gives the choice up. On the phone it is in the conversation's settings.</td></tr>
+</tbody>
+</table>
+<p class="note">The model gets the names and descriptions of these collections with your message, and searches them with <code translate="no">search_knowledge</code>. The passages it finds go to the model you use; the documents stay on your computer.</p>
+<p class="note">Claude Code, Codex and the agents that take MCP servers for a session search them too; Cursor, Antigravity and Pi cannot, because they do not take one for a session; neither can an agent on another machine. The message box does not offer the choice there. The iPhone App has no switch for it: use <code translate="no">/knowledge use NAME</code> in the chat.</p>
+<h2 id="follow-a-link">Follow a link to its place</h2>
+<p>A link in the reply opens the file beside the chat: a PDF at the page, text at the line, a presentation or a workbook at the slide or the sheet and row, a notebook at the cell. ONLYOFFICE opens a file at its start; the bar over it names the slide or the row. For a kind of file without a viewer, such as EPUB, the bar names the chapter.</p>
+<h2 id="keep-a-reply">Keep a reply</h2>
+<p><strong>Add to a collection</strong> under a reply saves it as a note, which you can edit first. In a chat, <code translate="no">/knowledge note NAME</code> without text saves the last reply.</p>
+<p>When a note changes in another window while you edit it, both texts are shown, and nothing is replaced until you choose:</p>
+<dl class="pairs">
+<dt>Keep both</dt><dd>Saves your text as a new note</dd>
+<dt>Replace it with mine</dt><dd>Saves your text in its place</dd>
+<dt>Go on with this text</dt><dd>Takes the other text into the editor. <strong>Back to my text</strong> brings yours back</dd>
+</dl>
+<p>If the note or its collection was removed meanwhile, your text can be saved as a new note.</p>
+<h2 id="updates">Updates</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">When</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">A conversation searches the collection</th><td>The answer comes from the index at once. Then changed files are read again if the last look is older than ten minutes, and web pages if it is older than a day, or an hour for one that did not answer. Turn this off under <strong>Settings → Memory → Knowledge</strong>.</td></tr>
+<tr><th scope="row"><strong>Update</strong></th><td>Reads what changed, fetches every web page again and retries what could not be read</td></tr>
+<tr><th scope="row">A source is gone, or its drive is not connected</th><td>It is marked <strong>Not found</strong>. Its passages stay and say that the file cannot be reached.</td></tr>
+<tr><th scope="row">A folder is suddenly empty</th><td>Its passages stay, because its drive may not be connected. <strong>Update</strong> removes them.</td></tr>
+<tr><th scope="row">A file was deleted from a folder</th><td>Its passages are removed with the next update</td></tr>
+<tr><th scope="row">OpenProgram ends during an update</th><td>The collection is marked <strong>Interrupted</strong>. The next search or <strong>Update</strong> goes on.</td></tr>
+<tr><th scope="row">You stop an update</th><td>The collection is marked <strong>Stopped</strong>. Only <strong>Update</strong> goes on.</td></tr>
+</tbody>
+</table>
+<h2 id="problems">When something is not found</h2>
+<ol>
+<li>Open the collection and look under <strong>Not fully read</strong>: each document has its reason, such as a password, a size limit or a file whose content is in the cloud only.</li>
+<li>Use <strong>Try a search</strong> with the words of your question. It gives the passages a conversation gets.</li>
+<li>Select a document to see the text that was read from it.</li>
+</ol>
+<p class="note">The search is a full-text search: it finds words, not meanings. The model rephrases a question into words such a document would use. Chinese, Japanese and Korean text is found by characters and pairs of characters, without a dictionary.</p>
+<h2 id="remove">Remove</h2>
+<p>Removing a source or a collection does not touch your files. A removed collection can be restored for 30 days under <strong>Removed</strong>; then its notes and copies are deleted. A note or a copied file that you take out of a collection is deleted at once, after a question; on the command line, <code translate="no">--yes</code> answers it.</p>
+<h2 id="command-line">Command line</h2>
+<dl class="commands">
+<dt><code translate="no">openprogram knowledge add Manuals ~/manuals https://example.com/guide</code></dt><dd>Makes the collection if it is new, and reads the sources</dd>
+<dt><code translate="no">openprogram knowledge search "replace the filter"</code></dt><dd>Prints the passages with their places</dd>
+<dt><code translate="no">/knowledge use Manuals</code></dt><dd>In a chat or the terminal interface: this conversation searches this collection only. <code translate="no">none</code> and <code translate="no">default</code> also work.</dd>
+</dl>
+<p class="note">All commands: <code translate="no">openprogram knowledge --help</code>, and <code translate="no">/knowledge help</code> in a chat. They work without the App running.</p>
+<h2 id="storage">Storage</h2>
+<p>Everything is under <code translate="no">knowledge/</code> in the state directory, <code translate="no">~/.openprogram</code> by default. A <a href="../server/backup.html">backup</a> holds the lists of sources, the notes and the copied files; the index is built again from them. <strong>Settings → Storage</strong> shows the size.</p>
+<p class="next"><a href="memory.html">Memory</a>: what OpenProgram remembers from your conversations by itself</p>

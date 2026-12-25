@@ -248,6 +248,8 @@ def test_args_are_quoted_for_the_shell_of_the_sandbox(launched, wsl_sandbox):
     ({"command": "sh '${CLAUDE_PLUGIN_ROOT}/check.sh'"}, "sh '/mnt/c/my plugins/demo/check.sh'"),
     ({"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/check.py", "a b"]},
      "python3 '/mnt/c/my plugins/demo/check.py' 'a b'"),
+    ({"command": "python3", "args": ["x.py", "${CLAUDE_PLUGIN_DATA}/state.json"]}, "python3 x.py /mnt/c/data/state.json"),
+    ({"command": "python3 x.py '${CLAUDE_PLUGIN_DATA}/state.json'"}, "python3 x.py '/mnt/c/data/state.json'"),
 ])
 def test_a_plugin_hook_finds_its_folder_inside_wsl(launched, wsl_sandbox, monkeypatch, tmp_path, hook, runs):
     from openprogram.extensions.plugins import hooks, trust
@@ -257,14 +259,15 @@ def test_a_plugin_hook_finds_its_folder_inside_wsl(launched, wsl_sandbox, monkey
     monkeypatch.setattr(hooks, "_sandbox_missing", lambda hook: "")
     monkeypatch.setattr(hooks, "_community_hook_cwd", lambda: str(tmp_path))
     monkeypatch.setattr("openprogram.host._platform.environment.windows_path_to_wsl",
-                        lambda path: {root: "/mnt/c/my plugins/demo"}[path])
+                        lambda path: "/mnt/c/my plugins/demo" if path == root else "/mnt/c/data")
     gates = []
     ctx = types.SimpleNamespace(name="demo", root=root, gate=lambda event, gate: gates.append(gate))
     made, = hooks.command_hooks({"tool.before": [hook]}, root)
     assert hooks.mount(ctx, made) == ""
     gates[0](_event())
     folder = "'/mnt/c/my plugins/demo'"
-    assert wsl_sandbox == [f"export CLAUDE_PLUGIN_ROOT={folder} PLUGIN_ROOT={folder}\n{runs}"]
+    assert wsl_sandbox == [f"export CLAUDE_PLUGIN_ROOT={folder} PLUGIN_ROOT={folder} "
+                           f"CLAUDE_PLUGIN_DATA=/mnt/c/data\n{runs}"]
     assert launched[0]["args"][0] == "wsl.exe"
 
 
@@ -273,7 +276,7 @@ def test_a_plugin_folder_wsl_cannot_name_denies(launched, wsl_sandbox, monkeypat
         raise RuntimeError("could not translate")
 
     monkeypatch.setattr("openprogram.host._platform.environment.windows_path_to_wsl", refused)
-    gate = shell_hooks.make_shell_gate("exit 0", sandbox="required", placed=lambda root: (root, None),
+    gate = shell_hooks.make_shell_gate("exit 0", sandbox="required", placed=lambda root, data: (root, None),
                                        extra_env={"CLAUDE_PLUGIN_ROOT": "C:\\demo"})
     assert "could not translate" in gate(_event())
     assert launched == [] and wsl_sandbox == []

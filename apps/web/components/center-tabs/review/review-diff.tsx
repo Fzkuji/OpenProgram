@@ -13,17 +13,19 @@
  * pointer offers a comment; a saved comment stays pinned under its line
  * as a card (the line gets a dot at its end) until the pane sends all of
  * them. Findings of Review with agent sit under their lines the same way.
- * Only the hovered line renders its comment button, so long diffs do not
- * carry one control per line.
+ * The same line opens the whole file at it, here or in the code editor.
+ * Only the line under the pointer or with the focus renders its buttons, so
+ * long diffs do not carry controls per line. Keys on a focused line: Enter
+ * or C comments, F shows the file, E opens the editor.
  */
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { MessageSquarePlus, Minus, Plus, Undo2 } from "lucide-react";
+import { FileText, MessageSquarePlus, Minus, Plus, SquareCode, Undo2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
-import { hunkRange, reviewHunks, reviewRows, rowLine, type DiffLine, type ReviewHunk } from "./review-diff-rows.ts";
+import { hunkFirstChange, hunkRange, reviewHunks, reviewRows, rowLine, workingLine, type DiffLine, type ReviewHunk } from "./review-diff-rows.ts";
 import type { ReviewComment, ReviewFinding } from "./review-tab-types";
 import styles from "./review-diff.module.css";
 
@@ -36,7 +38,11 @@ export function ReviewDiff({
   onRevertHunk,
   staging,
   onStageHunk,
+  onOpenLine,
+  openLineLabel,
+  onShowLine,
   onComment,
+  commentPlaceholder,
   comments = [],
   onEditComment,
   onDeleteComment,
@@ -53,7 +59,14 @@ export function ReviewDiff({
   /** "stage" in the Unstaged scope, "unstage" in the Staged one. */
   staging?: "stage" | "unstage";
   onStageHunk?: (hunk: ReviewHunk) => Promise<void>;
+  /** Opens the working file at a line in the code editor `openLineLabel` names. */
+  onOpenLine?: (line: number) => void;
+  openLineLabel?: string;
+  /** Shows the working file, in the pane, at a line. */
+  onShowLine?: (line: number) => void;
   onComment?: (row: DiffLine, comment: string) => void;
+  /** Who reads the comments, when that is not the agent. */
+  commentPlaceholder?: string;
   /** Pending comments on this file in this scope. */
   comments?: readonly ReviewComment[];
   onEditComment?: (id: string, body: string) => void;
@@ -74,6 +87,7 @@ export function ReviewDiff({
   const [busyHunk, setBusyHunk] = useState(-1);
   const showOld = op !== "add";
   const showNew = op !== "delete";
+  const lineActions = Boolean(onComment || onOpenLine || onShowLine);
   const columns = showOld && showNew ? "" : styles.oneNumber;
 
   // Cards by the line they sit under. A finding names a new-file line,
@@ -141,6 +155,7 @@ export function ReviewDiff({
     <CommentForm
       key={comment.id}
       initial={comment.body}
+      placeholder={commentPlaceholder}
       submitLabel={text("Save", "保存")}
       onCancel={() => setEditing(null)}
       onSubmit={(body) => {
@@ -188,8 +203,22 @@ export function ReviewDiff({
                 ? text(`Lines ${range.from}–${range.to}`, `第 ${range.from}–${range.to} 行`)
                 : row.text}
               {range?.context ? <span className={styles.hunkContext}>{range.context}</span> : null}
-              {canStage || canRevert ? (
+              {canStage || canRevert || (onOpenLine && hunk) ? (
                 <span className={styles.hunkActions}>
+                  {onOpenLine && hunk ? (
+                    <HoverTip label={openLineLabel}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        className={styles.hunkAction}
+                        aria-label={openLineLabel}
+                        onClick={() => onOpenLine(hunkFirstChange(hunk))}
+                      >
+                        <SquareCode aria-hidden="true" />
+                      </Button>
+                    </HoverTip>
+                  ) : null}
                   {canRevert ? (
                     <HoverTip label={text("Put these lines back as they were", "把这些行恢复成改动前的样子")}>
                       <Button
@@ -247,24 +276,31 @@ export function ReviewDiff({
           <Fragment key={index}>
             <div
               className={`${styles.line} ${styles[row.kind] ?? ""}`}
-              tabIndex={onComment ? 0 : undefined}
-              onMouseEnter={onComment ? () => setHovered(index) : undefined}
-              onFocus={onComment ? () => setFocusedLine(index) : undefined}
-              onBlur={onComment ? (event) => {
+              tabIndex={lineActions ? 0 : undefined}
+              onMouseEnter={lineActions ? () => setHovered(index) : undefined}
+              onFocus={lineActions ? () => setFocusedLine(index) : undefined}
+              onBlur={lineActions ? (event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
                   setFocusedLine((current) => (current === index ? -1 : current));
                 }
               } : undefined}
-              onClick={onComment ? (event) => {
+              onClick={lineActions ? (event) => {
                 if ((event.target as Element).closest("button")) return;
                 setFocusedLine(index);
               } : undefined}
-              onKeyDown={onComment ? (event) => {
-                if (event.target !== event.currentTarget) return;
-                if ((event.key === "Enter" || event.key.toLowerCase() === "c") && commenting !== index) {
+              onKeyDown={lineActions ? (event) => {
+                if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+                const pressed = event.key.toLowerCase();
+                if (onComment && (pressed === "enter" || pressed === "c") && commenting !== index) {
                   event.preventDefault();
                   setCommenting(index);
                   setDraft("");
+                } else if (onShowLine && pressed === "f") {
+                  event.preventDefault();
+                  onShowLine(workingLine(rows, index));
+                } else if (onOpenLine && pressed === "e") {
+                  event.preventDefault();
+                  onOpenLine(workingLine(rows, index));
                 }
               } : undefined}
             >
@@ -273,22 +309,25 @@ export function ReviewDiff({
               <span className={styles.sign} aria-hidden="true">{sign}</span>
               <span className={styles.text}>{row.text.slice(1) || " "}</span>
               {lineComments.length ? <span className={styles.dot} aria-hidden="true" /> : null}
-              {onComment && (hovered === index || focusedLine === index) && commenting !== index ? (
-                <HoverTip label={text("Comment on this line", "评论这一行")}>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className={styles.commentButton}
-                    aria-label={text("Comment on this line", "评论这一行")}
-                    onClick={() => {
-                      setCommenting(index);
-                      setDraft("");
-                    }}
-                  >
-                    <MessageSquarePlus aria-hidden="true" />
-                  </Button>
-                </HoverTip>
+              {lineActions && (hovered === index || focusedLine === index) && commenting !== index ? (
+                // A tap shows them too, far enough apart for a finger.
+                <span className={`${styles.lineActions} flex gap-[2px] [@media(hover:none)]:gap-[10px]`}>
+                  {onShowLine ? (
+                    <LineButton label={text("Show this line in the file", "在文件中显示这一行")} onClick={() => onShowLine(workingLine(rows, index))}>
+                      <FileText aria-hidden="true" />
+                    </LineButton>
+                  ) : null}
+                  {onOpenLine && openLineLabel ? (
+                    <LineButton label={openLineLabel} onClick={() => onOpenLine(workingLine(rows, index))}>
+                      <SquareCode aria-hidden="true" />
+                    </LineButton>
+                  ) : null}
+                  {onComment ? (
+                    <LineButton label={text("Comment on this line", "评论这一行")} onClick={() => { setCommenting(index); setDraft(""); }}>
+                      <MessageSquarePlus aria-hidden="true" />
+                    </LineButton>
+                  ) : null}
+                </span>
               ) : null}
             </div>
             {lineFindings.map(findingCard)}
@@ -297,6 +336,7 @@ export function ReviewDiff({
               <CommentForm
                 value={draft}
                 onChange={setDraft}
+                placeholder={commentPlaceholder}
                 submitLabel={text("Comment", "评论")}
                 onCancel={closeComment}
                 onSubmit={() => submitComment(row)}
@@ -306,6 +346,16 @@ export function ReviewDiff({
         );
       })}
     </div>
+  );
+}
+
+function LineButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <HoverTip label={label}>
+      <Button type="button" variant="ghost" size="icon-xs" className={styles.lineAction} aria-label={label} onClick={onClick}>
+        {children}
+      </Button>
+    </HoverTip>
   );
 }
 
@@ -334,10 +384,11 @@ function NoteCard({ agent = false, title, severity, body, actions }: {
 }
 
 /** Writing or editing a line comment. ⌘Enter saves, Escape cancels. */
-function CommentForm({ initial, value, onChange, submitLabel, onCancel, onSubmit }: {
+function CommentForm({ initial, value, onChange, placeholder, submitLabel, onCancel, onSubmit }: {
   initial?: string;
   value?: string;
   onChange?: (value: string) => void;
+  placeholder?: string;
   submitLabel: string;
   onCancel: () => void;
   onSubmit: (body: string) => void;
@@ -352,6 +403,7 @@ function CommentForm({ initial, value, onChange, submitLabel, onCancel, onSubmit
   return (
     <form
       className={styles.comment}
+      data-line-comment=""
       onSubmit={(event) => {
         event.preventDefault();
         submit();
@@ -371,7 +423,7 @@ function CommentForm({ initial, value, onChange, submitLabel, onCancel, onSubmit
             submit();
           }
         }}
-        placeholder={text("Comment for the agent", "给 Agent 的评论")}
+        placeholder={placeholder ?? text("Comment for the agent", "给 Agent 的评论")}
         aria-label={text("Comment on this line", "评论这一行")}
       />
       <div className="flex justify-end gap-1.5">

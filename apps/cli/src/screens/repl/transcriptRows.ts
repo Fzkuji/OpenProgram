@@ -14,12 +14,14 @@ import {
 import { isOpen, isSettled } from '../../../../web/lib/chat/transcript/model/row-status.ts';
 import { positionOf, wholeTurns } from '../../../../web/lib/chat/transcript/model/resume.ts';
 import type { AssistantBlock, ChatMsg } from '../../../../web/lib/chat/transcript/model/rows.ts';
+import { answeredBy, autoReason, switchLine } from '../../../../web/lib/models/auto-model.ts';
 import { rowsOfTurns } from '../../../../web/lib/chat/transcript/model/turn-rows.ts';
 import type { Row, Since, TranscriptChange, TranscriptUpdate, Turn as WireTurn } from '../../../../web/lib/chat/transcript/model/wire-types.generated.ts';
 import type { TodoItem, ToolCall, Turn, TurnBlock } from '../../components/Turn.js';
 import type { TranscriptPage } from '../../ws/client.js';
 import { toolKind } from '../../components/tools/toolView.js';
 import { editStartLine } from './wsHandlers/streamingHelpers.js';
+import { tr } from '../../i18n.js';
 
 /** What only this terminal knows of one block of a watched reply. */
 interface BlockNote {
@@ -44,7 +46,12 @@ interface Watched {
   hidden?: boolean;
 }
 
-export interface Drawn { committed: Turn[]; streaming: Turn | null }
+export interface Drawn {
+  committed: Turn[];
+  streaming: Turn | null;
+  /** The last reply, when a usage limit ended it. */
+  limitedReply?: string;
+}
 
 const PASSAGE = '\n\n';
 const textOf = (blocks: readonly AssistantBlock[]): string =>
@@ -95,15 +102,42 @@ function replyBlocks(row: ChatMsg, watched: Watched): TurnBlock[] {
   return drawn;
 }
 
+const isLimited = (row: ChatMsg): boolean => row.role === 'assistant' && isSettled(row.status)
+  && (row.errorCause?.cause === 'quota_exhausted' || row.errorReason === 'rate_limit');
+
+
+/** The model Auto chose for a finished reply and why, and what failed before it answered. */
+function footnoteOf(row: ChatMsg): string | undefined {
+  if (!isSettled(row.status) || !(row.autoChoice || row.modelSwitch?.length)) return undefined;
+  const name = (ref: string | undefined): string => answeredBy(ref, undefined)?.name ?? ref ?? '';
+  const why = row.autoChoice ? `Auto${tr(':', '：')} ${autoReason(row.autoChoice.why, tr)}` : '';
+  const others = row.modelSwitch?.length
+    ? switchLine(row.modelSwitch, row.status === 'error' ? null : row.modelRef ?? null, name, tr) : '';
+  return [others ? '' : name(row.modelRef), why, others].filter(Boolean).join(' · ');
+}
+
+/** The steps of a recorded task are written for the model alone, like the card of the web interface says. */
+const RECORDING_BLOCK = /<recorded-demonstration([^>]*)>[\s\S]*?<\/recorded-demonstration>/g;
+
+export function recordingLabel(steps: number): string {
+  return tr(`[Recorded demonstration · ${steps} ${steps === 1 ? 'step' : 'steps'}]`, `[录制的演示 · ${steps} 步]`);
+}
+
+export const withoutSteps = (text: string): string =>
+  text.replace(RECORDING_BLOCK, (_block, facts: string) => recordingLabel(Number(/\bsteps="(\d+)"/.exec(facts)?.[1] ?? 0)));
+
 /** A row as the terminal draws it; null when it has nothing to show. */
 function turnOf(row: ChatMsg, watched: Watched | undefined, typed: string | undefined, streaming: boolean): Turn | null {
   if (watched?.hidden) return null;
-  const text = typed ?? (row.content || textOf(row.blocks ?? []));
+  const said = typed ?? (row.content || textOf(row.blocks ?? []));
+  const text = row.role === 'user' ? withoutSteps(said) : said;
   if (row.role !== 'assistant') return text ? { id: row.id, role: row.role === 'user' ? 'user' : 'system', text } : null;
   const blocks = watched ? replyBlocks(row, watched) : [];
   if (!blocks.length && (!text || (watched && !isSettled(row.status)))) return null;
+  const footnote = footnoteOf(row);
   return {
     id: row.id, role: 'assistant', text,
+    ...(footnote ? { footnote } : {}),
     ...(watched ? { blocks: blocks.length ? blocks : [{ kind: 'text', text }] } : {}),
     ...(streaming ? { streaming } : {}),
   };
@@ -133,6 +167,8 @@ export class TranscriptRows {
   /** Counts the pages put before the first turn, for the scroll position. */
   olderPages = 0;
   private isWithheld = false;
+  /** The last reply when a usage limit ended it, also after /clear. */
+  private limited: string | undefined;
 
   constructor(private readonly changed: (drawn: Drawn) => void) {}
 
@@ -519,7 +555,10 @@ export class TranscriptRows {
     this.cache = cache;
     const shown = this.drawn.committed;
     const isSame = shown.length === committed.length && committed.every((turn, at) => turn === shown[at]);
-    this.drawn = { committed: isSame ? shown : committed, streaming };
+    const last = this.view.order.findLast((id) => this.view.rows[id]!.role !== 'system');
+    if (last) this.limited = isLimited(this.view.rows[last]!) ? last : undefined;
+    else if (!this.cleared.size) this.limited = undefined;
+    this.drawn = { committed: isSame ? shown : committed, streaming, limitedReply: this.limited };
     if (!this.isWithheld) this.changed(this.drawn);
   }
 }

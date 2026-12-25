@@ -31,7 +31,7 @@ def layer(tmp_path, monkeypatch):
         for requirement in command[command.index("--constraint") + 2:]:
             if requirement.startswith("conflicting"):
                 return types.SimpleNamespace(returncode=1, stdout="", stderr="ERROR: ResolutionImpossible: conflicting pins")
-            name, _, version = requirement.partition("==")
+            name, _, version = requirement.replace(">=", "==").partition("==")
             module = name.replace("-", "_")
             (Path(target) / module).mkdir()
             (Path(target) / module / "__init__.py").write_text(f"VERSION = {version!r}\n")

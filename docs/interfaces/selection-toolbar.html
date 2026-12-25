@@ -1,0 +1,33 @@
+<title>Toolbar for selected text</title>
+<meta name="description" content="Translate, explain, rewrite or ask about text you select in any program, with a small toolbar beside it. Off until you turn it on.">
+<meta name="covers" content="apps/desktop/main/windows/selection-toolbar.js apps/web/app/menu-overlay/selection/ apps/web/components/settings/sections/selection-toolbar-section.tsx openprogram/interfaces/server/routes/selection.py openprogram/programs/tools/computer_use/computer_use/desktop/selection_watch.py">
+<h1>Toolbar for selected text</h1>
+<p>The desktop App has it, on Windows, macOS and Linux. Select text with the mouse in any program, and a small toolbar appears beside it. It is off at first: turn it on under <strong>Settings → General → Toolbar for selected text</strong> or in the menu of the tray icon.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Button</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Translate</th><td>Shows the translation, into the language of the interface or the one you set. <strong>Copy</strong> it, or <strong>Replace the selection</strong> with it</td></tr>
+<tr><th scope="row">Explain</th><td>Shows a short explanation</td></tr>
+<tr><th scope="row">Rewrite</th><td>Opens the box of <a href="voice-input.html#any-program">Rewrite the selected text</a>: type or say what to change</td></tr>
+<tr><th scope="row">Ask</th><td>Opens Quick Entry with the text attached</td></tr>
+<tr><th scope="row">⋯</th><td><strong>Do not show in</strong> this program, <strong>Turn the toolbar off</strong>, <strong>Settings</strong></td></tr>
+</tbody>
+</table>
+<p>It goes when you click elsewhere, go to another program, press <strong>×</strong> or wait ten seconds. An answer stays until you select other text or close it with <strong>×</strong> or <kbd>Esc</kbd>, which also ends a request still running.</p>
+<p>To use it without the mouse, set <strong>Open the toolbar for the selected text</strong> under <strong>Settings → Keyboard shortcuts</strong>; that key works while the toolbar is off.</p>
+
+<h2>What it reads and where it works</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">What leaves the computer</th><td>Nothing until you press a button. Then the selected text goes to the model you used last</td></tr>
+<tr><th scope="row">What is read</th><td>While the toolbar is on, the position of the mouse and its button, and the text you select with it. No key is pressed and the clipboard is not used. A password field reports nothing</td></tr>
+<tr><th scope="row">Where it stays away</th><td>In the programs on its list, where nothing you select is read; only the shortcut works there. <strong>Word</strong> on the list also stands for Microsoft Word. Common password managers are on it from the start</td></tr>
+<tr><th scope="row">Replace in a terminal</th><td>Only one line is written, to the prompt. Several lines are copied instead, since the terminal would run them</td></tr>
+<tr><th scope="row">It does not appear</th><td>The program does not report its selection to assistive technology. Copy the text and use Quick Entry</td></tr>
+<tr><th scope="row">macOS</th><td>Allow OpenProgram under <strong>Accessibility</strong></td></tr>
+<tr><th scope="row">Linux</th><td>Works under X11. Under Wayland a program cannot read another program's selection, and the settings say so</td></tr>
+</tbody>
+</table>
+<p>A page in the browser, the phone and a terminal cannot see other programs, so the toolbar needs the desktop App. Quitting the App ends it.</p>
+<p class="next">Next: <a href="desktop.html#quick-entry">Quick Entry</a>, <a href="voice-input.html#any-program">dictation in any program</a></p>

@@ -141,6 +141,9 @@ async def handle_merge_worktree(ws, cmd: dict) -> None:
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
             "merge_sha": (getattr(wt, "merge_sha", None) if wt else None),
+            "results": wt.results if wt else [],
+            "results_at": wt.results_at if wt else None,
+            "results_in_trash": wt.results_in_trash if wt else [],
             "error": result.get("error"),
         },
     }, default=str))
@@ -167,7 +170,7 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
         try:
             wt = mgr.discard_worktree(
                 worktree_id, force=force,
-                delete_branch=delete_branch,
+                delete_branch=delete_branch, keep_results=True,
             )
             return {"worktree": wt, "error": None}
         except WorktreeError as e:
@@ -182,6 +185,9 @@ async def handle_discard_worktree(ws, cmd: dict) -> None:
             **request_reference(cmd, "discard_worktree"),
             "worktree_id": worktree_id,
             "status": (wt.status.value if wt else None),
+            "results": wt.results if wt else [],
+            "results_at": wt.results_at if wt else None,
+            "results_in_trash": wt.results_in_trash if wt else [],
             "error": result.get("error"),
         },
     }, default=str))
@@ -269,9 +275,11 @@ async def handle_session_worktrees(ws, cmd: dict) -> None:
     await ws.send_text(json.dumps({"type": "session_worktrees", "data": data}, default=str))
 
 
-def create_branch_worktree(session_id: str, branch_id: str | None, label: str = "") -> dict[str, Any]:
+def create_branch_worktree(session_id: str, branch_id: str | None, label: str = "",
+                           prepare: bool = True) -> dict[str, Any]:
     """Give one branch of a conversation its own worktree; its next turn
-    runs there. A branch that already has one gets that one back."""
+    runs there. A branch that already has one gets that one back. With
+    ``prepare`` the project's command for new worktrees runs in a new one."""
     from openprogram.state.worktree.manager import WorktreeError, get_manager
     mgr = get_manager()
     if branch_id:
@@ -289,6 +297,11 @@ def create_branch_worktree(session_id: str, branch_id: str | None, label: str = 
         )
     except WorktreeError as exc:
         return {"worktree": None, "error": str(exc)}
+    if prepare:
+        from openprogram.host.project_commands import folder_in_worktree
+        from openprogram.interfaces.server.routes.project_folder import prepare_worktree
+        from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
+        prepare_worktree(session_id, folder_in_worktree(wt.worktree_path, wt.source_repo, project_workdir_for(session_id)))
     return {"worktree": wt.to_dict(), "error": None}
 
 
@@ -302,7 +315,10 @@ async def handle_create_branch_worktree(ws, cmd: dict) -> None:
     if not session_id:
         result = {"worktree": None, "error": "session_id is required"}
     else:
-        result = await run_git(f"{session_id}\x00change", create_branch_worktree, session_id, branch_id, label)
+        from openprogram.interfaces.server.rbac import limited_access
+        # That command runs with the owner's rights, which a limited caller may not use.
+        result = await run_git(f"{session_id}\x00change", create_branch_worktree, session_id, branch_id, label,
+                               not limited_access(getattr(ws, "scope", None)))
     await ws.send_text(json.dumps({
         "type": "create_branch_worktree_result",
         "data": {"session_id": session_id, "branch_id": branch_id, **result},

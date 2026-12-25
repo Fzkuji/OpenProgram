@@ -3,13 +3,14 @@
 Skills are merged from these sources, listed here from lowest to highest
 precedence:
 
-    1. RemoteCache — ``~/.openprogram/cache/skills/<name>/``
-    2. Plugin      — registered via :func:`register_plugin_skills`
-    3. Another OpenProgram's Library, taken in from a remote OpenProgram
+    1. Builtin     — ``builtin/<name>/`` beside this file, in every installation
+    2. RemoteCache — ``~/.openprogram/cache/skills/<name>/``
+    3. Plugin      — registered via :func:`register_plugin_skills`
+    4. Another OpenProgram's Library, taken in from a remote OpenProgram
        provider — ``~/.openprogram/cache/openprogram-remotes/<id>/``
        (``remote_library.py``)
-    4. User        — ``~/.openprogram/skills/<name>/``
-    5. Project     — ``<project>/skills/<name>/``, for a conversation of
+    5. User        — ``~/.openprogram/skills/<name>/``
+    6. Project     — ``<project>/skills/<name>/``, for a conversation of
     that project only (``state.store.project.current``). The process's own
     working directory is never a source: one Worker serves conversations of
     many projects.
@@ -49,12 +50,11 @@ from openprogram.host._platform.filesystem import (
 )
 from openprogram.host._platform.locking import advisory_lock
 from openprogram.state.files import frontmatter as _h
-from openprogram.state.files.text_encoding import read_text, text_or_none
-from openprogram.state.safeguards.project_files import text_sha256
+from openprogram.state.files.text_encoding import read_text, text_or_none, text_sha256
 
 _log = logging.getLogger(__name__)
 
-SOURCES = ("playbook", "remote-cache", "plugin", "user", "project")
+SOURCES = ("playbook", "builtin", "remote-cache", "plugin", "user", "project")
 
 # Discovery listings quote at most this much of a description. Long
 # SKILL.md descriptions run to several hundred words; the listing only
@@ -102,6 +102,9 @@ class Skill:
         return d
 
 
+#: The skills OpenProgram ships. They change only with the program, so no watcher follows them.
+BUILTIN_DIR = Path(__file__).with_name("builtin")
+
 # Plugin-provided skill dirs, registered by plugin loader.
 _PLUGIN_SKILL_DIRS: dict[str, Path] = {}
 
@@ -144,7 +147,7 @@ def remote_cache_dir() -> Path:
 def _source_dirs(project: str | os.PathLike | None = None) -> list[tuple[str, Path]]:
     """Source roots in precedence order, lowest first; a project's only when
     ``project`` names its folder. See module docstring."""
-    out: list[tuple[str, Path]] = [("remote-cache", remote_cache_dir())]
+    out: list[tuple[str, Path]] = [("builtin", BUILTIN_DIR), ("remote-cache", remote_cache_dir())]
     for plugin_name, d in _PLUGIN_SKILL_DIRS.items():
         out.append((f"plugin:{plugin_name}", d))
     from .remote_library import taken_dirs
@@ -458,6 +461,13 @@ def set_disabled_names(disabled: Iterable[str]) -> None:
     write_json_atomic(_switches_path(), {"disabled": sorted(disabled)})
 
 
+def replace_disabled_names(disabled: Iterable[str]) -> None:
+    """Make these the names switched off, in one step with every :func:`switch`."""
+    path = _switches_path()
+    with advisory_lock(path.with_name(f"{path.name}.lock")):
+        set_disabled_names(set(disabled))
+
+
 def switch(name: str, enabled: bool | None = None) -> bool:
     """Switch one skill on or off (without ``enabled``, the other way) and
     return which. Read and write are one step: two switches at once, from
@@ -681,7 +691,7 @@ def skill_resource_tree(skill: Skill) -> list[str]:
         return []
     out: list[str] = []
     for p in sorted(root.rglob("*")):
-        if p.is_dir() or p.name == "SKILL.md":
+        if p.is_dir() or p.name == "SKILL.md" or p.parent.name == "__pycache__":
             continue
         out.append(p.relative_to(root).as_posix())
     return out

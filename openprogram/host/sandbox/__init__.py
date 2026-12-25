@@ -2,8 +2,10 @@
 network access.
 
 macOS: sandbox-exec (Seatbelt). Linux: bubblewrap (bwrap). Windows delegates
-the same bubblewrap policy to the default WSL2 distribution; it never rewrites
-Windows ACLs.
+the same bubblewrap policy to the default WSL2 distribution. Without one, a
+command whose sandbox is on runs in a weaker sandbox that limits writing only
+(``windows_write_limit``, :func:`limits_writing_only`); what needs the whole
+policy, such as the hooks of a community plugin, does not run there.
 
 The policy is resolved from ``~/.openprogram/config.json`` (the
 ``sandbox.*`` keys in ``state.settings.SETTINGS``, whose modes and defaults
@@ -17,12 +19,13 @@ skipped by an approval-layer bypass either, because it is read below the
 approval layer. Callers that already hold a policy pass it explicitly to
 ``wrap_command``.
 
-What the boundary is for every available platform backend:
+What the boundary is for every platform backend that enforces the whole policy:
 
 * writes are confined to the working directory plus configured roots
 * inside them, files that something outside the sandbox runs later (shell
   startup files, the repository's git hooks and config, OpenProgram's own
-  state) stay read-only; see ``protected_writes``
+  state) stay read-only; see ``protected_writes``, and ``repository_watch``
+  for what a command makes anew in the repository
 * reads are open EXCEPT the credential globs in ``deny_read``
 * the network is off unless ``sandbox.network`` is on
 * the child environment is an allowlist, so API keys do not reach it
@@ -34,6 +37,7 @@ What the boundary is for every available platform backend:
 from __future__ import annotations
 
 import contextvars
+import dataclasses
 import functools
 import hashlib
 import json
@@ -165,14 +169,47 @@ _execution_policy_override: contextvars.ContextVar[
 
 # --- availability ----------------------------------------------------------
 
-def _windows_native_job_sandbox_enabled() -> bool:
-    return os.environ.get("OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX", "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+def write_limit_reason() -> str | None:
+    """Why the Windows sandbox that limits writing only cannot run here, or None."""
+    if sys.platform != "win32":
+        return "it needs Windows"
+    if platform_environment.windows_native_sandbox_off():
+        return "OPENPROGRAM_WINDOWS_SANDBOX is off"
+    from openprogram.host.sandbox import windows_write_limit
+    return windows_write_limit.unavailable_reason()
+
+
+def limits_writing_only() -> bool:
+    """Whether a sandboxed command here is limited in writing but not in reading or the network.
+
+    True on Windows without WSL2 and bubblewrap, where commands run at a
+    lowered integrity level (``windows_write_limit``).
+    """
+    return sys.platform == "win32" and unavailable_reason() is not None and write_limit_reason() is None
+
+
+def command_sandbox_reason() -> str | None:
+    """Why a command cannot run sandboxed here, or None when it can.
+
+    Unlike :func:`unavailable_reason`, the sandbox that limits writing only counts.
+    """
+    reason = unavailable_reason()
+    return None if reason is None or write_limit_reason() is None else reason
+
+
+def confines(policy: SandboxPolicy | None) -> bool:
+    """Whether a command under ``policy`` runs in a sandbox here.
+
+    One approved to leave the sandbox has a policy too. The whole sandboxes
+    apply what is left of it; the one that limits writing has nothing left to do.
+    """
+    if policy is None or command_sandbox_reason() is not None:
+        return False
+    return not (protected_writes.lifted(policy.writable_roots) and limits_writing_only())
 
 
 def unavailable_reason() -> str | None:
-    """Why the sandbox cannot run here, or None when it can."""
+    """Why no sandbox can enforce the whole policy here, or None when one can."""
     from openprogram.host.sandbox import native_isolation
 
     if sys.platform == "darwin":
@@ -191,8 +228,6 @@ def unavailable_reason() -> str | None:
         return bwrap_err
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
-            return None
-        if _windows_native_job_sandbox_enabled() and native_isolation.windows_native_unavailable_reason() is None:
             return None
         reason = platform_environment.windows_wsl_sandbox_reason()
         return (
@@ -220,8 +255,8 @@ def active_backend_name() -> str:
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return "wsl-bwrap"
-        if _windows_native_job_sandbox_enabled() and native_isolation.windows_native_unavailable_reason() is None:
-            return "windows-job-object"
+        if limits_writing_only():
+            return "windows-integrity-level"
         return "none"
     return "none"
 
@@ -415,12 +450,13 @@ def turn_policy(session_enabled: bool | None = None):
 
 def ui_state(session_enabled: bool | None = None) -> dict:
     """Session switch + backend availability for the Plus menu."""
-    reason = unavailable_reason()
+    reason = command_sandbox_reason()
     return {
         "sandbox_enabled": session_enabled,
         "sandbox": _resolve_configured_policy(session_enabled) is not None,
         "sandbox_available": reason is None,
         "sandbox_unavailable_reason": reason,
+        "sandbox_limits_writing_only": limits_writing_only(),
     }
 
 
@@ -462,6 +498,8 @@ def is_sandbox_denial(
     if not sandboxed or exit_code == 0:
         return False
     text = f"{stdout}\n{stderr}".lower()
+    if limits_writing_only():
+        return _NOT_STARTED not in text and any(marker in text for marker in _WRITE_DENIAL_MARKERS)
     return any(marker in text for marker in (
         "operation not permitted",
         "permission denied",
@@ -474,6 +512,14 @@ def is_sandbox_denial(
         exit_code, stdout, stderr, sandboxed=sandboxed,
     )
 
+
+# What Windows, Python, Node and Git Bash print when Windows refuses the lowered
+# integrity level something. System messages come in the language of Windows.
+_WRITE_DENIAL_MARKERS = (
+    "access is denied", "access denied", "access to the path", "permission denied", "winerror 5]",
+    "operation not permitted", "unauthorizedaccessexception", "\\basenamedobjects\\msys", "拒绝访问", "被拒绝",
+)
+_NOT_STARTED = "openprogram sandbox: the command was not run"
 
 # What a client prints when the sandbox has taken the network away: name
 # resolution fails first, so DNS errors dominate. Same heuristic caveats as
@@ -502,7 +548,7 @@ def is_network_denial(
         return False
     if policy is None:
         policy = resolve_policy()
-    if policy is None or policy.network:
+    if policy is None or policy.network or limits_writing_only():
         return False
     text = f"{stdout}\n{stderr}".lower()
     return any(marker in text for marker in _NETWORK_MARKERS)
@@ -560,6 +606,18 @@ def is_host_service_denial(
     if exit_code in (134, -6) and any(marker in text for marker in _HOST_SERVICE_ABORT_MARKERS):
         return True
     return False
+
+
+def denial_backend() -> str:
+    """The name of the sandbox that a denied command, or one asking to leave, ran in, for tool results."""
+    if sys.platform == "darwin":
+        return "seatbelt"
+    return "windows-integrity-level" if limits_writing_only() else "bubblewrap"
+
+
+def did_not_start(exit_code: int, output: str) -> bool:
+    """Whether the sandbox reports that it could not be prepared, so that the command did not run."""
+    return exit_code == 125 and _NOT_STARTED in output.lower()
 
 
 def policy_to_dict(policy: SandboxPolicy) -> dict:
@@ -642,14 +700,21 @@ def install_policy_snapshot(snapshot: dict) -> None:
 
 
 def default_unavailable_policy() -> str:
-    """``refuse``, except on Windows, where the sandbox needs WSL2.
+    """``refuse``: a command whose sandbox is on never runs outside it unnoticed.
 
-    Most Windows machines have no WSL2 distribution with bubblewrap. Refusing
-    there would turn the Sandbox switch into "every command fails"; the
-    command runs in the host shell instead, and the switch's hint and
-    ``openprogram doctor`` say the sandbox needs WSL2.
+    Except on Windows with ``OPENPROGRAM_WINDOWS_SANDBOX=off``: there the
+    sandbox needs WSL2, which most machines do not have, and refusing would
+    turn the Sandbox switch into "every command fails".
     """
-    return UNAVAILABLE_POLICY_WARN if sys.platform == "win32" else UNAVAILABLE_POLICY_REFUSE
+    if sys.platform == "win32" and platform_environment.windows_native_sandbox_off():
+        return UNAVAILABLE_POLICY_WARN
+    return UNAVAILABLE_POLICY_REFUSE
+
+
+def refuses_by_default() -> bool:
+    """Whether ``refuse`` is in force without the owner having chosen it."""
+    return (_config_section().get("unavailable_policy") not in UNAVAILABLE_POLICY
+            and default_unavailable_policy() == UNAVAILABLE_POLICY_REFUSE)
 
 
 def unavailable_policy() -> str:
@@ -665,7 +730,7 @@ def runs_without_a_sandbox(policy: SandboxPolicy | None) -> bool:
     or the policy limits the network to named domains."""
     return (policy is not None and policy.network_domains is None
             and unavailable_policy() != UNAVAILABLE_POLICY_REFUSE
-            and unavailable_reason() is not None)
+            and command_sandbox_reason() is not None)
 
 
 def unconfined_note() -> str:
@@ -673,7 +738,7 @@ def unconfined_note() -> str:
     sandbox its settings ask for, or an empty string."""
     if not runs_without_a_sandbox(resolve_policy()):
         return ""
-    return f"This ran WITHOUT a sandbox: {unavailable_reason()}"
+    return f"This ran WITHOUT a sandbox: {command_sandbox_reason()}"
 
 
 def set_mode(enabled: bool) -> None:
@@ -770,6 +835,13 @@ SANDBOX_DENIAL_GUIDANCE = (
     "sandbox.deny_read; do not relocate or copy the protected content"
 )
 
+WRITE_LIMIT_DENIAL = (
+    "the sandbox most likely refused this write. Here it lets a command write only in the project folder, the "
+    "folders in sandbox.writable_roots and the temporary folder ($env:TEMP); Git Bash and its tools (bash, sh, ssh "
+    f"from Git) cannot start in it. To proceed, {ESCALATION_HINT}, or ask the owner to add the folder to "
+    "sandbox.writable_roots"
+)
+
 NETWORK_DENIAL_GUIDANCE = (
     f"To proceed, {ESCALATION_HINT}, or ask the owner to turn on "
     "sandbox.network; retrying it unchanged fails the same way"
@@ -829,7 +901,7 @@ def match_deny_read(
     """Best-effort (path, deny glob) from command/error text, or None."""
     if policy is None:
         policy = resolve_policy()
-    if policy is None or not text or not policy.deny_read:
+    if policy is None or not text or not policy.deny_read or limits_writing_only():
         return None
     tokens: list[str] = []
     for raw in re.findall(r"[^\s'\"`;]+", text):
@@ -859,6 +931,8 @@ def match_deny_read(
 def named_denial_text(path: str | None = None, rule: str | None = None) -> str:
     if path and rule:
         head = f"sandbox denied read of {path} (matched deny glob {rule})."
+    elif limits_writing_only():
+        return WRITE_LIMIT_DENIAL
     else:
         head = "sandbox denied this access."
     return f"{head} {SANDBOX_DENIAL_GUIDANCE}"
@@ -1136,25 +1210,16 @@ def wrap_command(command: str, cwd: str,
                  "/bin/bash", "-c", command], False)
     if sys.platform == "win32":
         if platform_environment.windows_wsl_sandbox_reason() is None:
-            return (_wsl_bwrap_args(command, cwd, policy), False)
-        from openprogram.host.sandbox import native_isolation
-
-        if _windows_native_job_sandbox_enabled():
-            win_reason = native_isolation.windows_native_unavailable_reason()
-            if win_reason is None:
-                payload = dict(
-                    command=command,
-                    cwd=cwd,
-                    policy=policy_to_dict(policy),
-                    read_only_roots=list(read_only_roots),
-                )
-                return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.native_isolation", json.dumps(payload)], False)
-            raise SandboxUnavailable(f"Windows native Job Object sandbox unavailable ({win_reason})")
+            record = _watch_repository(cwd, policy)
+            return (_watched(_wsl_bwrap_args(command, cwd, policy), record), False)
+        # The sandbox that limits writing only is not one of these; a caller
+        # that accepts it asks for it by name (``limit_writes``).
         raise SandboxUnavailable(
             f"Sandbox requires WSL2 + bubblewrap on Windows ({platform_environment.windows_wsl_sandbox_reason()})"
         )
     if bubblewrap_unavailable_reason() is None:
-        return (_bwrap_args(command, cwd, policy, read_only_roots=read_only_roots), False)
+        record = _watch_repository(cwd, policy)
+        return (_watched(_bwrap_args(command, cwd, policy, read_only_roots=read_only_roots), record), False)
     from openprogram.host.sandbox import native_isolation
 
     ok_ll, ll_reason = native_isolation.landlock_can_enforce_policy(cwd, policy)
@@ -1167,6 +1232,57 @@ def wrap_command(command: str, cwd: str,
         read_only_roots=list(read_only_roots),
     )
     return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.native_isolation", json.dumps(payload)], False)
+
+
+def _watch_repository(cwd: str, policy: SandboxPolicy) -> str | None:
+    """Have the repository at ``cwd`` looked at after the command (``repository_watch``)."""
+    from openprogram.host.sandbox import repository_watch
+
+    try:
+        return repository_watch.prepare(cwd, policy)
+    except OSError as exc:
+        raise SandboxUnavailable(f"what the command makes in .git could not be checked afterwards: {exc}") from exc
+
+
+def _watched(args: list[str], record: str | None) -> list[str]:
+    from openprogram.host.sandbox import repository_watch
+
+    return repository_watch.wrap(record, args) if record else args
+
+
+def limit_writes(command: str | list[str], cwd: str, policy: SandboxPolicy) -> tuple[list[str], dict[str, str]]:
+    """Run ``command`` in the Windows sandbox that limits writing only.
+
+    ``command`` is PowerShell source, or an argv to start without a shell.
+    Returns the argv and the variables to add to the environment it starts
+    with; the rest of that environment is the command's. Reading and the
+    network are not limited (see ``windows_write_limit``).
+    """
+    if policy.network_domains is not None:
+        raise SandboxUnavailable("network domain restrictions require macOS Seatbelt proxy confinement")
+    reason = write_limit_reason()
+    if reason is not None:
+        raise SandboxUnavailable(f"the Windows sandbox cannot run here: {reason}")
+    from openprogram.host._platform import command_shell
+    from openprogram.host.sandbox import native_isolation, recoverable_delete, windows_write_limit
+    from openprogram.state.paths import get_state_dir
+
+    windows_write_limit.keep_clear()
+    trash = recoverable_delete.sandbox_writable_root()
+    shell = "" if isinstance(command, list) else command_shell.resolve_shell(sandboxed=True).path
+    payload = json.dumps(dict(
+        command=command, shell=shell, cwd=os.path.realpath(cwd), policy=policy_to_dict(policy),
+        watch=_watch_repository(os.path.realpath(cwd), policy),
+        quotas=dataclasses.asdict(native_isolation.parse_resource_quotas(policy)),
+        state=str(get_state_dir()), trash=os.path.realpath(trash) if trash else ""))
+    # This package's own folder: isolated mode ignores PYTHONPATH. The payload
+    # goes through the environment, since a command line holds 32,767 characters.
+    package = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(3):  # openprogram/host/sandbox
+        package = os.path.dirname(package)
+    program = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+               "from openprogram.host.sandbox.windows_write_limit import main; sys.exit(main())")
+    return [sys.executable, "-I", "-c", program, package], {windows_write_limit.PAYLOAD_ENV: payload}
 
 
 def _writable_roots(cwd: str, policy: SandboxPolicy) -> list[str]:
@@ -1229,6 +1345,20 @@ def _linked_worktree_git_roots(cwd: str) -> tuple[str, ...]:
         # itself, which may hold main, still cannot be replaced.
         roots += (os.path.join(common, "packed-refs.lock"),)
     return roots
+
+
+def _git_path_regex(path: str) -> str:
+    """The regex of ``path`` and what is below it, its last name in any case.
+
+    The volumes of macOS usually ignore case. Seatbelt sees the name of a new
+    file as the command wrote it, so ``.git/CommonDir`` has to match too.
+    """
+    folder, name = os.path.split(_regex_path(path))
+    return f"^{re.escape(folder)}/{_any_case(re.escape(name))}(/.*)?$"
+
+
+def _any_case(regex: str) -> str:
+    return re.sub(r"[A-Za-z]", lambda letter: f"[{letter[0].lower()}{letter[0].upper()}]", regex)
 
 
 def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = False,
@@ -1320,11 +1450,18 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
         lit = rx.replace('"', '\\"')
         lines.append(f'(deny file-write* (regex #"{lit}"))')
     if protect:
-        globs = (*protected_writes.name_globs(),
-                 *(path + "/**" for path in protected_writes.repository_git_paths(cwd)))
-        for rx in _regexes_for(globs):
+        protected = [_any_case(rx) for rx in _regexes_for(tuple(protected_writes.name_globs()))]
+        protected += map(_git_path_regex, protected_writes.repository_git_paths(cwd))
+        for rx in protected:
             lit = rx.replace('"', '\\"')
             lines.append(f'(deny file-write* (regex #"{lit}"))')
+        for path in protected_writes.linked_worktree_files(cwd):
+            # `git worktree remove` may delete them; making one again is refused.
+            lit = _git_path_regex(path).replace('"', '\\"')
+            lines.append(f'(deny file-write-create file-write-data (regex #"{lit}"))')
+        repository = protected_writes.repository_folder(cwd, _writable_roots(cwd, policy))
+        if repository:
+            lines.append(f"(deny file-write-unlink (literal {_sbpl_str(repository)}))")
     # SBPL last-match-wins: re-open only allow_read paths that beat deny.
     for path in _concrete_paths(policy.allow_read):
         if not read_is_denied(path, policy):
@@ -1379,6 +1516,11 @@ def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
         args += ["--ro-bind", tree, tree]
     for root in protected_writes.nested_roots(roots) if protect else ():
         args += ["--bind", root, root]
+    repository = protected_writes.repository_folder(cwd, roots) if protect else None
+    if repository:
+        # A folder that is a mount point cannot be renamed. Without it a command
+        # could move `.git` away, with the mounts below, and make another one.
+        args += ["--bind", repository, repository]
     # Only paths that exist: the root is bound read-only, so bwrap cannot
     # create a mount point for a path that is not there, and the whole
     # invocation fails with "Can't create file at <path>: Read-only file
@@ -1461,6 +1603,9 @@ def _wsl_bwrap_args(
         args += ["--ro-bind", translated(tree), translated(tree)]
     for root in protected_writes.nested_roots(roots) if protect else ():
         args += ["--bind", translated(root), translated(root)]
+    repository = protected_writes.repository_folder(cwd, roots) if protect else None
+    if repository:  # As in _bwrap_args: a mount point cannot be moved away.
+        args += ["--bind", translated(repository), translated(repository)]
 
     _KNOWN_SECRET_DIR_NAMES = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".npm"})
     emitted_wsl: set[str] = set()

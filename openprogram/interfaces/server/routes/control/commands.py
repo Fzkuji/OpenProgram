@@ -4,7 +4,7 @@ import json
 from openprogram.interfaces.server.transcript.flat_rows import HTTP_ROW_BYTES
 
 PERMISSION_COMMANDS = {'set_permission', 'add_permission_rule', 'remove_permission_rule', 'apply_permission_preset',
-                       'sandbox'}
+                       'set_site_rule', 'sandbox'}
 # The same settings as arguments of any command: a ``chat`` message carries
 # them, for its one turn too, and ``set_sandbox`` writes with one.
 PERMISSION_ARGUMENTS = {'permission_mode', 'turn_permission_mode', 'sandbox_enabled'}
@@ -45,6 +45,7 @@ async def invoke(request, name, arguments):
             or (name == 'set_project_config' and arguments.get('key') == 'permission_mode')
             or setting_key == 'tools.default_permission_mode'
             or setting_key.startswith('tools.permission_rules')
+            or setting_key == 'computer_use.ask_on_sensitive_pages'
             or setting_key.startswith('sandbox.')):
         raise refusal.framework_permission_settings(name)
     if name not in commands():

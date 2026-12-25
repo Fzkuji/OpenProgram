@@ -1,7 +1,7 @@
 """Connection methods: how a device is reached.
 
 A device has exactly one connection, and its kind is the connection method:
-``local`` (this computer), ``ssh``, ``docker``, ``openprogram`` (another
+``local`` (this computer), ``ssh``, ``wsl``, ``docker``, ``openprogram`` (another
 computer's own OpenProgram, paired), ``osworld`` (a virtual machine behind
 an OSWorld server). A method registers here with its name, the JSON Schema
 of its settings and the few things every reader of a device needs: a
@@ -10,14 +10,14 @@ whether the address reaches this computer.
 
 A method says nothing about what can be done once connected. Each feature
 decides that from the method itself: the shell feature
-(``openprogram.host.backend``) runs commands through ``local``, ``ssh`` and
-``docker``; ``computer_use`` operates this computer's windows, screen and
+(``openprogram.host.backend``) runs commands through ``local``, ``ssh``,
+``wsl`` and ``docker``; ``computer_use`` operates this computer's windows, screen and
 browsers through ``local``, a virtual machine's screen through ``osworld``
 and another computer through ``openprogram``. So a new feature needs no
 change here, and a new method is one module.
 
 Methods are registered by the modules that know them: ``local`` here,
-``ssh`` and ``docker`` by ``shells`` (they run commands through
+``ssh``, ``wsl`` and ``docker`` by ``shells`` (they run commands through
 ``openprogram.host.backend``), ``openprogram`` by ``peer``. Methods that live above the host (``osworld``, with the tool that
 uses it) reach this registry through ``loaders``: functions that import
 those modules, added by the layer that owns them.
@@ -90,7 +90,7 @@ register(Kind(name="local", label="This computer", label_zh="这台电脑", loca
 
 
 def _load() -> None:
-    import openprogram.host.machines.shells  # noqa: F401  (registers ssh and docker)
+    import openprogram.host.machines.shells  # noqa: F401  (registers ssh, wsl and docker)
     import openprogram.host.machines.peer  # noqa: F401  (registers openprogram)
     for loader in list(loaders):
         if id(loader) in _loaded:

@@ -2,6 +2,7 @@ import React from 'react';
 import { Box, Text } from '../runtime/index';
 import { useColors } from '../theme/ThemeProvider.js';
 import { useTerminalWidth, usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
+import { tr } from '../i18n.js';
 
 export interface WelcomeStats {
   agent?: { id?: string; name?: string; model?: string } | null;
@@ -161,7 +162,7 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   const skills: ColumnSpec = {
     count: fmt(skillsCount),
     totalCount: skillsCount,
-    label: 'skills',
+    label: tr('skills', '技能'),
     items: (stats?.top_skills ?? [])
       .map((s) => s.name)
       .filter((s): s is string => !!s),
@@ -170,7 +171,7 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   const agentsCol: ColumnSpec = {
     count: fmt(agentsCount),
     totalCount: agentsCount,
-    label: 'agents',
+    label: tr('agents', 'Agent'),
     items: (stats?.top_agents ?? [])
       .map((a) => a.name ?? a.id)
       .filter((s): s is string => !!s),
@@ -182,7 +183,7 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   const sessionsCol: ColumnSpec = {
     count: fmt(sessionsCount),
     totalCount: sessionsCount,
-    label: 'sessions',
+    label: tr('sessions', '会话'),
     items: (stats?.top_sessions ?? [])
       .map((s) => s.title ?? s.id)
       .filter((s): s is string => !!s),
@@ -191,21 +192,21 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   const tools: ColumnSpec = {
     count: fmt(toolsCount),
     totalCount: toolsCount,
-    label: 'tools',
+    label: tr('tools', '工具'),
     items: stats?.top_tools ?? [],
   };
   const providersCount = pickCount(stats?.providers_count, stats?.top_providers?.length);
   const providers: ColumnSpec = {
     count: fmt(providersCount),
     totalCount: providersCount,
-    label: 'providers',
+    label: tr('providers', '服务商'),
     items: stats?.top_providers ?? [],
   };
   const channelsCount = pickCount(stats?.channels_count, stats?.top_channels?.length);
   const channels: ColumnSpec = {
     count: fmt(channelsCount),
     totalCount: channelsCount,
-    label: 'channels',
+    label: tr('channels', '渠道'),
     items: (stats?.top_channels ?? []).map((c) =>
       c.channel && c.id ? `${c.channel}:${c.id}` : c.channel ?? c.id ?? '',
     ),
@@ -226,14 +227,14 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   const functions: ColumnSpec = {
     count: fmt(functionsCount),
     totalCount: functionsCount,
-    label: 'functions',
+    label: tr('functions', '函数'),
     items: fnItems.map((p) => p.name).filter((s): s is string => !!s),
   };
   const applicationsCount = pickCount(stats?.applications_count, appItems.length);
   const applications: ColumnSpec = {
     count: fmt(applicationsCount),
     totalCount: applicationsCount,
-    label: 'applications',
+    label: tr('applications', '应用'),
     items: appItems.map((p) => p.name).filter((s): s is string => !!s),
   };
 
@@ -405,8 +406,8 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
       ) : null}
       <Box marginTop={mode === 'two-rows-items' ? 0 : 1}>
         <Text color={colors.muted}>
-          Type a message and press <Text color={colors.primary}>enter</Text>, or type{' '}
-          <Text color={colors.primary}>/</Text> to browse commands.
+          {tr('Type a message and press ', '输入消息并按 ')}<Text color={colors.primary}>enter</Text>{tr(', or type', '，或输入')}{' '}
+          <Text color={colors.primary}>/</Text>{tr(' to browse commands.', ' 浏览命令。')}
         </Text>
       </Box>
     </Box>

@@ -644,7 +644,19 @@ class ProvidersOperations:
             # The call is part of the code that makes it, and ends with it.
             raise_if_stopped=raise_if_cancelled,
         )
+        if getattr(self, "backup_models", None) and session_model is self.api_model:
+            session.agent.backup_models = list(self.backup_models)
+            session.agent.answering_model = self._answering_backup()
         return session, session_max_iterations
+
+
+    def _answering_backup(self):
+        """The backup that took over the turn around this call; None while the chosen model answers."""
+        from openprogram.runtime.agent.turns.request import get_turn_request
+
+        switch = getattr(get_turn_request(), "model_switch", None) or {}
+        return next((model for model in self.backup_models
+                     if f"{model.provider}/{model.id}" == switch.get("answered")), None)
 
 
     def _provider_session_id(self, model, system_prompt, tools) -> str:

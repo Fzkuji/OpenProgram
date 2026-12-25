@@ -187,6 +187,16 @@ def _default_capture(
     return jpeg, w, h, target.id, target.origin, effective_scale
 
 
+def _capture_here(display_id: int | None, *, target_app: str | None, refused: frozenset[str]):
+    """One picture of the display in use, with this computer's own capture."""
+    from . import host
+
+    if host.windows():
+        from . import windows_desktop
+        return windows_desktop.capture(display_id, target_app=target_app, refused=refused)
+    return _default_capture(display_id, target_app=target_app, refused=refused)
+
+
 class ScreenStream:
     """Background capture loop pushing change-gated frames into a ``FrameRing``."""
 
@@ -210,7 +220,7 @@ class ScreenStream:
         self.target_app = target_app
         self.refused: frozenset[str] = read_refused_apps() if refused is None else frozenset(refused)
         self._capture_fn = capture_fn or (
-            lambda: _default_capture(self.display_id, target_app=self.target_app, refused=self.refused)
+            lambda: _capture_here(self.display_id, target_app=self.target_app, refused=self.refused)
         )
         self._on_frame = on_frame
         self._should_capture = should_capture

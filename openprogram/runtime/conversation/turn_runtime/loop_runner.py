@@ -251,6 +251,10 @@ def turn_availability(req, tools) -> dict[str, str]:
     from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
     if "chat_send" in names and req.source not in CHANNEL_SOURCES:
         out["chat_send"] = "this message did not come from a chat channel"
+    # The tool is listed while there is a collection; this conversation may use none.
+    from openprogram.runtime.conversation.session_settings import knowledge as _knowledge
+    if _knowledge.TOOL in names and not _knowledge.used_by(req):
+        out[_knowledge.TOOL] = _knowledge.NONE_USED
     # A question waits for a person. With none behind the turn it would wait
     # out its time and fail the run, so the turn goes on with what it has.
     from openprogram.runtime.permissions.attended import ASK_TOOLS
@@ -369,6 +373,10 @@ def resolve_agent_runtime(
     # Other turns (a verification, a check-in, a self-update step) have their
     # own prompt and lane and drop such tools.
     pinned = pins_tools(req)
+    if pinned:
+        # An Agent with a list of tools of its own gets this one with the collections it is given.
+        from openprogram.runtime.conversation.session_settings import knowledge as _knowledge
+        tools = _knowledge.with_tool(tools, req, agent_profile, program_host.host())
     # Always-on tools belong to conversations whose Agent is always-on: that
     # holds for the whole conversation, so they leave the array.
     always_on_only = {"always_on_report", "always_on_schedule", "always_on_preference"}
@@ -407,11 +415,16 @@ def resolve_agent_runtime(
     if not override and getattr(req, "session_id", None):
         from openprogram.runtime.conversation.session_settings.session_model import (
             ensure_session_chat_model,
+            follows_auto,
             read_session_chat_model,
             override_string,
         )
         if req.profile_snapshot is not None:
             provider, model_id = read_session_chat_model(req.session_id)
+        elif saved_runtime_contract and follows_auto(req.session_id, getattr(req, "agent_id", None)):
+            # The model was chosen when the turn began; the checkpoint names it.
+            from openprogram.models.auto_ref import AUTO_PAIR
+            provider, model_id = AUTO_PAIR
         else:
             provider, model_id = ensure_session_chat_model(
                 req.session_id, getattr(req, "agent_id", None),
@@ -419,6 +432,8 @@ def resolve_agent_runtime(
         override = override_string(provider, model_id)
         if override:
             req.model_override = override
+    from openprogram.runtime.conversation.session_settings.session_model import settle_auto_model
+    override = settle_auto_model(req, override, saved_model=(saved_runtime_contract or {}).get("model"))
     model = _dispatcher._resolve_model(agent_profile, override)
     _log.info(
         "turn model session=%r override=%r resolved=%s/%s api=%s",
@@ -428,6 +443,11 @@ def resolve_agent_runtime(
         getattr(model, "id", None),
         getattr(model, "api", None),
     )
+    if "image" not in (model.input or []) and req.source == "process_exit" and req.attachments:
+        # The result of a background tool call: its text names each image's
+        # file. The entries stay, by which the reply shows the images.
+        req.attachments = [{key: value for key, value in item.items() if key != "data"}
+                           if item.get("type") == "image" else item for item in req.attachments]
     if "image" not in (model.input or []) and any(
         isinstance(attachment, dict) and attachment.get("type") == "image"
         and attachment.get("data") for attachment in (req.attachments or [])
@@ -557,6 +577,10 @@ def resolve_agent_runtime(
         from openprogram.runtime.context.prompt_assembly.turn_context import TOOL_AVAILABILITY, Section, availability_text
         sections["pages"] = Section(current=surface_prompt or "", in_prompt="")
         sections[TOOL_AVAILABILITY] = Section(current=availability_text(unavailable), in_prompt="")
+        from openprogram.runtime.conversation.session_settings import knowledge as _knowledge
+        offered = any(tool.name == _knowledge.TOOL for tool in tools or []) and _knowledge.TOOL not in unavailable
+        sections["knowledge"] = Section(
+            current=_knowledge.section(_knowledge.used_by(req)) if offered else "", in_prompt="")
     elif surface_prompt and saved_system_prompt is None:
         parts.append(("pages", f"\n\n{surface_prompt}"))
     req._sections = sections
@@ -877,6 +901,7 @@ def _new_turn_agent_context(
     # the checkpointed resolved prompt instead.
     from openprogram.runtime.context.prompt_assembly.system_prompt_node import record_system_prompt
     from openprogram.runtime.context.prompt_assembly import turn_context
+    from openprogram.runtime.conversation.turn_runtime import hook_context
     owner = owns_conversation_contract(req)
     if owner:
         # Only the conversation's own turn writes the branch's contract.
@@ -977,11 +1002,12 @@ def _new_turn_agent_context(
         beside = turn_context.put(beside, turn_context.SECTION, ident,
                                   devices_note(devices_before, devices_now), catalog=devices_now)
     beside = _view_notes(req, beside, getattr(prep, "turn_view", None), owner=owner)
+    beside, asked = hook_context.beside(req, beside, getattr(prep, "turn_view", None), cancel_event=cancel_event)
     # ``memory_map_notes`` records whether this turn's requests render the
     # memory section's notes, so a resumed turn renders exactly what it sent.
-    if user_msg_id and (beside != entries or bool(stored.get("memory_map_notes")) != notes_on):
+    if user_msg_id and (asked or beside != entries or bool(stored.get("memory_map_notes")) != notes_on):
         db.merge_node_metadata(req.session_id, user_msg_id, {
-            **turn_context.node_metadata(beside), "memory_map_notes": notes_on})
+            **turn_context.node_metadata(beside), **asked, "memory_map_notes": notes_on})
     if turn_compaction_out is not None:
         from openprogram.runtime.conversation.turn_runtime.turn_compaction import turn_compaction_for
         turn_compaction_out["compact_turn"] = turn_compaction_for(
@@ -1349,11 +1375,14 @@ def _agent_loop_config(req, *, agent_profile, model, transform_context,
     # custom error / system entries) — agent.py already provides this.
     from openprogram.runtime.agent.loop.driver import _default_convert_to_llm
     from openprogram.models.providers.settings.fast import resolve_service_tier
+    from openprogram.runtime.conversation.session_settings.session_model import auto_backups
     from openprogram.runtime.permissions.policy import nobody_answers
 
     turn_options = agent_profile.get('_agent_turn_options') or {}
     return AgentLoopConfig(
         model=model,
+        backup_models=auto_backups(req, model),
+        only_this_model=bool(getattr(req, "compare", None)),
         max_iterations=turn_options.get('max_iterations'),
         tool_choice=turn_options.get('tool_choice'),
         parallel_tool_calls=turn_options.get('parallel_tool_calls'),
@@ -1481,7 +1510,7 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
         for att in (req.attachments or []):
             if not isinstance(att, dict):
                 continue
-            if att.get("type") == "image":
+            if att.get("type") == "image" and att.get("data"):
                 try:
                     content_blocks.append(ImageContent(
                         data=att.get("data") or "",
@@ -1704,6 +1733,9 @@ def run_loop_blocking(
             turn_compaction_out=turn_compaction,
         )
     else:
+        from openprogram.runtime.conversation.turn_runtime import hook_context
+        if refused := hook_context.ask_about_message(req, cancel_event):
+            return hook_context.refuse(req, refused, db=db, ordered_blocks_out=ordered_blocks_out)
         context = _new_turn_agent_context(
             req, history, on_event, db=db, agent_profile=agent_profile,
             model=model, tools=tools, system_prompt=system_prompt,
@@ -1741,8 +1773,11 @@ def run_loop_blocking(
     # ``turn_over`` is set when the drain's loop is done.
     _turn_over = threading.Event()
 
+    from openprogram.state.store.snapshot.checkpoint.helpers import begin_turn, finish_turn
+
     # Run the async drain in a fresh loop (we're in a thread).
     loop = asyncio.new_event_loop()
+    begin_turn()
     try:
         from openprogram.host._platform.power import prevent_idle_sleep
 
@@ -1756,6 +1791,7 @@ def run_loop_blocking(
     finally:
         _turn_over.set()
         _close_turn_loop(loop)
+        finish_turn()
 
 
 #: How long what is left on a turn's loop gets to end before the loop closes.

@@ -24,6 +24,7 @@ import uuid
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
 from openprogram.state.paths import get_default_workdir
 
@@ -40,6 +41,7 @@ _FUNCTION_BODY_CONTROL_KEYS = {
     "surface_ref",
     "client_request_id",
     "fork_of_node",
+    "private",
 }
 
 
@@ -138,7 +140,7 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
 
     default_proj = _projects.get_default_project()
     raw_projects = list(_projects.list_projects() or [])
-    owned = _projects.conversations_by_project()
+    owned = _projects.conversations_by_project(raw_projects)
     projects_out = []
     session_to_project: dict[str, tuple[str, str]] = {}
 
@@ -188,6 +190,20 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
         "projects": projects_out,
         "recent_sessions": recent_out,
     }
+
+
+def _create_private(session_id: str, project_id: str | None) -> None:
+    from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.server_runtime.private_chats import session_fields
+    from openprogram.runtime.context.session_database import default_db
+
+    default_db().create_session(session_id, _s._default_agent_id(), project_id=project_id, **session_fields(True))
+
+
+def _stop_previews(session_id: str) -> None:
+    from openprogram.host.web_preview import stop_conversation
+
+    stop_conversation(session_id)
 
 
 def register(app):
@@ -376,6 +392,7 @@ def register(app):
         if archived:
             from openprogram.programs.applications.browser.tabs import close_conversation_tabs_soon
             close_conversation_tabs_soon(session_id)
+            await asyncio.to_thread(_stop_previews, session_id)
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)
             if conv is not None:
@@ -495,6 +512,9 @@ def register(app):
                                            read_summaries=import_summaries)
         except JobFailed as exc:
             return JSONResponse(content={"error": str(exc)}, status_code=503)
+        except Exception as exc:  # noqa: BLE001 - Settings > Import shows it beside Try again
+            _log.warning("the conversations of other apps were not listed", exc_info=True)
+            return JSONResponse(content={"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
         return JSONResponse(content={"candidates": rows})
 
     @app.post("/api/sessions/import")
@@ -565,6 +585,7 @@ def register(app):
         actor, bound_session, auth_err = require_route_scope(request, "executions:write")
         if auth_err is not None:
             return auth_err
+        authority = authority_of(request.scope)
         body = body or {}
         req_sid = body.get("session_id") or body.get("_session_id")
         if req_sid:
@@ -581,8 +602,8 @@ def register(app):
         if name == "goal":
             from openprogram.interfaces.server.routes.execution.goal import goal_turn_actor
 
-            goal_actor = goal_turn_actor(actor, req_sid)
-            if goal_actor is None:
+            authority = goal_turn_actor(actor, req_sid)
+            if authority is None:
                 return JSONResponse(content={"error": "forbidden"}, status_code=403)
         req_pid = body.get("project_id")
         if isinstance(req_pid, str) and req_pid.strip():
@@ -643,9 +664,8 @@ def register(app):
         dispatch_options = {
             "anchor_msg_id": anchor,
             "response_format": response_format,
+            "authority": authority,
         }
-        if name == "goal":
-            dispatch_options["goal_actor"] = goal_actor
         if isinstance(project_id, str) and project_id:
             dispatch_options["project_id"] = project_id
         surface_ref = (
@@ -687,6 +707,11 @@ def register(app):
             if fork_of:
                 # The original fork target survives changes to the DAG.
                 dispatch_options["fork_of_node"] = fork_of
+        if body.get("private") is True and session_id:
+            # Before the function creates it: it is private from its first record on.
+            from openprogram.state.store.session.conversation_work import run_for_conversation
+
+            await run_for_conversation(session_id, _create_private, session_id, project_id or None)
         # Session creation, the run slot and the call's records all take the
         # conversation's lock (the slot waits up to the store's budget):
         # off the event loop, so a held conversation delays this call only.
@@ -731,7 +756,7 @@ def run_agent_method_call(
     client_request_id: str | None = None,
     fork_of_node: str | None = None,
     chat_request_fingerprint: str | None = None,
-    goal_actor: dict | None = None,
+    authority: dict | None = None,
     lookup_only: bool = False,
 ) -> dict:
     """Dispatch an Agent method via the forced tool-call path and
@@ -764,6 +789,10 @@ def run_agent_method_call(
 
     The forced path advances HEAD to the new node, so the newest run
     becomes the active branch and only it renders in the transcript.
+
+    ``authority`` is the caller's; without one the process itself, the
+    owner's, asks. The run happens in a process of its own that no later
+    check of the caller guards, so a caller who may not run it is refused.
     """
     from openprogram.interfaces.server import server as _s
 
@@ -774,6 +803,11 @@ def run_agent_method_call(
     # The caller has authorized the session and project. A receipt describes
     # a prior command even if the model or tool is no longer available.
     kwargs = dict(kwargs or {})
+    if name != "goal" and authority is not None:
+        from openprogram.runtime.permissions.tool_authority import decide_tool_authority
+
+        if not decide_tool_authority(authority, name, kwargs).allowed:
+            return {"error": "Only the owner of this computer may run this.", "code": "forbidden", "status_code": 403}
     fingerprint = None
     if client_request_id:
         from openprogram.interfaces.server.websocket_actions.chat.turn_request import request_fingerprint
@@ -786,7 +820,8 @@ def run_agent_method_call(
             "surface_ref": surface_ref or None, "retry_of": retry_of or None,
             "fork_of_node": fork_of_node or None,
             "anchor": None if fork_of_node else (anchor_msg_id or None),
-            **({"goal_actor": goal_actor} if goal_actor and goal_actor["authority_tier"] == "paired" else {}),
+            **({"goal_actor": authority} if name == "goal" and authority and authority["authority_tier"] == "paired"
+               else {}),
         })
         if session_id:
             repeat = repeated_send(session_id, client_request_id, fingerprint, lookup_only)
@@ -908,8 +943,8 @@ def run_agent_method_call(
                 "msg_id": msg_id, "client_request_id": client_request_id,
                 "client_request_fingerprint": fingerprint,
             } if client_request_id else {}
-            if goal_actor is not None:
-                options["trusted_actor"] = goal_actor
+            if authority is not None:
+                options["trusted_actor"] = authority
             return chat.start_from_controls(session_id, expected=chat.identity(goal), **options)
         except ExecutionConflict as exc:
             if exc.code != "request_admitted" or not client_request_id:
@@ -1110,6 +1145,7 @@ def run_agent_method_call(
     try:
         from openprogram.runtime.permissions.authority import local_owner_authority
         from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+        from openprogram.state.authority import normalize_authority
 
         _response_format_payload = (
             response_format.model_dump(mode="json")
@@ -1138,7 +1174,7 @@ def run_agent_method_call(
                 "response_format": _response_format_payload,
                 "surface_context_snapshot": surface_snapshot,
             },
-            trusted_actor=local_owner_authority(),
+            trusted_actor=normalize_authority(authority) or local_owner_authority(),
             user_message_id=msg_id,
             assistant_message_id=_forced_node_id,
             config_snapshot_ref=f"provider:{provider or ''}/model:{model or ''}",
@@ -1227,6 +1263,9 @@ def run_agent_method_call(
         _fn_title = f"{name}({_arg_bits})"[:80]
         _existing = _rc_db2().get_session(session_id) or {}
         _meta_fields = {"title": _fn_title, "agent_id": agent_id}
+        if _existing.get("private"):
+            del _meta_fields["title"]       # it keeps the title that says so
+            _fn_title = ""
         # Stamp created_at on first use so the row sorts to the top of
         # the sidebar (build_sessions_list orders by created_at desc).
         if not _existing.get("created_at"):

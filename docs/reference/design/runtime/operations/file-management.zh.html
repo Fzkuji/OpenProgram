@@ -200,6 +200,7 @@
 <tbody>
 <tr><th scope="row">默认构建</th><td>App、runtime 和 Python 构建都不包含也不下载 Office 资源。PDF 独立。</td></tr>
 <tr><th scope="row">选择</th><td>打开 Office 文档只检查本地是否可用。缺失时显示：支持格式、约 699 MiB、本地处理、ONLYOFFICE 许可、安装和取消。取消不下载任何内容。</td></tr>
+<tr><th scope="row">没有编辑器时的内容</th><td>组件缺失或禁用、启动失败、在另一台电脑或手机上，以及编辑器不支持的格式：<code translate="no">/api/documents/office-preview</code> 返回 <code translate="no">read</code> 工具读出的文字、表格、单元格和幻灯片（<code translate="no">routes/files/office_fallback.py</code>）。旧版本发送它的字节。读不出内容的文件返回代码：有密码、已损坏、过大，或需要其他程序。</td></tr>
 <tr><th scope="row">安装</th><td>所有者鉴权的本地来源 POST；固定发布 URL、固定压缩包 SHA-256。下载和解压有界，拒绝不安全路径和链接，校验完整清单，原子发布到 profile 缓存。并发请求共享一次安装。</td></tr>
 <tr><th scope="row">失败</th><td>继续使用之前选定的资源包；删除临时下载</td></tr>
 <tr><th scope="row">安装之后</th><td>当前 worker 无需重启即可提供，文档自动打开。关闭文档会停止它的请求；已请求的安装可继续完成。</td></tr>
@@ -255,7 +256,7 @@
 <tr><th scope="row">锁</th><td>建议锁只串行化配合的写入者。Windows 替换前关闭缺少删除共享的句柄并再次校验；没有操作系统级条件替换。</td></tr>
 <tr><th scope="row">先读</th><td>模型读原文件，再生成暂存版本。二进制读取返回类型和字节数。新文件无需先读。</td></tr>
 <tr><th scope="row">调用方</th><td>生成器都走这条路径；文本工具保留 write、edit、apply_patch，共用 prepare、commit、abort。<code translate="no">CheckpointStore</code> 持有状态；Review 和摘要是投影。</td></tr>
-<tr><th scope="row">不提供</th><td>Word 修订、PPT 可视差异、Office 语义差异、远程存储（声称可恢复前需要条件写入和可校验的版本 ID）、全盘扫描、轮询、插件注册表</td></tr>
+<tr><th scope="row">不提供</th><td>Word 修订、PPT 可视差异、Office 文件外观的差异（<a href="../programs/documents.zh.html#window">文字的差异</a>会显示）、远程存储（声称可恢复前需要条件写入和可校验的版本 ID）、全盘扫描、轮询、插件注册表</td></tr>
 </tbody>
 </table>
 </details>
@@ -283,7 +284,7 @@
 <p>每轮一个清单，由 <code translate="no">CheckpointStore</code>（<code translate="no">openprogram/state/store/snapshot/checkpoint/</code>）管理。每个文件条目：</p>
 <dl class="pairs">
 <dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code>。Windows 上按磁盘上的名称记录和比较路径，分隔符、大小写或 8.3 短名不同仍是同一个文件；文件删除后，按不区分大小写比较它的路径。macOS 上按给出的写法记录，比较时忽略 Unicode 形式；除非该卷区分大小写，否则也忽略大小写</dd>
-<dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在已配对的电脑上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>。</dd>
+<dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在已配对的电脑、SSH 主机或 WSL 发行版上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>，路径是 <code translate="no">mesh://…</code> 或 <code translate="no">machine://&lt;id&gt;/…</code>。</dd>
 <dt><code translate="no">status</code></dt><dd>prepared、committed 或 aborted，带 <code translate="no">prepared_at</code>、<code translate="no">committed_at</code></dd>
 <dt><code translate="no">stats</code>、<code translate="no">diff_state</code></dt><dd>增删行数（换行符变了也算）、是否二进制；available、large、binary 或 timeout</dd>
 <dt><code translate="no">recoverability</code></dt><dd>exact、observed，或带 <code translate="no">unavailable_reason</code> 的 unavailable。<code translate="no">observed</code> 是无法确定由谁写入的变化：Shell 命令前后两次扫描的差异，或同一轮两次编辑之间发现的变化。</dd>
@@ -325,8 +326,8 @@
 <tbody>
 <tr><th scope="row">解析谱系</th><td>从 HEAD 沿 predecessor 到目标非根用户轮次；子树只通过显式归属纳入</td><td>不在活动分支上：拒绝</td></tr>
 <tr><th scope="row">目标状态</th><td>每个发起一轮的 prompt 有一个 checkpoint：<code translate="no">&lt;conversation&gt;/file-undo/checkpoints/&lt;user_msg_id&gt;.json</code> 记录每个被跟踪路径的状态，内容在共享的 <code translate="no">blobs/&lt;sha256&gt;</code>。没列出的路径取其后第一次编辑前记录的状态。没有 checkpoint 的 prompt（旧会话、运行中插入的消息）在读取时折叠 journal，不改写数据。</td><td>捕获失败不阻塞工具，该路径记为 <code translate="no">unavailable</code>。没有可用备份的 prompt（<code translate="no">evicted</code>、<code translate="no">journal_gap</code>、<code translate="no">no_checkpoint</code>）对代码模式返回 <code translate="no">unavailable</code>，仅对话仍可用。</td></tr>
-<tr><th scope="row">计划行</th><td>每个目标和磁盘上的文件比较：<code translate="no">restore</code>、<code translate="no">delete</code> 或带原因的 <code translate="no">skip</code>，附 +A &minus;D（单文件 1 MiB，总预算 3 秒）。只恢复撤回轮次实际写入的路径。范围外的后续修改受保护，包括 Bash、手动、hunk Revert 和 Undo 的修改。规划不写任何东西，session 有 run 时也不跑崩溃恢复。文件所在的文件夹已不存在时，只要记录它时的上级文件夹（项目文件夹，或命令运行的文件夹）还在，就仍然列入计划，应用时创建中间缺少的文件夹，权限与文件消失时相同；没有记录权限的，只允许用户本人访问。</td><td>任一跳过行都会在修改前阻止整个代码恢复：<code translate="no">other_session</code>（目标状态读取之后，另一会话开始或完成过可信写入；读自 <code translate="no">mutation-locks/last-writers/</code> 下各会话最新写入的按路径索引）、<code translate="no">changed_since_edit</code>（文件已和记录的写入不一致，或这些写入之间夹有其他修改）、<code translate="no">unsafe_path</code>（链接、硬链接、其他类型的文件，或没有读取权限的文件）、<code translate="no">parent_missing</code>（项目文件夹也不存在，或文件记录在项目之外）、<code translate="no">no_backup</code>、<code translate="no">changed_while_reading</code>、<code translate="no">only_copy</code>（删除或覆盖它可能会去掉某个无法恢复的文件的最后一份内容）。自有 job 运行中时以 <code translate="no">job_running</code> 阻止。</td></tr>
-<tr><th scope="row">observed 路径</th><td>放在 <code translate="no">observed</code> 里返回，不属于操作，也不属于跳过行，文件保持原样。请求的 <code translate="no">restore_observed</code> 里列出的路径加入操作，因此也进入计划哈希。旧的 Shell 命令记录按 observed 处理。Undo 和 Revert 同样不动它们。<code translate="no">shell_gaps</code> 说明列表可能不完整：<code translate="no">scan_limit</code>（文件数超过<a href="#shell-scan">扫描</a>的覆盖范围）或 <code translate="no">background</code>（命令在扫描结束后仍在运行，<code translate="no">bash</code> 返回时扫描就结束）。依赖、缓存和构建文件夹不扫描，主目录下的隐藏文件夹、<code translate="no">Library</code> 和 <code translate="no">AppData</code> 也不扫描。</td><td>observed 行不会阻止计划。命令之前的内容<a href="#shell-scan">既没有保留也不在 Git 里</a>的行标为 <code translate="no">no_backup</code>，不能选择。</td></tr>
+<tr><th scope="row">计划行</th><td>每个目标和磁盘上的文件比较：<code translate="no">restore</code>、<code translate="no">delete</code> 或带原因的 <code translate="no">skip</code>，附 +A &minus;D（单文件 1 MiB，总预算 3 秒）。只恢复撤回轮次实际写入的路径。范围外的后续修改受保护，包括 Bash、手动、hunk Revert 和 Undo 的修改。规划不写任何东西，session 有 run 时也不跑崩溃恢复。文件所在的文件夹已不存在时，只要记录它时的上级文件夹（项目文件夹，或命令运行的文件夹）还在，就仍然列入计划，应用时创建中间缺少的文件夹，权限与文件消失时相同；没有记录权限的，只允许用户本人访问。</td><td>任一跳过行都会在修改前阻止整个代码恢复：<code translate="no">other_session</code>（目标状态读取之后，另一会话开始或完成过可信写入；读自 <code translate="no">mutation-locks/last-writers/</code> 下各会话最新写入的按路径索引）、<code translate="no">changed_since_edit</code>（文件已和记录的写入不一致，或这些写入之间夹有其他修改）、<code translate="no">in_the_way</code>（链接、文件或文件夹占用了这个文件或其所在文件夹的位置；<code translate="no">blocker</code> 和 <code translate="no">blocker_kind</code> 指明它，由用户自己移走）、<code translate="no">unsafe_path</code>（硬链接、其他类型的文件，或没有读取权限的文件）、<code translate="no">parent_missing</code>（项目文件夹也不存在，或文件记录在项目之外）、<code translate="no">no_backup</code>、<code translate="no">changed_while_reading</code>、<code translate="no">only_copy</code>（删除或覆盖它可能会去掉某个无法恢复的文件的最后一份内容）。自有 job 运行中时以 <code translate="no">job_running</code> 阻止。</td></tr>
+<tr><th scope="row">observed 路径</th><td>放在 <code translate="no">observed</code> 里返回，不属于操作，也不属于跳过行，文件保持原样。请求的 <code translate="no">restore_observed</code> 里列出的路径加入操作，因此也进入计划哈希。旧的 Shell 命令记录按 observed 处理。Undo 和 Revert 同样不动它们。<code translate="no">shell_gaps</code> 说明列表可能不完整：<code translate="no">scan_limit</code>（文件数超过<a href="#shell-scan">扫描</a>的覆盖范围）、<code translate="no">background</code>（没有快照，并且命令在扫描结束后仍在运行）、<code translate="no">other_machine</code>（命令在 SSH 主机上或 WSL 里运行，那里不记录）或 <code translate="no">third_party_agent</code>（外部智能体在那里工作过）。后两种即使没有列出文件也打开对话框。依赖、缓存和构建文件夹不扫描，主目录下的隐藏文件夹、<code translate="no">Library</code> 和 <code translate="no">AppData</code> 也不扫描。</td><td>observed 行不会阻止计划。命令之前的内容<a href="#shell-scan">既没有保留也不在 Git 里</a>的行标为 <code translate="no">no_backup</code>，不能选择。</td></tr>
 <tr><th scope="row">被移动的文件</th><td>删除或覆盖被移动文件的行用 <code translate="no">restores</code> 写明它原来的路径，也就是提示发出时正好是这份内容的路径，不论它最后离开的是哪个路径。计划包含前者就一定包含后者，连续移动的文件依次类推。编辑工具自己写的副本、而原文件被命令删除时也一样。原文件被命令覆盖时，编辑工具的副本列在 <code translate="no">observed</code> 里，只随原文件的恢复一起删除。副本之后又被修改或移动过，也同样处理。</td><td>无法回到原路径的被移动文件标为 <code translate="no">only_copy</code>，不能选择；与某个已消失且没有保存内容的文件同名的新文件，以及来源不明的文件（<code translate="no">moved_in</code>，之后改名也算）也一样。在之前的名称下被别人改过的文件标为 <code translate="no">changed_since_edit</code>。撤销一轮时，如果会删除或覆盖某个被命令删除或覆盖的文件的最后一份内容，结果为 <code translate="no">unavailable</code>。</td></tr>
 <tr><th scope="row">被命令去掉而没有保存的内容</th><td>checkpoint 的 <code translate="no">shell_gaps</code> 在 <code translate="no">lost</code> 里记下已知的信息：路径、大小、修改顺序号，读取过的还有摘要；最多 200 条，会话可能复制过的优先。这些轮次写过的文件如果有过这份内容，即使之后又改过，也可能是最后一份。它以 <code translate="no">only_copy</code> 列在 <code translate="no">observed</code> 里并保留，其他文件照常恢复；Undo 为 <code translate="no">unavailable</code>。没有摘要时，编辑工具写入的、大小完全相同的文件当作这份内容：新文件看第一次写入的内容，失去内容的那个路径看之后写入的内容。</td><td>以下情况不算：在提示发出之前就已失去；这份内容会回到该文件自己的路径；失去它的路径上又有了同样的内容。</td></tr>
 <tr><th scope="row">其他分支</th><td>checkpoint 记下属于它的轮次（<code translate="no">turn_ids</code>）；文件在某一轮第一次改它之前的状态，记在这一轮的 checkpoint 里。目标取范围内最早读到的那条记录。另一条 prompt 的轮次也写过的路径，取在那次写入之后、范围内自己第一次写入（轮次日志记录里的 <code translate="no">first_sequence</code>）之前最早读到的记录。已提交的回退撤回过的写入（其 intent 上的 <code translate="no">restores_through</code>）不计入。</td><td>那次写入晚于范围内自己的第一次写入，或两者之间没有读到过记录：<code translate="no">changed_since_edit</code>。见<a href="../execution/control.zh.html#branch-rewind">两个分支</a>。</td></tr>
@@ -338,8 +339,41 @@
 </table>
 <p class="note">多文件恢复不是文件系统的单次原子操作。保证来自持久意图、回滚暂存、逐文件原子替换和重启恢复。数千文件的预检分页列出冲突；开始应用后只能完成或回滚。</p>
 
+<h3 id="project-snapshots">命令前后的快照</h3>
+<p>对话绑定了项目时，<code translate="no">project_snapshots</code> 在每条命令、每次代码工具调用和<a href="../../integrations/harness-engines.zh.html#capabilities">外部智能体</a>的每一轮前后记录项目文件夹，改动以 <code translate="no">observed</code> 写入这一轮的记录。记录只写明内容存放在哪里；应用回退时再把内容复制到回退自己的存储里。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">存储</th><td>每个项目文件夹或 worktree 一个私有 Git 仓库，位于状态文件夹的 <code translate="no">project-snapshots/</code>。一个快照是一个没有父提交的提交：包含文件，以及记录文件本身不能说明的信息的 <code translate="no">notes.json</code>。项目自己的仓库只读取：第一次快照时读取它的 index，以及与文件逐字节相同的内容</td></tr>
+<tr><th scope="row">时机</th><td><code translate="no">bash</code>、<code translate="no">execute_code</code> 和 <code translate="no">ptc_execute</code> 前后；一轮的第一次编辑或第一条命令之前，以及这一轮结束时，用来记录没有工具记录的改动；不报告文件改动的工具（见下一行）第一次调用之前；外部智能体的整轮前后，被停止或失败的轮次也一样</td></tr>
+<tr><th scope="row">不报告文件改动的工具</th><td><code translate="no">runtime/tool_calls/unreported.py</code>：这台电脑上的 MCP 服务器、插件和 Program 的工具，以及 <code translate="no">canvas</code>、<code translate="no">image_generate</code> 和 <code translate="no">terminal_use</code>。一轮里第一个这样的工具建立快照，这一轮结束时建立另一个。只读取的工具不建立快照：MCP 服务器用 <code translate="no">readOnlyHint</code> 说明这一点；没有这个标注时，<code translate="no">list_issues</code> 这样的名称视为只读取，后面带有 <code translate="no">replace</code> 这类词的除外</td></tr>
+<tr><th scope="row">容器</th><td>容器挂载了项目文件夹时，其中的命令与这台电脑上的命令一样记录（<code translate="no">Backend.host_folder</code>）。SSH 主机和 WSL 保存自己的文件，不建立快照</td></tr>
+<tr><th scope="row">仍在运行</th><td>命令在调用返回后继续运行时，它最近的一次快照保留在 <code translate="no">running/</code>。<code translate="no">write_stdin</code>、一轮的开始和结束，以及回退计划会建立下一次快照；Git 没有回答时，由其中的下一个来建立。不同之处记到正在运行的轮次；没有正在运行的轮次时，记到命令运行期间最后的那一轮。</td></tr>
+<tr><th scope="row">智能体继续工作、Worker 结束</th><td>外部智能体在一轮结束后继续工作时也这样处理：直到下一轮开始，或在停止或失败 5 秒之后。Worker 结束时正在运行的内容，在它下次启动时记录</td></tr>
+<tr><th scope="row">覆盖范围</th><td>整个项目，命令在它的某个子文件夹里运行时也一样；<code translate="no">.gitignore</code> 里的文件也包括在内。不包含依赖、缓存和构建文件夹、<code translate="no">.git</code>、链接和超过 10 MB 的文件，Git 跟踪的文件除外</td></tr>
+<tr><th scope="row">被忽略的大文件夹</th><td>项目接近 50,000 个文件或 2 GB 的上限时，不再包含 Git 忽略的文件夹中最大的几个，直到其余内容低于上限。被忽略的小文件夹仍然包括在内。<code translate="no">folder.json</code> 在 <code translate="no">left_out</code> 中列出它们；设置、回退和 <code translate="no">/rewind</code> 会显示它们。Git 是否仍忽略它们，最多每十分钟在命令之前检查一次</td></tr>
+<tr><th scope="row">内容只在线上</th><td>内容不在本机的文件（macOS 的 iCloud 云盘、Windows 的 OneDrive）不读取，因此不会引起下载；它的改动列为没有保存内容</td></tr>
+<tr><th scope="row">内容</th><td>逐字节保存：不应用换行规则、过滤器，也不读取用户的配置。权限位、只读标记和空文件夹写在 notes 里，回退时重新设置。在 macOS 和 Linux 上，notes 还保存文件夹的权限，供回退重新创建文件夹时使用。只改变权限位的命令记为该文件的一次改动，没有改动的行</td></tr>
+<tr><th scope="row">链接</th><td>notes 保存每个链接指向哪里。新的链接、改为指向别处的链接和已消失的链接列为未保存：回退不会建立或删除链接</td></tr>
+<tr><th scope="row">从别处移进来的文件</th><td>与<a href="#shell-scan">扫描</a>之后一样，比命令更早、而命令之前不在项目里的文件记为 <code translate="no">moved_in</code>，回退保留它。它占了已有文件的位置时，根据 inode 识别，并且建立第一次快照的 Worker 必须仍在运行。Windows 的文件夹列表不包含 inode，因此在那里只有创建时间与原有文件不同时才能识别</td></tr>
+<tr><th scope="row">未知的内容</th><td>notes 列出不包含和无法读取的内容。这样的文件不会记为新文件，因此不会提议删除它；它变化时列为没有保存内容；如果是大文件，它的大小记入 <code translate="no">lost</code>。文件只是不再属于覆盖范围时，例如 Git 不再跟踪它，不算改动</td></tr>
+<tr><th scope="row">用时</th><td>没有变化时两次快照共 0.15 秒（1,000 个文件）和 1.2 秒（20,000 个文件），在一台使用中的 Windows 电脑上测得。在 Windows 上要逐个查询文件的大小和时间，因为文件夹列表不反映对仍处于打开状态的文件的写入。49,500 个文件（略低于上限）时共 4.8 秒，第一次复制 82 秒。100,000 个文件会需要 11.5 秒和 190 秒，所以这样的项目使用扫描：第一条命令约 2 秒，之后每条 0.4 秒</td></tr>
+<tr><th scope="row">第一次复制</th><td>20,000 个文件的检出需要 2 到 4 秒。需要读取每个文件时最多约半分钟：文件夹不在 Git 下，或 <code translate="no">core.autocrlf</code> 这类换行规则使文件与 Git 存储的内容不同。第一条命令最多等它 5 秒，外部智能体的第一轮最多 2 秒，编辑不等待。时间更长时，复制完成之前的改动由扫描保存，之后的由这份复制保存</td></tr>
+<tr><th scope="row">文件夹被删除</th><td>项目文件夹本身被删除时，其中所有文件都记为已删除，回退会重新创建这个文件夹。它所在的上级文件夹也不存在时，例如驱动器没有连接，不建立快照</td></tr>
+<tr><th scope="row">损坏</th><td>Git 把内容和快照直接写入磁盘。<code translate="no">snapshots.json</code> 和 <code translate="no">folder.json</code> 无法读取时，根据仓库重新生成。Git 无法完成的比较会尝试三次。中途终止的首次复制计入设置中的占用空间，并在检查各个存储时删除</td></tr>
+<tr><th scope="row">已停止的轮次</th><td>停止一轮时仍在建立的快照，建立完成后连同它在 <code translate="no">running/</code> 中的标记一起丢弃</td></tr>
+<tr><th scope="row">私密对话</th><td>对话结束时，<code translate="no">project_snapshots.forget</code> 从每个存储中删除它的改动、标记和快照，以及没有其他记录指向的内容。完成之前在 <code translate="no">forget/</code> 中留有记录，因此存储正在使用或 Worker 中途结束时，会在一天内补做。其他对话在同一文件夹中记录的改动保留，其中的文件内容是当时的状态</td></tr>
+<tr><th scope="row">同时进行</th><td>每个存储一把锁，让所有对话和进程的快照依次进行。两条命令都看到的改动记录在两个对话里，并各自注明另一个对话</td></tr>
+<tr><th scope="row">保留时间</th><td>30 天；仍有对话的某一轮用到它时更久。所有项目合计 5 GB，超过后先清理最大的存储里最早的改动。文件夹消失满一周的存储先于其他存储清理，工作树的存储随工作树一起删除。每天检查一次，一个项目里每有 512 MB 的文件改动也检查一次。清理旧快照期间开始的命令由扫描覆盖</td></tr>
+<tr><th scope="row">没有快照</th><td>主文件夹、没有 Git 的电脑、不计被忽略的大文件夹仍超过 50,000 个文件或 2 GB、剩余空间不到项目的两倍、Git 出错，或设置项 <code translate="no">execution.file_snapshots</code> 关闭了它。这时由下面的扫描覆盖这条命令。只有命令之后的快照失败时，回退会说明列表里可能缺少文件</td></tr>
+<tr><th scope="row">向用户说明</th><td>提示的检查点里的 <code translate="no">no_snapshots</code> 保存一轮没有快照的原因。回退计划和 Review 的轮次或分支列表返回这些原因、<code translate="no">snapshot_limits</code> 和 <code translate="no">beside</code>，后者是工作时间重叠的其他对话。私密、已删除或属于其他项目的对话只计数，不写名称</td></tr>
+<tr><th scope="row">说明的位置</th><td>Web 对话框、Review 和终端里的 <code translate="no">/rewind</code>。用户自己的选择（<code translate="no">off</code>，或聊天没有项目）不会单独打开对话框</td></tr>
+<tr><th scope="row">设置</th><td><code translate="no">GET /api/project-snapshots</code> 列出每个项目占用的空间，<code translate="no">DELETE /api/project-snapshots/&lt;id&gt;</code> 删除一个存储，只对所有者开放。有命令正在运行，或外部智能体仍在工作时拒绝删除。对话保留自己的记录，其中的文件此后为 <code translate="no">no_backup</code></td></tr>
+</tbody>
+</table>
+
 <h3 id="shell-scan">Shell 命令前后的扫描</h3>
-<p>命令可能修改任何文件，所以 <code translate="no">workspace_scan.py</code> 在每条命令前后读取所覆盖的每个文件的 stat。stat 没变的部分沿用上次扫描读到的内容：在没有变化的文件夹里，第二条命令不打开文件、不列出文件夹、不启动进程。</p>
+<p>没有快照覆盖命令时，<code translate="no">workspace_scan.py</code> 在每条命令前后读取所覆盖的每个文件的 stat。stat 没变的部分沿用上次扫描读到的内容：在没有变化的文件夹里，第二条命令不打开文件、不列出文件夹、不启动进程。</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
@@ -597,7 +631,7 @@
 <tr><th scope="row">缓存、草稿</th><td><code translate="no">files-shared.ts</code>、IndexedDB、标签生命周期</td><td>只淘汰干净的 LRU 项。未保存草稿在重新加载、标签和项目切换后仍在。配额失败时原子保留旧草稿并提示。</td><td>协作、远程同步</td></tr>
 <tr><th scope="row">筛选 Review</th><td><code translate="no">turn_files/</code>、<code translate="no">ReviewTabPane</code></td><td>类别覆盖所有页。变化使游标和差异失效。后续 index 或 worktree 变化报告过期。</td><td>新的事实来源</td></tr>
 <tr><th scope="row">单一入口</th><td>文件模块调用图</td><td>没有全局队列、无 id 动作、界面直接调用 <code translate="no">turn_file_diff</code> 或旧回退</td><td>隐藏的兼容开关</td></tr>
-<tr><th scope="row">文档</th><td><code translate="no">write</code>、会话、历史</td><td>DOCX 和 PPTX 有版本；undo 和 reapply 字节一致；外部修改冲突；失败写入保留目标；文本写入仍有效</td><td>Office 差异</td></tr>
+<tr><th scope="row">文档</th><td><code translate="no">write</code>、会话、历史</td><td>DOCX 和 PPTX 有版本；undo 和 reapply 字节一致；外部修改冲突；失败写入保留目标；文本写入仍有效</td><td>外观的差异</td></tr>
 <tr><th scope="row">每种格式</th><td><code translate="no">FileViewer</code>、<code translate="no">DocumentWindow</code></td><td>真实文件，不用伪造的二进制：编辑、写回、重开、恢复。并发修改、中断写入、损坏、过大、取消、离线、项目移动、旧历史。</td><td>部分格式成功</td></tr>
 <tr><th scope="row">PDF</th><td>在真实外壳策略下</td><td>非空可选页面、剪贴板用例、侧栏、缩放、搜索、只读历史、批注保存且由独立解码器读出、失败保留、拒绝外部请求；在页面和 worker 没有原生 <code translate="no">toHex</code> 和 <code translate="no">Math.sumPrecise</code> 时同样通过</td><td>宽松测试页不能证明安装版行为</td></tr>
 <tr><th scope="row">崩溃</th><td>每个意图阶段</td><td>结束于 committed、rolled back 或按路径的 <code translate="no">recovery_required</code>；绝不虚假提交或覆盖外部写入</td><td></td></tr>
@@ -611,7 +645,7 @@
 <tr><th scope="row">已实现</th><td>日志、Undo、Revert、代码和对话 Rewind、三种 Review 范围、查询快照、请求身份、持久修改、有界缓存、草稿、统一文件窗口、History、格式适配器、可选 Office 安装、文档发布</td></tr>
 <tr><th scope="row" id="pdf-reading-status">PDF</th><td>阅读器、批注和运行兼容性已实现</td></tr>
 <tr><th scope="row" id="markdown-reading-status">Markdown</th><td>渲染和标题导航已实现；安装版验收待完成</td></tr>
-<tr><th scope="row">未实现</th><td>项目解绑及其草稿清理；Office 语义差异；远程条件存储</td></tr>
+<tr><th scope="row">未实现</th><td>项目解绑及其草稿清理；远程条件存储</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="../../ui/chat/chat-turn-visual-spec.zh.html">聊天轮次视觉规范</a></p>

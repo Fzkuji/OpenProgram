@@ -55,9 +55,48 @@ def test_an_address_sent_back_as_shown_is_the_stored_one(routes):
     changed = _patch(routes, url=shown.replace("/mcp?", "/v2?"))
     assert changed.status_code == 400 and "whole address" in changed.text
     assert routes.stored().url == ADDRESS
-    assert _patch(routes, url="https://new.example/mcp").status_code == 200
+    assert _patch(routes, url="https://new.example/mcp", headers={"X-Key": "new-value"}).status_code == 200
     assert routes.stored().url == "https://new.example/mcp"
     assert _patch(routes, name="local", url="https://new.example/mcp").status_code == 400
+
+
+@pytest.mark.parametrize(("auth", "again"), [
+    ({"kind": "bearer", "token": "stored-token"}, {"kind": "bearer", "token": "new-token"}),
+    ({"kind": "oauth", "client_id": "cid", "client_secret": "stored-secret"},
+     {"kind": "oauth", "client_secret": "new-secret"}),
+])
+def test_stored_credentials_stay_with_the_host_they_were_entered_for(routes, auth, again):
+    assert _patch(routes, auth=auth, headers={"X-Key": ""}).status_code == 200
+    assert _patch(routes, url="https://mcp.example/v2").status_code == 200, "the same host keeps them"
+    refused = _patch(routes, url="https://new.example/mcp")
+    assert refused.status_code == 400 and "enter them again" in refused.text
+    assert routes.stored().url == "https://mcp.example/v2"
+    assert _patch(routes, url="https://new.example/mcp", auth=again).status_code == 200
+    stored = str(routes.stored().to_storage_dict())
+    assert "stored-" not in stored and "new-" in stored
+    assert _patch(routes, url="https://third.example/mcp", auth={"kind": "none"}).status_code == 200
+
+
+def test_the_sign_in_is_forgotten_with_the_address(routes):
+    import asyncio
+
+    from mcp.shared.auth import OAuthToken
+    from openprogram.extensions.mcp.token_storage import FileTokenStorage
+
+    assert _patch(routes, auth={"kind": "oauth"}, headers={"X-Key": ""}).status_code == 200
+    asyncio.run(FileTokenStorage("remote").set_tokens(OAuthToken(access_token="at")))
+    assert _patch(routes, timeout_seconds=50).status_code == 200
+    assert FileTokenStorage("remote").has_tokens()
+    assert _patch(routes, url="https://mcp.example/v2").status_code == 200
+    assert not FileTokenStorage("remote").has_tokens()
+
+
+def test_the_idle_time_is_a_number_of_minutes(routes):
+    assert _patch(routes, name="local", idle_minutes=5).status_code == 200
+    assert routes.stored("local").idle_minutes == 5
+    assert _patch(routes, name="local", idle_minutes=0).status_code == 400
+    assert _patch(routes, name="local", idle_minutes=None).status_code == 200
+    assert routes.stored("local").idle_minutes is None
 
 
 def test_a_command_sent_back_as_shown_keeps_the_address_it_holds(routes):

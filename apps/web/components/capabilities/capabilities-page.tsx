@@ -5,12 +5,14 @@ import { usePathname } from "next/navigation";
 import { TextSearch } from "lucide-react";
 import {
   BlocksIcon,
+  BookTextIcon,
   GraduationCapIcon,
   PlugZapIcon,
   RefreshCwIcon,
   WorkflowIcon,
 } from "@/components/animated-icons";
 
+import { KnowledgePage } from "@/components/knowledge/knowledge-page";
 import { McpPage } from "@/components/mcp/mcp-page";
 import { PluginsPage } from "@/components/plugins/plugins-page";
 import { PROGRAMS_RAIL, ProgramsPage } from "@/components/programs/programs-page";
@@ -29,8 +31,9 @@ import { useTranslation } from "@/lib/i18n";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { usePluginsStore } from "@/lib/abilities/plugins-store";
 import { useSkills } from "@/lib/abilities/skills-store";
+import { useRoutines } from "@/lib/routines/routines";
 
-export type CapabilityKind = "programs" | "plugins" | "skills" | "mcp";
+export type CapabilityKind = "programs" | "plugins" | "skills" | "mcp" | "knowledge";
 
 /** Survives remounts when tab routes swap page.tsx. */
 let persistedQuery = "";
@@ -39,6 +42,7 @@ function kindFromPath(pathname: string): CapabilityKind {
   if (pathname.startsWith("/programs")) return "programs";
   if (pathname.startsWith("/skills")) return "skills";
   if (pathname.startsWith("/mcp")) return "mcp";
+  if (pathname.startsWith("/knowledge")) return "knowledge";
   return "plugins";
 }
 
@@ -57,8 +61,16 @@ export function CapabilitiesPage() {
   const listQuery = useDeferredValue(query);
   const [mcpReloadNonce, setMcpReloadNonce] = useState(0);
   const [programReloadNonce, setProgramReloadNonce] = useState(0);
+  const [knowledgeReloadNonce, setKnowledgeReloadNonce] = useState(0);
   const [skillsTab, setSkillsTab] = useState<SkillsTab>("browse");
   const [searchSkillBody, setSearchSkillBody] = useState(false);
+  // Another part of the App asked for the Routines tab (openRoutines).
+  const routinesAsked = useRoutines((s) => Boolean(s.asked) || s.showOnce);
+  const [followed, setFollowed] = useState(false);
+  if (followed !== routinesAsked) {
+    setFollowed(routinesAsked);
+    if (routinesAsked) setSkillsTab("routines");
+  }
 
   useEffect(() => {
     try { sessionStorage.setItem("op.ability.kind", kind); } catch { /* ignore */ }
@@ -72,6 +84,7 @@ export function CapabilitiesPage() {
 
   const refreshPlugins = usePluginsStore((s) => s.refresh);
   const fetchSkills = useSkills((s) => s.fetchSkills);
+  const fetchRoutines = useRoutines((s) => s.fetch);
   const skillsCount = useSkills((s) => s.skills.length);
 
   const setQuery = (value: string) => {
@@ -82,6 +95,7 @@ export function CapabilitiesPage() {
   const goKind = (id: string) => {
     setMcpReloadNonce(0);
     setProgramReloadNonce(0);
+    setKnowledgeReloadNonce(0);
     const href = kindHref(id);
     setKindOverride({ path: pathname, kind: kindFromPath(href) });
     pushPath(href);
@@ -101,10 +115,13 @@ export function CapabilitiesPage() {
       return [refresh(() => { void refreshPlugins(); })];
     }
     if (kind === "skills") {
-      return [refresh(() => { void fetchSkills(); })];
+      return [refresh(() => { void fetchSkills(); void fetchRoutines(); })];
+    }
+    if (kind === "knowledge") {
+      return [refresh(() => setKnowledgeReloadNonce((n) => n + 1))];
     }
     return [refresh(() => setMcpReloadNonce((n) => n + 1))];
-  }, [kind, t, refreshPlugins, fetchSkills]);
+  }, [kind, t, refreshPlugins, fetchSkills, fetchRoutines]);
 
   return (
     <ManagePage>
@@ -125,6 +142,7 @@ export function CapabilitiesPage() {
             { id: "plugins", label: t("nav.plugins"), icon: BlocksIcon },
             { id: "skills", label: t("nav.skills"), icon: GraduationCapIcon },
             { id: "mcp", label: t("nav.mcp_short"), icon: PlugZapIcon },
+            { id: "knowledge", label: t("nav.knowledge"), icon: BookTextIcon },
           ]}
           activeTab={kind}
           onTabChange={goKind}
@@ -137,7 +155,7 @@ export function CapabilitiesPage() {
                 value={query}
                 onChange={setQuery}
                 placeholder={text("Search abilities…", "搜索能力…")}
-                aria-label={text("Search Programs, Plugins, Skills and MCP servers", "搜索程序、插件、技能和 MCP 服务器")}
+                aria-label={text("Search Programs, Plugins, Skills, MCP servers and Knowledge", "搜索程序、插件、技能、MCP 服务器和知识库")}
               />
               {kind === "skills" && skillsTab === "browse" && skillsCount > 0 && (
                 <Button
@@ -192,6 +210,12 @@ export function CapabilitiesPage() {
             embedded
             query={listQuery}
             reloadNonce={mcpReloadNonce}
+          />
+        )}
+        {kind === "knowledge" && (
+          <KnowledgePage
+            query={listQuery}
+            reloadNonce={knowledgeReloadNonce}
           />
         )}
         </div>

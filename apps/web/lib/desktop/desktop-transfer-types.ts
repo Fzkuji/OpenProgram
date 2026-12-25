@@ -52,8 +52,10 @@ export interface DesktopTabTransferApi {
   cancel(token: string): Promise<boolean>;
   /** Drop-to-place: create the torn-off window at the drop point on release
    *  and reveal it at commit. Returns the new window id, or null if the
-   *  transfer did not commit. */
-  detach(token: string): Promise<string | null>;
+   *  transfer did not commit. ``small`` makes it a small window above others. */
+  detach(token: string, small?: boolean): Promise<string | null>;
+  /** Hand a prepared token to the main window, opened when it is closed. Absent in older shells. */
+  deliverToMain?(token: string): Promise<boolean>;
   /** Pointer-drop hit test: id of another OpenProgram window under the
    *  cursor, or null. Read-only — no transfer state changes. */
   windowAtCursor(): Promise<string | null>;

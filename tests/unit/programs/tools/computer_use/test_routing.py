@@ -31,6 +31,9 @@ class _Driver:
     def known(self, tab):
         return None
 
+    def seen_address(self, tab, conversation, agent=""):
+        return "", ""
+
 
 def _browser(driver):
     @contextmanager

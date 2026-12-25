@@ -12,7 +12,8 @@
 <tr><th scope="row">每个附加工作文件夹</th><td>有</td></tr>
 <tr><th scope="row">不在 Git 检出内</th><td>无</td></tr>
 <tr><th scope="row">更大检出里的文件夹</th><td>分支和 PR 属于整个检出。数字只算这个文件夹，和 <a href="../workspace/review-pane.zh.html#special-cases">Review</a> 是同一批文件；移进或移出这个文件夹的文件两边都算。</td></tr>
-<tr><th scope="row">同一检出内的两个文件夹</th><td>只有一个 git 半边，数字是它自己文件夹的：项目优先，然后按列表顺序（<code translate="no">git-chip-registry.ts</code>）。不同 worktree 根不同，各有各的。</td></tr>
+<tr><th scope="row">同一检出内的两个文件夹</th><td>只有一个 git 半边，数字是它自己文件夹的：项目优先，然后按列表顺序（<code translate="no">git-chip-registry.ts</code>）。不同 worktree 根不同，各有各的；两台机器上路径相同的检出也各有各的。</td></tr>
+<tr><th scope="row">SSH 主机上或 WSL 里的文件夹</th><td>有，由那里的 git 读取（<code translate="no">machine_id</code>、<code translate="no">folder_git.on_machine</code>）：显示数字、分支和那里仓库旁边的 worktree，并用那里的 <code translate="no">gh</code> 处理拉取请求。Review 也由同一个 git 读取。</td></tr>
 </tbody>
 </table>
 
@@ -66,11 +67,57 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">行</th></tr></thead>
 <tbody>
-<tr><th scope="row">已有打开的 PR</th><td>“查看拉取请求 #N”，在系统浏览器打开</td></tr>
-<tr><th scope="row">没有</th><td>“创建拉取请求”：<code translate="no">git push -u origin HEAD</code>，对默认分支 <code translate="no">gh pr create --fill</code>，然后打开</td></tr>
-<tr><th scope="row">禁用</th><td>附原因：没有 <code translate="no">gh</code>、没有 <code translate="no">origin</code>、分离 HEAD、在默认分支。后端还拒绝没有领先提交的分支。</td></tr>
-<tr><th scope="row"><code translate="no">gh</code> 的登录信息在 macOS 钥匙串里</th><td>“查找此分支的 PR”，并说明原因。菜单打开时不查找：<code translate="no">gh</code> 只在点击这一行或“创建拉取请求”时运行</td></tr>
-<tr><th scope="row">有未提交改动</th><td>“提交并让 Agent 开 PR……”把指令放进输入框，不发送</td></tr>
+<tr><th scope="row">已有打开的 PR</th><td>“查看 PR #N”在窗口中打开它；下面是它的检查和自动修复的状态</td></tr>
+<tr><th scope="row">没有</th><td>“创建 PR……”打开窗口中新建拉取请求的表单</td></tr>
+<tr><th scope="row">不可用</th><td>说明原因：没有 <code translate="no">origin</code>、HEAD 游离，或在默认分支上</td></tr>
+<tr><th scope="row"><code translate="no">origin</code> 在 GitLab 服务器上</th><td>同样的行，写作“合并请求”和 <code translate="no">!N</code></td></tr>
+<tr><th scope="row"><code translate="no">origin</code> 在 Bitbucket 或 Azure DevOps 上</th><td>“在……上打开此分支”，并说明不支持那里的拉取请求；没有这一组的其他行</td></tr>
+<tr><th scope="row">无法访问 GitHub</th><td>显示原因；之前读到的结果保留。没有 <code translate="no">gh</code> 或没有登录不会被当作“没有拉取请求”</td></tr>
+<tr><th scope="row"><code translate="no">gh</code> 的登录信息在 macOS 钥匙串里</th><td>“查找此分支的 PR”，并说明原因。菜单打开时不查找：<code translate="no">gh</code> 只在点击这一行时和在窗口中运行</td></tr>
+<tr><th scope="row">有未提交改动</th><td>“提交并让 Agent 开 PR……”把指令加在输入框草稿的下面，不发送</td></tr>
+<tr><th scope="row">有 <code translate="no">origin</code></th><td>“所有 PR……”打开拉取请求窗口</td></tr>
+</tbody>
+</table>
+
+<h3 id="pull-request-window">拉取请求窗口</h3>
+<p><code translate="no">components/chat/top-bar/pull-requests/</code>。一个视图（<code translate="no">pull-requests-view.tsx</code>）有三个位置：列表、新建拉取请求的表单、一个拉取请求。git 菜单在对话框中显示它，手机的“详情”把它显示为一页；命令面板打开当前聊天所在仓库的对话框。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">读取</th><td>打开时、操作之后、点“刷新”时，以及窗口回到前台且结果超过 30 秒时</td></tr>
+<tr><th scope="row">文字</th><td>别人写的内容按不可信文档渲染：原始 HTML 显示为文本，其他网站的图片显示为链接，链接在浏览器中打开。已输入的内容按讨论串、拉取请求或分支保存在浏览器的本地存储中，直到发送，最多一个月（<code translate="no">kept-text.ts</code>）。</td></tr>
+<tr><th scope="row">列表</th><td>每页 50 个，最近更改的在前。“全部”直接从仓库读取，因为搜索要等 GitHub 建立索引后才找得到新的拉取请求；“我的”“请求我审阅”“已关闭”和标题中的词使用 GitHub 搜索。这些词会加引号，因此不会指向其他仓库。刷新时读取与已打开的页数相同的内容。</td></tr>
+<tr><th scope="row">新建</th><td>标题和说明来自分支的提交，与 <code translate="no">gh --fill</code> 相同；仓库有模板时说明用模板。没有改过的内容会随基础分支更新。创建时先推送分支，再运行 <code translate="no">gh pr create</code>，说明经由标准输入传入；被拒绝时表单保留。<code translate="no">origin</code> 是 fork 时，分支名前加上它的所有者。</td></tr>
+<tr><th scope="row">编辑</th><td>标题和说明，以 GitHub 上的原文为起点，包含机器人隐藏在其中的标记。请求会带上改动前的内容；如果 GitHub 上已不同，则不写入，表单提供改用新内容或替换它的选择。</td></tr>
+<tr><th scope="row">改动</th><td>展开该部分时读取，每次 50 个文件，用审阅面板的 <code translate="no">ReviewDiff</code> 显示。GitHub 不提供二进制文件和过大文件的差异，这些文件链接到 GitHub。对一行的评论记录它针对的提交。所有评论随一次审阅发送；针对较早提交的评论先作为对那个提交的审阅发送。</td></tr>
+<tr><th scope="row">关闭</th><td>不合并而关闭，并在同一位置提供重新打开，因此不再确认。分支保留。</td></tr>
+<tr><th scope="row">合并</th><td>只在点击并确认后进行，并带 <code translate="no">--match-head-commit</code>：读取之后推送的提交不会被合并，窗口会重新读取。分支保留，或按仓库自己的设置删除。原因来自 GitHub 的合并状态、审阅结论和标为必需的检查。不满足基础分支规则时，“就绪后合并”会开启 GitHub 的自动合并。有合并队列时不指定方式，因为由队列决定；退出队列是单独的请求。</td></tr>
+<tr><th scope="row">审阅</th><td>对自己的拉取请求不能批准或要求修改（GitHub 会拒绝），但可以发送对各行的评论。审阅针对屏幕上的那个提交。</td></tr>
+<tr><th scope="row">审阅讨论串</th><td>先读最新的 100 条，每次“显示更早的”再读 100 条，最多 1000 条。讨论串的 id 在整个 GitHub 上有效，所以 Worker 只接受属于这个拉取请求的 id。</td></tr>
+<tr><th scope="row">自动修复</th><td>默认关闭，从一个对话里为一个拉取请求开启。拉取请求打开期间，控制面大约每分钟读取一次检查，每次最多十个拉取请求，最久没有读取的在前。有未通过的检查时，在那个对话里按它最后一条消息的设置启动一轮：每个提交一轮，最多三轮；之后结束，直到再次开启。对话忙时等待；检查还在运行时最多等十分钟。被取消的检查不算。不适用于 fork。</td></tr>
+<tr><th scope="row">自动修复的状态</th><td>开关旁说明它在哪个对话中运行、尝试了几次、正在等待什么。列表和 git 菜单都会标出它。删除对话时立即结束（<code translate="no">end_for_sessions</code>）；由其他进程删除时，在下一次读取时发现；检出（例如 worktree）被删除时也是如此。无法访问 GitHub 时保持开启并说明原因。在 macOS 上，开启它即允许 <code translate="no">gh</code> 在后台从钥匙串读取登录信息。</td></tr>
+<tr><th scope="row">拒绝</th><td><code translate="no">github_problems.py</code> 从 <code translate="no">gh</code> 和 git 的输出中识别原因：没有安装、没有登录、单点登录、没有网络、请求次数上限、没有或有多个仓库、没有权限、提交已变化、规则未满足、推送被拒绝。窗口用自己的话说明并给出下一步，下面是程序的原话。</td></tr>
+</tbody>
+</table>
+<p class="note">终端和渠道：<code translate="no">/pull-requests</code>（<code translate="no">operations/pull_request_command.py</code>）可以列出、显示一个、开关自动修复、标记为可以审阅或草稿，以及关闭或重新打开。在终端界面里，<code translate="no">/pr</code> 打开一个面板，使用与窗口相同的操作，包括改动、合并和文件夹所在的机器。在那里评论使用 <code translate="no">gh</code>。</p>
+<p class="note">命令行里有 <code translate="no">gh</code>，而自动修复需要一个对话，因此 <code translate="no">openprogram</code> 没有对应的子命令；<code translate="no">openprogram gitlab</code> 用于服务器、登录和作业日志。</p>
+
+<h3 id="gitlab">GitLab</h3>
+<p>两种服务使用同一个界面。<code translate="no">git_hosts.py</code> 不经网络判断 <code translate="no">origin</code> 在哪种服务上。<code translate="no">pull_requests.py</code> 的每个函数先检查参数，再调用 <code translate="no">gh</code> 或 <code translate="no">merge_requests.py</code> 中同名的函数；后者以相同的形式返回。</p>
+<p>GitLab 特有的字段有 <code translate="no">blocker</code>、<code translate="no">approvals_left</code>、<code translate="no">pipeline</code>、<code translate="no">merge_style</code>、<code translate="no">approved_by_you</code> 和 <code translate="no">upstream</code>（<code translate="no">origin</code> 是 fork 时用于获取的地址）。每个结果和拒绝中的 <code translate="no">host</code> 让客户端选择用词（<code translate="no">apps/web/lib/git/hosts.ts</code>）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪个服务器</th><td>gitlab.com；<code translate="no">config.json</code> 中 <code translate="no">gitlab.servers</code> 的条目，按网页地址或远端使用的其他主机名匹配；以 <code translate="no">gitlab</code> 开头的主机；<code translate="no">glab</code> 已登录的主机。其他服务器交给 <code translate="no">gh</code> 判断，它认识 GitHub Enterprise；如果它也不认识，就询问用户。</td></tr>
+<tr><th scope="row">请求</th><td><code translate="no">gitlab_api.py</code>：使用保存在此处的令牌；没有时在文件夹所在处通过 <code translate="no">glab api</code>；再没有则不登录。第一种从这台电脑经由受管客户端发出（<code translate="no">git_host_http.py</code>，使用方 <code translate="no">forge.gitlab.owner</code>），也可以访问私有网络，只使用 https。不跟随指向其他服务器的重定向；为服务器提供的证书可以是服务器自己的，也可以是签发机构的。监视项目的定时任务以同样的方式访问。</td></tr>
+<tr><th scope="row">令牌</th><td>保存在凭据存储中（<code translate="no">secrets.db</code>，工作区 <code translate="no">git-hosting</code>，不会提供给任何沙箱），保存前先验证。<code translate="no">gitlab.accounts</code> 只有用户、范围和到期日，没有令牌。备份只有在包含凭据时才有它。</td></tr>
+<tr><th scope="row">证书</th><td>状态目录中的 <code translate="no">forge/certificates/</code>；没有时使用 Git 的 <code translate="no">http.sslCAInfo</code> 或 <code translate="no">glab</code> 的 <code translate="no">ca_cert</code>。系统的证书始终同时受信任。</td></tr>
+<tr><th scope="row">读取</th><td>使用每个服务器都有的 REST。GraphQL 补充列表中的流水线和改动行数；它没有响应时只缺少这些内容。项目和账号保留一分钟。</td></tr>
+<tr><th scope="row">草稿</th><td>GitLab 以标题标识草稿。前缀不显示，编辑时保留，标记为可以审阅或转为草稿时移除或添加。</td></tr>
+<tr><th scope="row">合并</th><td>请求中指明屏幕上的提交（<code translate="no">sha</code>）。原因来自 <code translate="no">detailed_merge_status</code>；此处没有对应说明的原因会指向其页面。已关闭和已合并的在同一个列表中，从全部合并请求中读取并排除打开的。</td></tr>
+<tr><th scope="row">审阅</th><td>先发送结论，因此结论被拒绝时不会发送任何内容；再发送对各行的评论，最后是文字。结果中的 <code translate="no">problem</code> 说明服务器在第几条之后拒绝。没有改动的行带上两个行号发送，行号来自该提交对应版本的差异。</td></tr>
+<tr><th scope="row">推送</th><td>使用 Git 自己的登录信息。https 远端没有登录信息时，令牌通过只针对此服务器的凭据助手提供，仅存在于这一条命令的环境变量中。</td></tr>
+<tr><th scope="row">自动修复</th><td>提供方为 <code translate="no">gitlab</code> 的一条绑定，仓库名带有主机。启动的一轮会列出作业和 <code translate="no">openprogram gitlab log</code>，后者用同样的登录读取日志；其中还包含前三个日志的结尾，因为它的命令行可能在沙箱中或另一台机器上。较早提交的流水线不算，Runner 的原因（<code translate="no">RUNNER_FAILURE</code>）不算。</td></tr>
 </tbody>
 </table>
 
@@ -83,11 +130,12 @@
 <tr><th scope="row">带上改动</th><td>依次 stash（含未跟踪）、切换、pop</td></tr>
 <tr><th scope="row">pop 冲突</th><td>切换保留，改动留在最新 stash，卡片会说明</td></tr>
 <tr><th scope="row">不提供</th><td>强制切换或丢弃</td></tr>
+<tr><th scope="row">仓库属于另一个用户</th><td>Git 拒绝打开它（“dubious ownership”），网络共享上常见。状态带有 <code translate="no">code: dubious_ownership</code>、git 的原话和它给出的命令；标签显示<strong>Git 已拒绝</strong>，菜单只有原因、可复制的命令和<strong>重试</strong>。在 Windows 上文件夹用双引号括起，那里的每种 shell 都能识别。OpenProgram 不写入 <code translate="no">safe.directory</code></td></tr>
 </tbody>
 </table>
 
 <h2>刷新时机</h2>
-<p>不轮询。胶囊在挂载和文件夹变化、菜单打开（唯一列分支和 worktree 的读取；PR 是另一个请求，菜单不等 GitHub）、轮次结束、窗口获得焦点、项目变化，以及同一检出发生变更（包括被拒绝的；<code translate="no">op:git-changed</code>）时读取。</p>
+<p>胶囊不轮询。它在挂载和文件夹变化、菜单打开（唯一列分支和 worktree 的读取；PR 是另一个请求，菜单不等 GitHub）、轮次结束、窗口获得焦点、项目变化，以及同一检出发生变更（包括被拒绝的；<code translate="no">op:git-changed</code>）时读取。</p>
 <p>答案不留作下次使用：文件可以改变，而索引、<code translate="no">HEAD</code> 和引用都不变。共享的是请求：每个文件夹的每种读取同时只运行一个。</p>
 <table class="stack">
 <thead><tr><th scope="col">请求到达时</th><th scope="col">得到</th></tr></thead>
@@ -105,14 +153,28 @@
 <thead><tr><th scope="col">Action</th><th scope="col">回复</th><th scope="col">做什么</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td>三条命令：<code translate="no">rev-parse</code> 取文件夹的位置，检出的 <code translate="no">status --porcelain=v2 --branch</code>，对它列出的文件做 <code translate="no">diff --numstat HEAD</code>（没有修改时不运行）。带 <code translate="no">include_branches</code> 时再读只有菜单显示的内容：分支、<code translate="no">worktree list</code>（含这个文件夹在每个 worktree 里的位置）、默认分支、<code translate="no">origin</code>、<code translate="no">gh</code>。<code translate="no">include_pr</code> 供旧版本的页面使用，另加 PR</td></tr>
-<tr><th scope="row"><code translate="no">git_folder_pull_request</code></th><td><code translate="no">git_folder_pull_request</code></td><td><code translate="no">gh pr view &lt;branch&gt;</code> 及其检查，只接受本地分支：<code translate="no">gh</code> 也接受其他仓库的 URL。在 macOS 上，如果环境变量和 <code translate="no">hosts.yml</code> 里都没有 <code translate="no">gh</code> 的令牌（状态里的 <code translate="no">gh_asks_keychain</code>），不带 <code translate="no">asked</code> 的请求不查找，并以 <code translate="no">asks_keychain</code> 说明</td></tr>
+<tr><th scope="row"><code translate="no">git_folder_pull_request</code></th><td><code translate="no">git_folder_pull_request</code></td><td><code translate="no">gh pr view &lt;branch&gt;</code> 及其检查，只接受本地分支：<code translate="no">gh</code> 也接受其他仓库的 URL。在 macOS 上，如果环境变量和 <code translate="no">hosts.yml</code> 里都没有 <code translate="no">gh</code> 的令牌（状态里的 <code translate="no">gh_asks_keychain</code>），不带 <code translate="no">asked</code> 的请求不查找，并以 <code translate="no">asks_keychain</code> 说明。<code translate="no">problem</code> 是 GitHub 没有响应的原因</td></tr>
 <tr><th scope="row"><code translate="no">git_switch_branch</code></th><td><code translate="no">git_switch_branch_result</code></td><td><code translate="no">git switch [-c] &lt;branch&gt;</code>；带 <code translate="no">carry</code> 时前后 stash。拒绝帧：<code translate="no">code</code>（<code translate="no">overwrite</code> 加 <code translate="no">files</code>，或 <code translate="no">stash_conflict</code>）、<code translate="no">detail</code></td></tr>
 <tr><th scope="row"><code translate="no">git_create_worktree</code></th><td><code translate="no">git_worktree_created</code></td><td><code translate="no">git worktree add [-b]</code>；回复的是要打开的那个文件夹的状态</td></tr>
-<tr><th scope="row"><code translate="no">git_create_pr</code></th><td><code translate="no">git_pr_created</code></td><td>推送、<code translate="no">gh pr create --fill</code>，返回 URL 或已打开的 PR</td></tr>
+<tr><th scope="row"><code translate="no">git_create_pr</code></th><td><code translate="no">git_pr_created</code></td><td>推送，用 <code translate="no">title</code>、<code translate="no">body</code>、<code translate="no">base</code>、<code translate="no">draft</code> 运行 <code translate="no">gh pr create</code>，没有标题时用 <code translate="no">--fill</code>；返回 URL 或已打开的 PR</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_requests</code></th><td>同名，下面各行也是</td><td>按 <code translate="no">which</code>、<code translate="no">words</code> 和 <code translate="no">after</code> 读取一页 50 个，用 <code translate="no">gh api graphql</code></td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request</code></th><td><code translate="no">pull</code>、<code translate="no">repair</code></td><td><code translate="no">gh pr view</code>，并用 <code translate="no">gh api graphql</code> 读取最近 <code translate="no">threads</code> 条审阅讨论串、必需的检查和合并队列</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_prepare</code></th><td><code translate="no">draft</code></td><td>对某个 <code translate="no">base</code>，新建时的初始内容</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_review</code></th><td><code translate="no">review</code></td><td>批准 <code translate="no">head</code>、要求修改或只评论，可带 <code translate="no">lines</code>，即对差异中各行的评论</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_changes</code></th><td><code translate="no">files</code>、<code translate="no">next</code>、<code translate="no">head</code></td><td>用 <code translate="no">gh api</code> 读取第 <code translate="no">page</code> 页改动的文件</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_edit</code></th><td><code translate="no">changed</code></td><td>GitHub 上仍是 <code translate="no">before</code> 时，写入 <code translate="no">title</code> 和 <code translate="no">body</code></td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_state</code></th><td><code translate="no">state</code></td><td><code translate="no">gh pr close</code>；<code translate="no">open</code> 为真时 <code translate="no">gh pr reopen</code></td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_ready</code></th><td><code translate="no">is_draft</code></td><td><code translate="no">gh pr ready</code>，转为草稿时加 <code translate="no">--undo</code></td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_update</code></th><td><code translate="no">updated</code></td><td>在 GitHub 上把基础分支合并到该分支，前提是它的最新提交仍是 <code translate="no">head</code></td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_comment</code></th><td><code translate="no">url</code></td><td><code translate="no">gh pr comment</code>；带 <code translate="no">thread</code> 时回复该讨论串</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_thread</code></th><td><code translate="no">resolved</code></td><td>解决或重新打开一个审阅讨论串</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_merge</code></th><td><code translate="no">state</code></td><td><code translate="no">gh pr merge</code>；<code translate="no">when_ready</code> 加上 <code translate="no">--auto</code>，<code translate="no">cancel</code> 取消它；<code translate="no">queue</code> 进入或退出合并队列</td></tr>
+<tr><th scope="row"><code translate="no">git_pull_request_repair</code></th><td><code translate="no">repair</code></td><td>开关自动修复</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">GIT_OPTIONAL_LOCKS=0</code> 让状态读取不与用户的 git 争用。<code translate="no">GIT_TERMINAL_PROMPT=0</code> 让需要凭据的推送失败而不是挂起。</p>
+<p>窗口的逻辑在 <code translate="no">openprogram/state/worktree/pull_requests.py</code>，自动修复在 <code translate="no">openprogram/operations/pull_request_repair.py</code>：它是 forge 存储里的一条绑定，代表 <code translate="no">gh</code> 的登录而不是 GitHub App，尝试次数由拉取请求看护（watchdog）记录。</p>
 </details>
 
 <h2>实现状态</h2>
-<p>已实现，除了：PR 基础分支选择和草稿 PR；pull、push、fetch 控件；没有上游时相对默认分支的 ahead/behind。</p>
+<p>已实现，除了：Bitbucket 和 Azure DevOps 的拉取请求；pull、push、fetch 控件；没有上游时相对默认分支的 ahead/behind。</p>

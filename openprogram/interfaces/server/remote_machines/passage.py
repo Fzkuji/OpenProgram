@@ -44,15 +44,15 @@ from urllib.parse import quote, unquote
 from openprogram.host._platform.asyncio import run_in_background
 from openprogram.interfaces.server.owner_auth import _http_response, _websocket_response
 from openprogram.interfaces.server.remote_machines import links
-from openprogram.interfaces.server.remote_machines.http_proxy import (
-    _LOCAL_ONLY_PREFIXES, _STRIPPED_REQUEST_HEADERS, REMOTE_SESSION_HEADER,
-)
+from openprogram.interfaces.server.remote_machines.http_proxy import _STRIPPED_REQUEST_HEADERS, REMOTE_SESSION_HEADER
 from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
 
 _log = logging.getLogger(__name__)
 
 PREFIX = "/via"
 _PATH = re.compile(rb"^/via/([^/]+)(/.*)?$", re.S)
+#: How a computer signs devices in and lets them go. ``http_proxy`` keeps more here, for a page that names no computer.
+_SIGN_IN_PREFIXES = ("/api/auth/", "/api/devices/", "/api/remote-access")
 
 #: Headers of the client's own connection or sign-in. Its length and the conversation it names go on.
 _NOT_SENT_ON = (_STRIPPED_REQUEST_HEADERS - {"content-length", REMOTE_SESSION_HEADER}) | {
@@ -91,7 +91,8 @@ def _split(scope: dict) -> tuple[str, bytes]:
     found = _PATH.match(raw.split(b"?", 1)[0])
     if found is None:
         raise _Refused(404, "machine_unknown")
-    return unquote(found.group(1).decode("latin-1")), found.group(2) or b"/"
+    # An address kept from before two entries of that computer became one.
+    return links.current_id(unquote(found.group(1).decode("latin-1"))), found.group(2) or b"/"
 
 
 def _admit(scope: dict) -> tuple[str, bytes]:
@@ -105,7 +106,7 @@ def _admit(scope: dict) -> tuple[str, bytes]:
     named, query = unquote(path.decode("latin-1")), (scope.get("query_string") or b"").decode("latin-1")
     if REMOTE_HOP_HEADER in headers or named == PREFIX or named.startswith(PREFIX + "/"):
         raise _Refused(403, "passage_one_step")
-    if (named != "/api/auth/session" and (named + "/").startswith(_LOCAL_ONLY_PREFIXES)
+    if (named != "/api/auth/session" and (named + "/").startswith(_SIGN_IN_PREFIXES)
             # A path that is resolved on the way would not be the one judged here.
             or any(part in (".", "..") for part in named.split("/"))
             or any(_credential(headers) in text for text in (named, query, unquote(query)))):
@@ -198,6 +199,11 @@ def _sent_on(scope: dict, token: str) -> list[tuple[bytes, bytes]]:
             (REMOTE_HOP_HEADER.encode("latin-1"), b"1")]
 
 
+def _trusted(route: str, token: str) -> bool:
+    from openprogram.host.machines import proof  # Not before a passage is used: every process loads this module.
+    return proof.trusted(route, token)
+
+
 async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> None:
     machine_id, path = _admit(scope)
     routes, token = await asyncio.to_thread(_paired, machine_id)
@@ -222,6 +228,11 @@ async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> No
 
     async def exchange() -> None:
         for route in routes:
+            try:
+                if not await asyncio.to_thread(_trusted, route, token):
+                    continue
+            except httpx.HTTPError:
+                continue
             async with _client(httpx, route) as client:
                 request = httpx.Request(
                     scope["method"], httpx.URL(route).copy_with(raw_path=path + (b"?" + query if query else b"")),

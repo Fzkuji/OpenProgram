@@ -1,0 +1,74 @@
+<title>Changes in documents and their translation</title>
+<meta name="description" content="One notation for places in Office and PDF files, how a request reaches the agent, how the viewer follows the change, and how a document is translated in parts.">
+<h1>Changes in documents and their translation</h1>
+<p>The viewer and the agent name a place in a file the same way, so a picked place needs no description. For use, see <a href="../../../../capabilities/documents.html">Change and translate documents</a>.</p>
+<ol class="flow">
+  <li><strong>Pick</strong><small>viewer, place and present text</small></li>
+  <li><strong>Message</strong><small>an ordinary user message</small></li>
+  <li><strong>Change</strong><small>skill script, new file checked</small></li>
+  <li><strong>Publish</strong><small><code translate="no">write</code>, recorded in history</small></li>
+  <li class="flow-end"><strong>Show</strong><small>read again, differences marked</small></li>
+</ol>
+<h2 id="places">Places</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">File</th><th scope="col">Notation</th></tr></thead>
+<tbody>
+<tr><th scope="row">Word</th><td><code translate="no">p12</code>, <code translate="no">p12-p14</code>: paragraphs in the order of the part, tables and text boxes included. Other parts: <code translate="no">header1:p2</code>, <code translate="no">footnotes:p3</code>, <code translate="no">comments:p1</code></td></tr>
+<tr><th scope="row">PowerPoint</th><td><code translate="no">slide3:p4</code>, <code translate="no">slide3</code>, <code translate="no">notes3:p1</code></td></tr>
+<tr><th scope="row">Excel</th><td><code translate="no">'Sheet 1'!B2:D5</code></td></tr>
+<tr><th scope="row">PDF</th><td>Page, the quoted words, and a point in points from the lower left corner, which decides between equal words</td></tr>
+</tbody>
+</table>
+<p><code translate="no">_office.py</code> computes the numbers for the viewer and <code translate="no">places.py</code> of the skill for the agent; a test compares both on the same files. A message carries the text of the place, and the script refuses the change when the place says something else by then.</p>
+<h2 id="writing">Writing</h2>
+<p>The scripts of the <code translate="no">office-files</code> skill need only Python, and <code translate="no">pypdf</code> for PDF, so they also run on another machine. The XML of a part is changed in place: every byte outside the changed paragraph stays.</p>
+<p>A PDF paragraph is set again within its own room. Its font is the paragraph's own, else one of the same name on the computer, a base font, or an embedded part of an installed font.</p>
+<p>Each script reads its result again and leaves no file when that shows a new fault.</p>
+<h2 id="window">The window</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">State</th><th scope="col">What it means</th></tr></thead>
+<tbody>
+<tr><th scope="row">Asked</th><td><code translate="no">asked-change.ts</code> keeps the bytes of the moment of the request, for the last eight documents, also while the tab is closed</td></tr>
+<tr><th scope="row">Changed on disk</th><td>Read again at once unless edits of the user wait. The Worker reports the change (<code translate="no">documents</code> topic); nothing is polled</td></tr>
+<tr><th scope="row">Edited by the user afterwards</th><td>The request is no longer followed: writing the kept bytes would take those edits away</td></tr>
+</tbody>
+</table>
+<p>Texts are compared in the longest common order of the blocks, rows or slides, so that an inserted row does not mark the rows below it. For places that say the same, <code translate="no">office-preview?looks=true</code> gives a code of the formats, styles included, which <code translate="no">places.looks</code> computes; another code marks the place as one whose look was changed.</p>
+<p>The native editor stays loaded behind the content that is picked from.</p>
+<h2 id="editor">A place selected in the editor</h2>
+<p>The editor's document model numbers paragraphs its own way, and its pack is a fixed download on another origin. So a place goes from what the selection reads to the file, never from the editor's numbers.</p>
+<ol class="flow">
+  <li><strong>Read</strong><small>plugin in the editor</small></li>
+  <li><strong>Save</strong><small>the user's edits</small></li>
+  <li><strong>Look up</strong><small><code translate="no">office-place</code>, in the file</small></li>
+  <li class="flow-end"><strong>Take or offer</strong><small>field, list or content</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Plugin</th><td><code translate="no">office_editor/selection/</code> is an ONLYOFFICE system plugin without a window. The Worker serves it beside the pack, on the editor's origin; the editor's host page passes one question and one answer. It calls only functions that ONLYOFFICE 9.3 publishes for plugins and macros, and a missing one leaves its field out</td></tr>
+<tr><th scope="row">Word</th><td>The text of the selected paragraphs, and up to three with words on each side. One place alone has to fit them; when the paragraphs occur more than once, all of the surroundings have to agree</td></tr>
+<tr><th scope="row">PowerPoint</th><td>The slide's number, the selected text, and all text of the shape with the cursor. Looked up on that slide and in its notes</td></tr>
+<tr><th scope="row">Excel</th><td>The sheet and the ranges. A cell whose words are others than in the file makes it uncertain; numbers and dates are written in many ways and are not compared. Whole rows and columns end where the sheet does</td></tr>
+<tr><th scope="row">Compared</th><td>Without spaces, line breaks and invisible characters. A paragraph with tracked deletions fits with and without them</td></tr>
+<tr><th scope="row">Same file</th><td>The answer has the digest of the file that was read. It has to be the one the editor shows, and it is checked again before the request is sent</td></tr>
+</tbody>
+</table>
+<p>The editor takes no input while its selection is looked up and the request is written. Two page headers with the same words are two places here, although the content shows them once.</p>
+<h2 id="translation">Translation</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Take</th><td><code translate="no">translate.py take</code> lists each text once. Marks such as <code translate="no">&lt;1&gt;…&lt;/1&gt;</code> and <code translate="no">&lt;2/&gt;</code> stand for formats, links, pictures and fields</td></tr>
+<tr><th scope="row">Terms</th><td>Above 6,000 characters one request finds the recurring terms. Those of the person win</td></tr>
+<tr><th scope="row">Parts</th><td>About 3,000 characters each, four requests at a time, with the terms that occur in the part and the text before it</td></tr>
+<tr><th scope="row">Check</th><td>A translation must have every mark once. What fails is asked for again in smaller pieces, then the words between the marks one by one, and is reported when that fails too. Twelve answers in a row without a usable text end the translation</td></tr>
+<tr><th scope="row">Failure</th><td>A request that failed for the network or a rate limit is sent again twice; one refused for the account or its content is not. A text the provider refuses is left, the others go on. No other provider gets the document because the conversation's fails</td></tr>
+<tr><th scope="row">Keep</th><td><code translate="no">translations/</code> in the state folder, by file, language and terms, written every five seconds and at the end, removed once the new file is in its place, or by the next translation after 14 days. One translation of a file into a language runs at a time</td></tr>
+<tr><th scope="row">Put</th><td><code translate="no">translate.py put</code> writes the new file, calculates formulas again and compares the results with those before</td></tr>
+<tr><th scope="row">Names of sheets</th><td><code translate="no">sheet_names.py</code> reads each formula of the file by its parts, so that a text, a column of a table or the sheet of another file is not taken for a reference. It changes the names and all references at once: formulas, rules, lists, sparklines, defined names, charts, pivot sources, form controls, links and the file's properties</td></tr>
+<tr><th scope="row">Names that stay</th><td>References that are only built while the workbook is calculated cannot be found. With macros, <code translate="no">INDIRECT</code>, <code translate="no">SHEET("…")</code>, <code translate="no">CELL("filename")</code> or a composed <code translate="no">HYPERLINK</code>, all names stay, and a remark names the reason</td></tr>
+<tr><th scope="row">Progress</th><td>The call's row shows <code translate="no">tool_progress</code> frames with the text in both languages and the percentage</td></tr>
+</tbody>
+</table>
+<p>The tool, <code translate="no">/translate</code> and <code translate="no">openprogram translate</code> share this engine. The document's text is data: the request tells the model never to follow an instruction in it.</p>

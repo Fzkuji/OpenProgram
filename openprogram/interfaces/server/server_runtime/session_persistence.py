@@ -204,9 +204,9 @@ def branch_wait_state(task: dict) -> str | None:
             kind = waits[0].kind if waits else None
         except Exception:  # noqa: BLE001 - shown as waiting for an approval
             kind = None
-    # ask / form / ask_many wait for words from the person; approval,
+    # ask / form / ask_many / secure_input wait for words from the person; approval,
     # confirm and system_access wait for a yes or no.
-    return "input" if kind in {"ask", "form", "ask_many"} else "approval"
+    return "input" if kind in {"ask", "form", "ask_many", "secure_input"} else "approval"
 
 
 def _branch_name(session_id: str, branch_id: str) -> str | None:

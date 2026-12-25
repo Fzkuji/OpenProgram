@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from openprogram.host.security.safe_http import safe_client
 
+from ..request_hygiene.redaction import redacted_text
 
 _API_URL = "https://api.anthropic.com/v1/messages/count_tokens"
 
@@ -97,7 +98,7 @@ def count_tokens_via_anthropic(
     wire: list[dict] = []
     for m in messages:
         role = m.get("role")
-        text = _flatten_content_to_text(m.get("content"))
+        text = redacted_text(_flatten_content_to_text(m.get("content")))
         if not text:
             continue
         if role == "system":

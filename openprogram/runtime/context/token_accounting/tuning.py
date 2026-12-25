@@ -2,7 +2,8 @@
 
 Two settings trade tokens against each other in ways that depend on how one
 person works: the share of the window automatic compaction runs at
-(``context.auto_compact_percent``), and how long an Anthropic prompt cache
+(``context.auto_compact_percent``, at the latest at
+``context.auto_compact_token_limit``), and how long an Anthropic prompt cache
 lives (``models.prompt_cache_ttl``). Compacting sooner reads less on every
 call but pays for more summaries and for reading back what they left out;
 an hour's cache costs more to write and pays off only for someone who comes
@@ -18,10 +19,15 @@ plain input token (the catalog's prices, else the vendor's usual ratios),
 which is what both a subscription's quota and an API bill count. A setting
 is advised only when it saves at least :data:`SAME_COST` of the period.
 
+The same history says how often a resting conversation's five-minute cache
+is worth reading once more to keep it (:func:`refreshes_for`), which
+``conversation/cache_refresh.py`` does.
+
 After magpie's tune (yetone/magpie, MIT).
 """
 from __future__ import annotations
 
+import math
 import statistics
 import time
 from collections import defaultdict
@@ -54,6 +60,12 @@ SAME_COST = 0.03
 PERCENTS = tuple(range(50, 96, 5))
 FIVE_MINUTES_S = 300
 HOUR_S = 3600
+# A five-minute cache is refreshed this long after the request that last read
+# it, and for this long after the conversation came to rest.
+REFRESH_EVERY_S = 270
+REFRESH_FOR_S = 1800
+# Fewer pauses than this say too little about when the user comes back.
+MIN_PAUSES = 20
 # The cache lifetime applies to these APIs (explicit cache markers).
 CACHE_LIFETIME_APIS = frozenset({"anthropic-messages", "bedrock-converse-stream"})
 
@@ -68,6 +80,7 @@ class Call:
     api: str
     prompt: int  # all of it: input, cache read and cache write
     out: int
+    turn: str = ""  # the execution it is made in: calls of one are not a pause
 
 
 def calls_from(rows: Iterable[dict]) -> list[Call]:
@@ -86,6 +99,7 @@ def calls_from(rows: Iterable[dict]) -> list[Call]:
             api=str(r.get("api") or ""),
             prompt=int(prompt),
             out=int(r.get("output_tokens") or 0),
+            turn=str(r.get("execution_id") or ""),
         ))
     return out
 
@@ -170,6 +184,7 @@ class CompactionAdvice:
     low: float  # with ``best``
     curve: list[Point] = field(default_factory=list)
     facts: Facts = field(default_factory=Facts)
+    limit: int = 0  # the token limit ``current`` runs with, 0 for none
 
 
 @dataclass
@@ -284,10 +299,12 @@ def replay_compaction(
     return cost, made
 
 
-def _threshold(percent: int, window: int) -> int:
-    """The prompt automatic compaction runs at for ``percent`` of ``window``
-    (the engine counts the reply's reserve in the share)."""
-    return int(percent / 100 * window) - output_reserve_for(window)
+def _threshold(percent: int, window: int, limit: int = 0) -> int:
+    """The prompt automatic compaction runs at for ``percent`` of ``window``,
+    at the latest at ``limit`` tokens, 0 for none (the engine counts the
+    reply's reserve in both)."""
+    at = int(percent / 100 * window)
+    return (min(at, limit) if limit else at) - output_reserve_for(window)
 
 
 def _cheaper_enough(cost: float, low: float) -> bool:
@@ -295,9 +312,13 @@ def _cheaper_enough(cost: float, low: float) -> bool:
 
 
 def advise_compaction(
-    calls: list[Call], *, window: int, current: int, weigh: Weigh = weights_for,
+    calls: list[Call], *, window: int, current: int, limit: int = 0, own_limit: int = 0,
+    weigh: Weigh = weights_for,
 ) -> CompactionAdvice | None:
-    """The compaction share for one model's calls, or None with too little to go on."""
+    """The compaction share for one model's calls, or None with too little to
+    go on. ``limit`` is the token limit in effect beside ``current``;
+    ``own_limit`` the one the user set, which stays beside a share advised
+    (the default one goes once a share is set)."""
     ss = streams(calls)
     f = observe(ss)
     if f.calls < MIN_CALLS or window <= 0:
@@ -311,14 +332,14 @@ def advise_compaction(
     # over: keep half the summary's size, or twenty calls' growth, free
     floor = after + max(after // 2, 20 * f.growth)
 
-    def run(percent: int) -> Point:
+    def run(percent: int, limit: int) -> Point:
         cost, made = replay_compaction(
-            ss, max(after + 1, _threshold(percent, window)), after, base, rework, w, w.write
+            ss, max(after + 1, _threshold(percent, window, limit)), after, base, rework, w, w.write
         )
         return Point(percent=percent, cost=cost, compactions=made)
 
-    now = run(current)
-    curve = [run(p) for p in PERCENTS if _threshold(p, window) >= floor]
+    now = run(current, limit)
+    curve = [run(p, own_limit) for p in PERCENTS if _threshold(p, window, own_limit) >= floor]
     if not curve:
         return None
     low = min(p.cost for p in curve)
@@ -327,25 +348,81 @@ def advise_compaction(
     best = max((p for p in curve if p.cost <= low * 1.01), key=lambda p: p.percent)
     advice = CompactionAdvice(
         model=calls[0].model, window=window, current=current, best=current,
-        cost=now.cost, low=now.cost, curve=curve, facts=f,
+        cost=now.cost, low=now.cost, curve=curve, facts=f, limit=limit,
     )
     if _cheaper_enough(now.cost, best.cost):
         advice.best, advice.low = best.percent, best.cost
     return advice
 
 
-def replay_cache(ss: list[list[Call]], ttl_s: float, hour: bool, weigh: Weigh) -> float:
+def pauses(ss: list[list[Call]], now: float) -> list[float]:
+    """How long each conversation rested, where the five-minute cache came up
+    for a refresh; infinite for one not taken up again within
+    :data:`REFRESH_FOR_S`. A tool that ran long inside a turn is no pause."""
+    found: list[float] = []
+    for s in ss:
+        for before, after in zip(s, s[1:]):
+            gap = after.ts - before.ts
+            if gap > REFRESH_EVERY_S and not (before.turn and before.turn == after.turn):
+                found.append(gap)
+        if s and now - s[-1].ts > REFRESH_FOR_S:
+            found.append(math.inf)
+    return found
+
+
+def refreshes_for(rests: Sequence[float], read: float, write: float) -> int:
+    """How many times to read a resting conversation's cache to keep it.
+
+    ``read`` and ``write`` are what its prompt costs from the cache and
+    written again. Each refresh costs one read, and a user who comes back
+    while the cache is kept saves a write less a read. The count is the one
+    that would have saved most over ``rests``, 0 when none saves. With too
+    few of them it may spend up to a quarter of what an expired cache costs.
+    """
+    miss = write - read
+    if miss <= 0 or read < 0:
+        return 0
+    most = REFRESH_FOR_S // REFRESH_EVERY_S
+    if read:
+        most = min(most, int(miss / read))
+    if len(rests) < MIN_PAUSES:
+        return min(most, int(miss / (4 * read))) if read else most
+
+    def saved(count: int) -> float:
+        total = 0.0
+        for gap in rests:
+            total -= read * (count if math.isinf(gap) else min(count, gap // REFRESH_EVERY_S))
+            if FIVE_MINUTES_S < gap <= count * REFRESH_EVERY_S + FIVE_MINUTES_S:
+                total += miss
+        return total
+
+    return max(range(most + 1), key=lambda count: (saved(count), -count))
+
+
+def replay_cache(
+    ss: list[list[Call]], ttl_s: float, hour: bool, weigh: Weigh, *, now: float | None = None,
+) -> float:
     """What the conversations would have cost with the cache kept ``ttl_s``:
     a call within it of the one before reads what that one sent and writes
-    what it adds; one after it, or after a compaction, writes it all again."""
+    what it adds; one after it, or after a compaction, writes it all again.
+    With ``now``, a resting conversation's cache is refreshed as often as
+    :func:`refreshes_for` says, each time for a read of its prompt."""
     cost = 0.0
+    rests = pauses(ss, now) if now is not None else []
     for s in ss:
         w = weigh(s[0].model, s[0].api)
         write = w.write_hour if hour else w.write
         cost += s[0].prompt * write
+        count = refreshes_for(rests, w.read, write) if now is not None else 0
+        if now is not None and now - s[-1].ts > REFRESH_FOR_S:
+            cost += count * s[-1].prompt * w.read
         for i in range(1, len(s)):
             p, c = s[i - 1].prompt, s[i].prompt
-            if s[i].ts - s[i - 1].ts > ttl_s or _compacted(p, c):
+            gap, kept = s[i].ts - s[i - 1].ts, ttl_s
+            if count and not (s[i].turn and s[i].turn == s[i - 1].turn):
+                cost += min(count, gap // REFRESH_EVERY_S) * p * w.read
+                kept += count * REFRESH_EVERY_S
+            if gap > kept or _compacted(p, c):
                 cost += c * write
             elif c >= p:
                 cost += p * w.read + (c - p) * write
@@ -354,14 +431,18 @@ def replay_cache(ss: list[list[Call]], ttl_s: float, hour: bool, weigh: Weigh) -
     return cost
 
 
-def advise_cache(calls: list[Call], *, current: str, weigh: Weigh = weights_for) -> CacheAdvice | None:
-    """The prompt cache lifetime for the calls it applies to, or None with too little."""
+def advise_cache(
+    calls: list[Call], *, current: str, weigh: Weigh = weights_for, refreshed_until: float | None = None,
+) -> CacheAdvice | None:
+    """The prompt cache lifetime for the calls it applies to, or None with too
+    little. ``refreshed_until`` is now when resting conversations' five-minute
+    caches are refreshed, None when they are not."""
     applies = [c for c in calls if c.api in CACHE_LIFETIME_APIS]
     ss = streams(applies)
     f = observe(ss)
     if f.calls < MIN_CALLS:
         return None
-    short = replay_cache(ss, FIVE_MINUTES_S, False, weigh)
+    short = replay_cache(ss, FIVE_MINUTES_S, False, weigh, now=refreshed_until)
     hour = replay_cache(ss, HOUR_S, True, weigh)
     cost = hour if current == "1h" else short
     best, low = ("1h", hour) if hour < short else ("5m", short)
@@ -389,23 +470,28 @@ def tune(
     window_of: Callable[[str], int] = _window_of, weigh: Weigh = weights_for,
 ) -> Tuning:
     """Replay the settings on the user's calls of the last ``days``."""
-    from openprogram.state.settings import setting_value
+    from openprogram.state.settings import setting_is_stored, setting_value
 
     if ledger is None:
         from openprogram.models.usage.ledger import default_ledger as ledger
-    since = (time.time() if now is None else now) - days * 86400
+    now = time.time() if now is None else now
+    since = now - days * 86400
     calls = calls_from(ledger.calls(since=since, call_kinds=TURN_KINDS))
     result = Tuning(days=days)
     current = int(setting_value("context.auto_compact_percent"))
+    limit = int(setting_value("context.auto_compact_token_limit"))
+    own_limit = limit if setting_is_stored("context.auto_compact_token_limit") else 0
     by_model: dict[str, list[Call]] = defaultdict(list)
     for c in calls:
         by_model[c.model].append(c)
     for model, own in sorted(by_model.items()):
-        advice = advise_compaction(own, window=window_of(model), current=current, weigh=weigh)
+        advice = advise_compaction(own, window=window_of(model), current=current, limit=limit,
+                                   own_limit=own_limit, weigh=weigh)
         if advice is not None:
             result.compaction.append(advice)
     result.cache = advise_cache(
-        calls, current=str(setting_value("models.prompt_cache_ttl")), weigh=weigh
+        calls, current=str(setting_value("models.prompt_cache_ttl")), weigh=weigh,
+        refreshed_until=now if setting_value("models.prompt_cache_refresh") else None,
     )
     return result
 
@@ -422,6 +508,8 @@ __all__ = [
     "advise_compaction",
     "calls_from",
     "observe",
+    "pauses",
+    "refreshes_for",
     "replay_cache",
     "replay_compaction",
     "streams",

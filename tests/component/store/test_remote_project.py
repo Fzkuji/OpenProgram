@@ -8,13 +8,28 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
+import shutil
 import subprocess
 
 import pytest
 
 from openprogram.host import machines
+from openprogram.host.backend.base import long_command
 from openprogram.host.machines import here, status
 from openprogram.state.store.project import project_store as projects
+from tests.component.host.machine_stand_in import shell_folder
+
+
+def _there(path) -> str:
+    """How the shell names a folder of this computer: Git Bash writes ``C:\\x`` as ``/c/x``."""
+    drive, rest = os.path.splitdrive(os.path.realpath(path))
+    return f"/{drive[0].lower()}{rest}".replace("\\", "/") if drive else rest
+
+
+def _here(path: str) -> str:
+    """The folder ``path`` of the shell, as this computer names it."""
+    return f"{path[1].upper()}:{path[2:]}" if os.name == "nt" else path
 
 
 class _ShellHere:
@@ -29,13 +44,17 @@ class _ShellHere:
         self.commands.append(command)
         if self.down:
             return 255, b"", b"ssh: connect to host devbox port 22: Connection refused"
-        proc = subprocess.run(["bash", "-c", command], input=data or b"", capture_output=True,
-                              timeout=timeout, cwd=self.home, env={**os.environ, "HOME": self.home})
+        programs = os.pathsep.join([str(shell_folder()), os.environ.get("PATH", "")])
+        argv, script = long_command([str(shutil.which("bash", path=programs)), "-c", command])
+        proc = subprocess.run(argv, input=(script or b"") + (data or b""), capture_output=True,
+                              timeout=timeout, cwd=self.home, env={**os.environ, "HOME": _there(self.home), "PATH": programs})
         return proc.returncode, proc.stdout, proc.stderr
 
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
+    if shell_folder() is None:
+        pytest.skip("needs a POSIX shell")
     config = tmp_path / "config.json"
     config.write_text("{}", encoding="utf-8")
     os.chmod(config, 0o600)
@@ -49,19 +68,19 @@ def host(tmp_path, monkeypatch):
     status.forget()
     home = tmp_path / "devbox-home"
     (home / "app" / "src").mkdir(parents=True)
-    (home / "app" / "README.md").write_text("hello\n", encoding="utf-8")
+    (home / "app" / "README.md").write_bytes(b"hello\n")
     (home / "app" / "src" / "main.py").write_text("print(1)\n", encoding="utf-8")
     backend = _ShellHere(home)
     monkeypatch.setattr("openprogram.host.backend.backend_for", lambda machine: backend)
     machines.save_machine({"id": "devbox", "name": "Dev box",
-                           "connection": {"kind": "ssh", "target": "me@devbox", "workdir": str(home)}})
+                           "connection": {"kind": "ssh", "target": "me@devbox", "workdir": _there(home)}})
     yield backend
     status.forget()
 
 
 def test_a_folder_on_a_host_is_a_project_there(host):
     project = projects.resolve_project("app", machine_id="devbox")
-    folder = os.path.realpath(os.path.join(host.home, "app"))
+    folder = _there(os.path.join(host.home, "app"))
     assert (project.machine_id, project.path, project.name) == ("devbox", folder, "app")
     assert not projects.folder_is_here(project)
     assert machines.resolve_for_project(project).id == "devbox"
@@ -102,7 +121,7 @@ def test_a_local_folder_is_one_project_whatever_machine_runs_it(host, tmp_path):
 def test_browsing_a_hosts_folders(host):
     from openprogram.host.machines.remote import list_folders
     folder, names = list_folders(machines.get_machine("devbox"), "")
-    assert folder == os.path.realpath(host.home) and names == ["app"]
+    assert folder == _there(host.home) and names == ["app"]
     assert list_folders(machines.get_machine("devbox"), "missing") == (None, [])
 
 
@@ -137,9 +156,9 @@ def test_the_files_panel_reads_and_changes_the_folder_on_the_host(host):
     [project_trash] = os.listdir(files)
     with open(os.path.join(files, project_trash, "manifest.jsonl"), encoding="utf-8") as manifest:
         [entry] = [json.loads(line) for line in manifest]
-    assert entry["original_path"] == os.path.join(os.path.realpath(host.home), "app", "lib")
+    assert entry["original_path"] == posixpath.join(_there(host.home), "app", "lib")
     assert entry["kind"] == "directory"
-    assert os.listdir(os.path.join(entry["trash_path"], "")) == ["main.py"]
+    assert os.listdir(_here(entry["trash_path"])) == ["main.py"]
 
 
 def test_a_folder_on_the_host_does_not_go_into_itself(tmp_path):

@@ -12,6 +12,9 @@
 .linkedImpacts{flex:0 0 auto;border:1px solid var(--border);border-radius:var(--radius-full);padding:2px 7px;color:var(--text-muted);font-size:var(--fs-2xs);line-height:16px}
 .totals{display:flex;align-items:baseline;gap:4px;font-size:var(--fs-xs);font-weight:400;white-space:nowrap}
 .totals i,.counts i{font-style:normal;color:var(--accent-green)}.totals em,.counts em{font-style:normal;color:var(--accent-red)}
+/* Why the list can be incomplete, and who else worked in the folder. */
+.facts{flex:0 0 auto;display:grid;gap:2px;padding:6px 12px;border-bottom:1px solid var(--border);color:var(--text-muted);font-size:var(--fs-xs);line-height:18px}
+.facts p{margin:0;overflow-wrap:anywhere}
 .reviewing{flex:none;display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);color:var(--text-secondary);white-space:nowrap}
 .reviewing>svg{width:14px;height:14px}
 .elapsed{color:var(--text-muted)}

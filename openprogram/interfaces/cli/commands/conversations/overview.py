@@ -14,6 +14,7 @@ import time
 from typing import Any
 from urllib.parse import urlencode
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 from openprogram.interfaces.cli.terminal import ago, cells
@@ -28,6 +29,10 @@ COLUMN_GAP = 3
 _NAMES = {
     "needs_input": "Waiting for you", "failed": "Failed", "working": "Running", "unread": "Unread", "idle": "Idle",
     "today": "Today", "yesterday": "Yesterday", "week": "Past week", "earlier": "Earlier",
+}
+_NAMES_ZH = {
+    "needs_input": "等待你处理", "failed": "失败", "working": "正在运行", "unread": "未读", "idle": "空闲",
+    "today": "今天", "yesterday": "昨天", "week": "过去一周", "earlier": "更早",
 }
 
 
@@ -54,17 +59,17 @@ class Painter(terminal.Style):
             place = self.fit(" · ".join(x for x in (row["project"], row.get("machine")) if x), max(0, min(30, width // 3)))
         title = self.fit(row["title"], width - 2 - 5 - (cells(place) + 2 if place else 0))
         title = self.paint(title, "1" if row["state"] in ("needs_input", "failed") else "")
-        return f"{self.mark(row['state'])} {title}{'  ' + self.paint(place, '2') if place else ''}{self.paint(last.rjust(5), '2')}"
+        return f"{self.mark(row['state'])} {title}{'  ' + self.paint(place, '2') if place else ''}{self.paint(self.fit(last, 5, right=True), '2')}"
 
     def project(self, project: dict, width: int) -> list[str]:
         count = str(project["count"])
         figures = "".join(f" {self.mark(state)}" for state, key in (("working", "running"), ("needs_input", "attention")) if project[key])
         taken = len(count) + 1 + 2 * bool(project["running"]) + 2 * bool(project["attention"])
-        lines = [f"{self.paint(self.fit(project['name'] or 'No project', width - taken), '1')}{figures} {self.paint(count, '2')}"]
+        lines = [f"{self.paint(self.fit(project['name'] or tr('No project', '无项目'), width - taken), '1')}{figures} {self.paint(count, '2')}"]
         lines += [self.row(row, width) for row in project["rows"]]
         hidden = project["count"] - len(project["rows"])
         if hidden > 0:
-            lines.append(self.paint(self.fit(f"  {hidden} more", width), "2"))
+            lines.append(self.paint(self.fit(tr(f"  {hidden} more", f"  还有 {hidden} 个"), width), "2"))
         return lines
 
     def columns(self, blocks: list[tuple[int, Any]]) -> list[str]:
@@ -84,15 +89,16 @@ class Painter(terminal.Style):
 
     def lines(self, data: dict, *, live: bool, note: str = "") -> list[str]:
         totals = data["totals"]
-        head = [f"{self.paint(str(totals['all']), '1')} conversations", f"{self.mark('working')} {totals['running']} running",
-                f"{self.mark('needs_input')} {totals['attention']} need you"]
-        if self.width < 60:
-            head[0] = head[0].replace("conversations", "chats")
+        head = [f"{self.paint(str(totals['all']), '1')} {tr('conversations' if self.width >= 60 else 'chats', '个会话')}",
+                f"{self.mark('working')} {totals['running']} {tr('running', '个正在运行')}",
+                f"{self.mark('needs_input')} {totals['attention']} {tr('need you', '个等待你处理')}"]
         out = [("   " if self.width >= 60 else "  ").join(head)]
         if not live:
-            out.append(self.paint(note or "OpenProgram is not running: what runs now is not known.", "2"))
+            out.append(self.paint(note or tr("OpenProgram is not running: what runs now is not known.",
+                                             "OpenProgram 未运行：不知道现在有哪些会话在运行。"), "2"))
         if not data["sections"]:
-            return [*out, "", "Nothing matches." if data["show"] != "all" else "No conversations yet."]
+            return [*out, "", tr("Nothing matches.", "没有匹配的会话。") if data["show"] != "all"
+                    else tr("No conversations yet.", "还没有会话。")]
         names = data.get("machine_names") or {}
         only_here = data["group"] == "computer" and [s["key"] for s in data["sections"]] == ["local"]
         for section in data["sections"]:
@@ -100,17 +106,17 @@ class Painter(terminal.Style):
             if data["group"] == "computer":
                 # With this computer alone there is no computer to name, as in the sidebar.
                 if not only_here:
-                    name = "This computer" if section["key"] == "local" else section["name"]
+                    name = tr("This computer", "这台电脑") if section["key"] == "local" else section["name"]
                     away = section["connection"] in ("disconnected", "error")
-                    note = "not connected" if away else self.figures(section)
+                    note = tr("not connected", "未连接") if away else self.figures(section)
                     out += [f"{self.paint(name, '1;4')}  {self.paint(str(section['count']), '2')}  {note}".rstrip(), ""]
                 out += self.columns(list(enumerate(section["projects"])))
             else:
-                out.append(f"{self.paint(_NAMES[section['key']], '1')}  {self.paint(str(section['count']), '2')}")
+                out.append(f"{self.paint(tr(_NAMES[section['key']], _NAMES_ZH[section['key']]), '1')}  {self.paint(str(section['count']), '2')}")
                 out += [self.row({**row, "machine": names.get(row["machine_id"])}, self.width, where=True) for row in section["rows"]]
                 hidden = section["count"] - len(section["rows"])
                 if hidden > 0:
-                    out.append(self.paint(f"  {hidden} more", "2"))
+                    out.append(self.paint(tr(f"  {hidden} more", f"  还有 {hidden} 个"), "2"))
         return out
 
 
@@ -162,7 +168,8 @@ class Source:
             self.live = True
             return changed
         # Not running, restarting, or an older one without this list.
-        self.note = f"The running OpenProgram gave no live list ({status}); this is what is stored." if status else ""
+        self.note = tr(f"The running OpenProgram gave no live list ({status}); this is what is stored.",
+                       f"正在运行的 OpenProgram 没有给出实时列表（{status}），这里是已保存的内容。") if status else ""
         self.endpoint, self.digest = None, ""
         data = _stored(**self.query)
         changed = self.live or data != self.data
@@ -195,13 +202,16 @@ def _watch_screen(source: Source, names: dict[str, str]) -> None:
             size = shutil.get_terminal_size((100, 30))
             painter = _painter(out)
             painter.frame = None if still or not source.live else frame
-            note = source.note or "OpenProgram is not running: what runs now is not known. Waiting for it…"
+            note = source.note or tr("OpenProgram is not running: what runs now is not known. Waiting for it…",
+                                     "OpenProgram 未运行：不知道现在有哪些会话在运行。正在等待它启动…")
             lines = painter.lines({**source.data, "machine_names": names}, live=source.live, note=painter.plain(note))
             room = max(1, size.lines - 1)
             if len(lines) > room:
-                lines = [*lines[:room - 1], painter.dim(f"{len(lines) - room + 1} lines more: make the window taller or wider")]
+                lines = [*lines[:room - 1], painter.dim(tr(f"{len(lines) - room + 1} lines more: make the window taller or wider",
+                                                           f"还有 {len(lines) - room + 1} 行：请调高或调宽窗口"))]
             lines += [""] * (room - len(lines))
-            lines.append(painter.dim(painter.fit(time.strftime("%H:%M") + "  Ctrl+C to leave", size.columns - 1)))
+            lines.append(painter.dim(painter.fit(time.strftime("%H:%M") + tr("  Ctrl+C to leave",
+                                                                             "  Ctrl+C 退出"), size.columns - 1)))
             if size != shown_size:
                 out.write("\x1b[2J")
                 shown, shown_size = [], size
@@ -223,7 +233,7 @@ def _cmd_sessions_overview(*, group: str = "computer", show: str = "all", limit:
     """Print the overview, or keep it current with ``watch``: on a terminal as a
     live screen, with ``--json`` as one line per change for another program."""
     if limit < 0:
-        return emit_error("--limit cannot be negative", as_json=as_json, code=2)
+        return emit_error(tr("--limit cannot be negative", "--limit 不能为负数"), as_json=as_json, code=2)
     # A stored conversation that cannot be read logs a warning; over the list it is noise.
     logging.disable(logging.WARNING)
     source = Source(group, show, limit)
@@ -235,7 +245,8 @@ def _cmd_sessions_overview(*, group: str = "computer", show: str = "all", limit:
         print("\n".join(_painter(sys.stdout).lines({**source.data, "machine_names": _machine_names()}, live=source.live, note=source.note)))
         return 0
     if not as_json and not sys.stdout.isatty():
-        return emit_error("--watch draws on a terminal; add --json to follow the list from a program", code=2)
+        return emit_error(tr("--watch draws on a terminal; add --json to follow the list from a program",
+                             "--watch 只能在终端中显示；要在程序中跟踪列表，请加 --json"), code=2)
     try:
         if as_json:
             while True:

@@ -38,6 +38,26 @@ PENDING_BYTES = 1024 * 1024
 STORE_SECONDS = 20.0
 _READ_BYTES = 64 * 1024
 
+#: What stands in the record for a value typed through the protected form.
+HIDDEN = "••••".encode()
+#: Output that ends in the beginning of such a value waits this long for the rest of it.
+HIDDEN_WAIT_SECONDS = 0.2
+#: A value of fewer bytes than this also occurs in ordinary output ("42"), so
+#: it is hidden only while the terminal may still echo it.
+SHORT_HIDDEN_BYTES = 4
+SHORT_HIDDEN_SECONDS = 10.0
+
+
+def begins_at_end(data: bytes, values) -> int:
+    """How many bytes at the end of ``data`` are the beginning of one of ``values``."""
+    longest = 0
+    for value in values:
+        for size in range(min(len(value) - 1, len(data)), longest, -1):
+            if data.endswith(value[:size]):
+                longest = size
+                break
+    return longest
+
 
 def omitted(count: int) -> bytes:
     """What stands where ``count`` bytes of output are not kept."""
@@ -145,6 +165,8 @@ class OutputPump:
         self._pending = bytearray()
         self._ended = False
         self._reading = True
+        # Values kept out of the record, each with the time until which it is hidden.
+        self._hidden: dict[bytes, float] = {}
         #: The name of the exception that ended reading or storing early.
         self.error: str | None = None
         self._threads = [threading.Thread(target=work, daemon=True, name=name)
@@ -175,15 +197,44 @@ class OutputPump:
         """Whether more output may still arrive."""
         return self._reading
 
+    def hide(self, value: bytes) -> None:
+        """Keep ``value`` out of what is stored from now on: the terminal echoes
+        what is typed unless the program turned that off. It is held in this
+        process's memory only, until the command ends."""
+        if value:
+            with self._changed:
+                self._hidden[value] = (time.monotonic() + SHORT_HIDDEN_SECONDS
+                                       if len(value) < SHORT_HIDDEN_BYTES else float("inf"))
+
+    def _without_hidden(self, chunk: bytes) -> tuple[bytes, bytes]:
+        """``chunk`` as it is stored, and the end of it that may be the
+        beginning of a hidden value whose rest was not read yet."""
+        now = time.monotonic()
+        self._hidden = {value: until for value, until in self._hidden.items() if until > now}
+        values = sorted(self._hidden, key=len, reverse=True)
+        for value in values:
+            chunk = chunk.replace(value, HIDDEN)
+        held = begins_at_end(chunk, values)
+        return chunk[:len(chunk) - held], chunk[len(chunk) - held:]
+
     def _store_all(self) -> None:
         due = 0.0
+        held = b""
         try:
             while True:
                 with self._changed:
-                    while not self._pending and not self._ended:
+                    if held and not self._pending and not self._ended:
+                        self._changed.wait(HIDDEN_WAIT_SECONDS)
+                    # Nothing followed it in time, so it is ordinary output.
+                    waited, held = (held, b"") if held and not self._pending else (b"", held)
+                    while not waited and not self._pending and not self._ended:
                         self._changed.wait()
-                    if not self._pending:
+                    if not waited and not self._pending:
                         return
+                if waited:
+                    self._store(waited)
+                    continue
+                with self._changed:
                     while not self._ended and len(self._pending) < FLUSH_BYTES:
                         left = due - time.monotonic()
                         if left <= 0:
@@ -191,8 +242,13 @@ class OutputPump:
                         self._changed.wait(left)
                     chunk = bytes(self._pending)
                     self._pending.clear()
+                    if self._hidden:
+                        chunk, held = self._without_hidden(held + chunk)
+                    elif held:
+                        chunk, held = held + chunk, b""
                     self._changed.notify_all()
-                self._store(chunk)
+                if chunk:
+                    self._store(chunk)
                 due = time.monotonic() + FLUSH_SECONDS
         except Exception as exc:
             with self._changed:

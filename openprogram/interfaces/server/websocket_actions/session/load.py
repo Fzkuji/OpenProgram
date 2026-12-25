@@ -123,6 +123,17 @@ _active_trace: contextvars.ContextVar[_LoadTrace | None] = contextvars.ContextVa
 )
 
 
+def _continued(session_row: dict) -> dict | None:
+    """``{"on": …, "from": …}`` of ``operations/own_computers``, None for a conversation that never moved."""
+    extra = session_row.get("extra_meta") or {}
+    on, origin = (extra.get(name) or session_row.get(name) for name in ("continued_on", "continued_from"))
+    if not isinstance(on, dict) and not isinstance(origin, dict):
+        return None
+    shown = ("computer", "machine_id", "session_id")
+    return {"on": {key: on.get(key) or "" for key in shown} if isinstance(on, dict) else None,
+            "from": {key: origin.get(key) or "" for key in ("computer", "session_id")} if isinstance(origin, dict) else None}
+
+
 def _branched_from(session_row: dict) -> dict | None:
     """``{"session_id", "msg_id", "title", "exists", "at_msg_id",
     "msg_preview"}`` for a branched session, else None.
@@ -170,6 +181,15 @@ def _session_todos(session_id: str) -> list:
         return _todos.load(session_id)
     except Exception:
         return []
+
+
+def _session_research(session_id: str, branch_id: str | None) -> dict | None:
+    try:
+        from openprogram.programs.tools.knowledge.research import control, state
+        item = control.current(session_id, branch_id)
+        return state.summary(item) if item else None
+    except Exception:  # noqa: BLE001 - the conversation opens without it
+        return None
 
 
 def _session_todo_plans(session_id: str) -> list:
@@ -438,6 +458,8 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         # "Fork from here": the transcript's "Copied from" / "Branched
         # from" banner.
         "branched_from": _branched_from(_db_sess),
+        # It went on at another computer of the person, or came from one.
+        "continued": _continued(_db_sess),
         "context_tree": tree_data,
         "provider_info": _provider_info_from_snapshot(_db_sess),
         **({"agent_settings": _agent_settings} if _agent_settings is not None else {}),
@@ -451,6 +473,8 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
         # Session goal (/goal) — the composer's GoalChip hydrates
         # from this on load; live changes ride goal_update frames.
         "goal": history_projection((_db_sess.get("extra_meta") or {}).get("goal"), session_id),
+        # The research (/research) of the selected branch; live changes ride research_update frames.
+        "research": _session_research(session_id, _db_sess.get("active_branch_id")) if reads("research") else None,
         # The task lists drawn under the turns that changed the plan
         # hydrate from these; live changes ride todos_update frames.
         "todos": _session_todos(session_id) if reads("todos") else [],
@@ -464,6 +488,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
             "permission_version": _permission_state["version"],
             "harness": _db_sess.get("harness"),
             "harness_agent": _db_sess.get("harness_agent"),
+            "knowledge": _db_sess.get("knowledge"),
             **({"external_permission_preset": _ag_preset} if _is_ag else {}),
             "additional_working_dirs": run_cfg.additional_working_dirs,
             **_sandbox_ui(run_cfg.sandbox_enabled),

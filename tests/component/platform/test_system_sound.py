@@ -6,6 +6,7 @@ buffers the way the stream's output does, and a fake clock says when.
 from __future__ import annotations
 
 import io
+import sys
 import threading
 import wave
 from array import array
@@ -146,6 +147,137 @@ def test_screen_capture_source_is_unsupported_off_macos_and_without_pyobjc(monke
     with pytest.raises(system_audio.Unavailable) as missing:
         system_audio.ScreenCaptureSource().start(lambda data: None)
     assert missing.value.reason == "unsupported" and "ScreenCaptureKit" in missing.value.message
+
+
+def test_windows_records_everything_through_process_loopback(monkeypatch):
+    from openprogram.host._platform import process_loopback_audio
+
+    opened = []
+
+    class Loopback:
+        def __init__(self, pid, sink, on_failure):
+            opened.append((pid, sink))
+
+        def start(self):
+            opened.append("started")
+
+        def stop(self):
+            opened.append("stopped")
+
+    monkeypatch.setattr(system_audio.sys, "platform", "win32")
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: system_audio.WINDOWS_BUILD)
+    monkeypatch.setattr(system_audio, "_installed", lambda module: module == "comtypes")
+    monkeypatch.setattr(process_loopback_audio, "ProcessLoopback", Loopback)
+    assert system_audio.support() == {"available": True, "reason": ""}
+    source = system_audio.default_source()
+    source.start(print)
+    source.stop()
+    assert opened == [(None, print), "started", "stopped"]
+
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: 18363)
+    assert not system_audio.support()["available"]
+    with pytest.raises(system_audio.Unavailable) as old:
+        system_audio.default_source().start(print)
+    assert old.value.reason == "unsupported" and "version 2004" in old.value.message
+
+
+def test_one_program_is_recorded_alone_on_windows(monkeypatch):
+    from openprogram.host._platform import playing_programs, process_loopback_audio
+
+    opened = []
+    monkeypatch.setattr(process_loopback_audio, "ProcessLoopback", lambda pid, sink, on_failure: type(
+        "Loopback", (), {"start": lambda self: opened.append(pid), "stop": lambda self: None})())
+    monkeypatch.setattr(system_audio.sys, "platform", "win32")
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: system_audio.WINDOWS_BUILD)
+    monkeypatch.setattr(system_audio, "_installed", lambda module: module == "comtypes")
+    monkeypatch.setattr(playing_programs, "running", lambda program: 42 if program == "42:7" else None)
+    system_audio.default_source("42:7").start(print)
+    assert opened == [42]
+    with pytest.raises(system_audio.Unavailable) as gone:
+        system_audio.default_source("43:7").start(print)
+    assert gone.value.reason == "program" and opened == [42], "never the whole computer instead"
+
+    monkeypatch.setattr(playing_programs, "list_programs", lambda: [playing_programs.Program("42:7", "Zoom", True)])
+    assert system_audio.programs() == {"available": True, "reason": "", "programs": [
+        {"id": "42:7", "name": "Zoom", "playing": True}], "computer": True}
+    monkeypatch.setattr(system_audio.sys, "platform", "darwin")
+    assert system_audio.programs()["reason"] == system_audio.ONE_PROGRAM_UNSUPPORTED
+    assert system_audio.programs()["computer"] is False, "without ScreenCaptureKit only the microphone"
+    with pytest.raises(system_audio.Unavailable):
+        system_audio.default_source("42:7")
+
+
+def test_sound_is_traced_to_the_program_the_user_knows():
+    from openprogram.host._platform import playing_programs
+
+    processes = {4: (0, "explorer.exe"), 10: (4, "chrome.exe"), 11: (10, "chrome.exe"), 20: (4, "ms-teams.exe"),
+                 21: (20, "msedgewebview2.exe"), 22: (21, "msedgewebview2.exe"), 30: (4, "gone.exe"), 40: (999, "zoom.exe")}
+    images = {10: ("C:\\Chrome\\chrome.exe", 1), 20: ("C:\\Teams\\ms-teams.exe", 2), 40: ("", 4)}
+    found = playing_programs._named([(11, False), (22, True), (30, True), (40, False), (11, False)], processes,
+                                    lambda pid: images.get(pid, ("", 0)), lambda path: "Google Chrome" if "Chrome" in path else "")
+    assert [(item.id, item.name, item.playing) for item in found] == [
+        ("20:2", "ms-teams", True), ("10:1", "Google Chrome", False), ("40:4", "zoom", False)]
+    assert playing_programs.running("no id") is None
+
+
+def test_a_recording_names_its_program_and_says_when_it_ended(tmp_path, monkeypatch):
+    from openprogram.host._platform import playing_programs
+    from openprogram.programs._host.ui import audio as recordings
+
+    alive = {"42:7"}
+    monkeypatch.setattr(recordings, "_program_name", lambda program: "Zoom" if program else "")
+    monkeypatch.setattr(playing_programs, "running", lambda program: 42 if program in alive else None)
+    asked = []
+    recording = recordings.Recording({"id": "i"}, {"id": "a", "recording": {"ingest": "x"}}, "k", "f", ("system",), 60,
+                                     system_source=lambda program: asked.append(program) or FakeSource(), program="42:7")
+    recording._start_system()
+    try:
+        status = recording.status()
+        assert asked == ["42:7"]
+        assert (status["system_audio"], status["system_audio_program"], status["system_audio_program_ended"]) == ("recording", "Zoom", False)
+        alive.clear()
+        assert recording.status()["system_audio_program_ended"] is True
+    finally:
+        recording._system.cancel()
+
+    def refused(program):
+        raise system_audio.Unavailable("unsupported", "older Windows")
+    other = recordings.Recording({"id": "i"}, {"id": "a", "recording": {"ingest": "x"}}, "k", "f", ("system",), 60,
+                                 system_source=refused, program="42:7")
+    other._start_system()
+    assert (other.status()["system_audio"], other.status()["system_audio_reason"]) == ("unavailable", "unsupported")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="process loopback is a part of Windows")
+def test_sound_that_ends_during_the_recording_is_told_and_what_it_had_is_kept(monkeypatch):
+    """The Windows Audio service restarts: the capture fails after it had started."""
+    from openprogram.host._platform import process_loopback_audio
+    from openprogram.programs._host.ui import audio as recordings
+
+    fail = threading.Event()
+
+    def capture(loopback, _kernel32, _event):
+        loopback._sink(samples(1.5))
+        loopback._ready.set()
+        assert fail.wait(10)
+        raise OSError("the device is gone")
+
+    monkeypatch.setattr(process_loopback_audio.ProcessLoopback, "_capture", capture)
+    monkeypatch.setattr(system_audio, "_windows_build", lambda: system_audio.WINDOWS_BUILD)
+    recording = recordings.Recording({"id": "i"}, {"id": "a", "recording": {"ingest": "x"}}, "k", "f", ("system",), 60,
+                                     system_source=system_audio.ProcessLoopbackSource)
+    chunks, changed = [], threading.Event()
+    monkeypatch.setattr(recording, "take", lambda track, seq, t_ms, data, suffix: chunks.append((seq, 0, data)))
+    recording._start_system()
+    assert recording.status()["system_audio"] == "recording"
+    monkeypatch.setattr(recording, "_changed", changed.set)
+    fail.set()
+    assert changed.wait(10)
+    status = recording.status()
+    assert (status["system_audio"], status["system_audio_reason"]) == ("unavailable", "error")
+    assert status["system_audio_message"] == "it ended during the recording: the device is gone"
+    recording._system.stop()
+    assert durations(chunks) == [(0, 0, 1500)]
 
 
 def test_screen_capture_errors_are_told_apart(monkeypatch):

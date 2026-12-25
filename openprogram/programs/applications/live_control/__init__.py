@@ -15,10 +15,10 @@ from __future__ import annotations
 TITLE = "Live Control"
 DESCRIPTION = (
     "Stream your screen and voice so an agent can watch, annotate, "
-    "and act on your Mac in real time."
+    "and act on your computer in real time."
 )
 TITLE_ZH = "实时控制"
-DESCRIPTION_ZH = "实时共享屏幕与语音，让 Agent 边看边听、即时标注并操控你的 Mac。"
+DESCRIPTION_ZH = "实时共享屏幕与语音，让 Agent 边看边听、即时标注并操控你的电脑。"
 ICON = "live-control"
 
 

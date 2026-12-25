@@ -383,6 +383,7 @@ def test_claude_code_is_given_its_picked_servers_and_they_go_on_disconnect(tmp_p
     from tests.component.providers.gateway.test_agent_claude_code_env import ROWS, _off, _on
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -510,13 +511,16 @@ def test_a_request_is_masked_before_routing_and_its_reply_restored(monkeypatch) 
     from openprogram.models.gateway import masking
     from openprogram.models.providers.request_hygiene import redaction
     from openprogram.models.providers.types import Context, EventTextDelta, EventTextEnd, EventTextStart, UserMessage
-    secret = "sk-ant-api03-" + "x" * 40
+    secret = "sk-ant-api03-" + "Zk4vQ9tLw2Rb7XcN" * 3
+    monkeypatch.setattr(redaction, "_placeholder_key", lambda: b"k" * 32)
     context = Context(messages=[UserMessage(content=f"my key is {secret}", timestamp=0)])
     monkeypatch.setattr(redaction, "redaction_enabled", lambda: False)
     assert asyncio.run(masking.masked(context)) == (context, None)
     monkeypatch.setattr(redaction, "redaction_enabled", lambda: True)
     sent, vault = asyncio.run(masking.masked(context))
     assert secret not in sent.messages[0].content and vault
+    raw, kept = asyncio.run(masking.masked_json({"input": [{"role": "user", "content": f"my key is {secret}"}]}, "codex"))
+    assert secret not in str(raw) and kept
     placeholder = sent.messages[0].content.split("is ")[1]
 
     async def upstream():

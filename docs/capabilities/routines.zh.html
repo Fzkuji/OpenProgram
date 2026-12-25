@@ -1,0 +1,89 @@
+<title>Routine</title>
+<meta name="description" content="把做完的工作存成带输入、步骤和检查的 routine，换输入重复运行、定时运行或分享。">
+<h1>Routine</h1>
+<p>Routine 是把做过一次的工作写下来，让 Agent 能重复：每次会变的内容、步骤、如何判断做成了，以及你的修正。</p>
+<h2 id="save">保存</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">来源</th><th scope="col">方法</th></tr></thead>
+<tbody>
+<tr><th scope="row">一个对话</th><td>对话菜单里的<strong>存为 routine</strong>、<code translate="no">/routine save</code>，或说“把这个存成 routine”。运行中会等到运行结束。</td></tr>
+<tr><th scope="row">一次演示</th><td><strong>技能 → Routine → 演示一遍</strong>：在 App 的浏览器里做一遍。见<a href="#show-once">演示一遍</a></td></tr>
+<tr><th scope="row">一个文件</th><td><strong>导入 routine</strong>。Agent 会照其内容做，所以保存之前会完整显示。不可见的字符会去掉，不属于 routine 任何部分的行会列出来。</td></tr>
+</tbody></table>
+<p>Agent 用 <code translate="no">save_routine</code> 工具写 routine，会影响结果的不清楚之处会先问你。回复下方的卡片可以打开或运行它。</p>
+<h2 id="run">运行、修改、定时、分享</h2>
+<p>都在<strong>技能</strong>页的 <strong>Routine</strong> 标签，桌面 App、浏览器和手机上都有。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>运行</strong></th><td>询问输入，然后开始一个新对话。留空的字段使用默认值；没有默认值的必填。停止方法和其他运行一样。</td></tr>
+<tr><th scope="row"><strong>修改</strong></th><td>以表单或以文件文本修改。打开之后 routine 又有变化时不会覆盖，对话框会提供当前版本。<strong>撤销上一次修改</strong>可撤销最近的一次修改，包括 Agent 做的；再点一次则恢复该修改。</td></tr>
+<tr><th scope="row"><strong>定时运行</strong></th><td>每天、每个工作日、每周、每月，或 cron 表达式，并设定这些运行的输入。每次运行是一个新对话。在这里或在<strong>任务 → 定时任务</strong>暂停或删除。</td></tr>
+<tr><th scope="row"><strong>下载用于分享</strong></th><td>一个文件 <code translate="no">&lt;name&gt;.routine.md</code>，不含你的定时。其中有看起来像密钥或密码的内容时会提醒。</td></tr>
+<tr><th scope="row"><strong>删除</strong></th><td>确认后删除 routine 和它的定时，无法撤销。</td></tr>
+</tbody></table>
+<h3 id="corrections">修正</h3>
+<p>运行中或之后说“下次去掉机器人账号”。Agent 会把它存进 routine，修正优先于步骤。之前的修正、输入、检查和定时都保留。</p>
+<h3 id="schedule-in-words">用一句话定时</h3>
+<p>说“每周一 9 点做这个”也会定时。在对话里设定的定时在该对话中继续；在页面上设定的每次开始新对话。到时间时 OpenProgram 必须在运行。</p>
+<h2 id="show-once">演示一遍</h2>
+<p>在桌面 App 里，任何系统都可以。在 App 的浏览器里把任务做一遍并录下来，Agent 把录制写成 routine。</p>
+<ol>
+<li>填写起始页面；留空则使用已打开的网页标签。</li>
+<li>做这件事。录制期间窗口上方有一条带红点的录制条：时长、步数、麦克风、<strong>丢弃录制</strong>和<strong>停止录制</strong>。说出下次会变的内容。</li>
+<li>点<strong>停止录制</strong>：在录制条、Routine 标签页或命令面板里都可以。录制在一个新对话里等待。可加一句话，然后发送；在那里移除则会删除录制。</li>
+</ol>
+<table class="stack fixed">
+<thead><tr><th scope="col">录制</th><th scope="col">不录制</th></tr></thead>
+<tbody>
+<tr><td>在你查看的网页标签里打开的页面、按下的控件、填写或选择的内容</td><td>后台标签（例如 Agent 正在使用的）和其他程序</td></tr>
+<tr><td>控件的角色和名称，例如<em>按钮“保存”</em>，从不记录位置</td><td>在密码、一次性验证码和卡号字段里输入的内容，只记录你填写过。没有任何标记表明其中是秘密的字段会被录制</td></tr>
+<tr><td>点击时的页面截图</td><td>密码以明文显示时，或在嵌入页面里操作之后的截图</td></tr>
+<tr><td>你使用了页面中的哪个嵌入页面（例如付款表单）</td><td>嵌入页面里的步骤</td></tr>
+</tbody></table>
+<p class="note">地址里的登录数据和形似密钥的内容会去掉。录制保存在 <code translate="no">~/.openprogram/recordings/</code>；发送时模型得到步骤和最多 12 张截图。一次录制最长十分钟。</p>
+<p class="note">如果期间 App 退出，已录制的内容不会丢失：routine 列表下方的<strong>尚未使用的录制</strong>列出每个从未发送的录制，可以查看步骤、<strong>在新对话中使用</strong>或删除。已发送的录制会随最后一个显示它的会话一起删除；<a href="../server/storage.zh.html#recordings">设置 → 存储</a>列出全部录制。</p>
+<p class="note">录制由应用 <strong>Workflow Recording</strong> 完成；在<strong>应用</strong>页关闭后没有这个按钮。手机和普通浏览器里没有这个按钮，因为只有 App 自己的网页标签能录制。要录制其他程序（macOS），见<a href="workflows/recording.zh.html">录制工作流</a>。</p>
+<h3 id="step-no-longer-fits">页面变了之后</h3>
+<p>Agent 在浏览器里重复录制的步骤，并检查每一步的结果。遇到第一个不再适用的步骤时：</p>
+<ol>
+<li>这一串操作停止。Agent 能看到哪些步骤已完成、哪一步失败以及当前的页面。</li>
+<li>它用别的方法达到同样的结果并继续；分不清指的是哪个控件时会问你。</li>
+<li>结束时说明哪一步变了，以便修正 routine。</li>
+</ol>
+<h2 id="commands">命令</h2>
+<p>在任何客户端的对话里，包括终端和聊天渠道：</p>
+<pre translate="no" tabindex="0"><code>/routine                          the saved routines
+/routine save [notes]             save the work of this conversation
+/routine run weekly-report client="Ada Co"
+/routine show weekly-report
+/routine schedule weekly-report "0 9 * * 1" client="Ada Co"
+/routine schedule weekly-report off
+/routine undo weekly-report       take the last change back
+/routine export weekly-report [FILE]
+/routine import FILE [--save]     show a shared routine; --save keeps it
+/routine remove weekly-report</code></pre>
+<p>命令行用 <code translate="no">openprogram routines</code> 做同样的事，保存对话除外：<a href="../interfaces/cli.zh.html">命令行</a>。</p>
+<h2 id="the-file">文件</h2>
+<p>Routine 是一个<a href="skills.zh.html">技能</a>，位于 <code translate="no">~/.openprogram/skills/routines/&lt;name&gt;/SKILL.md</code>。因此 Agent 能认出适用的请求，备份包含它，你也可以在任何地方编辑：</p>
+<pre translate="no" tabindex="0"><code>---
+name: weekly-report
+description: Saved routine. Writes the weekly report of a client.
+---
+
+# Weekly report
+
+## Inputs
+- `client`: whose numbers
+- `week` (default `last`): which week
+
+## Steps
+1. Open the orders of {client} for {week}.
+2. Write the totals to report-{client}.md.
+
+## Checks
+- The file has one row for each day.
+
+## Corrections from the user
+- Leave out test orders.</code></pre>
+<p class="note">表单无法显示的内容会保留，这样的 routine 以文本方式修改。只有所有者或替所有者工作的 Agent 能定时。</p>

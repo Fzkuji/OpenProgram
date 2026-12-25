@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.host._platform.command_shell import msys_path
 from openprogram.host.backend.base import RunResult, long_command, run_client
 from openprogram.host.backend.docker import DockerBackend
 from openprogram.host.backend.local import LocalBackend
@@ -26,6 +27,8 @@ from openprogram.host.sandbox import recoverable_delete as rd
 from openprogram.host.sandbox import remote_delete
 
 GIT = shutil.which("git")
+#: A host reached over SSH has its own Python 3; here it is the one POSIX programs find, which Windows lacks.
+POSIX_PYTHON = os.name != "nt"
 SHELLS = [shell for shell in ("dash", "bash", "zsh", "sh") if shutil.which(shell)]
 
 
@@ -57,10 +60,9 @@ def _tree(root: Path) -> None:
     (root / "empty").mkdir()
 
 
-DELETIONS = (
-    "rm a.txt && rm -rf d 'b c.txt' missing && rmdir empty && "
-    "find . -name 't*' -delete && "
-    "python3 -c \"import os, shutil; open('py', 'w'); os.remove('py'); os.makedirs('pt/x'); shutil.rmtree('pt')\""
+DELETIONS = "rm a.txt && rm -rf d 'b c.txt' missing && rmdir empty && find . -name 't*' -delete"
+PYTHON_DELETIONS = (
+    " && python3 -c \"import os, shutil; open('py', 'w'); os.remove('py'); os.makedirs('pt/x'); shutil.rmtree('pt')\""
 )
 
 
@@ -72,13 +74,13 @@ def test_an_ssh_hosts_deletions_go_to_its_own_trash_and_come_back(state, shell):
     host = _SshHere(home, shell)
 
     with rd.bind_trash_scope("s1", "e1", kind="turn"):
-        result = host.run(DELETIONS, timeout=60, cwd=str(work))
+        result = host.run(DELETIONS + (PYTHON_DELETIONS if POSIX_PYTHON else ""), timeout=60, cwd=str(work))
     assert result.exit_code == 0, result.stderr
     assert sorted(os.listdir(work)) == []
 
     records = remote_delete.list_on_machine(host, where="ssh:devbox")
     names = sorted(os.path.basename(record["original_path"]) for record in records)
-    assert names == ["a.txt", "b c.txt", "d", "empty", "pt", "py", "t1", "t2"]
+    assert names == ["a.txt", "b c.txt", "d", "empty", *(["pt", "py"] if POSIX_PYTHON else []), "t1", "t2"]
     assert {record["status"] for record in records} == {"available"}
     assert records[0]["origin"] == {"kind": "turn", "machine": "me@devbox"}
 
@@ -136,6 +138,7 @@ def test_an_ssh_host_with_gnu_find_keeps_a_pruned_folder(state, monkeypatch):
         assert done.exit_code == 0, done.stderr
 
 
+@pytest.mark.skipif(not POSIX_PYTHON, reason="the stand-in for the SSH host has no python3 here")
 def test_a_python_program_on_an_ssh_host_removes_an_empty_folder(state):
     home = state / "home"
     work = home / "work"
@@ -182,7 +185,7 @@ def test_git_clean_on_a_remote_host_moves_untracked_files_to_the_trash(state, sh
     repo = home / "repo"
     repo.mkdir(parents=True)
     host = _SshHere(home, shell)
-    assert host.run(f"{shlex.quote(GIT)} init -q .", timeout=30, cwd=str(repo)).exit_code == 0
+    assert host.run("git init -q .", timeout=30, cwd=str(repo)).exit_code == 0
     (repo / "u1").write_text("u")
     (repo / "ud").mkdir()
     (repo / "ud" / "f").write_text("f")
@@ -197,6 +200,7 @@ def test_git_clean_on_a_remote_host_moves_untracked_files_to_the_trash(state, sh
     assert names == ["u1", "ud"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="node of Windows starts no shell script, which a host reached over SSH has as its rm")
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_node_deletions_on_a_remote_host_go_to_the_trash(state):
     home = state / "home"
@@ -216,7 +220,8 @@ def test_node_deletions_on_a_remote_host_go_to_the_trash(state):
 
 class _ContainerHere(DockerBackend):
     """A conversation container that is a local shell: the trash folder is
-    this computer's, as the real container mounts it."""
+    this computer's, as the real container mounts it. On Windows the shell is
+    Git Bash, which finds drive C at ``/c`` where a container has ``/mnt/c``."""
 
     def _ensure_container(self):
         os.makedirs(self.trash_dir, exist_ok=True)
@@ -232,6 +237,9 @@ class _ContainerHere(DockerBackend):
 def test_a_containers_trash_lists_here_and_restores_inside_the_container(state, monkeypatch):
     work = state / "work"
     _tree(work)
+    monkeypatch.setattr("openprogram.host.backend.docker._container_path", msys_path)
+    monkeypatch.setattr(rd, "container_path", msys_path)
+    monkeypatch.setattr(remote_delete, "container_path", msys_path)
     container = _ContainerHere("alpine:3", container="openprogram-box-s1", mounts=(str(work),))
     container.machine_id = "box"
     monkeypatch.setattr("openprogram.host.backend.docker._switched_off", lambda machine_id: None)
@@ -315,17 +323,18 @@ def test_local_find_delete_and_git_clean_go_to_the_trash(state):
     work = state / "work"
     _tree(work)
     subprocess.run([GIT, "init", "-q", str(work)], check=True)
-    (work / 'we ird"q').write_text("q")
+    odd = 'we ird"q' if os.name != "nt" else "we ird'q"  # Windows allows no double quote in a name
+    (work / odd).write_text("q")
     with rd.bind_trash_scope("s1", "e1", kind="turn"):
         found = LocalBackend().run("find d -delete && git status --short >/dev/null && git clean -fdq",
                                    timeout=60, cwd=str(work))
     assert found.exit_code == 0, found.stderr
     assert sorted(os.listdir(work)) == [".git"]
     names = sorted(os.path.basename(r["original_path"]) for r in rd.list_deleted())
-    assert names == ["a.txt", "b c.txt", "d", "empty", "f", "sub", "t1", "t2", 'we ird"q']
-    restored = next(r for r in rd.list_deleted() if r["original_path"].endswith('we ird"q'))
+    assert names == ["a.txt", "b c.txt", "d", "empty", "f", "sub", "t1", "t2", odd]
+    restored = next(r for r in rd.list_deleted() if r["original_path"].endswith(odd))
     rd.restore_deleted_anywhere(restored["id"])
-    assert (work / 'we ird"q').read_text() == "q"
+    assert (work / odd).read_text() == "q"
 
 
 def test_trash_list_and_restore_reach_an_ssh_machine(state, monkeypatch, capsys):

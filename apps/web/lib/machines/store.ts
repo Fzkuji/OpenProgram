@@ -2,7 +2,7 @@
 
 /**
  * Machines — the computers OpenProgram reaches: this computer, SSH hosts,
- * Docker machines, virtual machines, another computer's OpenProgram. Each
+ * WSL distributions, Docker machines, virtual machines, another computer's OpenProgram. Each
  * has one connection: how it is reached.
  *
  * The list comes from the worker (`list_machines`) and refreshes on every
@@ -16,8 +16,10 @@ import { create } from "zustand";
 
 import { rememberMachineNames } from "@/lib/computer-use/computer-use-call";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { renameMachines } from "@/lib/prefs/recents-view";
 import {
   LOCAL_ID,
+  isRemoteOpenProgram,
   projectMachineId,
   type KindInfo,
   type MachineInfo,
@@ -29,6 +31,8 @@ export * from "./machine-form";
 interface MachinesState {
   items: MachineInfo[];
   kinds: KindInfo[];
+  /** Installed WSL distributions no machine reaches yet. */
+  wsl: string[];
   loaded: boolean;
   setSnapshot(snapshot: MachinesSnapshot): void;
 }
@@ -46,14 +50,17 @@ const LOCAL: MachineInfo = {
 export const useMachines = create<MachinesState>((set) => ({
   items: [LOCAL],
   kinds: [],
+  wsl: [],
   loaded: false,
   setSnapshot: (snapshot) => {
     const items = snapshot.items?.length ? snapshot.items : [LOCAL];
     // Calls and rules name a machine by its id; this lets them show its name.
     rememberMachineNames(items);
+    renameMachines(new Map(items.flatMap((machine) => (machine.also ?? []).map((earlier) => [earlier, machine.id]))));
     set({
       items,
       kinds: snapshot.kinds ?? [],
+      wsl: snapshot.wsl ?? [],
       loaded: true,
     });
   },
@@ -69,6 +76,7 @@ export function onMachinesMessage(data: unknown): void {
   useMachines.getState().setSnapshot({
     items: d.items as MachineInfo[],
     kinds: Array.isArray(d.kinds) ? (d.kinds as KindInfo[]) : [],
+    wsl: Array.isArray(d.wsl) ? d.wsl.filter((name) => typeof name === "string") : [],
   });
 }
 
@@ -147,8 +155,9 @@ export function machineKeepsFiles(machine: MachineInfo | null | undefined): bool
 /** The project's folder is on this computer's disk: the home project, a
  *  project on this computer, or one on a machine that mounts this
  *  computer's folders (Docker). False for a machine that keeps its own
- *  files (an SSH host) and for a machine no longer configured. Git, the
- *  file manager and worktrees work only on such a folder. */
+ *  files (an SSH host, a WSL distribution), for another computer's
+ *  OpenProgram and for a machine no longer configured. The file manager,
+ *  code editors and worktrees work only on such a folder. */
 export function projectFolderHere(
   project: { is_default?: boolean; machine_id?: string | null } | null | undefined,
   items: MachineInfo[],
@@ -156,7 +165,18 @@ export function projectFolderHere(
   const id = projectMachineId(project);
   if (id === LOCAL_ID) return true;
   const machine = findMachine(items, id);
-  return !!machine && !machineKeepsFiles(machine);
+  return !!machine?.shell && !machineKeepsFiles(machine);
+}
+
+/** The worker reads the project's files: on this computer's disk, through
+ *  the shell of the machine that keeps them, or by asking the OpenProgram
+ *  of the computer the project is on. */
+export function projectFilesReadable(
+  project: { is_default?: boolean; machine_id?: string | null } | null | undefined,
+  items: MachineInfo[],
+): boolean {
+  const machine = findMachine(items, projectMachineId(project));
+  return projectFolderHere(project, items) || machineKeepsFiles(machine) || isRemoteOpenProgram(machine);
 }
 
 /** This computer, a machine each conversation gets its own instance of, or any other machine. */

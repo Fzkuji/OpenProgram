@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for
-from .capabilities import ENGINES, EngineCapabilities
+from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent, turn_files
+from .capabilities import ENGINES, EngineCapabilities, acp_engine
 
 
 def external_turn(request: Any) -> ExternalTurn | None:
     """Select without starting a client or checking a not-yet-resolved continuation."""
     provider = _harness_provider(request)
-    return ExternalTurn(provider, ENGINES[provider]) if provider else None
+    if provider is None:
+        return None
+    # An added agent that was removed has no registration: its turn says so.
+    return ExternalTurn(provider, ENGINES.get(provider) or acp_engine(provider.removesuffix("-harness")))
+
+
+def _note_own_tools(blocks: list[dict]) -> None:
+    """On another machine the agent's own tools change files past the record a rewind restores from."""
+    from .permissions import is_read_only_acp_call
+
+    names = [str(block.get("tool") or "") for block in blocks if isinstance(block, dict)]
+    if any(name and not is_read_only_acp_call(name) for name in names):
+        from openprogram.state.store.snapshot.checkpoint.helpers import note_unrecorded_changes
+        note_unrecorded_changes("third_party_agent")
 
 
 @dataclass(frozen=True)
@@ -72,6 +86,19 @@ class ExternalTurn:
         if tracker and (restrictions := tracker.envelope.restricted_fields()):
             self._refuse("subagent restrictions " + ", ".join(restrictions))
 
+    def _check_folder(self, req, label: str, machine) -> None:
+        """An outside agent reads the folder's own files by itself. Claude Code can leave them out, and
+        Codex its instruction files; any other agent does not start before the person agreed to them.
+        The engine asks again with the folder it resumes a session in."""
+        from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
+
+        from . import folder_files
+
+        # Those two look at the folder themselves, as it says how they are started.
+        if self.provider != "claude-code-harness" and (self.provider != "codex-harness" or machine is not None):
+            folder = runtime_location_for(req.session_id, branch_id=getattr(req, "branch_id", None)).get("workdir")
+            folder_files.require(self.provider, label, str(folder) if folder else None, machine)
+
     def run_turn(
         self, *, req, history: list[dict], cancel_event, execution_context, continuation=None, **kwargs,
     ) -> tuple[str, dict, list[dict]]:
@@ -96,6 +123,12 @@ class ExternalTurn:
                     self._refuse(reason)
             return not stopped()
 
+        if is_removed_agent(self.provider):
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(
+                message="The agent this conversation runs in was removed from OpenProgram. "
+                        "Choose another one in the Harness menu.",
+                provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
         if stopped():
             return "", external_usage(self.provider, {}, cancellation="not_started"), []
         self._check(req, history, continuation, execution_context)
@@ -108,9 +141,32 @@ class ExternalTurn:
                 self._refuse(f"Goal limit {limit}")
         if stopped():
             return "", external_usage(self.provider, {}, cancellation="not_started"), []
-        text, usage, tools = engine.run_turn(
-            req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
-        )
+        from . import HARNESS_IDS, host_tools
+        from .machine import of_turn, runs_there
+
+        harness = HARNESS_IDS.get(self.provider, self.provider)
+        there = of_turn(req, self.provider)
+        if there is not None and not runs_there(harness):
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(
+                message=f"{engine.label} runs on this computer only, and this conversation's folder is on {there.name}. "
+                        "Choose another agent in the Harness menu.",
+                provider=self.provider, reason=ErrorReason.INVALID_REQUEST)
+        self._check_folder(req, engine.label, there)
+        # The tools given act on a project folder of this computer.
+        tools_given = host_tools.turn(
+            req, harness, on_event=kwargs.get("on_event"), cancel_event=cancel_event,
+            execution_context=execution_context) if there is None else nullcontext()
+        # What the agent changes on another machine is not recorded: a rewind says so.
+        files = turn_files.recorded(req, self.provider, stopped) if there is None else nullcontext()
+        try:
+            with files, tools_given:
+                text, usage, tools = engine.run_turn(
+                    req=req, history=history, cancel_event=cancel_event, execution_context=execution_context, **kwargs,
+                )
+        finally:
+            if there is not None:
+                _note_own_tools(kwargs.get("ordered_blocks_out") or [])
         usage = usage or {}
         cancellation = None
         if stopped():

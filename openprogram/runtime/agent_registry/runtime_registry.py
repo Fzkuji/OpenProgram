@@ -75,10 +75,13 @@ def _model_for(agent: AgentSpec) -> Tuple[str, str]:
     model the user ran last."""
     provider = agent.model.provider or ""
     model_id = agent.model.id or ""
-    if provider and model_id:
-        return provider, model_id
+    from openprogram.models.auto_ref import is_auto_provider
     from openprogram.runtime.agent_registry.builtin_agents import utility_tier_model
-    pair = utility_tier_model(agent)
+    pair = (provider, model_id) if provider and model_id else utility_tier_model(agent)
+    if pair and is_auto_provider(pair[0]):
+        from openprogram.models.listing.auto_model import choose
+        picked = choose(record=False)
+        return picked.provider, picked.id
     if pair:
         return pair
     from openprogram.models.providers.catalog.last_used import read_last_used_model

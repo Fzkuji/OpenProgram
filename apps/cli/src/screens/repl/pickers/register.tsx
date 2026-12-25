@@ -8,6 +8,7 @@ import React from 'react';
 import { LineInput } from '../../../components/LineInput.js';
 import { randomLocalId } from '../helpers.js';
 import type { PickerCtx } from '../pickerRouter.js';
+import { tr } from '../../../i18n.js';
 
 type RegisterKind = 'register_account_id' | 'register_token';
 
@@ -26,20 +27,20 @@ export function buildRegisterPicker(
   if (kind === 'register_account_id') {
     return (
       <LineInput
-        label={`Register ${registerForm.channel ?? '?'} account`}
-        hint="Choose a short id you'll use to refer to this account (e.g. 'default', 'work')."
+        label={tr(`Register ${registerForm.channel ?? '?'} account`, `注册 ${registerForm.channel ?? '?'} 账号`)}
+        hint={tr("Choose a short id you'll use to refer to this account (e.g. 'default', 'work').", '为此账号选择一个简短的 ID（例如 \'default\'、\'work\'）。')}
         initial="default"
         onSubmit={(v) => {
           const id = v.trim();
           if (!id) {
-            pushSystem('account_id required.');
+            pushSystem(tr('account_id required.', '请输入 account_id。'));
             return;
           }
           setRegisterForm((f) => ({ ...f, accountId: id }));
           if (registerForm.channel === 'wechat') {
             setChosenAccount(id);
             setQrAscii(undefined);
-            setQrStatus('Requesting QR code…');
+            setQrStatus(tr('Requesting QR code…', '正在请求二维码…'));
             client.send({
               action: 'start_channel_login',
               channel: 'wechat',
@@ -62,17 +63,17 @@ export function buildRegisterPicker(
   if (kind === 'register_token') {
     return (
       <LineInput
-        label={`${registerForm.channel ?? '?'} bot token for "${registerForm.accountId}"`}
-        hint="Paste the bot token from your provider dashboard."
+        label={tr(`${registerForm.channel ?? '?'} bot token for "${registerForm.accountId}"`, `“${registerForm.accountId}”的 ${registerForm.channel ?? '?'} bot token`)}
+        hint={tr("Paste the bot token from your provider dashboard.", '粘贴服务商控制台中的 bot token。')}
         mask
         onSubmit={(token) => {
           const t = token.trim();
           if (!t) {
-            pushSystem('token required.');
+            pushSystem(tr('token required.', '请输入 token。'));
             return;
           }
           if (!registerForm.channel || !registerForm.accountId) {
-            pushSystem('register form incomplete; aborting.');
+            pushSystem(tr('register form incomplete; aborting.', '注册信息不完整，已中止。'));
             setPickerKind(null);
             setRegisterForm({});
             return;
@@ -101,8 +102,8 @@ export function buildRegisterPicker(
               peer_id: '*',
             } as never);
             pushSystem(
-              `✅ Registered ${registerForm.channel}:${registerForm.accountId} ` +
-              `and bound this conversation to receive inbound messages.`,
+              tr(`✅ Registered ${registerForm.channel}:${registerForm.accountId} `, `✅ 已注册 ${registerForm.channel}:${registerForm.accountId}，`) +
+              tr(`and bound this conversation to receive inbound messages.`, '并已将此会话绑定为接收消息的会话。'),
             );
           }
           setPickerKind(null);

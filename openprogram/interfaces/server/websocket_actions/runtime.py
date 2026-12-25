@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from openprogram.host import runtime_facts
+from openprogram.models.auto_ref import AUTO, AUTO_REF, is_auto_provider
 from openprogram.runtime.execution.control.submission import (  # noqa: F401
     PUBLIC_COMMAND_ACTIONS as _PUBLIC_COMMAND_ACTIONS,
     authorize_execution_target as _authorize_execution,
@@ -79,6 +80,8 @@ async def handle_switch_model(ws, cmd: dict):
             if head in known:
                 inferred_provider = head
                 bare_model = tail
+        if explicit_provider is None and model == AUTO_REF:
+            inferred_provider = bare_model = AUTO
         target_provider = explicit_provider or inferred_provider
 
         async def _build_rt(provider: str):
@@ -111,7 +114,10 @@ async def handle_switch_model(ws, cmd: dict):
                     (target_provider and target_provider != cur_prov)
                     or (old_rt is None)
                 )
-                if need_new_rt:
+                if is_auto_provider(prov):
+                    # Auto names the model at each turn: no runtime to build or to keep.
+                    need_new_rt, new_rt = not elsewhere, None
+                elif need_new_rt:
                     try:
                         new_rt = await _build_rt(prov)
                     except Exception as e:
@@ -145,7 +151,10 @@ async def handle_switch_model(ws, cmd: dict):
                 return
 
         # No session_id → swap default runtime.
-        if (
+        if is_auto_provider(target_provider):
+            # Nothing to build: the next conversation starts on Auto.
+            pass
+        elif (
             target_provider
             and target_provider != _s.runtime_management._default_provider
         ):

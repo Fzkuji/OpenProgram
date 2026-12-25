@@ -67,8 +67,10 @@ await esbuild.build({
 
 // The web app's stylesheet without its page layout: Tailwind, the design system's
 // tokens and tiers, the colour themes and the document base, scanning the kit's
-// components and this window's sources.
-const css = `@import "tailwindcss";
+// components and this window's sources. Only those: Tailwind by itself also scans the
+// folder the build is started in, and the result would depend on it.
+const source = (path) => `@source "${path.replaceAll("\\", "/")}";`;
+const css = `@import "tailwindcss" source(none);
 @import "tw-animate-css";
 @import "./styles/design/tailwind.css";
 @import "./styles/design/index.css";
@@ -76,9 +78,9 @@ const css = `@import "tailwindcss";
 @import "./styles/base/document.css";
 @import "./styles/base/focus.css";
 @import "./styles/base/scrollbar.css";
-@source "${join(web, "components/ui")}";
-@source "${join(web, "lib/format-utils")}";
-@source "${join(here, "src")}";
+${source(join(web, "components/ui"))}
+${source(join(web, "lib/format-utils"))}
+${source(join(here, "src"))}
 `;
 const from = join(web, "app", "meeting.css"); // resolves the imports like globals.css does
 const result = await postcss([tailwind()]).process(css, { from, to: join(out, "theme.css") });

@@ -13,13 +13,22 @@ const DEFAULT_ACCELERATORS = Object.freeze({
   "app.newChat": "CmdOrCtrl+N",
   "app.openSettings": "CmdOrCtrl+,",
   "app.toggleActivity": "CmdOrCtrl+Alt+U",
+  "app.hidePersonal": "CmdOrCtrl+Shift+H",
+  // No key until the person sets one in Settings.
+  "app.simpleView": null,
   "app.reload": "CmdOrCtrl+R",
   "app.forceReload": "CmdOrCtrl+Shift+R",
   "app.screenshot": "CmdOrCtrl+Shift+2",
   "app.quickEntry": "Alt+Shift+Space",
+  // No key until the person sets one in Settings.
+  "app.dictate": null,
+  "app.rewriteSelection": null,
+  "app.liveControl": null,
+  "app.selectionToolbar": null,
   "tabs.new": "CmdOrCtrl+T",
   "tabs.close": "CmdOrCtrl+W",
   "tabs.reopen": "CmdOrCtrl+Shift+T",
+  "tabs.smallWindow": null,
   "tabs.next": "CmdOrCtrl+Shift+]",
   "tabs.previous": "CmdOrCtrl+Shift+[",
   ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`tabs.select${i + 1}`, `CmdOrCtrl+${i + 1}`])),
@@ -100,4 +109,26 @@ function createKeybindings({ platform = process.platform } = {}) {
   };
 }
 
-module.exports = { DEFAULT_ACCELERATORS, createKeybindings, defaultPageKeys, inputMatches };
+/**
+ * Register the system-wide keys in force. The system gives a key to one
+ * registration, so all are released before any is taken: one change can move
+ * a key from one action to another.
+ */
+function registerSystemShortcuts(keybindings, { screenshots, quickEntry, dictation, selectionToolbar, liveControl }) {
+  screenshots?.registerShortcut(null);
+  quickEntry?.registerShortcut(null);
+  dictation?.registerShortcuts(null);
+  selectionToolbar?.registerShortcut(null);
+  liveControl?.registerShortcut(null);
+  // null, not undefined: an action without a key gets none, not its default.
+  screenshots?.registerShortcut(keybindings.accelerator("app.screenshot") ?? null);
+  quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry") ?? null);
+  dictation?.registerShortcuts({
+    dictate: keybindings.accelerator("app.dictate"),
+    rewrite: keybindings.accelerator("app.rewriteSelection"),
+  });
+  selectionToolbar?.registerShortcut(keybindings.accelerator("app.selectionToolbar") ?? null);
+  liveControl?.registerShortcut(keybindings.accelerator("app.liveControl") ?? null);
+}
+
+module.exports = { DEFAULT_ACCELERATORS, createKeybindings, defaultPageKeys, inputMatches, registerSystemShortcuts };

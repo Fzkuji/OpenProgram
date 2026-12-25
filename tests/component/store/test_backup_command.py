@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -840,7 +841,7 @@ def test_backup_create_cli_reports_busy_without_archive(
     process = _start_restore_paused_after_first_publish(profile, archive, marker)
     try:
         assert _cmd_backup_create() == 1
-        assert "another restore is already in progress" in capsys.readouterr().err
+        assert "another backup or restore is already in progress" in capsys.readouterr().err
         assert not list((profile / "backups").glob("*.tar.gz"))
     finally:
         process.send_signal(signal.SIGKILL)
@@ -933,6 +934,30 @@ def test_list_is_empty_without_backups(profile: Path, capsys):
 
     assert _cmd_backup_list() == 0
     assert "No backups" in capsys.readouterr().out
+
+
+def test_list_says_why_the_last_automatic_backup_was_not_made(profile: Path, capsys):
+    from openprogram.interfaces.cli.commands.maintenance.backup import _cmd_backup_list
+    from openprogram.operations import backup_requests
+
+    failed = {"kind": "auto", "started_at": 1.0, "finished_at": 2.0, "ok": False, "code": "disk_full", "error": "The disk is full"}
+    backup_requests._write_outcome(failed)
+    assert _cmd_backup_list() == 0
+    assert "The last automatic backup" in (out := capsys.readouterr().out) and "The disk is full" in out
+    backup_requests._write_outcome({**failed, "code": "cancelled"})
+    assert _cmd_backup_list() == 0
+    assert "was not made" not in capsys.readouterr().out
+
+
+def test_create_says_that_the_disk_is_full(profile: Path, monkeypatch, capsys):
+    from openprogram.interfaces.cli.commands.maintenance import backup as command
+
+    def full(**_options):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(command, "create_backup", full)
+    assert command._cmd_backup_create() == 1
+    assert "The disk that holds the backups is full" in capsys.readouterr().err
 
 
 def test_prune_keeps_newest_n(profile: Path):

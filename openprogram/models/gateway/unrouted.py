@@ -20,8 +20,8 @@ time its client's; any other, 504. A report of where it stood (its
 handler's stack first, then every thread's) is saved in the gateway's
 ``held`` folder, its file named on the route, and logged.
 
-Masking (magpie ``noteMasking``): with request redaction on
-(``privacy.redact_requests``) the gateway masks a turn before it routes
+Masking (magpie ``noteMasking``): unless request redaction
+(``privacy.redact_requests``) is off the gateway masks a turn before it routes
 it (``masking.py``). Masking's time counts toward neither limit: it is a
 known wait, and taken off the time held as well, so a large request
 being masked is never stopped for it; what isn't masking still has

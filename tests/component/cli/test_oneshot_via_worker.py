@@ -962,6 +962,7 @@ def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
     from openprogram.interfaces.server.websocket_actions.chat.turn_request import _ChatRequest
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.conversation import surface_context
+    from openprogram.runtime.permissions.authority import local_owner_authority
     from openprogram.runtime.permissions.policy import can_approve, nobody_answers
 
     monkeypatch.setattr(surface_context, "capture", lambda ref, ws, session_id=None: None)
@@ -979,7 +980,7 @@ def test_the_worker_runs_a_non_interactive_chat_command_as_one_no_one_answers(
     )
 
     _parsed, authority, _surface, _release = chat_turn._capture_turn_inputs(
-        server, None, req, "m1")
+        server, types.SimpleNamespace(scope={"state": {"authority": local_owner_authority()}}), req, "m1")
 
     assert authority["interaction"] == expected
     assert authority["authority_tier"] == "owner"
@@ -1465,3 +1466,26 @@ def test_the_server_identity_names_every_capability_a_client_may_rely_on():
     assert handshake.client_identity({"client": {"name": "x" * 65}}) is None
     assert handshake.client_identity({"client": {"name": "tui", "version": 3}}) == {"name": "tui"}
     assert handshake.client_identity({}) is None
+
+
+def test_a_private_turn_says_on_every_connection_that_it_is_open(quick_reattach):
+    """The Worker ends the private conversations nobody has open; a restart must not end this one."""
+    claim = {"action": "private_chats_open", "session_ids": [SESSION]}
+
+    def script(connection, command):
+        if command == claim:
+            command = connection.recv_json()
+            assert command["action"] == "chat" and command["private"] is True
+            _ack(connection, command)
+            connection.close()
+            return
+        assert command["action"] == "execution.replay"
+        assert connection.recv_json() == claim
+        _replay(connection, "running")
+        _response(connection, SESSION, type="result", content="done", msg_id="u1", assistant_msg_id="u1_reply")
+
+    with fake_worker(script) as (endpoint, seen):
+        turn = run_turn_via_worker(endpoint, SESSION, "go", private=True, reconnect=lambda: endpoint)
+    assert turn.reply == "done"
+    assert [c["action"] for c in seen["commands"]] == [
+        "private_chats_open", "chat", "execution.replay", "private_chats_open"]

@@ -37,9 +37,11 @@ from .state import WindowReading
 from .pointer import Pointer
 from .keyboard import Keyboard
 from .actions import Actions
+from .point_input import PointInput
 
 
-class WindowsComputer(Clipboard, Menus, Automation, Apps, AppWindows, WindowReading, Pointer, Keyboard, Actions):
+class WindowsComputer(Clipboard, Menus, Automation, Apps, AppWindows, WindowReading, Pointer, Keyboard, Actions,
+                      PointInput):
     """One backend per worker; state is kept per (session, *App.state_key)."""
 
     STATELESS = frozenset({"menu", "show_window", "wait"})

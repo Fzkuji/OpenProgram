@@ -102,6 +102,7 @@ def test_openpencil_model_cap(pencil, models) -> None:
 def test_openpencil_dir_per_os(monkeypatch, tmp_path) -> None:
     from openprogram.models.gateway.agents import openpencil
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     assert openpencil.home("darwin") == Path(tmp_path) / "Library" / "Application Support" / "openpencil"

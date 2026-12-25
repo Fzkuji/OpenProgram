@@ -1,13 +1,15 @@
 <title>Commit, push, PR</title>
-<meta name="description" content="OpenProgram ships no default commit-push-pr skill; use ordinary tools, a Program or your own skill.">
-<meta name="covers" content="openprogram/runtime/commands/commit_message.py">
+<meta name="description" content="Commit, push and open a pull request with the agent or in a form, then follow its checks, reviews and merge.">
+<meta name="covers" content="openprogram/runtime/commands/commit_message.py openprogram/runtime/commands/workflow_prompts.py openprogram/operations/pull_request_command.py openprogram/operations/git_hosting.py">
 <h1>Commit, push, PR</h1>
-<p>No <code translate="no">commit-push-pr</code> skill or <code translate="no">/commit-push-pr</code> command ships.</p>
+<p>From uncommitted changes to a merged pull request. Everything on GitHub goes through the GitHub CLI: install <a href="https://cli.github.com"><code translate="no">gh</code></a> and run <code translate="no">gh auth login</code> once. For GitLab, sign in with an access token in the window, or with <code translate="no">openprogram gitlab sign-in</code>; pull requests are <a href="../interfaces/web.html#merge-requests">merge requests</a> there.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Need</th><th scope="col">Use</th></tr></thead>
 <tbody>
-<tr><th scope="row">Git operations</th><td>Ordinary tools, under the normal permission policy and explicit authorization for remote writes</td></tr>
-<tr><th scope="row">A reusable product workflow</th><td>A Program</td></tr>
-<tr><th scope="row">Instructions only</th><td>Install your own skill</td></tr>
+<tr><th scope="row">All of it by the agent</th><td><code translate="no">/commit-push-pr [notes]</code>: commits this change on a feature branch, pushes it and opens the pull request, without AI attribution. It stops and says so when a step fails.</td></tr>
+<tr><th scope="row">Only a commit message</th><td><code translate="no">/commit-message</code></td></tr>
+<tr><th scope="row">Write the pull request yourself</th><td><strong>Create pull request</strong> in the folder's Git menu: title, text, base branch, draft</td></tr>
+<tr><th scope="row">Follow it</th><td>The <a href="../interfaces/web.html#pull-requests">pull request window</a>: checks, review comments, automatic repair of failed checks, merge. In a terminal or a chat channel, <code translate="no">/pull-requests</code>.</td></tr>
+<tr><th scope="row">A workflow of your own</th><td>A Program, or your own skill</td></tr>
 </tbody>
 </table>

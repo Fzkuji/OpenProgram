@@ -87,6 +87,18 @@ test("a prompt that is not sent joins the draft instead of replacing it", async 
   assert.deepEqual(sent, []);
 });
 
+test("blanks alone in the composer are replaced, whoever adds to it", async () => {
+  const { addToDraft } = await import("../../../../lib/chat/add-to-draft.ts");
+  store().setComposerInputFor(sid, " \n");
+  await prompt("from Quick Entry", false);
+  assert.equal(draft(), "from Quick Entry");
+  store().setComposerInputFor(sid, " \n");
+  addToDraft(sid, "from the Git menu");
+  assert.equal(draft(), "from the Git menu");
+  addToDraft(sid, "below");
+  assert.equal(draft(), "from the Git menu\n\nbelow");
+});
+
 test("behind a function form prompts wait and then go", async () => {
   blocked = true;
   await rerender();

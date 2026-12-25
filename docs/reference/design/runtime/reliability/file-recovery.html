@@ -1,0 +1,304 @@
+<title>File recovery</title>
+<meta name="description" content="Plan, snapshots implemented: one list to restore files from, and a snapshot of the project before and after each command.">
+<meta name="covers" content="openprogram/state/store/snapshot/ openprogram/state/store/shadow_git/ openprogram/state/store/document_history.py openprogram/runtime/conversation/rewinds/ openprogram/host/sandbox/recoverable_delete.py openprogram/host/sandbox/trash_retention.py">
+<h1>File recovery</h1>
+
+<p><strong>Plan. The snapshots around commands, code tools and turns (steps 5 and 6) are implemented; see <a href="#status">Implementation status</a>.</strong> Getting back files that an Agent changed or deleted.</p>
+
+<h2 id="decision">Decision asked</h2>
+<p>Should OpenProgram show every file it can bring back in one list, and record the project folder in a snapshot before and after each command, as OpenCode does?</p>
+<p>Recommendation: yes to both.</p>
+<ul>
+<li>First repairs, the list and a better Rewind, built on the records that exist today: steps 1 to 4.</li>
+<li>Then snapshots. Inside projects they replace today's scan and its limits of 512 KB per file and 64 files per command: steps 5 and 6.</li>
+<li>Stop adding interception for PowerShell and <code translate="no">cmd</code>. The present interception in the shell stays.</li>
+<li>Remove the shadow Git repository, which nothing reads.</li>
+</ul>
+<p>The contents still lie in four stores: snapshots, edit records, the trash and the user's own saves. The user sees one list. <a href="#decisions">Nine choices</a> need the owner; steps 1 to 4 do not wait for the one on snapshots.</p>
+
+<h2 id="problem">The problem</h2>
+<p>Four mechanisms each hold a part, and the user has to know which one has the file.</p>
+<table class="stack">
+<thead><tr><th scope="col">Mechanism</th><th scope="col">Holds</th><th scope="col">Main gap</th></tr></thead>
+<tbody>
+<tr><th scope="row">Trash</th><td>What intercepted delete commands removed</td><td>Overwriting, PowerShell, <code translate="no">cmd</code>, native programs. Listed and restored only by <code translate="no">openprogram trash</code></td></tr>
+<tr><th scope="row">Checkpoints of a conversation</th><td>Files before and after an edit tool, and files the scan saw change during a command</td><td>The scan keeps up to 512 KB per file, 4 MB per scan (as much again for untracked files in a checkout) and 64 files per command</td></tr>
+<tr><th scope="row">Shadow Git repository</th><td>Files after a turn</td><td>No product code reads it. It costs 5 to 9 processes and 0.39–0.77 s per editing turn</td></tr>
+<tr><th scope="row">Document history</th><td>The user's own saves, and pointers into the checkpoints</td><td>One opened file at a time; a deleted file has no way in</td></tr>
+</tbody>
+</table>
+<p>The scan is how commands are covered today. OpenProgram compares the times and sizes of the files in the command's folder before and after the command, and keeps contents it read beforehand. It works for every shell.</p>
+<p>81 commands that delete or overwrite files of a few bytes were run, 55 in Git Bash and 26 in Windows PowerShell 5.1. The trash held the lost content for 21 of them; the scan by itself held it for all 81. So three things are missing:</p>
+<ul>
+<li>content above the scan's limits;</li>
+<li>changes made in another folder, or by a tool the scan is not run for;</li>
+<li>a place where the user finds the file.</li>
+</ul>
+
+<h3 id="losses">Ten ordinary losses</h3>
+<table class="stack">
+<thead><tr><th scope="col">Loss</th><th scope="col">Today</th><th scope="col">After all steps</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. The Agent deletes a folder with a command</th><td><code translate="no">rm</code>: complete in the trash, found only by command. PowerShell: 64 of 100 files stored, and no interface can restore them</td><td>Files restored whole from the list or by Rewind, whatever the shell. A <code translate="no">.git</code> folder inside comes back only after <code translate="no">rm</code></td></tr>
+<tr><th scope="row">2. A script overwrites a file</th><td>Up to 512 KB: Rewind, with the file ticked. Larger: no saved copy</td><td>Restored, up to 10 MB, or any size when Git tracks the file</td></tr>
+<tr><th scope="row">3. Noticed three days later</th><td>Still stored, but the user must remember the conversation and message, or read the trash list</td><td>Found by path and date for at least 30 days, within the size limit</td></tr>
+<tr><th scope="row">4. File outside the project</th><td><code translate="no">rm</code>: trash. Edit tool: Rewind. Overwritten by a command elsewhere: nowhere, and nothing says so</td><td>The same files are held; the list shows them. An overwrite by a command elsewhere stays lost</td></tr>
+<tr><th scope="row">5. Two Agents at once</th><td>The change is recorded only in the conversation whose command ends first</td><td>Both show it and say the other was running</td></tr>
+<tr><th scope="row">6. Huge build folder</th><td><code translate="no">rm</code>: trash. Other ways: not held, not mentioned</td><td>The same. The list says that the folder is left out</td></tr>
+<tr><th scope="row">7. Binary file</th><td>Deleted by <code translate="no">rm</code>: trash. Overwritten above 512 KB: lost</td><td>Overwritten: restored under the limits of row 2</td></tr>
+<tr><th scope="row">8. Conversation deleted meanwhile</th><td>Its checkpoints are gone. The trash and the user's own saves stay</td><td>Changes inside the project stay in the list for 30 days. Tool edits outside it are gone</td></tr>
+<tr><th scope="row">9. Remote computer</th><td>SSH: the trash on that host. No scan for remote commands</td><td>The same. A project folder mounted into a local container is covered like one on this computer</td></tr>
+<tr><th scope="row">10. The user edited after the Agent</th><td>Undo and the whole code rewind are refused</td><td>That file is left alone and named, the others are restored. It can be restored by itself; its present state is saved first</td></tr>
+</tbody>
+</table>
+<p class="note">Today: run on Windows with the upstream code, except row 9 (read in the code) and the document pages (not opened). After: what the design must reach, not a result, and only for a project that has snapshots. <a href="#without">Without them</a>, for example in a conversation without a project, today's limits stay.</p>
+
+<h2 id="design">Recommended design</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 430" role="img" aria-label="Three things an Agent does, and the user's own saves, and where the earlier content is kept. A command in any shell: a snapshot of the project before and after. An edit tool: the edit record of that one file, also outside the project. rm, find -delete and git clean: also the trash, for items outside the project. The user's saves: the document history. All four feed one list, from which the user restores a file, a folder or a command's changes. Rewind in a conversation reads snapshots and edit records.">
+  <defs><marker id="fr-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
+  <text class="t-big" x="0" y="24">What happens</text>
+  <text class="t-big" x="220" y="24">What is kept</text>
+  <text class="t-big" x="490" y="24">The user restores</text>
+  <text class="t-note" x="0" y="78">A command, any shell</text>
+  <text class="t-soft" x="0" y="98">and other code tools</text>
+  <line class="ln-acc" x1="150" y1="80" x2="212" y2="80" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="46" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="74">Snapshots</text>
+  <text class="t-soft" x="236" y="94">project before and after</text>
+  <text class="t-soft" x="236" y="112">new, the base</text>
+  <text class="t-note" x="0" y="178">An edit tool</text>
+  <text class="t-soft" x="0" y="198" translate="no">write, edit, apply_patch</text>
+  <line class="ln" x1="162" y1="180" x2="212" y2="180" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="146" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="174">Edit records</text>
+  <text class="t-soft" x="236" y="194">that file, anywhere</text>
+  <text class="t-soft" x="236" y="212">as today</text>
+  <text class="t-note" x="0" y="278" translate="no">rm, find, git clean</text>
+  <text class="t-soft" x="0" y="298">intercepted</text>
+  <line class="ln" x1="150" y1="280" x2="212" y2="280" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="246" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="274">Trash</text>
+  <text class="t-soft" x="236" y="294">the item, anywhere</text>
+  <text class="t-soft" x="236" y="312">as today, not extended</text>
+  <text class="t-note" x="0" y="378">The user saves a file</text>
+  <text class="t-soft" x="0" y="398">in the editor</text>
+  <line class="ln" x1="150" y1="380" x2="212" y2="380" marker-end="url(#fr-a)"/>
+  <rect class="tile" x="220" y="346" width="210" height="78" rx="8"/>
+  <text class="t-note" x="236" y="374">Document history</text>
+  <text class="t-soft" x="236" y="394">that file</text>
+  <text class="t-soft" x="236" y="412">as today</text>
+  <path class="ln-acc" d="M430 84H482" marker-end="url(#fr-a)"/>
+  <path class="ln" d="M430 184H446V100H482" marker-end="url(#fr-a)"/>
+  <path class="ln" d="M430 284H456V116H482" marker-end="url(#fr-a)"/>
+  <path class="ln" d="M430 384H466V132H482" marker-end="url(#fr-a)"/>
+  <text class="t-note" x="490" y="78">One list per project</text>
+  <text class="t-soft" x="490" y="98">by path, time, conversation</text>
+  <text class="t-soft" x="490" y="116">a file, a folder, a command</text>
+  <text class="t-note" x="490" y="178">Rewind</text>
+  <text class="t-soft" x="490" y="198">from a message on</text>
+  <text class="t-soft" x="490" y="216">snapshots, edit records</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>What happens</strong><small>A command in any shell, or another code tool</small><small>An edit tool: <code translate="no">write, edit, apply_patch</code></small><small><code translate="no">rm, find, git clean</code>, intercepted</small><small>The user saves a file in the editor</small></li>
+  <li><strong>What is kept</strong><small>Snapshots: the project before and after. New, the base</small><small>Edit records: that file, anywhere. As today</small><small>Trash: the item, anywhere. As today, not extended</small><small>Document history: the files the user saves. As today</small></li>
+  <li class="flow-end"><strong>The user restores</strong><small>One list per project, by path, time and conversation: a file, a folder or a command's changes</small><small>Rewind, from a message on: snapshots and edit records</small></li>
+</ol>
+</figure>
+
+<h3 id="rules">Rules of a snapshot</h3>
+<p>The form is OpenCode's. Where users of other frameworks report lost files or full disks, or a test showed a wrong result, the rule here differs.</p>
+<table class="stack">
+<thead><tr><th scope="col">Subject</th><th scope="col">Rule</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">Store</th><td>One private Git repository per project folder in OpenProgram's state folder. The project's own <code translate="no">.git</code> is only read</td><td>The project need not use Git. Hermes and Roo Code do the same</td></tr>
+<tr><th scope="row">When</th><td>Before and after each command; before the first edit of a turn; at the end of a turn</td><td>OpenCode takes one around every model step; a proposal in its own project asks for this narrower rule</td></tr>
+<tr><th scope="row">First snapshot</th><td>In a folder under Git it starts from a copy of the index, Git's list of files with their times, and of the contents it names. The first command waits up to 5 seconds for it; until it is complete, the scan covers commands. On Windows the command waits before the scan reads contents, which a complete copy makes unnecessary</td><td>420 ms instead of 14.9 s when the index is up to date. Without the copy, <code translate="no">git gc</code> in the project can remove what a snapshot needs</td></tr>
+<tr><th scope="row">Files Git is told to ignore changes of</th><td>Read from disk: <code translate="no">assume-unchanged</code>, <code translate="no">skip-worktree</code> and sparse checkouts</td><td>With the index as it is, the snapshot held the committed text instead of the user's, and did not list the deletion</td></tr>
+<tr><th scope="row">Left out</th><td>The folders today's scan skips (<code translate="no">node_modules</code>, <code translate="no">build</code>, <code translate="no">dist</code>, <code translate="no">.venv</code>, <code translate="no">.git</code> and similar), and files above 10 MB; not where Git tracks them</td><td>10 MB is Hermes's limit. OpenCode uses 2 MiB for untracked files</td></tr>
+<tr><th scope="row"><code translate="no">.gitignore</code></th><td>Not used. Small ignored files such as <code translate="no">.env</code> are kept</td><td>Users of OpenCode and Cline lost files when an edit of <code translate="no">.gitignore</code> was undone</td></tr>
+<tr><th scope="row">Snapshot fails</th><td>Names Git cannot read on Windows, such as <code translate="no">nul</code>, are left out beforehand. If Git still ends with an error, there is no snapshot: the scan covers the command, and the list says so</td><td>One file named <code translate="no">nul</code> stopped <code translate="no">git add</code> for the whole project, and the old state was then returned as if nothing had changed</td></tr>
+<tr><th scope="row">Not in the snapshot</th><td>Never means “did not exist”. Each snapshot notes what it left out or could not read, and a restore does not delete those</td><td>OpenCode deleted files whose snapshot had been pruned</td></tr>
+<tr><th scope="row">File changed since</th><td>Left as it is and named. The present state is saved before any restore</td><td>Hermes does this. In OpenCode, a revert deleted files of another session</td></tr>
+<tr><th scope="row">Contents</th><td>Byte for byte, without line-ending or filter rules. <code translate="no">core.fscache</code>, Git's cache of file times on Windows, is off</td><td>With it on, a file another program held open was stored with its old content</td></tr>
+<tr><th scope="row">Permissions, empty folders</th><td>Noted beside the snapshot, with the read-only mark, and set again by a restore. The modified time is that of the restore</td><td>Git keeps only the executable bit. A private <code translate="no">.env</code> could come back readable by other accounts</td></tr>
+<tr><th scope="row">Links and nested checkouts</th><td>A link to a folder is never followed. The files of a checkout or worktree inside the project are stored one by one like all others, so they count towards the limits below; its <code translate="no">.git</code> is left out</td><td>Git follows a Windows junction, so a restore could write outside the project. Of a nested checkout it stores only the commit id; today's scan does read its files</td></tr>
+<tr><th scope="row">Kept for</th><td>30 days, and longer while a Rewind point of an existing conversation needs it (its last 100 turns, as today). 5 GB over all projects; above that, the oldest snapshots of the largest project go first</td><td>30 days and 5 GB are the trash's values. By age alone, one large project would remove the history of the others</td></tr>
+<tr><th scope="row">Largest project</th><td>50,000 files and 2 GB, with twice the project's size free on the disk. Checked before the first copy and afterwards. A larger project gets the scan, and Rewind says so</td><td>Full disks are the most frequent complaint about the others. <a href="#cost">Above 50,000 files</a> every command waits too long</td></tr>
+</tbody>
+</table>
+<p id="without">Three places get no snapshots and keep today's scan with its limits: the home folder, where a conversation without a project works; a computer without Git (the App brings its own); and a project above the largest size. The list says so there. A folder of 100 files deleted from PowerShell in such a place still ends with 64 stored.</p>
+
+<h3 id="cost">Measured cost</h3>
+<table class="stack">
+<thead><tr><th scope="col"></th><th scope="col">1,000 files</th><th scope="col">20,000 files</th></tr></thead>
+<tbody>
+<tr><th scope="row">Nothing changed: scan before and after</th><td>0.04–0.12 s</td><td>0.7–3.0 s</td></tr>
+<tr><th scope="row">Nothing changed: snapshot before and after</th><td>0.08–0.11 s</td><td>0.5–1.0 s</td></tr>
+<tr><th scope="row">10 files changed: scan, with its records</th><td>1.0–1.5 s</td><td>Not measured</td></tr>
+<tr><th scope="row">10 files changed: snapshot, with the list of changes</th><td>0.22–0.49 s</td><td>0.88–1.31 s</td></tr>
+<tr><th scope="row">First snapshot, every file read</th><td>0.5–3.2 s</td><td>20–112 s</td></tr>
+</tbody>
+</table>
+<p class="note">One Windows 11 computer, NTFS, virus protection on, other work running; the same measurement differed by up to a factor of six. Generated text files, 5.5 and 120 MB. First snapshots: single runs. The others: 3 to 7 runs.</p>
+<p class="note">Of the 10 changed files the scan recorded 9; the tenth was above its 4 MB. Not in the snapshot rows: reading permissions and empty folders, 0.05–0.17 s for 20,000 files.</p>
+<p>Speed does not decide between the two: with nothing changed they take about the same. With changes the scan takes longer, because it writes each file several times: 4 to 12 s for 64 files. Without Git the scan stops at 4,096 files. Not measured: macOS, Linux.</p>
+<table class="stack">
+<caption>The file limit, same computer, generated text files of 1.5 KB on average</caption>
+<thead><tr><th scope="col"></th><th scope="col">49,500 files, 78 MB</th><th scope="col">100,000 files, 157 MB, limit lifted</th></tr></thead>
+<tbody>
+<tr><th scope="row">First copy, every file read</th><td>82 s</td><td>190 s</td></tr>
+<tr><th scope="row">Nothing changed: snapshot before and after</th><td>4.6–5.2 s</td><td>11.5 s</td></tr>
+<tr><th scope="row">10 files changed: before, and after with the list</th><td>4.9 s</td><td>10.9 s</td></tr>
+<tr><th scope="row">Memory of the process at most</th><td>141 MB</td><td>180 MB</td></tr>
+<tr><th scope="row">Store</th><td>35 MB</td><td>71 MB</td></tr>
+</tbody>
+</table>
+<p>With the limit, the project of 100,000 files is refused in about a second, and the scan covers 4,096 of its files. Its first command waits about 2 s, because the virus protection looks at each file that is read; later ones wait 0.4 s.</p>
+<p>A store holds a compressed copy of all present files: 71 MB for the project of 120 MB, 85 MB for OpenProgram's own repository. Each worktree has its own. Restoring took 62 ms for a deleted folder with 100 files and 25 ms for an overwritten binary of 3 MB.</p>
+
+<h3 id="alternative">The simpler alternative: raise the scan's limits</h3>
+<p>With 10 MB per file, 256 MB per scan and any number of files, the scan recorded all 100 files of a deleted folder and an overwritten file of 3 MB; with today's limits, 64 and none. It needs no second store, no first copy and no Git, and it works in the home folder.</p>
+<p>Against it: contents must be read before the command and stay in the Worker's memory. For the project of 120 MB that was 122 MB, where all projects together may hold 64 MB today, and it delayed the first command by 3.3 s. The records still go with the conversation. Every framework below that covers commands uses Git instead.</p>
+
+<h2 id="stays">What stays, goes and merges</h2>
+<table class="stack">
+<thead><tr><th scope="col">Part</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Edit records and Rewind</th><td>Stay. Rewind also reads snapshots</td><td>They have the point per message, the check whether a file changed since, and the restore that undoes itself when it fails halfway</td></tr>
+<tr><th scope="row">Scan around a command (<code translate="no">workspace_scan.py</code>)</th><td>Stays only where there are no snapshots</td><td>Dropping it would lose what it holds there today</td></tr>
+<tr><th scope="row">Shadow Git repository</th><td>Goes. The snapshot store takes over its place: a repository per folder, with a lock</td><td>Unread, and it lacks the state before a turn</td></tr>
+<tr><th scope="row">Interception of <code translate="no">rm</code>, <code translate="no">rmdir</code>, <code translate="no">unlink</code>, <code translate="no">find</code>, <code translate="no">git clean</code></th><td>Stays, with no new shells or commands</td><td>Outside the project, in left-out folders and for <code translate="no">.git</code> nothing else holds the content</td></tr>
+<tr><th scope="row">Interception inside Python and Node on this computer</th><td>Goes, last</td><td>It breaks programs. <code translate="no">python -c pass</code> takes 375 ms instead of 171, each Node deletion about 230 ms</td></tr>
+<tr><th scope="row">Interception for PowerShell and <code translate="no">cmd</code>, now being written</th><td>Stop</td><td>Inside the project the scan covers small files today and snapshots cover the rest. It would add only deletes elsewhere</td></tr>
+<tr><th scope="row">Trash of SSH hosts and containers</th><td>Stays as it is</td><td>Snapshots there are not tested</td></tr>
+<tr><th scope="row">Document history</th><td>Stays, for the user's own saves, and appears in the list</td><td>Snapshots around the Agent's work miss states between two saves</td></tr>
+<tr><th scope="row">Places to look</th><td>Merge into one list: snapshots, edit records, trash and the user's saves</td><td>The user need not know where the content is. A file held twice is one row</td></tr>
+</tbody>
+</table>
+<p>So four stores remain, and two ways to find a command's changes: snapshots, and the scan where there are none. What becomes one is the list and the way to restore.</p>
+
+<h2 id="limits">What it does not solve</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Gets worse: Python or Node deletes that no snapshot covers</th><td>In the trash today. Lost after step 7: files outside the project, left-out folders, <code translate="no">.git</code></td></tr>
+<tr><th scope="row">Gets worse: old changes by commands</th><td>Today each conversation keeps up to 256 MB whatever other projects use. Snapshots share 5 GB, so contents can go earlier</td></tr>
+<tr><th scope="row">Outside the project, overwritten by a command or deleted without <code translate="no">rm</code></th><td>Lost, unless the command ran in that folder and the scan's limits hold</td></tr>
+<tr><th scope="row">Left-out folders, <code translate="no">.git</code> folders, files above 10 MB</th><td>Only the trash has them, and only after an intercepted delete. With a <code translate="no">.git</code> folder go the commits, branches and stashes that exist nowhere else</td></tr>
+<tr><th scope="row">Branch and commits</th><td>Rewind changes files only. After a command such as <code translate="no">git switch</code> or <code translate="no">git pull</code>, putting its files back leaves the old files as uncommitted changes on the new branch. The dialog says so first</td></tr>
+<tr><th scope="row">Created and deleted, or changed twice, within one command</th><td>The state in between is not recorded</td></tr>
+<tr><th scope="row">Who made a change</th><td>Not known. A save by the user during a command appears with the command's changes</td></tr>
+<tr><th scope="row">A command still running after the turn</th><td>Its later changes appear in the next snapshot, without the command's name</td></tr>
+<tr><th scope="row">SSH hosts, paired computers, remote sandboxes</th><td>As today</td></tr>
+<tr><th scope="row">A command that deletes OpenProgram's state folder</th><td>The snapshots go with it. The Sandbox makes the folder read-only, but is off by default</td></tr>
+</tbody>
+</table>
+<p>It is no backup and does not replace the user's own commits.</p>
+
+<h2 id="others">What other frameworks do</h2>
+<table class="stack">
+<thead><tr><th scope="col">Framework</th><th scope="col">Records</th><th scope="col">Changes by commands</th><th scope="col">Kept and restored</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://code.claude.com/docs/en/checkpointing">Claude Code</a></th><td>Files its edit tools change, per prompt</td><td>Not covered, and documented so</td><td>Copies per session, 100 checkpoints, about 30 days; <code translate="no">/rewind</code></td></tr>
+<tr><th scope="row"><a href="https://github.com/openai/codex">Codex CLI</a></th><td>Nothing today. An undo based on Git commits was removed in December 2025</td><td>Were covered</td><td>A developer said it caused many issues, also for people who did not use it</td></tr>
+<tr><th scope="row"><a href="https://github.com/anomalyco/opencode">OpenCode</a></th><td>The project before and after each model step</td><td>Covered for any shell</td><td>Private Git store, no age or size limit; <code translate="no">/undo</code> puts back only the changed paths, without a conflict check</td></tr>
+<tr><th scope="row"><a href="https://github.com/cline/cline">Cline</a></th><td>The project once per prompt, in the current code</td><td>Covered</td><td>Refs in the user's repository; restoring resets the whole folder</td></tr>
+<tr><th scope="row"><a href="https://github.com/RooCodeInc/Roo-Code">Roo Code</a> (archived)</th><td>The project before edit tools</td><td>Covered from the next checkpoint on</td><td>Shadow repository per task; restoring resets the whole folder</td></tr>
+<tr><th scope="row"><a href="https://github.com/google-gemini/gemini-cli">Gemini CLI</a></th><td>The project before edit tools, off by default</td><td><code translate="no">/rewind</code>: not covered</td><td>Shadow repository; <code translate="no">/restore</code> resets the whole folder</td></tr>
+<tr><th scope="row"><a href="https://cursor.com/docs/agent/chat/checkpoints">Cursor</a></th><td>Files its edit tools change</td><td>Not covered, by its staff's answer</td><td>Local copies, separate from Git; limits not verified</td></tr>
+<tr><th scope="row"><a href="https://github.com/NousResearch/hermes-agent">Hermes</a></th><td>The project before edits and before listed Unix commands, off by default</td><td>Only for listed commands; no PowerShell or <code translate="no">cmd</code></td><td>One Git store, 20 per project, 500 MB, 7 days; one file can be restored</td></tr>
+</tbody>
+</table>
+<p class="note">Read on default branches and public pages in December 2026. Claude Code and Cursor are closed source: documentation and staff answers only. A search for delete interception in the open ones found none; that does not prove its absence.</p>
+
+<h2 id="steps">Steps</h2>
+<table class="stack">
+<thead><tr><th scope="col">Step</th><th scope="col">Useful by itself because</th><th scope="col">Size: program files + tests</th><th scope="col">Risk to users' data</th><th scope="col">Taken back by</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. Repair <a href="#defects">the defects found</a></th><td>A deleted folder comes back by Rewind; three ways to lose files are closed</td><td>12 + 6</td><td>Low. Restore writes into folders it creates, so the link check must cover them</td><td>The earlier version; stored data is unchanged</td></tr>
+<tr><th scope="row">2. Stop writing the shadow repository</th><td>An editing turn ends 0.39–0.77 s sooner</td><td>5 + 6</td><td>None by any interface. Existing folders stay 30 days</td><td>The earlier version, which writes again</td></tr>
+<tr><th scope="row">3. One list, in Web, desktop App and command line</th><td>What today's four mechanisms hold is found by path and date; one file, a folder, or under another name</td><td>10, three of them new, + 4</td><td>Low. Restore saves the present file first and never overwrites unasked</td><td>Removing the page. <code translate="no">openprogram trash</code> keeps working</td></tr>
+<tr><th scope="row">4. Rewind restores the other files when one conflicts; a command's changes are selected together</th><td>One edited file no longer blocks the others. 1,000 changed files need one click, not 1,000</td><td>7 + 5</td><td>Medium. Restored files and those left alone can be of different times; the dialog names them</td><td>The earlier version; the stored form is the same</td></tr>
+<tr><th scope="row">5. Snapshots around commands, read by the list and Rewind</th><td>Inside projects the limits of 64 files and 512 KB no longer apply</td><td>11, one of them new, + 4</td><td>Medium. A file the snapshot misses has no copy, so in the development version both run side by side first and every difference is logged</td><td>A setting that returns to the scan. An earlier version shows these points as “no saved copy”</td></tr>
+<tr><th scope="row">6. Snapshots for the other code tools and at the end of a turn</th><td><code translate="no">execute_code</code>, <code translate="no">ptc_execute</code>, <code translate="no">write_stdin</code> and background commands are recorded for the first time</td><td>4 + 3</td><td>Low. It only adds records</td><td>The same setting</td></tr>
+<tr><th scope="row">7. Remove the Python and Node interception on this computer</th><td>Agent commands run as they do outside OpenProgram, and faster</td><td>3 + 3</td><td>Medium. See the first case that gets worse. With snapshots switched off, only the scan covers these deletes</td><td>The earlier version; trash entries stay</td></tr>
+</tbody>
+</table>
+<p class="note">Sizes are estimates from reading which files use each part in upstream <code translate="no">main</code>. Documentation pages are not counted.</p>
+<p>Step 6 needs step 5. Step 7 needs both and waits until they have been in a release for 30 days. Only steps 5 and 6 have a setting; going back to an earlier version also takes back everything released after it.</p>
+
+<details id="defects">
+<summary>The defects step 1 repairs</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Defect</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Rewind after a deleted folder</th><td>Puts back none of its files: “parent folder missing”. The document history fails the same way</td></tr>
+<tr><th scope="row">Rewind after a renamed folder</th><td>Offers only to delete the new files. Doing so left the project without them</td></tr>
+<tr><th scope="row">Rewind on Windows after a rename that changes only letter case</th><td>Offers to delete the only copy</td></tr>
+<tr><th scope="row">Trash cleaning</th><td>Also erases third-party sessions that the user was told stay until Empty Trash</td></tr>
+<tr><th scope="row"><code translate="no">openprogram trash restore</code> for <code translate="no">.env</code> and similar names</th><td>Stops with an uncaught error</td></tr>
+<tr><th scope="row"><code translate="no">tempfile.TemporaryDirectory</code> in an Agent's Python program</th><td>Ends with a <code translate="no">TypeError</code> on Python 3.12 to 3.15; the folder stays</td></tr>
+<tr><th scope="row">Search path of an Agent's Python program</th><td>Packages installed beside OpenProgram replace those of the project's own environment</td></tr>
+</tbody>
+</table>
+<p class="note">All were run on Windows against the present code. The first four can cost files, so they are released first and by themselves. The last two lie in the interception that step 7 removes; they are repaired anyway, because step 7 comes much later and programs load wrong packages now.</p>
+</details>
+
+<h2 id="data">Existing data</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Data</th><th scope="col">What happens to it</th></tr></thead>
+<tbody>
+<tr><th scope="row">Checkpoints of conversations</th><td>Not converted. They are read as today and go by their present limits: 100 turns and 256 MB per conversation</td></tr>
+<tr><th scope="row">Trash</th><td>Not moved. Entries appear in the new list and expire as today</td></tr>
+<tr><th scope="row">Shadow repositories</th><td>Not imported, because they lack the state before a turn. Each is deleted 30 days after its last write; the release notes say so</td></tr>
+<tr><th scope="row">Document history</th><td>Not moved. Entries appear in the new list. It still has no size limit, which is a separate task</td></tr>
+<tr><th scope="row">First start with snapshots</th><td>History begins with the first snapshot of a project. Nothing earlier is made up from other stores</td></tr>
+</tbody>
+</table>
+
+<h2 id="tests">How each step is tested</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Step</th><th scope="col">Test</th></tr></thead>
+<tbody>
+<tr><th scope="row">1</th><td>One failing test per defect first. For the folder: a link put in place of a parent during the restore must not be followed</td></tr>
+<tr><th scope="row">2</th><td>An editing turn starts no Git process for a shadow repository; a folder 29 days old stays, one 31 days old goes</td></tr>
+<tr><th scope="row">3</th><td>The ten losses above, as far as today's limits hold the content, each from the loss to the restored file, in the page and on the command line</td></tr>
+<tr><th scope="row">4</th><td>User edit after the Agent, user save during a command, two conversations at once, a record already expired: no file is lost, each file left alone is named. A command that switches the branch brings the notice. 1,000 files are selected at once</td></tr>
+<tr><th scope="row">5</th><td>The 81 commands run on each system where they exist, and the ten losses without the limits; afterwards each content comes back byte for byte. Then each rule above, two snapshots at once, a process killed during a snapshot, a full disk and <code translate="no">git gc</code> in the project. Before release, time and disk use are measured on Windows, macOS and Linux with 1,000, 20,000 and 100,000 files</td></tr>
+<tr><th scope="row">6</th><td>The same for each tool, and for a background command that deletes a file after the tool returned</td></tr>
+<tr><th scope="row">7</th><td>Python and Node programs behave the same with and without OpenProgram; <code translate="no">rm</code> outside the project still reaches the trash</td></tr>
+</tbody>
+</table>
+
+<h2 id="decisions">Decisions for the owner</h2>
+<table class="stack">
+<thead><tr><th scope="col">Question</th><th scope="col">Recommendation</th><th scope="col">The other choice</th></tr></thead>
+<tbody>
+<tr><th scope="row">1. Snapshots as the base, after steps 1 to 4?</th><td>Yes</td><td>Raise the scan's limits instead: <a href="#alternative">simpler, but it uses the Worker's memory</a>. Or stop after step 4: then the scan's limits stay</td></tr>
+<tr><th scope="row">2. Stop the PowerShell and <code translate="no">cmd</code> interception now?</th><td>Yes</td><td>Finish it: also holds what these shells delete outside the project, in left-out folders, in <code translate="no">.git</code> and in conversations without a project, where only the scan helps otherwise. It adds special cases per shell and does nothing for overwriting</td></tr>
+<tr><th scope="row">3. Keep the interception of <code translate="no">rm</code>, <code translate="no">find</code> and <code translate="no">git clean</code>?</th><td>Yes, unchanged</td><td>Remove it, as the other frameworks do without: less code and about 70 ms less per Bash command on Windows. Then files outside the project (loss 4) and huge build folders (loss 6) have no copy at all</td></tr>
+<tr><th scope="row">4. Remove the interception inside Python and Node (step 7)?</th><td>Yes, last</td><td>Keep it: a script's deletes outside the project stay in the trash, and programs stay slower and sometimes break</td></tr>
+<tr><th scope="row">5. When some files changed since, does Rewind restore the others?</th><td>Yes, and it names those left alone</td><td>As today: one conflict stops everything</td></tr>
+<tr><th scope="row">6. Does Rewind put back command changes unasked?</th><td>No. As today they are selected, but a whole command at once</td><td>Yes, as OpenCode does: one step less, but a save the user made during the command is undone too</td></tr>
+<tr><th scope="row">7. Do file contents outlive a deleted conversation?</th><td>Yes, 30 days</td><td>Delete them with it: less stays on disk, and loss 8 remains</td></tr>
+<tr><th scope="row">8. Are these limits right: 50,000 files and 2 GB per project, 10 MB per file, 5 GB in all, and a delay per command of up to 1.3 s at 20,000 files, longer above that?</th><td>Yes. <a href="#cost">Measured</a>: 4.8 s at the file limit, 11.5 s at 100,000 files</td><td>Smaller: less disk and delay, but more projects keep only the scan</td></tr>
+<tr><th scope="row">9. Keep ignored small files, <code translate="no">.env</code> included?</th><td>Yes, readable by the user's account only</td><td>Leave them out: no copies of secrets, but a deleted <code translate="no">.env</code> is gone. Today's scan and trash already copy it</td></tr>
+</tbody>
+</table>
+
+<h2 id="status">Implementation status</h2>
+<p>Step 5 is implemented in <code translate="no">state/store/snapshot/project_snapshots</code>: snapshots around the command tool, read by Rewind, by the comparison in Review and by the document history. <a href="../operations/file-management.html#project-snapshots">Snapshots around a command</a> describes them. The setting <code translate="no">execution.file_snapshots</code> returns to the scan, or runs both and logs what only the scan found.</p>
+<p>Step 6 is implemented: <code translate="no">execute_code</code>, <code translate="no">ptc_execute</code>, <code translate="no">write_stdin</code>, commands left running, the time from the first edit of a turn to its end, and the whole turn of an outside agent such as Claude Code or Codex, whose edits happen in its own process.</p>
+<p>Commands in a container that has the project mounted are recorded too, and tools that do not say which files they change, such as those of an MCP server.</p>
+<p>The Rewind dialog, Review and <code translate="no">/rewind</code> in the terminal say why a project has no snapshots, which other conversation worked in the folder at the same time, and which link or file has to be moved away before the files of a folder come back. <a href="../../../../server/backup.html#project-snapshots">Settings → Backup</a> shows the space per project and deletes its snapshots.</p>
+<p>Open:</p>
+<ul>
+<li>The size limits, the expiry and the times were measured on one Windows computer, not on macOS and Linux.</li>
+<li>Commands in a container are tested with a simulated Docker environment, not with a running Docker.</li>
+<li>Without a snapshot, changes made after a turn by what it left running are not recorded.</li>
+<li>The scan does not notice a change of permission bits alone, or of a link. It also covers what a command does to a file that changed while the first copy was made.</li>
+<li>The recorded changes of a folder (<code translate="no">project_snapshots.history</code>, <code translate="no">changes_of</code>) are kept for the list of step 3; no interface shows them yet.</li>
+<li>A program that overwrites a file with as many bytes and sets its old time again is not noticed on Windows. The scan does not notice it either.</li>
+</ul>
+<p>The other mechanisms in use: <a href="../security/recoverable-delete.html">Recoverable delete</a> and <a href="../operations/file-management.html">File changes, Review and recovery</a>.</p>

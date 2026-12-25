@@ -36,6 +36,7 @@
 
 <h2 id="no-waiting-text">等待不配文字</h2>
 <p>页面、面板和卡片都不说“加载中”“正在重试”“读不到”，App 自己发出的读取没有报错页，也没有重试按钮。等待要靠缩短来解决，不靠文字说明。</p>
+<p>“设置 › 导入”是例外：第一次查找其他应用成功之前没有内容可显示，因此失败时说明原因，并提供“重试”（<code translate="no">useSettingsFailure</code>）。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
 <tbody>

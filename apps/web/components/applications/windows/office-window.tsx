@@ -11,9 +11,10 @@ import { FileText, Presentation, Sheet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ManageEmptyState, ManagePage, ManagePageHeader, ManageSummary, managePageStyles as shared } from "@/components/ui/manage-page";
 import { useCurrentProject } from "@/lib/files/files-shared";
+import { searchProblemText } from "@/lib/files/search-problem";
 import { useTranslation } from "@/lib/i18n";
 import { useApplicationList } from "@/lib/net/application-list";
-import { createOfficeDocument, listOfficeDocuments, type OfficeKind } from "@/lib/office/office-documents";
+import { createOfficeDocument, listOfficeDocuments, type OfficeDocumentList, type OfficeKind } from "@/lib/office/office-documents";
 import { fileExtension } from "@/lib/documents/file-formats";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import styles from "./windows.module.css";
@@ -24,15 +25,16 @@ const KIND_OF: Record<string, OfficeKind> = {
 const ICONS = { docx: FileText, xlsx: Sheet, pptx: Presentation };
 
 /** Each project's document list as last read: the window opened again shows it at once. */
-const documentsRead = new Map<string, { paths: string[]; tooLarge: boolean }>();
+const documentsRead = new Map<string, OfficeDocumentList>();
 
 export function OfficeWindow() {
   const { text } = useTranslation();
   const project = useCurrentProject();
   const { builtin } = useApplicationList();
   const enabled = builtin.find(item => item.id === "office_editor")?.enabled !== false;
-  const [documents, setDocuments] = useState<string[] | null>(() => (project ? documentsRead.get(project.id)?.paths ?? null : null));
-  const [tooLarge, setTooLarge] = useState(() => (project ? documentsRead.get(project.id)?.tooLarge ?? false : false));
+  const [list, setList] = useState<OfficeDocumentList | null>(() => (project ? documentsRead.get(project.id) ?? null : null));
+  const documents = list?.paths ?? null;
+  const problem = list?.problem ?? null;
   const [listRetry, setListRetry] = useState(0);
   const [busy, setBusy] = useState<OfficeKind | null>(null);
   const [error, setError] = useState("");
@@ -41,13 +43,13 @@ export function OfficeWindow() {
     if (!project) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const held = documentsRead.get(project.id);
-    if (listRetry === 0) { setDocuments(held?.paths ?? null); setTooLarge(held?.tooLarge ?? false); }
+    if (listRetry === 0) setList(documentsRead.get(project.id) ?? null);
     listOfficeDocuments(project.id)
-      .then(list => {
-        const read = { paths: list.paths, tooLarge: list.tooLarge && !list.paths.length };
+      .then(answer => {
+        // A list read before stays when it cannot be read again, with the reason.
+        const read = answer.problem ? { ...(documentsRead.get(project.id) ?? answer), problem: answer.problem } : answer;
         documentsRead.set(project.id, read);
-        if (live) { setDocuments(read.paths); setTooLarge(read.tooLarge); }
+        if (live) setList(read);
       })
       .catch((reason: unknown) => {
         // The list on screen stays; the read is asked again, quietly.
@@ -65,7 +67,7 @@ export function OfficeWindow() {
     setError("");
     try {
       const path = await createOfficeDocument(project.id, kind);
-      setDocuments(list => [path, ...(list ?? []).filter(item => item !== path)]);
+      setList(before => ({ problem: null, ...before, total: (before?.total ?? 0) + 1, paths: [path, ...(before?.paths ?? [])] }));
       open(path);
     } catch (reason) {
       setError(String((reason as Error)?.message ?? reason));
@@ -89,8 +91,8 @@ export function OfficeWindow() {
     <div className={shared.body}>
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6">
         {!enabled && <p className={styles.notice}>{text(
-          "ONLYOFFICE is turned off on the Applications page, so documents open only for download.",
-          "ONLYOFFICE 已在应用页关闭，文档只能下载原文件。",
+          "ONLYOFFICE is turned off on the Applications page, so documents show their content alone, read-only and without the layout.",
+          "ONLYOFFICE 已在应用页关闭，文档只显示内容，只读且不带版式。",
         )}</p>}
         <section aria-label={text("New", "新建")}>
           <h2 className={styles.heading}>{text("New", "新建")}</h2>
@@ -108,11 +110,16 @@ export function OfficeWindow() {
           <h2 className={styles.heading}>{project ? text(`Documents in ${project.name}`, `${project.name} 中的文档`) : text("Documents", "文档")}</h2>
           {project === undefined || (project && documents === null) ? null : !project ? (
             <ManageEmptyState compact icon={<FileText size={20} />} title={text("No project", "没有项目")} description={text("Open a project to create and edit documents in it.", "打开一个项目后，即可在其中新建和编辑文档。")} />
-          ) : tooLarge ? (
-            <ManageEmptyState compact icon={<FileText size={20} />} title={text("This project is too large to list", "这个项目太大，无法列出文档")} description={text("Open documents from Files, or work in a smaller project to see them here. New documents still work.", "请从文件里打开文档，或在较小的项目里使用，即可在这里看到。新建文档不受影响。")} />
+          ) : problem && !documents!.length ? (
+            <ManageEmptyState compact icon={<FileText size={20} />} title={problem.code === "LIMIT_EXCEEDED" ? text("This project is too large to list", "这个项目太大，无法列出文档") : text("The documents could not be listed", "无法列出文档")} description={problem.code !== "LIMIT_EXCEEDED" ? searchProblemText(text, problem) : text("Open documents from Files, or work in a smaller project to see them here. New documents still work.", "请从文件里打开文档，或在较小的项目里使用，即可在这里看到。新建文档不受影响。")} />
           ) : documents!.length === 0 ? (
             <ManageEmptyState compact icon={<FileText size={20} />} title={text("No Office documents yet", "还没有 Office 文档")} description={text("Start one above; it is saved at the top of the project.", "在上方新建一个，它会保存在项目根目录。")} />
-          ) : (
+          ) : (<>
+            {problem ? <p role="status" className={styles.notice}>{text("Other documents may be missing.", "可能还有其他文档未列出。")} {searchProblemText(text, problem)}</p>
+              : list!.total > documents!.length ? <p className={styles.notice}>{text(
+                `The ${documents!.length} last changed of ${list!.total} documents. Open the others from Files.`,
+                `共 ${list!.total} 个文档，这里是最近修改的 ${documents!.length} 个。其他文档请从文件里打开。`,
+              )}</p> : null}
             <ul className={styles.list}>
               {documents!.map(path => {
                 const Icon = ICONS[KIND_OF[fileExtension(path)] ?? "docx"];
@@ -126,7 +133,7 @@ export function OfficeWindow() {
                 </li>;
               })}
             </ul>
-          )}
+          </>)}
         </section>
       </div>
     </div>

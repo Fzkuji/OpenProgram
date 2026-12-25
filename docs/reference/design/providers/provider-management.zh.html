@@ -180,6 +180,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
+<tr><th scope="row">自动</th><td>OpenProgram 自己的循环运行对话时的第一行（<code translate="no">openprogram/models/listing/auto_model.py</code>，存为 <code translate="no">auto</code>/<code translate="no">auto</code>）。它不是一个 Provider：每一轮在发送之前先换成选中的模型。每条回复在时间旁写明自己的模型</td></tr>
 <tr><th scope="row">行宽</th><td>状态词始终完整显示。右侧一列与其中最宽的一项等宽，这一列里的模型名超过 164 px 截断；面板达到 360 px 上限时，缩短的是服务商名称。右侧的小字在行高内上下居中，与图标和箭头一致</td></tr>
 <tr><th scope="row">语气</th><td>环和进度条用上下文用量表的颜色：用到 80% 起是警告色，95% 或用尽是危险色；超过 15 分钟的圆环画成半透明，子菜单里过时的数值改用弱化颜色，进度条填充画成半透明</td></tr>
 <tr><th scope="row">额度行</th><td>子菜单开头是这个供应商的额度行，最紧的在前：窗口或密钥限额是一行 <code translate="no">label reset ···· NN%</code>，下面一条通栏进度条；余额或点数只有一行 <code translate="no">label ···· amount</code>。什么都不报告的供应商没有这一段</td></tr>
@@ -207,6 +208,31 @@
 </tbody>
 </table>
 <p>选中的模型只固定在当前窗格显示的分支上，并在那里重新发送失败的这一轮；其他分支和对话保持原来的模型。不会自动切换；故障转移链仍把额度用尽当作终止。</p>
+<h3 id="auto">自动</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">选择</th><td><code translate="no">models/listing/auto_model.py</code> 为每条消息在已启用、可用且未被设置 <code translate="no">auto_model.exclude</code> 列出的模型里选一次，并把模型、等级和原因存入 <code translate="no">TurnRequest.auto_choice</code></td></tr>
+<tr><th scope="row">候补</th><td>最多再有三个候选，优先一个其他供应商的。选中的模型在写出内容之前失败、且错误属于换模型有帮助的一类时（<code translate="no">failover.another_pick_helps</code>）由它们回答，不需要备用模型设置。这一轮余下的部分、工具和 Program 里的模型调用，以及下一条消息都继续用回答的那个模型；结果记为先选的模型失败。失败的回复会逐个写明试过的模型</td></tr>
+<tr><th scope="row">回复上</th><td><code translate="no">auto_choice</code> 和 <code translate="no">model_switch</code>（试过的模型和停下的原因），与回答的模型一起保存</td></tr>
+<tr><th scope="row">有哪些模型</th><td><code translate="no">GET /api/models/auto</code>：每个已启用模型的等级、价格，以及自动能否使用它。<code translate="no">openprogram models auto</code> 显示并修改</td></tr>
+</tbody>
+</table>
+<h3 id="limit-continuation">重置后继续</h3>
+<p>失败的回复给出了重置时间（额度用尽的 <code translate="no">resets_at</code>，或速率限制的 Retry-After）时，Worker 到时间继续这段对话（<code translate="no">openprogram/runtime/conversation/limit_continuation.py</code>）。做法与 Claude Code 相同。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">重置时间的来源</th><td>供应商的响应体或响应头，没有时用最近一次读到的额度。Claude Code：它的 <code translate="no">rate_limit_event</code>。Codex：最近一次 <code translate="no">rateLimits</code> 快照中用尽的窗口。其他 agent：它的报错文字（<code translate="no">failures/limit_reset.py</code>）</td></tr>
+<tr><th scope="row">记录</th><td>状态目录下的 <code translate="no">limit_continuations.json</code>，每条失败的回复一项，在这一轮结束时写入。状态：等待、已取消、已停止（连续三次）、过期（晚了一天以上）、失败、不继续（<code translate="no">why</code>：子 agent、定期检查或命令行的单次运行，由别的部分接着处理）</td></tr>
+<tr><th scope="row">继续的一轮</th><td>由失败那一轮自己的请求在同一分支上准入，占用该分支的运行槽。它的提示词是聊天不绘制的运行时行（<code translate="no">trigger: "limit_reset"</code>），失败回复的卡片变成一行说明</td></tr>
+<tr><th scope="row">期间改动的设置</th><td>记录保存这一轮结束时分支的模型、思考强度、Fast、沙箱和权限模式（<code translate="no">branch_config.branch_choices</code>）。继续开始时有变化的项目取代请求里的值</td></tr>
+<tr><th scope="row">定时任务的运行</th><td>在任务的分支上整个重新准入，并附说明：上一次运行被中断。它的结束和其他运行一样记录。任务已再次运行、已关闭或已删除时放弃</td></tr>
+<tr><th scope="row">子 agent</th><td>它的结果块告诉启动它的 agent 限制何时重置</td></tr>
+<tr><th scope="row">放弃的条件</th><td>分支上有更新的一轮、消息被重新发送、回退离开了这条回复，或对话已归档</td></tr>
+<tr><th scope="row">计数</th><td>随继续的请求传递（<code translate="no">TurnRequest.limit_continuation</code>），其他任何一轮都会重新计数。Goal 用自己的自动恢复次数计数，并通过 <code translate="no">limit_reset</code> 时刻继续；完成核实的一轮会重新提交它的候选</td></tr>
+</tbody>
+</table>
 
 <h2 id="usage">Token 用量</h2>
 <table class="stack even">
@@ -215,6 +241,7 @@
 <tr><th scope="row">拆分</th><td>花费按计费方式拆开：已计费（按 token 计费的供应商、有价格的调用）、已包含（订阅调用按标价计，只在提示里显示），以及按 token 计费却没有价格的调用数。一个没有价格的调用不再让总数消失</td></tr>
 <tr><th scope="row">花费卡片</th><td>花费卡片显示已计费的总数，标签旁写"N calls unpriced"，悬停显示订阅按 API 价覆盖了多少。By model 里订阅的行写 Included，悬停显示标价；By source 和 By function 的行也这样拆分花费，调用全由订阅覆盖时写 Included</td></tr>
 <tr><th scope="row">订阅</th><td>套餐供应商（OpenAI Codex、SuperGrok、OpenCode Go、Kimi Coding、GitHub Copilot、Gemini 订阅）或 id 写明编程套餐、token 套餐的供应商算作订阅</td></tr>
+<tr><th scope="row">来源的名称</th><td>英文和中文，在 <code translate="no">CALL_KIND_NAMES</code>（<code translate="no">models/usage/event.py</code>）里；摘要接口带上它们，<code translate="no">openprogram usage</code> 也显示。调用处使用没有名称的来源时，测试会失败</td></tr>
 <tr><th scope="row">Token 总数</th><td>所有 token 总数都含缓存 token：存下的总数漏掉缓存的旧行按各部分之和读取</td></tr>
 </tbody>
 </table>
@@ -236,6 +263,7 @@
 <tr><th scope="row"><code translate="no">GET</code>、<code translate="no">POST /api/sessions/{sid}/credentials</code></th><td>一个对话在每个供应商上的绑定和固定</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>选择器的模型和每个供应商的选择器状态</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/fallback</code></th><td>额度用尽卡片推荐的模型，另加最多四个</td></tr>
+<tr><th scope="row"><code translate="no">GET</code>、<code translate="no">POST /api/sessions/{sid}/limit-continuation</code></th><td>一条失败回复的自动继续（<code translate="no">reply_id</code>）；用 <code translate="no">cancel</code> 或 <code translate="no">continue</code> 更改。WebSocket 帧 <code translate="no">limit_continuation</code> 通知它变了</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider_quota</code></th><td>一个密钥的新额度和它所属供应商的选择器状态</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider.credentials.changed</code>、<code translate="no">session.credentials.changed</code></th><td>供应商的列表变了；对话的绑定或固定变了</td></tr>
 </tbody>

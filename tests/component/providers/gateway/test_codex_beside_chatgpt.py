@@ -428,6 +428,43 @@ def test_socket_turn_on_chatgpt_model_is_passed_on(beside_client, backend) -> No
     assert json.loads(up.content)["model"] == "gpt-5.5" and "type" not in json.loads(up.content)
 
 
+def _names_the_key(backend: Backend, monkeypatch):
+    """ChatGPT answers with the placeholder it was sent, cut in two."""
+    import re
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        backend.seen.append(request)
+        shown = re.search(rb"\[\[SECRET_[0-9a-f]{8}\]\]", request.content).group(0).decode()
+        events = [{"type": "response.output_text.delta", "item_id": "m", "delta": part} for part in (shown[:9], shown[9:])]
+        events.append({"type": "response.completed", "response": {"id": "r", "output": [
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": shown}]}]}})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(
+            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode() for event in events))
+    monkeypatch.setattr(codex_beside, "_async_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+
+
+@pytest.mark.parametrize("socket", [False, True])
+def test_chatgpts_own_model_gets_a_placeholder_and_codex_the_key(beside_client, backend, monkeypatch, socket) -> None:
+    import zstandard
+    key = "ghp_" + "q7Wm2Zx9Lr4Tn8Kd5Vb1" * 2
+    _names_the_key(backend, monkeypatch)
+    body = _turn("gpt-5.5", f"use {key}")
+    if socket:
+        with beside_client.websocket_connect(_base() + "/responses") as ws:
+            ws.send_text(json.dumps({"type": "response.create", **body}))
+            events = [json.loads(ws.receive_text()) for _ in range(3)]
+    else:
+        reply = beside_client.post(_base() + "/responses", content=zstandard.ZstdCompressor().compress(
+            json.dumps(body).encode()), headers={"Content-Encoding": "zstd"})
+        events = [event for _, event in _sse(reply.text)]
+    up = backend.seen[-1]
+    sent = json.loads(up.content)
+    assert key not in up.content.decode() and "content-encoding" not in up.headers
+    assert sent["input"][0]["role"] == "developer" and "placeholders" in sent["input"][0]["content"][0]["text"]
+    assert "".join(event["delta"] for event in events if event["type"].endswith("delta")) == key
+    assert events[-1]["response"]["output"][0]["content"][0]["text"] == key
+
+
 # Turns on the accounts in turn (codex_backend_test.go: codexAccounts)
 
 def test_a_turn_the_account_is_out_for_goes_on_to_the_next(beside_client, homes, backend) -> None:

@@ -176,6 +176,7 @@ def test_on_windows_a_desktop_apps_folder_is_never_a_leftover(monkeypatch) -> No
 
 # Linux
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the folders and the execute bit of Linux programs")
 def test_linux_packages_and_appimage_entries(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     root = tmp_path / "root"

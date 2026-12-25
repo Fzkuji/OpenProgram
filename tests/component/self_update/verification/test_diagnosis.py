@@ -15,6 +15,7 @@ from tests.component.programs.tools.test_self_update_tools import (
     _request,
 )
 from tests.component.programs.tools import test_self_update_tools as _test_self_update_tools
+from tests.support.needs import macos_source_update
 from tests.support.waiting import wait_until
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
@@ -91,6 +92,7 @@ def diagnosis_environment(tmp_path, monkeypatch, store_fixture, request):
     runner.shutdown()
 
 
+@macos_source_update
 def test_restored_startup_automatically_runs_one_diagnosis(diagnosis_environment):
     from openprogram.operations.self_update.control.recovery import recover_pending_updates
     store, runner, calls, update_id = diagnosis_environment
@@ -107,6 +109,7 @@ def test_restored_startup_automatically_runs_one_diagnosis(diagnosis_environment
     assert store.load(update_id).state.phase.value == "rolled_back"
 
 
+@macos_source_update
 def test_concurrent_startup_keeps_one_diagnostic_job(diagnosis_environment):
     from concurrent.futures import ThreadPoolExecutor
     from openprogram.operations.self_update.control.recovery import recover_pending_updates
@@ -117,6 +120,7 @@ def test_concurrent_startup_keeps_one_diagnostic_job(diagnosis_environment):
     assert len(calls) == 1 and len([job for job in runner.list_jobs("p1") if job.source == "self_update_diagnose"]) == 1
 
 
+@macos_source_update
 @pytest.mark.parametrize("damage", ["config", "request", "pointer", "evidence"])
 def test_invalid_diagnosis_does_not_block_restored_service(diagnosis_environment, damage):
     from openprogram.operations.self_update.control.recovery import recover_pending_updates
@@ -147,6 +151,7 @@ def test_invalid_diagnosis_does_not_block_restored_service(diagnosis_environment
     assert store.load(update_id).state.phase.value == "rolled_back"
 
 
+@macos_source_update
 def test_expired_diagnosis_never_restarts_its_clock(diagnosis_environment, monkeypatch):
     from types import SimpleNamespace
     from openprogram.operations.self_update.repair import diagnosis
@@ -162,6 +167,7 @@ def test_expired_diagnosis_never_restarts_its_clock(diagnosis_environment, monke
     assert json.loads((request.parent / "diagnosis-result-1.json").read_text())["status"] == "expired"
 
 
+@macos_source_update
 @pytest.mark.parametrize("stop", ["owner", "new_update", "timeout"])
 def test_running_diagnosis_is_cancelled_without_changing_update(diagnosis_environment, monkeypatch, stop):
     import threading
@@ -194,6 +200,7 @@ def test_running_diagnosis_is_cancelled_without_changing_update(diagnosis_enviro
     assert store.load(update_id).state.phase.value == "rolled_back"
 
 
+@macos_source_update
 def test_malformed_model_output_is_not_accepted(diagnosis_environment, monkeypatch):
     from openprogram.runtime.conversation.turn_runtime import TurnResult
     from openprogram.operations.self_update.control.recovery import recover_pending_updates
@@ -206,6 +213,7 @@ def test_malformed_model_output_is_not_accepted(diagnosis_environment, monkeypat
     assert store.load(update_id).state.phase.value == "rolled_back"
 
 
+@macos_source_update
 def test_partial_publication_restores_only_original_pending_pointer(diagnosis_environment):
     from openprogram.operations.self_update.repair import diagnosis
     store, runner, calls, update_id = diagnosis_environment
@@ -218,6 +226,7 @@ def test_partial_publication_restores_only_original_pending_pointer(diagnosis_en
     assert request.read_bytes() == before and json.loads(pointer.read_text())["update_id"] == update_id
 
 
+@macos_source_update
 @pytest.mark.parametrize("damage", ["claim", "prompt", "tools", "owner", "followup", "valid"])
 def test_restored_queue_validates_diagnosis_before_model(diagnosis_environment, monkeypatch, damage):
     from openprogram.runtime.jobs.runner import JobRunner
@@ -266,6 +275,7 @@ def test_diagnosis_tool_policy_rejects_writes_and_forged_read_tools():
                              source="self_update_diagnose", exposure_filter=False) == []
 
 
+@macos_source_update
 def test_missing_model_fails_diagnosis_without_blocking_service(diagnosis_environment, monkeypatch):
     from openprogram.operations.self_update.control.recovery import recover_pending_updates
     store, runner, calls, update_id = diagnosis_environment

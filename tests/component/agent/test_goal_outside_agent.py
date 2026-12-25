@@ -45,7 +45,7 @@ def test_a_reported_rest_is_the_rest_the_tool_would_have_set():
 
 def test_reported_complete_pauses_for_the_person_to_check(monkeypatch):
     notices = []
-    monkeypatch.setattr(goals, "_emit_goal_notice", lambda sid, text: notices.append(text))
+    monkeypatch.setattr(goals, "_emit_goal_notice", lambda sid, *texts: notices.append(texts))
     goal = {"status": "active"}
     chat._apply_outside_signal("s1", goal, ("complete", None, ""), "exec-1")
     assert goal["status"] == "paused_recoverable" and goal["pause_reason"] == "completion_reported"

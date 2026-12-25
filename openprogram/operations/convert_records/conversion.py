@@ -30,7 +30,6 @@ disk; all of it is brought there together before it takes its name.
 """
 from __future__ import annotations
 
-import errno
 import logging
 import os
 import sqlite3
@@ -42,6 +41,7 @@ from pathlib import Path
 from typing import Any, Iterator, NamedTuple
 
 from openprogram.host._platform import locking
+from openprogram.host._platform.disk_space import is_disk_full
 from openprogram.host._platform.filesystem import (
     deep_directory, plain_path, read_json_or_none, remove_tree, retry_sharing_violation, sync_directory, walk,
     write_json_atomic)
@@ -64,7 +64,6 @@ _log = logging.getLogger(__name__)
 
 WORK, _LIST = old_form.WORK, old_form.LIST
 _NOTE = old_ids.NOTE
-_FULL = (errno.ENOSPC, errno.EDQUOT)
 #: What says nothing of the conversation: the disk, another process, memory. It is tried again.
 _PASSING = (OSError, MemoryError, sqlite3.Error, StoreError)
 #: Seconds until then: the first time, doubled each time after it, and at most.
@@ -262,7 +261,7 @@ def _one(state: Path, id: str, folder: Path, followed: dict[str, Any],
         _log.warning("conversation %s stays in its old form: %s %s", id, refusal.reason, refusal.differences or "")
         return Converted(id, "refused", refusal.reason, refusal.differences, sources=about.sources)
     except _PASSING as error:
-        if _is_full(error):
+        if is_disk_full(error):
             raise       # the others would end the same way
         _log.warning("conversation %s was not converted; it is tried again", id, exc_info=True)
         return Converted(id, "failed", _name_of(error), sources=about.sources)
@@ -278,17 +277,6 @@ def _name_of(error: BaseException) -> str:
     """The error by its kind, and the file it is about."""
     path = getattr(error, "filename", None)
     return f"{type(error).__name__}: {os.path.basename(plain_path(path))}" if isinstance(path, str) and path else type(error).__name__
-
-
-def _is_full(error: BaseException) -> bool:
-    seen: BaseException | None = error
-    met: set[int] = set()
-    while seen is not None and id(seen) not in met:     # the store may have named it otherwise
-        if getattr(seen, "errno", None) in _FULL or getattr(seen, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL:
-            return True
-        met.add(id(seen))
-        seen = seen.__cause__ or seen.__context__
-    return False
 
 
 def waiting(state: str | os.PathLike[str]) -> list[dict[str, Any]]:
@@ -776,7 +764,7 @@ def _tell(root: Path, folder: Path, new: dict[str, str]) -> bool:
     except (Damaged, Deleted, NeedsNewer):
         _log.warning("%s could not be told of the new ids %s", folder, sorted(new.values()))
     except _PASSING as error:
-        if _is_full(error):
+        if is_disk_full(error):
             raise
         _log.warning("%s was not told of the new ids %s yet", folder, sorted(new.values()), exc_info=True)
         return False

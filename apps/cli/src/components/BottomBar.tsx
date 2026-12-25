@@ -3,7 +3,9 @@ import { Box, Text } from '../runtime/index';
 import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
 import { fitCells } from '../theme/paint.js';
+import { useSimpleView } from '../utils/interfaceView.js';
 import { usePanelWidth, useTerminalWidth } from '../utils/useTerminalWidth.js';
+import { tr } from '../i18n.js';
 
 export interface BottomBarProps {
   agent?: string;
@@ -38,6 +40,12 @@ export interface BottomBarProps {
   /** True after the first Ctrl+C while the 800 ms double-press window
    *  is open. Replaces the regular hint with a confirm-to-exit prompt. */
   exitPending?: boolean;
+  /** The chat is kept nowhere and deleted when it is left. */
+  isPrivate?: boolean;
+  /** Programs and MCP calls in the background of the conversation (/running). */
+  runningCount?: number;
+  /** Personal information is covered on the screen (/hide-personal). */
+  hidesPersonal?: boolean;
 }
 
 const formatTokens = (n?: number): string | null => {
@@ -72,31 +80,36 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   cacheReadTotal,
   tokenSourceMix,
   exitPending,
+  isPrivate,
+  runningCount = 0,
+  hidesPersonal = false,
 }) => {
   const colors = useColors();
+  // The simple view has the permission mode, the hint, the Agent and the model.
+  const simple = useSimpleView();
   const cols = useTerminalWidth();
 
   // Bottom-bar left hint is context-only. Slash/file picker instructions
   // live beside those pickers, not in the persistent bottom bar.
   const hintLong = exitPending
-    ? 'press ctrl+c again to exit'
+    ? tr('press ctrl+c again to exit', '再按一次 ctrl+c 退出')
     : busy
-    ? 'esc to stop'
-    : 'ctrl+r search context';
+    ? tr('esc to stop', 'esc 停止')
+    : tr('ctrl+r search context', 'ctrl+r 搜索上下文');
   const hintShort = exitPending
-    ? 'ctrl+c again to exit'
+    ? tr('ctrl+c again to exit', '再按 ctrl+c 退出')
     : busy
-    ? 'esc stop'
-    : 'ctrl+r search';
+    ? tr('esc stop', 'esc 停止')
+    : tr('ctrl+r search', 'ctrl+r 搜索');
   const showHint = Boolean(exitPending) || (cols >= 60 && hintLong.length > 0);
   const hint = cols >= 100 ? hintLong : hintShort;
 
   const inTokens = formatTokens(tokens?.input);
   const outTokens = formatTokens(tokens?.output);
 
-  const showSession = cols >= 86;
-  const showTokens = cols >= 96 && (inTokens || outTokens);
-  const showContextPct = cols >= 112 && contextWindow && tokens?.input;
+  const showSession = !simple && cols >= 86;
+  const showTokens = !simple && cols >= 96 && (inTokens || outTokens);
+  const showContextPct = !simple && cols >= 112 && contextWindow && tokens?.input;
   const showBusyTag = cols >= 74;
 
   // Cap matches Welcome / PromptInput so the bar doesn't extend past
@@ -105,17 +118,17 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   const urgentExitOnly = Boolean(exitPending && cols < 64);
 
   const permLabel =
-    permissionMode === 'bypass' ? (cols >= 64 ? '▸▸ bypass permissions' : '▸▸ bypass')
-    : permissionMode === 'auto' ? '▸▸ auto'
-    : permissionMode === 'acceptEdits' ? (cols >= 64 ? '▸▸ accept edits' : '▸▸ edits')
-    : permissionMode === 'plan' ? '⏸ plan'
-    : '▸▸ manual';
+    permissionMode === 'bypass' ? (cols >= 64 ? tr('▸▸ bypass permissions', '▸▸ 跳过权限确认') : tr('▸▸ bypass', '▸▸ 跳过确认'))
+    : permissionMode === 'auto' ? tr('▸▸ auto', '▸▸ 自动')
+    : permissionMode === 'acceptEdits' ? (cols >= 64 ? tr('▸▸ accept edits', '▸▸ 接受编辑') : tr('▸▸ edits', '▸▸ 编辑'))
+    : permissionMode === 'plan' ? tr('⏸ plan', '⏸ 计划')
+    : tr('▸▸ manual', '▸▸ 手动');
   const permColor =
     permissionMode === 'auto' || permissionMode === 'acceptEdits' ? colors.warning
     : permissionMode === 'plan' ? colors.primary
     : colors.muted;
   const effortLabel = `✦${thinkingEffort ?? 'xhigh'}`;
-  const leftFixedW = stringWidth(permLabel) + 3 + stringWidth(effortLabel);
+  const leftFixedW = stringWidth(permLabel) + (simple ? 0 : 3 + stringWidth(effortLabel));
   const leftIdealW = urgentExitOnly
     ? stringWidth(`⚠ ${hint}`)
     : leftFixedW + (showHint ? 3 + stringWidth(hint) : 0);
@@ -125,7 +138,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   const candidates: RightItem[] = [];
 
   if (connState && connState !== 'connected') {
-    const connText = connState === 'disconnected' ? '○ offline' : '◌ connecting';
+    const connText = connState === 'disconnected' ? tr('○ offline', '○ 离线') : tr('◌ connecting', '◌ 正在连接');
     candidates.push({
       key: 'conn',
       priority: 100,
@@ -136,6 +149,19 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         </Text>
       ),
     });
+  }
+
+  if (isPrivate) {
+    const text = tr('private', '私密');
+    candidates.push({ key: 'private', priority: 95, width: stringWidth(text), node: <Text color={colors.primary}>{text}</Text> });
+  }
+  if (hidesPersonal) {
+    const text = tr('personal info hidden', '个人信息已隐藏');
+    candidates.push({ key: 'hidden', priority: 94, width: stringWidth(text), node: <Text color={colors.primary}>{text}</Text> });
+  }
+  if (runningCount > 0) {
+    const runningText = tr(`${runningCount} running`, `${runningCount} 个运行中`);
+    candidates.push({ key: 'running', priority: 80, width: stringWidth(runningText), node: <Text color={colors.success}>{runningText}</Text> });
   }
 
   const rawAgent = agent ?? '—';
@@ -158,7 +184,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   }
 
   if (showSession) {
-    const sessionLabel = compact(conversationId ?? 'new chat', 18) ?? 'new chat';
+    const sessionLabel = compact(conversationId ?? tr('new chat', '新会话'), 18) ?? tr('new chat', '新会话');
     const dotColor = sessionStatus === 'active' ? colors.success : colors.muted;
     candidates.push({
       key: 'session',
@@ -215,9 +241,9 @@ export const BottomBar: React.FC<BottomBarProps> = ({
     });
   }
 
-  if (cols >= 100 && (cacheReadTotal && cacheReadTotal > 0)) {
+  if (!simple && cols >= 100 && (cacheReadTotal && cacheReadTotal > 0)) {
     const cachePct = Math.round(((cacheHitRate ?? 0)) * 100);
-    const cacheText = `cache ${cachePct}%`;
+    const cacheText = tr(`cache ${cachePct}%`, `缓存 ${cachePct}%`);
     candidates.push({
       key: 'cache',
       priority: 30,
@@ -230,8 +256,8 @@ export const BottomBar: React.FC<BottomBarProps> = ({
     candidates.push({
       key: 'working',
       priority: 85,
-      width: 7,
-      node: <Text color={colors.warning}>working</Text>,
+      width: stringWidth(tr('working', '运行中')),
+      node: <Text color={colors.warning}>{tr('working', '运行中')}</Text>,
     });
   }
 
@@ -286,8 +312,8 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           <Box flexShrink={0}>
             <Text wrap="truncate-end">
               <Text color={permColor}>{permLabel}</Text>
-              <Text color={colors.border}> · </Text>
-              <Text color={colors.effort[thinkingEffort ?? 'xhigh']}>{effortLabel}</Text>
+              {simple ? null : <Text color={colors.border}> · </Text>}
+              {simple ? null : <Text color={colors.effort[thinkingEffort ?? 'xhigh']}>{effortLabel}</Text>}
             </Text>
           </Box>
           {showHint ? (

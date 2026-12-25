@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
+import io
 import threading
 import time
 from typing import Callable
@@ -51,10 +52,13 @@ def _decode_luma_grid(
     target_w: int = 64,
     target_h: int = 36,
 ) -> tuple[int, int, int, int, bytes] | None:
-    """Decode JPEG bytes into ``(orig_w, orig_h, gw, gh, raw_luma_bytes)`` using AppKit/Quartz."""
+    """Decode JPEG bytes into ``(orig_w, orig_h, gw, gh, raw_luma_bytes)``, with AppKit/Quartz on macOS."""
     try:
         import AppKit
         import Quartz
+    except ImportError:
+        return _pillow_luma_grid(jpeg, target_w, target_h)
+    try:
 
         nsdata = AppKit.NSData.dataWithBytes_length_(jpeg, len(jpeg))
         rep = AppKit.NSBitmapImageRep.imageRepWithData_(nsdata)
@@ -79,6 +83,35 @@ def _decode_luma_grid(
             return None
         raw = bytes(buf.as_buffer(gw * gh))
         return cw, ch, gw, gh, raw
+    except Exception:
+        return None
+
+
+def _pillow_luma_grid(jpeg: bytes, target_w: int, target_h: int) -> tuple[int, int, int, int, bytes] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(jpeg)) as image:
+            width, height = image.size
+            gw, gh = max(1, min(target_w, width)), max(1, min(target_h, height))
+            # A JPEG decodes at a fraction of its size for next to nothing; the grid needs no more.
+            image.draft("L", (gw * 2, gh * 2))
+            return width, height, gw, gh, image.convert("L").resize((gw, gh), Image.Resampling.BOX).tobytes()
+    except Exception:
+        return None
+
+
+def _pillow_crop(jpeg: bytes, rect: tuple[int, int, int, int], quality: float) -> bytes | None:
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(jpeg)) as image:
+            width, height = image.size
+            x, y = max(0, min(width - 1, int(rect[0]))), max(0, min(height - 1, int(rect[1])))
+            w, h = max(1, min(width - x, int(rect[2]))), max(1, min(height - y, int(rect[3])))
+            out = io.BytesIO()
+            image.convert("RGB").crop((x, y, x + w, y + h)).save(out, "JPEG", quality=int(round(quality * 100)))
+            return out.getvalue()
     except Exception:
         return None
 
@@ -174,6 +207,9 @@ def crop_jpeg(
     try:
         import AppKit
         import Quartz
+    except ImportError:
+        return _pillow_crop(jpeg, rect, quality)
+    try:
 
         nsdata = AppKit.NSData.dataWithBytes_length_(jpeg, len(jpeg))
         rep = AppKit.NSBitmapImageRep.imageRepWithData_(nsdata)

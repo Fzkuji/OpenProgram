@@ -34,6 +34,8 @@ export interface PastedEntry {
   content: string;
   /** Pre-computed line count for the placeholder display. */
   numLines: number;
+  /** Never written to storage: the draft that holds it is of a private chat. */
+  memoryOnly?: boolean;
 }
 
 /** Characters above which a paste auto-attaches. ~30 lines of 80
@@ -97,14 +99,14 @@ class PasteStore {
   private subs = new Set<() => void>();
   private hydrated = false;
 
-  add(content: string): PastedEntry {
+  add(content: string, memoryOnly = false): PastedEntry {
     this.ensureHydrated();
     // Milliseconds × 1000 plus a random part: increasing in this window and
     // not taken by another window pasting at the same moment.
     const id = Math.max(this.nextId, Date.now() * 1000 + Math.floor(Math.random() * 1000));
     this.nextId = id + 1;
     const numLines = content.split("\n").length;
-    const entry: PastedEntry = { id, content, numLines };
+    const entry: PastedEntry = { id, content, numLines, ...(memoryOnly ? { memoryOnly } : {}) };
     this.map.set(id, entry);
     this.persist();
     this.notify();
@@ -117,6 +119,16 @@ class PasteStore {
       this.persist();
       this.notify();
     }
+  }
+
+  /** Keep these pastes out of storage, or store them again: their chat was
+   *  made private, or is private no longer. */
+  keepInMemory(ids: Set<number>, on: boolean): void {
+    for (const id of ids) {
+      const entry = this.get(id);
+      if (entry) this.map.set(id, { ...entry, memoryOnly: on });
+    }
+    if (ids.size) this.persist();
   }
 
   get(id: number): PastedEntry | undefined {
@@ -215,7 +227,7 @@ class PasteStore {
       // remaining total fits in PERSIST_TOTAL_MAX.
       const sorted = Array.from(this.map.values()).sort((a, b) => a.id - b.id);
       const eligible = sorted.filter(
-        (e) => e.content.length <= PERSIST_PASTE_MAX,
+        (e) => !e.memoryOnly && e.content.length <= PERSIST_PASTE_MAX,
       );
       let total = eligible.reduce((s, e) => s + e.content.length, 0);
       let start = 0;

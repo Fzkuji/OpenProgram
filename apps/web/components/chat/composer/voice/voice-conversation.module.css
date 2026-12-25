@@ -1,0 +1,48 @@
+/* The card docks above the input box on the same column and surface as the
+   queued messages (messages/editing/queued-messages.module.css). */
+.card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  max-width: min(var(--chat-column-max), calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter))));
+  margin: 0 auto 8px;
+  padding: 6px 8px 6px 16px;
+  background: var(--bg-input);
+  box-shadow: var(--composer-shadow);
+  border-radius: var(--radius-2xl);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+/* The microphone is open: the dictation button's red. It grows with the voice. */
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-red);
+  transition: transform 80ms linear;
+}
+.card[data-voice-conversation="starting"] .dot,
+.card[data-voice-conversation="held"] .dot,
+.card[data-voice-conversation="deciding"] .dot { background: var(--text-muted); }
+.phase { color: var(--text-bright); }
+.engines { color: var(--text-muted); font-size: var(--fs-xs); }
+
+/* Left of the send button, on the same line and of the same size. */
+.button {
+  position: absolute;
+  top: var(--composer-action-top);
+  right: calc(var(--composer-action-inset) + var(--composer-action-size) + var(--composer-action-gap));
+  z-index: 1;
+  width: var(--composer-action-size);
+  height: var(--composer-action-size);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+}
+.button svg { width: 16px; height: 16px; }
+.button:hover { background: var(--composer-action-hover); color: var(--text-bright); }
+
+@media (prefers-reduced-motion: reduce) {
+  .dot { transition: none; }
+}

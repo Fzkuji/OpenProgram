@@ -9,6 +9,7 @@ import logging
 import time
 from typing import Any, AsyncIterator, Callable
 
+from . import host
 from .commands import MUTATING, Command, CoordinateSpace, LineParser, Rejected
 from .decider import Decider, needs_replan as needs_replan_question, step_done as step_done_question
 from .elements import ElementTracker
@@ -31,7 +32,7 @@ drag X1 Y1 X2 Y2
 scroll X Y DX DY                    |  scroll #ID DX DY  (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \\n for newline)
 press KEY[+KEY]           (e.g. press cmd+l, press return, press cmd+shift+t)
-hold KEY | release KEY    (modifiers only, release what you hold)
+hold KEY | release KEY    (modifiers only; release what you hold, 30 s without a step lets it go)
 hold mouse [left|right|middle] | release mouse
 wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
@@ -83,6 +84,16 @@ Rules:
 
 SYSTEM_PROMPT = _PROMPT_HEADER + _RULES_DRIVE
 
+# What the prompt says of macOS and its Command key, as it is on Windows.
+_WINDOWS_WORDS = (
+    ("a desktop agent operating a macOS computer", "a desktop agent operating a Windows computer"),
+    ("(e.g. press cmd+l, press return, press cmd+shift+t)",
+     "(e.g. press ctrl+l, press return, press alt+f4; win is the Windows key)"),
+    ("(cmd+space, cmd+l, cmd+t, cmd+tab)", "(win, ctrl+l, ctrl+t, alt+tab)"),
+    ("(such as Spotlight or App Switcher)", "(such as the Start menu or Alt+Tab)"),
+    ("(cmd+l, cmd+t, cmd+f)", "(ctrl+l, ctrl+t, ctrl+f)"),
+)
+
 _PROTECTED_ERROR_MARKERS = (
     "protected_target_window",
     "protected_front_app",
@@ -127,12 +138,12 @@ def classify_needs_drive(mode: str, error: str | None) -> bool:
 
 
 def system_prompt_for_mode(mode: str) -> str:
-    """Return a mode-aware system prompt for Guide (dry-run), Background, or Drive."""
-    if mode == "dry-run":
-        return _PROMPT_HEADER + _RULES_GUIDE
-    if mode == "background":
-        return _PROMPT_HEADER + _RULES_BACKGROUND
-    return SYSTEM_PROMPT
+    """Return a mode-aware system prompt for Guide (dry-run), Background, or Drive, for this computer's system."""
+    prompt = _PROMPT_HEADER + {"dry-run": _RULES_GUIDE, "background": _RULES_BACKGROUND}.get(mode, _RULES_DRIVE)
+    if host.windows():
+        for macos, windows in _WINDOWS_WORDS:
+            prompt = prompt.replace(macos, windows)
+    return prompt
 
 
 @dataclass

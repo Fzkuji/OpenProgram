@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.filesystem import text_digest
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli.print_mode import print_stop
 
 _log = logging.getLogger(__name__)
@@ -116,6 +117,8 @@ class PrintRun:
     output_format: str = "text"
     # ``--no-web``: the turn had no web tool and no provider-side search.
     no_web: bool = False
+    # ``--private``: the conversation is deleted once the output is written.
+    private: bool = False
     # What a person at a terminal sees of the run (``print_progress.Progress``).
     progress: Any = None
     reply_deadline: print_stop.ReplyDeadline = field(default_factory=print_stop.ReplyDeadline)
@@ -224,7 +227,7 @@ def folder_to_bind() -> Path | None:
 
 
 def _prepare_session(session_id: str, agent_id: str, *, cwd: str | os.PathLike,
-                     project_binding: bool = True) -> None:
+                     project_binding: bool = True, private: bool = False) -> None:
     """Create a new conversation, bound to ``cwd`` unless ``project_binding``
     is off (``--no-project-binding``: nothing is written in ``cwd``, the
     conversation is kept in the profile). The model ``--model`` names is the
@@ -234,9 +237,11 @@ def _prepare_session(session_id: str, agent_id: str, *, cwd: str | os.PathLike,
 
     db = default_db()
     if not db.is_created(session_id):
+        from openprogram.interfaces.cli.print_mode.print_private import session_fields
         db.create_session(
-            session_id, agent_id, title="", source=SOURCE,
+            session_id, agent_id, source=SOURCE,
             project_id=working_directory_project(cwd) if project_binding else None,
+            **{"title": "", **session_fields(private)},
         )
 
 
@@ -320,7 +325,8 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     run.no_web = no_web or run.no_web
     cwd = cwd or os.getcwd()
     try:
-        _prepare_session(session_id, agent_id, cwd=cwd, project_binding=project_binding)
+        _prepare_session(session_id, agent_id, cwd=cwd, project_binding=project_binding,
+                         **({"private": True} if run.private else {}))
     except Exception as exc:
         raise PrintTurnError(
             f"the conversation could not be set up in {cwd}: {type(exc).__name__}: {exc}"
@@ -677,6 +683,37 @@ def usage_summary(run: PrintRun) -> dict[str, Any]:
             for name, entry in sorted(by_kind.items())
         },
     }
+
+
+def limit_line(run: PrintRun) -> str:
+    """After a usage limit ended the run: whether the conversation goes on by
+    itself (``conversation/limit_continuation.py``), else how to go on. ""
+    when the failure names no reset."""
+    if run.error_reason != "rate_limit" or not run.execution_id:
+        return ""
+    from openprogram.runtime.conversation import limit_continuation
+
+    view = None
+    for wait in (0.0, 0.1, 0.2, 0.4):  # The Worker writes it just after the turn's end.
+        time.sleep(wait)
+        view = limit_continuation.of_conversation(run.session_id).get(run.execution_id)
+        if view is not None:
+            break
+    if view is None or not view.get("resets_at"):
+        return ""
+
+    def at(seconds: float) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(seconds)))
+
+    if view["state"] == limit_continuation.WAITING:
+        return tr(f"The conversation continues by itself in OpenProgram at {at(view['continues_at'])}.",
+                  f"这个会话会在 {at(view['continues_at'])} 在 OpenProgram 中自动继续。")
+    if run.private:
+        return tr(f"The limit resets at {at(view['resets_at'])}.", f"限制在 {at(view['resets_at'])} 重置。")
+    return tr(f"The limit resets at {at(view['resets_at'])}. This run is not continued by itself; after that: "
+              f'openprogram -p --resume {run.session_id} "continue"',
+              f"限制在 {at(view['resets_at'])} 重置。这次运行不会自动继续；之后运行："
+              f'openprogram -p --resume {run.session_id} "继续"')
 
 
 def run_outcome(run: PrintRun) -> dict[str, Any]:

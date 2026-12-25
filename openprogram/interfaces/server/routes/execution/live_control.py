@@ -9,7 +9,7 @@ Endpoints:
   POST /api/live-control/sessions/{id}/utterance       submit or steer with text utterance
   POST /api/live-control/sessions/{id}/audio           transcribe WAV phrase and dispatch
   POST /api/live-control/sessions/{id}/mode            switch mode (dry-run | background | drive)
-  POST /api/live-control/sessions/{id}/confirm/{cid}   approve or cancel pending confirmation
+  POST /api/live-control/sessions/{id}/confirm/{cid}   approve (once or always) or cancel pending confirmation
   POST /api/live-control/sessions/{id}/pause           pause execution
   POST /api/live-control/sessions/{id}/resume          resume execution
   POST /api/live-control/sessions/{id}/stop            stop session and clean up
@@ -233,6 +233,10 @@ def register(app):
         decider_model = str(body.get("decider_model") or "local")
         drive_consent = body.get("drive_consent") is True
         ambient_filter = body.get("ambient_filter") is True
+        conversation = body.get("origin_session_id")
+        conversation = conversation if isinstance(conversation, str) else ""
+        continues = body.get("continues")
+        continues = continues if isinstance(continues, str) else ""
         realtime_raw = body.get("realtime") or body.get("realtime_model")
         realtime_model = realtime_raw if isinstance(realtime_raw, str) and realtime_raw.strip() else None
         if transport == "realtime" and realtime_model is None:
@@ -250,6 +254,8 @@ def register(app):
                 drive_consent=drive_consent,
                 realtime_model=realtime_model,
                 ambient_filter=ambient_filter,
+                conversation=conversation,
+                continues=continues,
             )
         except svc.LiveControlError as exc:
             payload = {"error": exc.message, "code": exc.code}
@@ -423,8 +429,9 @@ def register(app):
         except ValueError:
             body = {}
         approved = isinstance(body, dict) and body.get("approved") is True
+        always = approved and body.get("always") is True
         try:
-            found = await sess.resolve_confirmation_async(confirm_id, approved)
+            found = await sess.resolve_confirmation_async(confirm_id, approved, always=always)
         except svc.LiveControlError as exc:
             return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
         if not found:
@@ -484,6 +491,10 @@ def register(app):
                 yield f"data: {json.dumps({'type': 'snapshot', 'snapshot': snap}, ensure_ascii=False)}\n\n"
                 if snap.get("state") == "stopped":
                     return
+                if sess.control is not None:
+                    # The border and the hints already on screen, for a window that opened after them.
+                    shown = {"type": "overlay.control", "session_id": sess.id, "data": {"control": sess.control}}
+                    yield f"data: {json.dumps({'type': 'overlay.control', 'event': shown}, ensure_ascii=False)}\n\n"
                 _, queue = sub
                 while True:
                     try:
@@ -569,9 +580,9 @@ def register(app):
 
         checks: set[asyncio.Task] = set()
 
-        async def respond_to_confirmation(confirm_id: str, approved: bool) -> None:
+        async def respond_to_confirmation(confirm_id: str, approved: bool, always: bool = False) -> None:
             try:
-                found = await sess.resolve_confirmation_async(confirm_id, approved)
+                found = await sess.resolve_confirmation_async(confirm_id, approved, always=always)
             except svc.LiveControlError as exc:
                 await websocket.send_json({"type": "error", "error": exc.message, "code": exc.code})
                 return
@@ -643,7 +654,7 @@ def register(app):
                             # Receive denials, pause and stop on this same socket
                             # while the system verifies the physical input.
                             check = run_in_background(
-                                respond_to_confirmation(confirm_id, True),
+                                respond_to_confirmation(confirm_id, True, data.get("always") is True),
                                 what="verifying Live Control confirmation",
                             )
                             checks.add(check)

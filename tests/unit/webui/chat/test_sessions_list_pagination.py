@@ -134,6 +134,11 @@ def test_handle_list_sessions_backward_compat_and_paged_envelope(monkeypatch):
     assert sent[-1]["has_more"] is True
     assert sent[-1]["archived_count"] == 3
 
+    # A client that names the fields it reads gets no other
+    asyncio.run(listing.handle_list_sessions(_FakeWS(), {
+        "action": "list_sessions", "include_archived": False, "limit": 4, "fields": ["title", "updated_at"]}))
+    assert [set(row) for row in sent[-1]["data"]] == [{"id", "title", "updated_at"}] * 4
+
 
 def test_changed_conversations_go_out_as_their_rows_and_many_as_one_list(monkeypatch):
     fake_db = _FakeDB(_make_rows())

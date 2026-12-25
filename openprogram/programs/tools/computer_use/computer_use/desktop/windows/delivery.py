@@ -1,9 +1,11 @@
 """Whether input reaches a window: the privilege of its process, and what Windows answers when input is sent."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 import os
-from typing import Callable
+import threading
+from typing import Callable, Iterator
 
 from ..cross_platform.base import ComputerUseError, NotDispatched
 from . import win32
@@ -12,6 +14,30 @@ HIGHER_PRIVILEGE = ("{label} runs with higher privileges than OpenProgram (as ad
                     "sent to it without reporting an error, so nothing was sent. Ask the user to do this step.")
 _ACCESS_DENIED = 5
 _INVALID_WINDOW_HANDLE = 1400
+_THREAD = threading.local()
+
+
+class InputStopped(ComputerUseError):
+    """The user stopped the input before all of it was sent."""
+
+
+@contextmanager
+def until(stopped: Callable[[], bool]) -> Iterator[None]:
+    """Ask ``stopped`` before each press this thread sends in the block; the first True ends the input.
+
+    What releases a key or a button is sent in any case, so nothing stays pressed.
+    """
+    before, _THREAD.stopped = getattr(_THREAD, "stopped", None), stopped
+    try:
+        yield
+    finally:
+        _THREAD.stopped = before
+
+
+def check_stopped() -> None:
+    stopped = getattr(_THREAD, "stopped", None)
+    if stopped is not None and stopped():
+        raise InputStopped("stopped")
 
 
 def integrity(pid: int) -> int | None:
@@ -59,6 +85,8 @@ def post(hwnd: int, message: int, wparam: int, lparam: int, *, release: bool = F
     ``release`` marks the message that ends a press the window already took. A
     window that closed on the press, as a dialog does on Return, needs none.
     """
+    if not release:
+        check_stopped()
     if win32._user32().PostMessageW(hwnd, message, wparam, lparam):
         return
     code = ctypes.get_last_error()
@@ -77,4 +105,5 @@ def check_accepted(sent: int, total: int) -> None:
                                "secure desktop blocks input)")
 
 
-__all__ = ["HIGHER_PRIVILEGE", "check_accepted", "integrity", "post", "refuse_higher_privilege"]
+__all__ = ["HIGHER_PRIVILEGE", "InputStopped", "check_accepted", "check_stopped", "integrity", "post",
+           "refuse_higher_privilege", "until"]

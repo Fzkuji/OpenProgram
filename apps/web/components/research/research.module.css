@@ -1,0 +1,60 @@
+/* The line and the plan card above the input box: the column and surface of
+   the comparison card (chat/compare/compare.module.css). */
+.card {
+  max-width: min(var(--chat-column-max), calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter))));
+  margin: 0 auto 8px;
+  padding: 8px 8px 8px 14px;
+  background: var(--bg-input);
+  box-shadow: var(--composer-shadow);
+  border-radius: var(--radius-2xl);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.title { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; color: var(--text-bright); font-weight: 500; }
+.state { flex: none; color: var(--text-muted); }
+.muted { margin: 2px 0 0; color: var(--text-muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.warn { margin: 2px 0 0; color: var(--accent-yellow); font-size: var(--fs-xs); }
+.questions {
+  max-height: 32vh;
+  margin: 6px 0 4px;
+  padding-left: 22px;
+  overflow: auto;
+  list-style: decimal;
+}
+.questions li { margin: 3px 0; padding-left: 2px; overflow-wrap: anywhere; }
+
+/* The report page. */
+.contentsTitle { margin: 0 0 6px; color: var(--text-muted); font-size: var(--fs-xs); }
+.entry { display: block; width: 100%; height: auto; padding: 4px 8px; overflow-wrap: anywhere; text-align: left; white-space: normal; color: var(--text-secondary); }
+.entry[data-level="3"] { padding-left: 20px; }
+.entry[data-level="4"], .entry[data-level="5"], .entry[data-level="6"] { padding-left: 32px; }
+.reportTitle { margin: 0 0 6px; color: var(--text-bright); font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.about { margin: 0 0 16px; color: var(--text-muted); font-size: var(--fs-sm); }
+
+.report { color: var(--text-primary); font-size: var(--fs-md); line-height: 1.65; overflow-wrap: anywhere; }
+.report h1, .report h2, .report h3, .report h4 { margin: 1.4em 0 .5em; color: var(--text-bright); font-weight: 600; line-height: 1.35; scroll-margin-top: 16px; }
+.report h2 { font-size: 1.3em; }
+.report h3 { font-size: 1.12em; }
+.report p { margin: .7em 0; }
+.report ul, .report ol { margin: .7em 0; padding-left: 1.5em; }
+.report ul { list-style: disc; }
+.report ol { list-style: decimal; }
+.report li { margin: .25em 0; }
+.report a { color: var(--accent-blue); }
+.report table { display: block; max-width: 100%; margin: 1em 0; overflow-x: auto; border-collapse: collapse; }
+.report th, .report td { padding: 5px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.report th { background: var(--bg-tertiary); font-weight: 600; }
+.report blockquote { margin: .8em 0; padding-left: 12px; border-left: 3px solid var(--border); color: var(--text-secondary); }
+.report pre { padding: 10px 12px; overflow-x: auto; border-radius: var(--radius-md); background: var(--bg-tertiary); font-size: .88em; }
+.report a[data-source] { font-size: .82em; text-decoration: none; vertical-align: super; line-height: 1; }
+.report [data-mark] { margin-left: 4px; padding: 0 5px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-muted); font-size: .74em; white-space: nowrap; }
+.report [data-mark="no_source"], .report [data-mark="figure"] { border-color: currentColor; color: var(--accent-yellow); }
+.report [data-found] { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+
+.sectionTitle { margin: 28px 0 8px; color: var(--text-bright); font-size: var(--fs-title); font-weight: 600; }
+.source { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: start; column-gap: 4px; padding: 6px 4px; border-radius: var(--radius-md); font-size: var(--fs-sm); scroll-margin-top: 16px; }
+.source[data-found] { background: var(--bg-hover); }
+.number { color: var(--text-muted); }
+.sourceTitle { color: var(--text-primary); overflow-wrap: anywhere; }
+.address { display: block; color: var(--text-muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.sourceText { max-height: 320px; margin: 4px 0; padding: 8px 10px; overflow: auto; border-radius: var(--radius-md); background: var(--bg-tertiary); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }

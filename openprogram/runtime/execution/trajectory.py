@@ -43,7 +43,8 @@ def _scrub_string_secrets(text: str) -> str:
     scrubbed = _BEARER_RE.sub(r"\1[REDACTED]", scrubbed)
     scrubbed = _URL_PASS_RE.sub(r"\1[REDACTED]\2", scrubbed)
     scrubbed = _PREFIX_SECRET_RE.sub("[REDACTED]", scrubbed)
-    return scrubbed
+    from openprogram.state.secrets.removal import found_removed
+    return found_removed(scrubbed, "[REDACTED]")
 
 
 def _is_secret_key(key: str) -> bool:

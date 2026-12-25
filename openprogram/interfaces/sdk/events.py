@@ -127,6 +127,10 @@ class ApprovalRequest(Event):
         return self._answer(self, "decline", reason)
 
 
+#: The kind of a question whose answer goes into a page or a command and nowhere else.
+PROTECTED_FORM = "secure_input"
+
+
 @dataclass(frozen=True)
 class Question(Event):
     """The agent asks something (a ``question.asked`` of kind ``ask``,
@@ -136,7 +140,9 @@ class Question(Event):
     string when ``allow_custom``), a list for ``multi``, a bool for
     ``confirm``, a dict matching ``schema`` for ``form``, a list with one
     answer per entry of ``questions`` for ``ask_many``; a ``follow_up``
-    question takes a string.
+    question takes a string. One of kind :data:`PROTECTED_FORM` asks for a
+    password, a PIN or a code: it can only be declined here, or left open for
+    the person to fill in in OpenProgram.
     """
 
     id: str = ""

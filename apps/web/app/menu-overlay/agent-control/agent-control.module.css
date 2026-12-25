@@ -44,6 +44,23 @@
   opacity: 0.55;
 }
 
+/* The display Live Control works on. The warning colour says that it is
+   paused, the danger colour that it waits for an answer or stopped at an error. */
+.border {
+  fill: none;
+  stroke: var(--agent-accent);
+  transition: stroke var(--motion-slow) var(--ease-standard);
+}
+
+.border[data-companion-state="paused"] {
+  stroke: var(--pill-warn);
+}
+
+.border[data-companion-state="confirming"],
+.border[data-companion-state="error"] {
+  stroke: var(--pill-danger);
+}
+
 @keyframes agent-control-breathe {
   0%, 100% { opacity: 0.6; }
   50% { opacity: 1; }

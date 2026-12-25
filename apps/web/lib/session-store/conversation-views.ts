@@ -180,7 +180,7 @@ export class ConversationView {
     }
     if (old && !again && this.spec.fields.every((field) => old.row[field] === row[field])) return;
     if (!old) this.sequence.set(id, this.arrivals++);
-    const group = this.spec.groupOf(row);
+    const group = row.private ? null : this.spec.groupOf(row);
     const stays = this.held && old && !!old.row.pinned === !!row.pinned && old.row.sort_at === row.sort_at;
     if (stays && old.sorted !== row) this.moved.add(id);
     else this.moved.delete(id);
@@ -223,7 +223,7 @@ export class ConversationView {
     let size = 0;
     for (const id in table) {
       const row = table[id];
-      const group = spec.groupOf(row);
+      const group = row.private ? null : spec.groupOf(row);
       const marked = group !== null && !!spec.marked?.(row);
       this.places.set(id, { row, sorted: row, group, marked });
       this.sequence.set(id, this.arrivals++);
@@ -303,7 +303,10 @@ const totals = new class {
     let attention: Set<string> | null = null;
     let named = false;
     let moved = false;
-    for (const { id, before, after } of changes) {
+    const listed = (row?: ConvSummary) => (row?.private ? undefined : row);
+    for (const change of changes) {
+      const { id } = change;
+      const [before, after] = [listed(change.before), listed(change.after)];
       next.count += Number(!!after) - Number(!!before);
       next.archived += Number(!!after?.archived) - Number(!!before?.archived);
       const waits = (row?: ConvSummary) => Number(!!row && !row.archived && row.status === "needs_input");

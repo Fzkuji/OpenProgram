@@ -132,6 +132,7 @@ KNOWN_TEMPORARY_FOLDERS_BESIDE = {
     # Files are moved out only where the filesystem clones them, which NTFS does not.
     "openprogram/operations/self_update/versions/sharing.py": 1,
     # The content is used in the folder and removed with it.
+    "openprogram/host/resources/page_pdf.py": 1,
     "openprogram/models/gateway/claude_plan/tui.py": 1,
     "openprogram/operations/self_update/verification/native_checks.py": 1,
     # The content is read and written again as new files.

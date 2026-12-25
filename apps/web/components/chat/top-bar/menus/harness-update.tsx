@@ -25,10 +25,12 @@ import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 
 import { useBoundChat } from "../bound-chat";
+import { useProjectMachine } from "../use-project-machine";
 import { AgentMark } from "../chips/model-mark";
 
 export function HarnessUpdateRows({ harness }: { harness: Harness }) {
   const { text } = useTranslation();
+  const elsewhere = useProjectMachine();
   const { sessionId } = useBoundChat();
   const machineId = useSessionStore((s) => {
     const conv = sessionId ? (s.conversations?.[sessionId] as { machine_id?: string | null } | undefined) : undefined;
@@ -37,7 +39,8 @@ export function HarnessUpdateRows({ harness }: { harness: Harness }) {
   const queryClient = useQueryClient();
   const [running, setRunning] = useState(false);
   const fresh = harness.newModels ?? [];
-  if (!harness.latest || (!fresh.length && !harness.updatable)) return null;
+  // On a WSL distribution or an SSH host OpenProgram installs nothing: the agent is updated in a terminal there.
+  if (elsewhere || !harness.latest || (!fresh.length && !harness.updatable)) return null;
   const versions = `${harness.version} → ${harness.latest}`;
 
   async function update() {
@@ -47,7 +50,7 @@ export function HarnessUpdateRows({ harness }: { harness: Harness }) {
       const result = await updateHarness(sessionId, harness.id);
       if (result.harness) {
         const updated = result.harness;
-        queryClient.setQueryData<Harness[]>(harnessQueryKey(machineId),
+        queryClient.setQueriesData<Harness[]>({ queryKey: harnessQueryKey(machineId) },
           (list) => list?.map((h) => (h.id === updated.id ? updated : h)));
       }
       if (!result.ok) {

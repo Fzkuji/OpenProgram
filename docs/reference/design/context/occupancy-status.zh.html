@@ -62,7 +62,7 @@
 <tr><th scope="row">失败</th><td>摘要调用或流程异常；或保留历史并给出原因：摘要过长、未缩小、已取消、上下文已变、范围无效、插入无结果</td><td><code translate="no">compaction_failed</code>；保留历史时同时带 <code translate="no">no_op: true</code></td></tr>
 </tbody>
 </table>
-<p class="note">触发：<code translate="no">/compact</code> 或面板按钮；请求前预算达 80%；从 413 或 <code translate="no">prompt_too_long</code> 恢复。一个会话最多一个活动摘要。<code translate="no">insert_summary_node</code> 保留旧轮次。</p>
+<p class="note">触发：<code translate="no">/compact</code> 或面板按钮；请求前预算达 80% 或 400,000 token；从 413 或 <code translate="no">prompt_too_long</code> 恢复。一个会话最多一个活动摘要。<code translate="no">insert_summary_node</code> 保留旧轮次。</p>
 
 <h2 id="ring">圆环和面板</h2>
 <table class="stack fixed">

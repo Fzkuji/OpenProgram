@@ -36,7 +36,7 @@ const mocks = {
     state = init(set, get, store);
     return store;
   }`,
-    "@/lib/session-store": "export const useSessionStore = { getState: () => host.sessions, subscribe: () => () => {} }; export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];",
+    "@/lib/session-store": "export const COMPOSER_NEW_KEY = '__new__'; export const useSessionStore = { getState: () => host.sessions, subscribe: () => () => {} }; export const selectViewRows = () => (state) => state.rowsById; export const selectRow = (_sid, id) => (state) => state.rowsById[id];",
     "@/lib/net/ws/socket": "export const getSocket = () => host.socket;",
     "@/lib/execution/function-invocation": "export const parseFunctionInvocation = () => ({kind:'none'});",
     "@/lib/abilities/functions-store": "export const useFunctions = {getState: () => ({functions:[]})};",

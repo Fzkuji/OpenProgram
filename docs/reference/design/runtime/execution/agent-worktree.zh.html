@@ -31,7 +31,15 @@
 </tbody>
 </table>
 
-<p class="note">merged、discarded、kept 是终态。非法转换会抛错。工作区不干净时合并和丢弃都拒绝并报 <code translate="no">worktree_dirty</code>，除非丢弃带 <code translate="no">force</code>，或合并带 <code translate="no">commit_pending</code>（先提交工作树里的全部内容）。Agent 的工具从不设 <code translate="no">commit_pending</code>；合并按钮会设，因为用户要合并的就是工作树里现有的内容。丢弃没有备份。</p>
+<p class="note">merged、discarded、kept 是终态。非法转换会抛错。工作区不干净时合并和丢弃都拒绝并报 <code translate="no">worktree_dirty</code>，除非丢弃带 <code translate="no">force</code>，或合并带 <code translate="no">commit_pending</code>（先提交工作树里的全部内容）。Agent 的工具从不设 <code translate="no">commit_pending</code>；合并按钮会设，因为用户要合并的就是工作树里现有的内容。丢弃时不备份改动。</p>
+<p>Git 忽略的文件不会合并，也不算未提交的改动。删除目录之前，<code translate="no">state/worktree/results.py</code> 把它们移到回收站：</p>
+<ul>
+<li>记录的 <code translate="no">results</code> 列出它们。恢复时放到 <code translate="no">source_repo</code> 中的同一位置。</li>
+<li>安装的包、缓存、构建输出和没有改动的 <code translate="no">.worktreeinclude</code> 副本不保留。</li>
+<li>有文件无法移动，或者它们合计超过回收站大小上限的一半时，目录保留。<code translate="no">results_at</code> 说明它们在哪里，<code translate="no">results_in_trash</code> 列出失败之前已移到回收站的内容。</li>
+<li>含有这类文件的工作树算作有内容：任何自动清理都不会丢弃它。</li>
+<li>程序自身以 <code translate="no">force</code> 丢弃时（例如 Job 取消之后）什么都不保留。</li>
+</ul>
 
 <table class="stack">
 <thead><tr><th scope="col">合并</th><th scope="col">Git</th><th scope="col">适用</th></tr></thead>
@@ -60,7 +68,7 @@
 </tbody>
 </table>
 
-<p class="note">存于 <code translate="no">&lt;state&gt;/worktrees.json</code>。会话关闭时不清理。</p>
+<p class="note">存于 <code translate="no">&lt;state&gt;/worktrees.json</code>。会话关闭时不清理。活动工作树满一天后，只有既无提交也无改动时才会由 Worker 删除。</p>
 
 <h2 id="binding">工具在哪里运行</h2>
 <p>上下文变量 <code translate="no">_current_worktree_path</code>（<code translate="no">state/worktree/context.py</code>）携带路径，工具没有 cwd 参数。<code translate="no">worktree_create</code> 为本轮余下部分绑定。每轮按顺序绑定第一个存在的（<code translate="no">turn_context.py</code>、<code translate="no">runtime_location_for</code>）：</p>
@@ -170,7 +178,7 @@
 <p class="note">Job 取消时以 <code translate="no">force=True</code> 丢弃其工作树（<code translate="no">jobs/runner/projection.py</code>）；其他方式结束时，没有内容的 ephemeral 工作树会被删除。Job 完成不会自动合并。轻量 Job 不需要工作树。工作树工具是同步 git 调用，并发创建由 git 自身的锁串行化。</p>
 
 <h2 id="pull-requests">从 Pull Request 打开</h2>
-<p><code translate="no">pr</code> 接受 <code translate="no">123</code>、<code translate="no">#123</code> 或 GitHub PR URL（<code translate="no">state/worktree/pull_request_reference.py</code>），并忽略 <code translate="no">branch_name</code> 和 <code translate="no">base_ref</code>。</p>
+<p><code translate="no">pr</code> 接受 <code translate="no">123</code>、<code translate="no">#123</code> 或 GitHub PR URL（<code translate="no">state/worktree/pull_request_reference.py</code>），在 GitLab 上还接受 <code translate="no">!123</code> 或合并请求的 URL，只用 <code translate="no">git fetch origin merge-requests/&lt;n&gt;/head</code> 获取（<code translate="no">origin</code> 是 fork 时，从 fork 的来源项目获取），并忽略 <code translate="no">branch_name</code> 和 <code translate="no">base_ref</code>。</p>
 <ol>
 <li><code translate="no">gh pr view &lt;n&gt; --json headRefName,headRepositoryOwner,isCrossRepository</code>。</li>
 <li>获取：同仓库 <code translate="no">git fetch origin &lt;headRefName&gt;:&lt;ref&gt;</code>；fork 用 <code translate="no">git fetch origin pull/&lt;n&gt;/head:&lt;ref&gt;</code>，无需注册远端。</li>
@@ -201,6 +209,8 @@
 <li>匹配用 <code translate="no">fnmatch</code> 和 <code translate="no">pathlib</code>：git 没有包含过滤的底层命令，这里拒绝注入 <code translate="no">core.excludesFile</code>，<code translate="no">pathspec</code> 也不是基础依赖。</li>
 </ul>
 </details>
+
+<p>新 worktree 中需要安装的内容由项目的准备命令完成：<a href="project-folder.zh.html#prepare">项目文件夹</a>。</p>
 
 <h2 id="errors">错误</h2>
 <table class="stack fixed">

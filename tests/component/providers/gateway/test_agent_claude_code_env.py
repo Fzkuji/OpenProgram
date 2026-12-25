@@ -74,7 +74,11 @@ def test_claude_code_is_told_what_its_models_are(home) -> None:
     assert caps["openrouter/gpt-6"] == "effort" and "deepseek/deepseek-chat" not in caps
     assert caps["anthropic/claude-opus-5-5"] == "effort,xhigh_effort,max_effort"
     assert env[cc.REVIEW_ENV] == "0" and env[cc.SEARCH_ENV] == "true" and env[cc.OUTPUT_ENV] == "64000"
-    assert env[cc.CONTEXT_ENV] == str(data["autoCompactWindow"])
+    # told its longest model's window, and to compact at 80% of half of it:
+    # OpenProgram's limit of 400,000 tokens
+    assert env[cc.CONTEXT_ENV] == "1000000"
+    assert data["autoCompactWindow"] == 500_000 and env[cc.PCT_ENV] == "80"
+    assert data["modelSettings"]["deepseek/deepseek-chat"]["autoCompactWindow"] == 128_000
     options = data[cc.PICKER]["options"]
     assert [o["model"] for o in options] == ["deepseek/deepseek-chat", "openrouter/gpt-6",
                                              "anthropic/claude-opus-5-5[1m]", "anthropic/claude-haiku-5-5"]
@@ -300,6 +304,41 @@ def test_where_claude_code_compacts(home, monkeypatch) -> None:
     assert _json(settings)["env"][cc.PCT_ENV] == "70"
     _off()
     assert _json(settings) == {"env": {cc.PCT_ENV: "70"}}
+
+
+@pytest.mark.parametrize("stored", [{"auto_compact_token_limit": 0}, {"auto_compact_percent": 80}])
+def test_claude_code_runs_to_openprograms_percent_with_no_token_limit(home, monkeypatch, stored) -> None:
+    from openprogram.models.gateway.agents import claude_code as cc
+    from openprogram.state import settings as state_settings
+    monkeypatch.setattr(state_settings.user_config, "read_config", lambda: {"context": stored})
+    _on()
+    data = _json(home / ".claude" / "settings.json")
+    assert data["autoCompactWindow"] == 1_000_000 and data["env"][cc.PCT_ENV] == "80"
+
+
+def test_the_token_limit_leaves_the_users_own_choices(home) -> None:
+    from openprogram.models.gateway.agents import claude_code as cc
+    settings = home / ".claude" / "settings.json"
+    # a percent picked for Claude Code, a Claude main, a window or percent of the user's own
+    _on(compact_pct="60")
+    assert _json(settings)["autoCompactWindow"] == 1_000_000
+    _on(model="anthropic/claude-opus-5-5", compact_pct="")
+    assert _json(settings)["autoCompactWindow"] == 1_000_000
+    _off()
+    settings.write_text(json.dumps({"autoCompactWindow": 900_000}))
+    _on()
+    assert _json(settings)["autoCompactWindow"] == 900_000
+    _off()
+    settings.write_text(json.dumps({"env": {cc.PCT_ENV: "70"}}))
+    _on()
+    assert _json(settings)["autoCompactWindow"] == 1_000_000
+    _off()
+    # with no window told, the main model's own is held to the limit
+    own = cc.Own(main="x/long", tiers={})
+    rows = [{"id": "x/long", "context_window": 1_000_000}, {"id": "x/short", "context_window": 200_000}]
+    assert cc.compact_where(own, rows, False, False) == (400_000, 0)
+    own.main = "x/short"
+    assert cc.compact_where(own, rows, False, False) == (160_000, 0)
 
 
 def test_auto_mode_and_advisor_models(home) -> None:

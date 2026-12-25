@@ -139,6 +139,7 @@ def new_meta(meeting_id: str, title: str, language: str, started: float) -> dict
         "engine": "", "model": "", "session_id": "", "summary_error": "", "has_summary": False,
         "max_seconds": MAX_SECONDS,
         "system_audio": "", "system_audio_reason": "", "system_audio_message": "",
+        "system_audio_program": "",
         "diarization": "", "diarization_reason": "", "diarization_message": "", "speakers": 0,
     }
 

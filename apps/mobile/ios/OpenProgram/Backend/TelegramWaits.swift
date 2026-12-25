@@ -117,6 +117,21 @@ extension TelegramServer {
             answered = wait.skip()
         case "back":
             wait.back()
+        case "form":
+            guard let form = wait.secureForm else {
+                return nil
+            }
+            // The words of the form go from the system's alert to the computer, and into no message.
+            let queue = self.queue
+            let isPlain = chat.world.connection.target.map { ComputerReach.isPlain($0.origin) } ?? false
+            DispatchQueue.main.async {
+                SecureFormAlert.show(form, isPlainConnection: isPlain) { values in
+                    queue.async {
+                        chat.world.fillWait(wait, in: chat, values: values, summary: zh ? "已填入，未保存" : "Filled in; not saved")
+                    }
+                }
+            }
+            return nil
         case "decline":
             chat.world.declineWait(wait, in: chat, summary: zh ? "已拒绝" : "Declined")
         default:

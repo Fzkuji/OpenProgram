@@ -203,8 +203,9 @@ class DefaultContextEngine(ContextEngine):
 
     Automatic compaction runs before the next LLM call once the prompt and
     the reply's reserve reach ``context.auto_compact_percent`` of the
-    window (80 by default), read at each decision so a change applies
-    live; a constructor ``auto_compact_pct`` overrides it.
+    window (80 by default) or ``context.auto_compact_token_limit`` tokens
+    (400,000 by default), read at each decision so a change applies live; a
+    constructor ``auto_compact_pct`` overrides both.
     """
 
     name = "default"
@@ -398,7 +399,13 @@ class DefaultContextEngine(ContextEngine):
         return setting_value("context.auto_compact_percent") / 100
 
     def should_auto_compact(self, prep: TurnPrep) -> bool:
-        return prep.budget_pct >= self.auto_compact_pct
+        if prep.budget_pct >= self.auto_compact_pct:
+            return True
+        if self._auto_compact_pct is not None:
+            return False
+        from openprogram.state.settings import setting_value
+        limit = setting_value("context.auto_compact_token_limit")
+        return bool(limit) and round(prep.budget_pct * prep.context_window) >= limit
 
     # ---- Compaction ----------------------------------------------------
 
@@ -657,7 +664,8 @@ class DefaultContextEngine(ContextEngine):
                   {"ok": result.ok,
                    "tokens_before": result.tokens_before,
                    "tokens_after": result.tokens_after,
-                   "reason": result.reason},
+                   "reason": result.reason,
+                   "trigger": "manual" if result.reason == "manual" else "auto"},
                   {"session": session_id})
         return result
 

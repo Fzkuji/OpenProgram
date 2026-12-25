@@ -25,9 +25,9 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "computer_use_apps", "delete_session", "follow_up_answer", "get_full_tool_output",
         "get_run_state", "get_running_sessions", "get_security_posture", "get_session_glance",
         "list_permission_presets", "list_permission_rules", "list_security_audit_events", "list_sessions", "load_session",
-        "mark_session_read", "mark_sessions_read", "predict_next_prompt", "remove_permission_rule",
+        "mark_session_read", "mark_sessions_read", "predict_next_prompt", "private_chats_open", "remove_permission_rule",
         "rename_session", "search_messages", "search_session", "set_message_chapter", "set_sandbox",
-        "set_window_hidden", "set_working_dirs", "test_permission_rule", "update_session_flags",
+        "set_site_rule", "set_window_hidden", "set_working_dirs", "side_question", "test_permission_rule", "update_session_flags",
     ),
     "permissions": (
         "set_permission",
@@ -41,8 +41,11 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "remove_channel_account", "start_channel_login",
     ),
     "machines": (
-        "connect_openprogram", "delete_machine", "list_machines", "list_ssh_hosts", "save_machine",
+        "connect_openprogram", "delete_machine", "list_machines", "list_ssh_hosts", "merge_machines", "save_machine",
         "set_machine_enabled", "test_machine",
+    ),
+    "my_devices": (
+        "my_devices", "my_devices_edit", "my_devices_view",
     ),
     "runtime": (
         "execution.cancel", "execution.continue", "execution.fork", "execution.pause",
@@ -56,6 +59,9 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "chat", "compact", "operation.cancel", "retry_function", "rewind", "rewind_list",
         "rewind_marks", "rewind_redo", "rewind_undo", "sandbox", "set_conversation_channel",
     ),
+    "compare": (
+        "compare_options", "compare_retry", "compare_state", "compare_stop", "compare_take",
+    ),
     "context_commits": (
         "get_context_commit_detail", "list_context_commits",
     ),
@@ -68,10 +74,10 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "project_file_copy", "project_file_create", "project_file_delete", "project_file_info",
         "project_file_operation_status", "project_file_read", "project_file_rename",
         "project_file_reveal", "project_file_search", "project_file_tree", "project_file_write",
-        "project_folder_size",
+        "project_folder_size", "project_text_search",
     ),
     "harnesses": (
-        "list_harnesses", "update_harness",
+        "list_harnesses", "check_harness", "update_harness",
     ),
     "sub_agent": (
         "load_sub_agent_transcript", "spawn_agent",
@@ -90,6 +96,12 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "git_create_pr", "git_create_worktree", "git_folder_pull_request", "git_folder_status",
         "git_switch_branch",
     ),
+    "pull_requests": (
+        "git_pull_request", "git_pull_request_changes", "git_pull_request_comment",
+        "git_pull_request_edit", "git_pull_request_merge", "git_pull_request_prepare",
+        "git_pull_request_ready", "git_pull_request_repair", "git_pull_request_review",
+        "git_pull_request_state", "git_pull_request_thread", "git_pull_request_update", "git_pull_requests",
+    ),
     "project": (
         "add_session_workdir", "archive_project_chats", "cancel_project_worktree", "create_project",
         "create_project_worktree", "get_project_config", "list_machine_folder",
@@ -107,8 +119,8 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "webtab_closed", "webtab_popup", "webtab_register", "webtab_result",
     ),
     "interface": (
-        "application_windows", "changes_since", "framework_interface_register", "framework_interface_result",
-        "reminder_shown",
+        "application_windows", "changes_since", "client_language", "framework_interface_register",
+        "framework_interface_result", "reminder_shown",
     ),
     "embedded_window": (
         "embedded_window_attach", "embedded_window_detach", "embedded_window_input",

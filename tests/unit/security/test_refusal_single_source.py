@@ -34,6 +34,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     (_BROKER, "raise PermissionError('GUI operation cancelled or revoked')"): _BROKER_WHY,
     (_BROKER, "raise PermissionError('GUI resource revoked')"): _BROKER_WHY,
     (_BROKER, "raise PermissionError('GUI execution attempt is stale or admission is closed')"): _BROKER_WHY,
+    ("openprogram/programs/tools/files/_translation.py", "Refused(...)"):
+        "the model that translates a file would not take its text; the tool skips that text and says so",
     ("openprogram/programs/_host/ui/catalog.py", "raise PermissionError('applications cannot write into .git')"):
         "validates an application's own storage path; the model does not call it",
     ("openprogram/programs/_host/framework/interface.py",

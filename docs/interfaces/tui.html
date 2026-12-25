@@ -8,6 +8,7 @@
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>Asks first: terminal UI or web UI</td></tr>
 <tr><th scope="row"><code translate="no">openprogram tui --no-alt-screen</code></th><td>Inline; keeps terminal scrollback</td></tr>
 <tr><th scope="row"><code translate="no">openprogram tui --screen-reader</code></th><td>Inline, no mouse tracking</td></tr>
+<tr><th scope="row"><code translate="no">openprogram tui --private</code></th><td>Starts with a <a href="#private-chat">private chat</a></td></tr>
 <tr><th scope="row"><code translate="no">openprogram --resume &lt;id&gt;</code></th><td>Opens a past session; ids from <code translate="no">openprogram sessions list</code></td></tr>
 </tbody>
 </table>
@@ -30,9 +31,11 @@
 <tr><th scope="row"><code translate="no">Ctrl+W</code></th><td>Delete the previous word</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+R</code></th><td>Search saved contexts</td></tr>
 <tr><th scope="row"><code translate="no">Shift+Tab</code></th><td>Cycle permission modes: Bypass permissions, Auto, Manual, Plan</td></tr>
+<tr><th scope="row"><code translate="no">↑</code> <code translate="no">↓</code> <code translate="no">Enter</code> on a request for approval</th><td>Allow once, in this conversation or always in this project, as far as the request offers it, or deny. Typed text denies it and goes to the agent as the reason; <code translate="no">Esc</code> denies. A request of another conversation is shown there</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+K</code></th><td>Command palette, all slash commands</td></tr>
 <tr><th scope="row"><code translate="no">Ctrl+O</code></th><td>Show tool output whole, or fold it again</td></tr>
-<tr><th scope="row"><code translate="no">Ctrl+V</code> (<code translate="no">Alt+V</code> on Windows)</th><td>Attach the image on the clipboard. Pasting or dragging the path of an image or PDF, or sending <code translate="no">@path</code> to one, attaches the file; delete its <code translate="no">[Image #1]</code> placeholder to drop it</td></tr>
+<tr><th scope="row"><code translate="no">@</code></th><td>Files and folders of the conversation's folder, before the first message of the folder the terminal is in. <code translate="no">↑</code> <code translate="no">↓</code> choose, <code translate="no">Enter</code> or <code translate="no">Tab</code> inserts. While the menu says <em>searching…</em>, <code translate="no">Enter</code> waits for the files and a second <code translate="no">Enter</code> does not. A folder stays open for the rest of the path, and a path with a space is written <code translate="no">@"My Notes/a.md"</code>. The menu says when a folder was too large or slow to list whole, or its machine cannot be reached. <a href="../capabilities/tools.html#files-and-code">Ignored files are not listed</a></td></tr>
+<tr><th scope="row"><code translate="no">Ctrl+V</code> (<code translate="no">Alt+V</code> on Windows)</th><td>Attach the image on the clipboard. Pasting or dragging the path of an image, a PDF or an Office file, or sending <code translate="no">@path</code> to one, attaches the file; delete its <code translate="no">[Image #1]</code> placeholder to drop it</td></tr>
 <tr><th scope="row"><code translate="no">PageUp</code> <code translate="no">PageDown</code>, <code translate="no">Ctrl+U</code> <code translate="no">Ctrl+D</code></th><td>Scroll by page, half page</td></tr>
 <tr><th scope="row"><code translate="no">Home</code> <code translate="no">End</code></th><td>Top, bottom</td></tr>
 </tbody>
@@ -43,25 +46,51 @@
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/help</code> <code translate="no">/keybindings</code></th><td>Command list; shortcut list, where Enter changes a key</td></tr>
-<tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>Switch model, re-fetch the model list</td></tr>
+<tr><th scope="row"><code translate="no">/model</code> <code translate="no">/fetch-models</code></th><td>Choose <a href="../models/README.html#auto">Auto</a> or any enabled model, of every provider. <code translate="no">/model auto</code> and <code translate="no">/model provider/model</code> switch at once. A conversation another agent runs lists that agent's models. <code translate="no">/fetch-models &lt;provider&gt;</code> re-fetches a model list</td></tr>
 <tr><th scope="row"><code translate="no">/effort</code></th><td><a href="../models/thinking-effort.html">Thinking effort</a></td></tr>
 <tr><th scope="row"><code translate="no">/style</code></th><td>Output style</td></tr>
 <tr><th scope="row"><code translate="no">/vim [on|off]</code></th><td><a href="vim-mode.html">Vim keys in the input</a>, here and in the Web composer</td></tr>
+<tr><th scope="row"><code translate="no">/simple-view</code> <code translate="no">/hide-personal</code></th><td><a href="simple-view.html">Steps in ordinary words; names and addresses covered on screen</a>, here and in every other window</td></tr>
 <tr><th scope="row"><code translate="no">/new</code> <code translate="no">/resume</code> <code translate="no">/sessions</code> <code translate="no">/session</code></th><td>New, resume, list, current session</td></tr>
 <tr><th scope="row"><code translate="no">/compact</code> <code translate="no">/context</code> <code translate="no">/clear</code></th><td>Compact context, view context, clear screen</td></tr>
 <tr><th scope="row"><code translate="no">/permissions</code> <code translate="no">/sandbox</code></th><td>Permission profiles, sandbox</td></tr>
 <tr><th scope="row"><code translate="no">/login &lt;provider&gt;</code> <code translate="no">/logout</code></th><td><a href="../models/auth.html">Provider login and logout</a></td></tr>
 <tr><th scope="row"><code translate="no">/agents</code> <code translate="no">/agent</code></th><td>Manage, switch agents</td></tr>
+<tr><th scope="row"><code translate="no">/btw question</code></th><td><a href="web.html#side-question">Side question</a>, also while a turn runs. The answer shows in place of the input and stays out of the conversation; ask on there, <code translate="no">Esc</code> closes it, <code translate="no">Ctrl+Y</code> copies the answer, <code translate="no">Ctrl+L</code> clears them, <code translate="no">Ctrl+X</code> stops a question that is waited for, <code translate="no">Ctrl+R</code> repeats one that got no answer. Closed before the answer comes, the transcript says when it is there; <code translate="no">/btw</code> alone shows the earlier ones</td></tr>
+<tr><th scope="row"><code translate="no">/compare</code></th><td><a href="../models/compare-models.html">Send the next message to two to four models</a>, read the replies in place of the input and go on from one</td></tr>
+<tr><th scope="row"><code translate="no">/research question</code></th><td><a href="../capabilities/research.html">In-depth research</a>: the plan, then what is searched and read, stand above the input</td></tr>
+<tr><th scope="row"><code translate="no">/private</code></th><td>Start a <a href="#private-chat">private chat</a></td></tr>
+<tr><th scope="row"><code translate="no">/continue</code> <code translate="no">/continue cancel</code></th><td>After a <a href="../models/providers.html">usage limit</a> ended a reply, a line above the input says when the conversation goes on by itself. <code translate="no">/continue cancel</code> stops that; <code translate="no">/continue</code> asks for it again, or goes on once the limit has reset</td></tr>
+<tr><th scope="row"><code translate="no">/running</code></th><td>Commands and MCP calls in the background of the conversation, with their time and progress. Enter shows the output or stops one. The bottom bar counts them</td></tr>
+<tr><th scope="row"><code translate="no">/rewind</code></th><td>Pick a message and go back to before it: files and conversation, the conversation only, or the files only. Before anything changes it says what is not restored and why, whether the project has <a href="../server/backup.html#project-snapshots">snapshots</a>, and which other conversation worked in the folder at the same time. Files that commands changed go back only when you check them. The message returns to the input with its files. The same command undoes the last rewind; files then stay as they are</td></tr>
+<tr><th scope="row"><code translate="no">/preview</code></th><td>Start, open or stop the <a href="desktop.html">web preview</a> of the project, once the conversation has a message</td></tr>
+<tr><th scope="row"><code translate="no">/run</code> <code translate="no">/run test</code></th><td>The <a href="../capabilities/project-commands.html">commands</a> of the project: start, test, build, prepare a worktree. Enter runs one, stops it, shows its output or asks the agent about a failure</td></tr>
+<tr><th scope="row"><code translate="no">/trust</code></th><td>Review the <a href="../capabilities/folder-trust.html">files this folder brings</a> that instruct the agent or run programs</td></tr>
+<tr><th scope="row"><code translate="no">/pr</code> <code translate="no">/pr 12</code></th><td>Pull requests of the project, or one: changes, checks, review comments, automatic repair of failed checks, conflicts, draft state, approval, merge, close and reopen. Needs the GitHub CLI; for merge requests of GitLab <code translate="no">openprogram gitlab sign-in</code></td></tr>
 <tr><th scope="row"><code translate="no">/jobs</code></th><td>Background job state</td></tr>
 <tr><th scope="row"><code translate="no">/steer</code></th><td>If the current execution supports steering, send an instruction for its next safe point.</td></tr>
 <tr><th scope="row"><code translate="no">/fork</code> <code translate="no">/retry</code></th><td>Branch or retry an execution from a checkpoint</td></tr>
-<tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/memory</code></th><td>Same data as the Web UI pages</td></tr>
+<tr><th scope="row"><code translate="no">/mcp</code> <code translate="no">/mcp connect</code></th><td><a href="../capabilities/mcp.html">MCP servers</a> and their state; connect a service. While a server waits for a sign-in, the address of the page is shown. <code translate="no">/mcp finish NAME</code> completes one done in a browser on another computer, <code translate="no">/mcp cancel NAME</code> stops waiting. <code translate="no">/mcp edit NAME project NAME</code> limits a server to one project (<code translate="no">all</code> for every one), <code translate="no">cwd FOLDER</code> sets the folder it starts in</td></tr>
+<tr><th scope="row"><code translate="no">/memory</code></th><td>Same data as the Web UI page</td></tr>
+<tr><th scope="row"><code translate="no">/redaction</code></th><td>The <a href="../models/providers.html#redacting-secrets-in-requests">secrets hidden</a> from the model provider in this chat; <code translate="no">show ID once|project|always</code> lets the model see one, <code translate="no">hide ID</code> hides it again</td></tr>
 <tr><th scope="row"><code translate="no">/cost</code></th><td>Alias for <code translate="no">/usage</code></td></tr>
 <tr><th scope="row"><code translate="no">/usage [DAYS]</code></th><td>Show token and call totals, billed and included costs, and up to five model rows. A positive number of days limits the reporting period.</td></tr>
 <tr><th scope="row"><code translate="no">/references</code></th><td>List, add or remove the folders <code translate="no">@name</code> refers to (<a href="../capabilities/references.html">References</a>)</td></tr>
 <tr><th scope="row"><code translate="no">/security-review</code> <code translate="no">/commit-push-pr</code></th><td>Have the agent review the changes for vulnerabilities, or commit, push and open a pull request</td></tr>
-<tr><th scope="row"><code translate="no">/export</code> <code translate="no">/copy</code></th><td>Export the session, copy a reply</td></tr>
+<tr><th scope="row"><code translate="no">/translate [FILE] [LANGUAGE]</code></th><td><a href="../capabilities/documents.html#translate">Translate a Word, PowerPoint, Excel or PDF file</a> into a new one</td></tr>
+<tr><th scope="row"><code translate="no">/pull-requests [all|mine|review|closed] [words]</code> <code translate="no">/pull-requests N</code> <code translate="no">/pull-requests N repair on|off</code> <code translate="no">/pull-requests N ready|draft|close|reopen</code> <code translate="no">/pull-requests N comment TEXT</code></th><td>List the open pull requests of the repository, show one with its checks and review comments, switch its automatic repair in this conversation, mark it ready, turn it into a draft, close or reopen it, or write a comment (<a href="web.html#pull-requests">Pull requests</a>)</td></tr>
+<tr><th scope="row"><code translate="no">/board</code><span class="arg"><code translate="no">add TITLE</code>, <code translate="no">plan GOAL</code>, <code translate="no">back TASK NOTE</code>, <code translate="no">limit DOLLARS</code></span></th><td>The <a href="../capabilities/project-board.html">board</a> of the project: start, stop, accept or send back its tasks, open their conversations, restore a removed one, change the limits, or let an agent plan</td></tr>
+<tr><th scope="row"><code translate="no">/knowledge</code><span class="arg"><code translate="no">add NAME PATH</code>, <code translate="no">search WORDS</code>, <code translate="no">use NAME</code></span></th><td>The <a href="../capabilities/knowledge.html">knowledge collections</a>: list, fill, search, and choose those of this conversation</td></tr>
+<tr><th scope="row"><code translate="no">/routine</code> <code translate="no">/routine save</code></th><td>Save the work of the conversation as a <a href="../capabilities/routines.html">routine</a>; list, run, schedule, export, import and remove them</td></tr>
+<tr><th scope="row"><code translate="no">/import</code> <code translate="no">/backup</code></th><td>Bring over the setup of <a href="../reference/session-import.html">other agent apps</a>: <code translate="no">Space</code> ticks an item, <code translate="no">→</code> shows what it holds; taken back with <code translate="no">/import undo</code>; make, restore or delete a <a href="../server/backup.html">backup</a>, follow or cancel the one being made, and see why the last one failed. A restore restarts OpenProgram, and the terminal connects again and says how it ended</td></tr>
+<tr><th scope="row"><code translate="no">/computers</code> <code translate="no">/continue-on</code></th><td>The same setup on <a href="your-computers.html">your computers</a>, and undoing a change; continue this conversation on another one, see how far the move is, and bring it back</td></tr>
+<tr><th scope="row"><code translate="no">/storage</code></th><td>What uses the <a href="../server/storage.html">disk</a> by kind, clearing it after a question, the conversations by size, to archive or delete, and the tasks you recorded, to send or delete</td></tr>
+<tr><th scope="row"><code translate="no">/hooks</code> <code translate="no">/hooks on|off|remove N</code></th><td>List the <a href="../capabilities/hooks.html">hooks</a> that run at the events of a conversation, switch one on or off, remove it</td></tr>
+<tr><th scope="row"><code translate="no">/share</code></th><td>Share the conversation by a <a href="share-by-link.html">link</a> this computer serves; list, update, change and end the links</td></tr>
+<tr><th scope="row"><code translate="no">/export [FILE|html|pdf]</code> <code translate="no">/copy</code></th><td>Export the session as Markdown, or as HTML or PDF by the name; copy a reply</td></tr>
 <tr><th scope="row"><code translate="no">/config</code> <code translate="no">/theme</code> <code translate="no">/bell</code></th><td>Settings, theme, notification sound</td></tr>
+<tr><th scope="row"><code translate="no">/language [en|zh|auto]</code></th><td>English or Chinese for the terminal interface and the command line. <code translate="no">auto</code>, the default, follows the computer. See <a href="#language">Language</a></td></tr>
+<tr><th scope="row"><code translate="no">/scheduler</code> <code translate="no">/scheduler enable|disable ID</code> <code translate="no">/scheduler events|check|run ID</code></th><td><a href="../capabilities/reminders.html">Scheduled tasks</a>: list, switch on or off; for one <a href="../capabilities/event-triggers.html#event-tasks">started by an event</a>, what started it, look now, run now</td></tr>
 <tr><th scope="row"><code translate="no">/doctor</code></th><td>Health check</td></tr>
 <tr><th scope="row"><code translate="no">/terminal-setup [apply]</code></th><td>List what Shift+Enter needs in this terminal; with <code translate="no">apply</code>, make the change</td></tr>
 <tr><th scope="row"><code translate="no">/channel</code> <code translate="no">/attach</code> <code translate="no">/detach</code> <code translate="no">/connections</code></th><td>Chat-channel hookup and session routing</td></tr>
@@ -71,6 +100,35 @@
 </table>
 <p class="note"><code translate="no">/help</code> is the authoritative list. Completion also lists the shared command registry, as in the Web composer: skills, MCP prompts, plugin commands and Markdown files (optional YAML frontmatter) in <code translate="no">~/.openprogram/commands/</code> or <code translate="no">&lt;project&gt;/.openprogram/commands/</code>. Running one sends its expanded body as the message.</p>
 <p class="note">A project's file is a command once you have read and trusted it: <code translate="no">openprogram projects trust &lt;file&gt;</code>; without a file it lists those that wait.</p>
+<h2 id="private-chat">Private chat</h2>
+<p>A <a href="web.html#private-chat">private chat</a> is kept nowhere. <code translate="no">/private</code> or <code translate="no">openprogram tui --private</code> starts one; the bottom bar shows <code translate="no">private</code>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">End it</th><td><code translate="no">/new</code>, <code translate="no">/resume</code>, <code translate="no">/delete</code> or leaving the terminal chat, also by closing its window. OpenProgram deletes the conversation and its files, and the terminal says so</td></tr>
+<tr><th scope="row">OpenProgram cannot be reached</th><td>The terminal says that the deletion was not confirmed. OpenProgram deletes the chat at the latest five minutes after its next start, or 24 hours after its last message. A restart while the terminal stays open does not end the chat</td></tr>
+<tr><th scope="row">What you type</th><td>Not written to the input history or the saved drafts</td></tr>
+<tr><th scope="row"><code translate="no">/rename</code> <code translate="no">/export</code></th><td>Refused; <code translate="no">/copy</code> works</td></tr>
+<tr><th scope="row">Started in the App</th><td>Marked here too when opened by its id. Leaving it in the terminal does not delete it</td></tr>
+<tr><th scope="row">One question from a script</th><td><code translate="no">openprogram --print &quot;…&quot; --private</code> deletes its conversation once the answer is written</td></tr>
+<tr><th scope="row">Terminals without full input</th><td>The plain chat stores its conversations, so <code translate="no">--private</code> stops instead of falling back to it</td></tr>
+</tbody>
+</table>
+<h2 id="language">Language</h2>
+<p>The terminal interface is in English or Chinese. <code translate="no">/language</code>, the row in <code translate="no">/config</code> or <code translate="no">openprogram language zh</code> changes it at once, for the <a href="cli.html#language">command line</a> too, and it stays for the next start. For one start: <code translate="no">OPENPROGRAM_LANG=zh openprogram tui</code>, in PowerShell <code translate="no">$env:OPENPROGRAM_LANG = "zh"; openprogram tui</code>. Each browser and the phone App keep their own language.</p>
+<p class="note">Commands, key names and what the agent, tools and MCP servers write stay as they are.</p>
+<h2 id="elsewhere">Not in the terminal</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Feature</th><th scope="col">Why, and what to use</th></tr></thead>
+<tbody>
+<tr><th scope="row">Dictation, voice conversation, meetings</th><td>They need the microphone and windows of the App. Your terminal or system has its own dictation</td></tr>
+<tr><th scope="row">Open in an editor, terminal tabs, desktop icon and Quick Entry</th><td>They belong to the desktop App. Here the shell and the editor are beside you</td></tr>
+<tr><th scope="row">Granting a system permission</th><td>A line above the input names what a reply waits for, such as Screen Recording on macOS. Allow it in the App under Settings → Permissions on the computer that runs OpenProgram; the reply then goes on by itself</td></tr>
+<tr><th scope="row">Rules for websites</th><td>Questions about a site are answered here; the list of rules is in Settings of the Web UI (<code translate="no">/web</code>)</td></tr>
+<tr><th scope="row">Report a problem</th><td><code translate="no">openprogram diagnostics</code> makes the same file</td></tr>
+<tr><th scope="row">Writing review comments</th><td><code translate="no">/pr</code> shows them and has the agent answer; <code translate="no">/pull-requests N comment TEXT</code> writes one on the whole; those on lines are written in the App or on GitHub or GitLab</td></tr>
+</tbody>
+</table>
 <details>
 <summary>Shift+Enter in your terminal</summary>
 <table class="stack fixed">

@@ -7,8 +7,13 @@
  *
  *   Open preview
  *   Copy ›  Absolute path / Relative path / Filename
- *   Reveal in Finder          (when the worker runs on this machine)
+ *   Reveal in Finder          (when the worker runs on this machine; this
+ *                              and the next three not for a chat of another
+ *                              computer, whose files are on that one)
+ *   Open in <editor>          (in the desktop app, at the line the chat names)
+ *   Open in another editor ›  (when more than one is installed)
  *   Open in default app       (in the desktop app on this machine)
+ *   Share by link…            (an HTML page of this computer)
  *   ─
  *   Attach as context         (adds the file to the chat's message box)
  */
@@ -27,11 +32,15 @@ import {
 import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { appendToComposer } from "@/components/chat/messages/editing/quote-to-chat";
 import { copyText } from "@/lib/clipboard";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
 import { fileName, relativeTo } from "@/lib/files/prose-file-paths";
+import { useCodeEditors } from "@/lib/files/code-editors";
+import { useChatFilesHere } from "@/lib/files/files-here";
 import { canRevealFiles, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
+import { EditorContextItems } from "./open-in-editor";
 
 export interface FileMenuProject { id: string; path: string }
 
@@ -45,9 +54,11 @@ export function canOpenInDefaultApp(): boolean {
   return canBrowseLocalFiles() && typeof window.openprogramDesktop?.openFileInDefaultApp === "function";
 }
 
-export function FilePathMenuContent({ path, sessionId, project, onOpen }: {
+export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: {
   /** The file's absolute path. */
   path: string;
+  /** The line the chat names with it (`app.py:12`). */
+  line?: number;
   sessionId?: string;
   project?: FileMenuProject | null;
   /** Open preview; left out where the file has nothing to preview. */
@@ -55,6 +66,9 @@ export function FilePathMenuContent({ path, sessionId, project, onOpen }: {
 }) {
   const { text } = useTranslation();
   const relative = relativeTo(path, project?.path);
+  const here = useChatFilesHere(sessionId);
+  // Known before the menu opens, so its editor rows are there at once.
+  useCodeEditors();
   const copy = (value: string) => {
     void copyText(value).then(ok => {
       if (!ok) showToast(text("Couldn't copy.", "无法复制。"), { tone: "error" });
@@ -78,11 +92,15 @@ export function FilePathMenuContent({ path, sessionId, project, onOpen }: {
           <ContextMenuItem onSelect={() => copy(fileName(path))}><MenuRow glyph="file-text" label={text("Filename", "文件名")} /></ContextMenuItem>
         </ContextMenuSubContent>
       </ContextMenuSub>
-      {canRevealFiles()
+      {here && canRevealFiles()
         ? <ContextMenuItem onSelect={() => void reveal()}><MenuRow glyph="folder-path-connect" label={revealLabel(text)} /></ContextMenuItem>
         : null}
-      {canOpenInDefaultApp()
+      {here ? <EditorContextItems path={path} line={line} /> : null}
+      {here && canOpenInDefaultApp()
         ? <ContextMenuItem onSelect={() => void openDefault()}><MenuRow glyph="square-arrow-right-up" label={text("Open in default app", "用默认应用打开")} /></ContextMenuItem>
+        : null}
+      {here && sessionId && /\.html?$/i.test(path)
+        ? <ContextMenuItem onSelect={() => openShareDialog({ kind: "page", path, sessionId })}><MenuRow glyph="square-share-line" label={text("Share by link…", "用链接分享…")} /></ContextMenuItem>
         : null}
       {sessionId ? <>
         <ContextMenuSeparator />

@@ -1,0 +1,62 @@
+<title>模型比较</title>
+<meta name="description" content="一条消息如何发给多个模型：各个轮次、消息上存储的内容，以及如何采用其中一条回复。">
+<meta name="covers" content="openprogram/runtime/conversation/comparison.py openprogram/interfaces/server/websocket_actions/compare.py apps/web/lib/chat/compare apps/web/components/chat/compare">
+<h1>模型比较</h1>
+<p>带有 <code translate="no">compare</code> 字段的消息由两到四个模型回答。用法见<a href="../../../../models/compare-models.zh.html">比较模型</a>。</p>
+
+<h2 id="turns">轮次</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">列</th><th scope="col">运行的内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一列</th><td>消息所在分支上的普通轮次，使用这一列的模型和思考强度。草稿、队列、附件、项目、私密对话和确认与普通消息相同</td></tr>
+<tr><th scope="row">其他各列</th><td>新的旁支上的轮次（<code translate="no">side_branch</code>、<code translate="no">advance_head=False</code>）：同一条消息，接在同一个前驱之后（<code translate="no">append_on_new_branch</code>）。分支以模型命名，并保存其模型和思考强度</td></tr>
+</tbody>
+</table>
+<p>因此各分支的运行槽位、取消、用量账本、重启后的恢复、删除、导出和 transcript 发布器都不需要额外处理。</p>
+<p>其他列在第一个轮次启动之后开始；启动失败的列保存原因，不影响第一列。在轮次被接纳之前，列的状态为 <code translate="no">running</code>（<code translate="no">comparison.starting</code>，保存在进程内），此时停止请求同样有效。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">不由其他模型接替（<code translate="no">only_this_model</code>）</th><td>以这个模型的名义显示另一个模型的回复，会使比较失真。同一 provider 的其他凭据仍会尝试</td></tr>
+<tr><th scope="row">关闭工具，或只用 Agent 的读取类工具（<code translate="no">tools_override</code>）</th><td>会写入的轮次会同时改动相同的文件</td></tr>
+<tr><th scope="row">只从第一列写入记忆</th><td>用户只说了一次</td></tr>
+<tr><th scope="row">每一列都使用第一列的速度档位、应用说明和回复格式（<code translate="no">_also_sent</code>），且都不包含打开的网页</th><td>收到不同内容的模型无法比较</td></tr>
+<tr><th scope="row">有模型不支持图片时，拒绝带图片的消息（<code translate="no">compare_pictures</code>）</th><td>否则该模型会针对它没有看到的内容作答</td></tr>
+<tr><th scope="row">思考强度始终明确</th><td>未指定强度的轮次会采用对话的强度，而另一个模型可能没有这一档</td></tr>
+</tbody>
+</table>
+
+<h2 id="stored">存储内容</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">位置</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一列的消息，<code translate="no">metadata.compare</code></th><td><code translate="no">id</code>（这条消息）、<code translate="no">tools</code>、<code translate="no">columns</code>（每列的 <code translate="no">model</code>、<code translate="no">effort</code>、<code translate="no">msg_id</code>、<code translate="no">branch_id</code> 和 <code translate="no">error</code>）、<code translate="no">taken</code>（所采用回复的位置）</td></tr>
+<tr><th scope="row">其他列的消息</th><td><code translate="no">id</code> 和 <code translate="no">tools</code></td></tr>
+<tr><th scope="row">设置 <code translate="no">compare.models</code>、<code translate="no">compare.tools</code></th><td>上次的选择，下次优先提供；私密对话中不写入</td></tr>
+</tbody>
+</table>
+<p>状态、时间、token 和费用不重复存储：<code translate="no">comparison.state</code> 从这些列的消息、运行和用量中读取，与对话长度无关。被重启中断的运行会延续到继续它的轮次：该轮次的回复、文本和用量都属于这一列。不在此对话中的回复状态为 <code translate="no">gone</code>。</p>
+<p><a href="../reliability/goal-and-recovery.zh.html">重启</a>之后，无论是由新轮次继续，还是从最后记录的步骤继续，各列都同时进行：只有本列自己分支上的轮次才会阻止或取代它。重启决定不再继续的列显示为已中断，<code translate="no">compare_retry</code> 会结束它暂停的运行。</p>
+
+<h2 id="actions">动作</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">动作</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">compare_options</code></th><td>模型及其价格、图片支持和思考强度，优先提供的列，对话的 token 数。带 <code translate="no">columns</code> 时还包含其中指定的模型，无论是否启用</td></tr>
+<tr><th scope="row"><code translate="no">compare_state</code></th><td>各列的状态，带 <code translate="no">texts</code> 时包含回复。不带 <code translate="no">message_id</code> 时，读取所显示分支最近 200 条消息中最新的一次比较</td></tr>
+<tr><th scope="row"><code translate="no">compare_stop</code></th><td>取消一列或全部列的 execution</td></tr>
+<tr><th scope="row"><code translate="no">compare_retry</code></th><td>在该列的新分支上开始新的轮次，也可以换模型。如果对话停在被替换的回复上，则选中新分支。失败的尝试所在的分支会被删除，除非它包含标识这次比较的消息，或正在显示。同时请求两次时只运行一次（<code translate="no">run_active</code>）</td></tr>
+<tr><th scope="row"><code translate="no">compare_take</code></th><td>选中该列的分支并记录 <code translate="no">taken</code>。模型和思考强度取自该分支</td></tr>
+</tbody>
+</table>
+<p>广播 <code translate="no">comparison_changed</code> 指明哪次比较的列发生了变化；正在显示它的客户端会重新读取状态。轮次结束时不会这样广播：有模型在回答时，网页每五秒读取一次状态。</p>
+
+<h2 id="clients">客户端</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">客户端</th><th scope="col">如何显示各列</th></tr></thead>
+<tbody>
+<tr><th scope="row">网页</th><td>在消息下方（<code translate="no">comparison-columns.tsx</code>）。位于所显示分支上的列绘制对话自己的行；其他列像子 agent 的视图那样读取其分支。各列展开时，普通的回复行隐藏</td></tr>
+<tr><th scope="row">终端、命令行</th><td>有模型在回答时，每秒读取一次带文本的状态</td></tr>
+<tr><th scope="row">iOS</th><td>显示所选分支，作为普通回复</td></tr>
+</tbody>
+</table>

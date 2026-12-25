@@ -13,9 +13,10 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { armNativePress, nativeMenus } from "@/lib/mobile/native-menu";
-import { Actions, ActionsButton, ActionsGroup } from "framework7-react";
+import { Actions, ActionsButton, ActionsGroup, ActionsLabel } from "framework7-react";
 import { haptic } from "@/lib/mobile/bridge";
 import { useTranslation } from "@/lib/i18n";
+import { interfaceView } from "@/lib/interface-view/store";
 
 import { PhonePortal } from "./phone-portal";
 
@@ -38,6 +39,15 @@ export function actionsOf(message: HTMLElement): Action[] {
     .filter((action) => action.label);
 }
 
+/** The model that answered, and why Auto chose it, as the bar under the reply names it. */
+function modelOf(message: HTMLElement): string {
+  // The simple view does not draw that name under the reply either.
+  if (interfaceView().simple) return "";
+  const named = [...message.querySelectorAll<HTMLElement>(".message-actions-footer .message-model")]
+    .find((label) => label.closest(".message, .bot-row") === message);
+  return named?.textContent?.trim() ?? "";
+}
+
 /** The part of a message on screen, which is what lifts: a long one is
  *  taller than the screen (lib/mobile/native-menu.ts keeps it to the screen). */
 function visiblePart(message: HTMLElement, target: HTMLElement): HTMLElement {
@@ -47,6 +57,7 @@ function visiblePart(message: HTMLElement, target: HTMLElement): HTMLElement {
 
 export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLElement | null>; children: ReactNode }) {
   const [actions, setActions] = useState<Action[] | null>(null);
+  const [model, setModel] = useState("");
   const pressed = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -76,12 +87,13 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
         if (isAssistant && !target.closest(".message-content, .bot-bubble")) return;
         const found = actionsOf(message);
         if (!found.length) return;
-        armNativePress(visiblePart(message, target), found.map((action) => ({
+        const answered = modelOf(message);
+        armNativePress(visiblePart(message, target), [...found.map((action) => ({
           title: action.label,
           icon: action.symbol,
           disabled: action.disabled,
           run: () => action.button.click(),
-        })), 18, isAssistant ? 12 : 0, message.closest(".chat-messages"));
+        })), ...(answered ? [{ title: answered, icon: undefined, disabled: true, run: () => {} }] : [])], 18, isAssistant ? 12 : 0, message.closest(".chat-messages"));
         return;
       }
       timer = window.setTimeout(() => {
@@ -98,6 +110,7 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
         // The other messages step back (phone-app.css). Marked here, on the
         // page that holds them, so no rule has to look for the pressed one.
         root.current?.setAttribute("data-phone-pressing", "");
+        setModel(modelOf(message));
         setActions(found);
       }, HOLD_MS);
     };
@@ -143,6 +156,7 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
       <PhonePortal>
         <Actions opened={!!actions} onActionsClosed={close}>
           <ActionsGroup>
+            {model ? <ActionsLabel>{model}</ActionsLabel> : null}
             {(actions ?? []).map((action) => (
               <ActionsButton
                 key={action.label}

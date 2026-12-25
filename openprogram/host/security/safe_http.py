@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 from collections import OrderedDict, deque
@@ -463,11 +464,6 @@ _SPECS = (
         ),
         accepted_mime_prefixes=("audio/", "application/octet-stream"),
     ),
-    _api(
-        "tts.edge_sdk",
-        URLTrustClass.CONFIGURED_SERVICE,
-        sdk_disposition=SDKDisposition.DISABLED,
-    ),
     _api("webui.mcp.catalog", URLTrustClass.CONFIGURED_SERVICE),
     _api("webui.model_listing.fixed", URLTrustClass.FIXED_PUBLIC_SERVICE),
     _api("webui.model_listing.configured", URLTrustClass.CONFIGURED_SERVICE),
@@ -490,6 +486,11 @@ _SPECS = (
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"POST"}),
             allowed_ports=frozenset({443}), redirect_policy="deny",
             max_decoded_body_bytes=1024 * 1024),
+    # An MCP server's authorization server on another host: its metadata, client
+    # registration and token endpoint, for a sign-in and its renewal.
+    replace(_api("mcp.oauth.sign_in", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"GET", "POST"}),
+            allowed_ports=frozenset({443}), max_decoded_body_bytes=1024 * 1024),
     # The Client ID Metadata Document at the URL an OAuth client gives as its client_id.
     replace(_api("mcp.oauth21.cimd", URLTrustClass.UNTRUSTED_PUBLIC),
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"GET"}),
@@ -499,6 +500,12 @@ _SPECS = (
     replace(_api("runtime.webhooks.outbound", URLTrustClass.UNTRUSTED_PUBLIC),
             allowed_methods=frozenset({"POST"}), redirect_policy="deny",
             accepted_mime_prefixes=_ANY_MIME, credential_origin_policy="none"),
+    # What a task started by events looks at, at an address the owner gave: a web page or a
+    # calendar's iCalendar address, and the API of GitHub or a GitLab server with the owner's token.
+    replace(_download("runtime.event_source.page", URLTrustClass.OWNER_TOOL),
+            allowed_ports=None, max_decoded_body_bytes=16 * 1024 * 1024),
+    replace(_api("runtime.event_source.repository", URLTrustClass.OWNER_TOOL),
+            allowed_ports=None, allowed_methods=_READ_METHODS),
     # A Git forge's API at the base URL of an installation, which scoped callers may register.
     # The caller stops reading at its own byte cap, so a large declared body (a CI log)
     # must not be refused before it reads.
@@ -506,6 +513,11 @@ _SPECS = (
             allowed_schemes=_HTTPS_SCHEME, allowed_methods=_ALL_METHODS - {"OPTIONS"},
             redirect_policy="deny", max_decoded_body_bytes=128 * 1024 * 1024,
             accepted_mime_prefixes=_ANY_MIME),
+    # The GitLab server of a folder's repository: gitlab.com, or one the owner's
+    # settings or remote name, which is often in their private network.
+    replace(_api("forge.gitlab.owner", URLTrustClass.OWNER_TOOL),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=_ALL_METHODS - {"OPTIONS"}, allowed_ports=None,
+            max_decoded_body_bytes=64 * 1024 * 1024, accepted_mime_prefixes=_ANY_MIME),
 )
 
 if len({spec.consumer for spec in _SPECS}) != len(_SPECS):
@@ -601,6 +613,9 @@ class OutboundSecurityConfig:
     resolver: Resolver = resolve_all
     owner_exceptions: tuple[OwnerURLException, ...] = ()
     ca_bundle: str | None = None
+    # Trust the operating system's certificates and the ones shipped here beside
+    # ``ca_bundle``: a company's server is often signed with one its computers have.
+    system_certificates: bool = False
     retries: int = 0
     local_address: str | None = None
     socket_options: tuple[tuple[int, int, int], ...] = ()
@@ -1100,24 +1115,55 @@ class _Lookups:
         return self.answers[hostname, port]
 
 
-def _tls_context(ca_bundle: str | os.PathLike[str] | None, *, http2: bool) -> ssl.SSLContext:
+def _tls_context(
+    ca_bundle: str | os.PathLike[str] | None, *, http2: bool, system: bool = False,
+) -> ssl.SSLContext:
     """The TLS context of every transport that trusts the same certificates.
 
     One holds the whole certificate bundle (0.6 MB) and takes 10 ms of processor
     time to make, and channels make a client for each request. A bundle whose
     file changed is read again. ``http2`` keeps those that offer it apart: a
-    connection pool writes the protocols it offers into the context.
+    connection pool writes the protocols it offers into the context. ``system``
+    is ``OutboundSecurityConfig.system_certificates``.
     """
     if ca_bundle is None:
-        return _shared_tls_context(None, None, http2)
+        return _shared_tls_context(None, None, http2, system)
     found = os.stat(ca_bundle)
-    return _shared_tls_context(os.fspath(ca_bundle), (found.st_ino, found.st_size, found.st_mtime_ns), http2)
+    return _shared_tls_context(
+        os.fspath(ca_bundle), (found.st_ino, found.st_size, found.st_mtime_ns), http2, system)
 
 
 @lru_cache(maxsize=8)
-def _shared_tls_context(ca_bundle: str | None, file: tuple[int, int, int] | None, http2: bool) -> ssl.SSLContext:
-    verify = True if ca_bundle is None else ssl.create_default_context(cafile=ca_bundle)
+def _shared_tls_context(
+    ca_bundle: str | None, file: tuple[int, int, int] | None, http2: bool, system: bool,
+) -> ssl.SSLContext:
+    if system:
+        verify = _system_tls_context(ca_bundle)
+    else:
+        verify = True if ca_bundle is None else ssl.create_default_context(cafile=ca_bundle)
     return httpx.create_ssl_context(verify=verify, trust_env=False)
+
+
+def _system_tls_context(ca_bundle: str | None) -> ssl.SSLContext:
+    """One that trusts the operating system's certificates, the ones shipped here and those of ``ca_bundle``."""
+    import certifi
+
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    found = ssl.get_default_verify_paths()
+    if sys.platform.startswith("linux") and not (found.cafile or os.path.isfile("/etc/ssl/certs/ca-certificates.crt")):
+        # A Python that was built elsewhere looks where Debian keeps them; these are Fedora's and SUSE's.
+        for place in ("/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"):
+            if os.path.isfile(place):
+                context.load_verify_locations(cafile=place)
+    # As Git and the browsers check: the certificates of older private authorities
+    # lack fields that Python 3.13 asks for.
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    if ca_bundle is not None:
+        context.load_verify_locations(cafile=ca_bundle)
+        # The file may have the server's own certificate and not its authority's.
+        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    return context
 
 
 class _ManagedTransportBase:
@@ -1136,9 +1182,11 @@ class _ManagedTransportBase:
         self._callback_origin = callback_origin
         self._security = security or OutboundSecurityConfig()
         self._audit_events: deque[AuditEvent] = deque(maxlen=AUDIT_EVENT_CAPACITY)
+        security = self._security
         #: For HTTP/1.1, and for the direct connections that offer HTTP/2 where it is installed.
-        self._ssl_context = _tls_context(self._security.ca_bundle, http2=False)
-        self._direct_ssl_context = _tls_context(self._security.ca_bundle, http2=_HTTP2_AVAILABLE)
+        self._ssl_context = _tls_context(security.ca_bundle, http2=False, system=security.system_certificates)
+        self._direct_ssl_context = _tls_context(
+            security.ca_bundle, http2=_HTTP2_AVAILABLE, system=security.system_certificates)
 
     @property
     def audit_events(self) -> tuple[AuditEvent, ...]:
@@ -1343,7 +1391,8 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
         self._pool_leases: dict[httpcore.ConnectionPool, int] = {}
         self._evicted_pools: set[httpcore.ConnectionPool] = set()
         self._pools_lock = threading.Lock()
-        self._reuse_pools = self._consumer.startswith("provider.")
+        # A page of a GitLab server is about ten requests.
+        self._reuse_pools = self._consumer.startswith(("provider.", "forge.gitlab."))
 
     def _checkout_cached(self, cache_key: tuple) -> httpcore.ConnectionPool | None:
         if not self._reuse_pools:
@@ -1984,7 +2033,7 @@ class SafeClient(httpx.Client):
         request: httpx.Request,
         *,
         stream: bool = False,
-        auth: Any = None,
+        auth: Any = httpx.USE_CLIENT_DEFAULT,
         follow_redirects: Any = None,
     ) -> httpx.Response:
         spec = CONSUMER_REGISTRY[self._transport._consumer]
@@ -2130,7 +2179,7 @@ class SafeAsyncClient(httpx.AsyncClient):
         request: httpx.Request,
         *,
         stream: bool = False,
-        auth: Any = None,
+        auth: Any = httpx.USE_CLIENT_DEFAULT,
         follow_redirects: Any = None,
     ) -> httpx.Response:
         spec = CONSUMER_REGISTRY[self._transport._consumer]

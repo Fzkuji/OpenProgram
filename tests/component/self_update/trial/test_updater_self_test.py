@@ -9,6 +9,7 @@ import pytest
 from openprogram.operations.self_update.trial import engine, sandbox
 from openprogram.operations.self_update.types import UpdateRequest
 from openprogram.host._platform.runtime_layout import Layout
+from tests.support.needs import macos_source_update
 
 BASE = "py3.12-216d6c812b107d3c"
 
@@ -32,6 +33,7 @@ def test_the_macos_launcher_gets_a_real_base_to_load_python_from(tmp_path: Path,
     assert configuration.startswith("home = ")
 
 
+@macos_source_update
 @pytest.mark.parametrize(
     ("platform", "confined_by"),
     [("darwin", ["/usr/bin/sandbox-exec", "-f"]), ("linux", ["bwrap", "--die-with-parent"])],

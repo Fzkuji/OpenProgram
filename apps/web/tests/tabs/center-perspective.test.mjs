@@ -27,6 +27,7 @@ installLoader({
       "export const DropdownMenuContent = ({ children, onKeyDown }) => createElement('div', { role: 'menu', onKeyDown }, children);",
       "export const DropdownMenuItem = ({ children, onSelect, disabled }) => createElement('button', { role: 'menuitem', disabled, onClick: () => onSelect?.() }, children);",
       "export const DropdownMenuSeparator = () => null;",
+      "export const DropdownMenuSub = pass, DropdownMenuSubTrigger = pass, DropdownMenuSubContent = pass, DropdownMenuLabel = pass;",
     ].join("\n"),
     "/components/center-tabs/pip/pip-dock-slot.tsx": "export const PipDockSlot = () => null;",
     "/components/chat/pane/rename-dialog.tsx": [

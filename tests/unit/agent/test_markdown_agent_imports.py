@@ -72,10 +72,19 @@ def test_they_are_in_the_roster_and_found_by_name(project):
     assert manager.get("md:nobody") is None
 
 
-def test_a_saved_agent_wins_its_name(project, monkeypatch):
-    monkeypatch.setattr(manager, "list_all", lambda: [manager.AgentSpec(id="writer", name="writer")])
+def test_a_persons_saved_agent_wins_its_name(project, monkeypatch):
+    monkeypatch.setattr(manager, "list_all", lambda: [manager.AgentSpec(id="my-writer", name="writer")])
+    assert delegation.find("writer").id == "my-writer"
+    assert [spec.id for spec in delegation.delegatable()] == ["my-writer", "md:code-reviewer"]
+
+
+def test_one_named_like_a_built_in_agent_keeps_a_name_of_its_own(project, monkeypatch):
+    # "writer" is a built-in Agent, whatever the person calls it.
+    monkeypatch.setattr(manager, "list_all", lambda: [manager.AgentSpec(id="writer", name="Scribe")])
     assert delegation.find("writer").id == "writer"
-    assert [spec.id for spec in delegation.delegatable()] == ["writer", "md:code-reviewer"]
+    assert delegation.find("md:writer").system_prompt == "Write docs."
+    assert ("md:writer", "md:writer", "Writes docs.") in delegation.roster()
+    assert delegation.name_taken("Explorer") and not delegation.name_taken("code-reviewer")
 
 
 def test_they_are_never_written(project):

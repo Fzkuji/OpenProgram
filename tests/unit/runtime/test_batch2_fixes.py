@@ -102,7 +102,7 @@ def test_remote_fs_write_bytes_relative_path_and_unique_temp():
     assert "mv -f -- foo.txt.openprogram-tmp-" in commands[0]
 
     fs.write_bytes("sub/bar.txt", b"hello")
-    assert commands[1].startswith("mkdir -p -- sub && cat > sub/bar.txt.openprogram-tmp-")
+    assert "; mkdir -p -- sub && " in commands[1] and "cat > sub/bar.txt.openprogram-tmp-" in commands[1]
 
 
 def test_peer_trust_env_for_tailnet_vs_local():

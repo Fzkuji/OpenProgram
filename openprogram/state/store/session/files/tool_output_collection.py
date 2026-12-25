@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -58,9 +59,10 @@ def collect_profile() -> list[Path]:
     return [] if any_left(state / "conversations") else collect(state / TOOL_RESULTS_DIRNAME)
 
 
-def start_daily(*, first_delay: float = 600.0) -> threading.Thread:
+def start_daily(*, first_delay: float = 600.0, also: Callable[[], object] | None = None) -> threading.Thread:
     """Collect once a day in the background, the first time after
-    ``first_delay`` seconds."""
+    ``first_delay`` seconds, and then call ``also``: what else of the
+    profile is kept within its limits."""
     def run() -> None:
         time.sleep(first_delay)
         while True:
@@ -70,6 +72,11 @@ def start_daily(*, first_delay: float = 600.0) -> threading.Thread:
                     _log.info("tool output collection removed %d files", len(removed))
             except Exception:  # noqa: BLE001 - the next pass tries again
                 _log.warning("tool output collection failed", exc_info=True)
+            if also is not None:
+                try:
+                    also()
+                except Exception:  # noqa: BLE001 - as above
+                    _log.warning("the daily limits were not applied", exc_info=True)
             time.sleep(INTERVAL_SECONDS)
 
     thread = threading.Thread(target=run, daemon=True, name="tool-output-collection")

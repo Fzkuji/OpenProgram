@@ -177,12 +177,36 @@ function checkBusyTransitions() {
   assert.equal(h.service.isBusy(), false);
 }
 
+function checkWaitingAndAttention() {
+  const counts = [];
+  const flashed = [];
+  const h = harness({ onWaitingChange: (count) => counts.push(count), onAttention: (sender) => flashed.push(sender) });
+  h.service.reportWaiting(1, 2);
+  h.service.reportWaiting(2, 2);
+  h.service.reportWaiting(1, 0);
+  h.service.reportWaiting(2, "x");
+  h.service.reportWaiting(2, 1);
+  h.service.forgetSender(2);
+  assert.deepEqual(counts, [2, 0, 1, 0], "windows report the same chats, so they are not added up");
+  const event = (key) => ({ key, title: "Chat", body: "Finished", sessionId: "s1" });
+  h.service.notify(3, event("a"));
+  h.service.notify(4, event("a"));
+  assert.deepEqual(flashed, [3], "once per event");
+  h.setFocused(true);
+  h.service.notify(3, event("b"));
+  h.setFocused(false);
+  h.service.setPrefs({ notifications: false });
+  h.service.notify(3, event("c"));
+  assert.deepEqual(flashed, [3], "not while the App is in front, nor with notifications off");
+}
+
 checkDefaultsAndPersistence();
 checkOneNotificationPerKey();
 checkFocusedAppStaysQuiet();
 checkDisabledAndMalformed();
 checkKeepAwake();
 checkBusyTransitions();
+checkWaitingAndAttention();
 checkSounds();
 checkUrgentShowsWhileFocused();
 console.log("attention service checks passed");

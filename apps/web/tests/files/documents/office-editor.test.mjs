@@ -97,6 +97,39 @@ for (const reason of ['abort', 'timeout']) {
   });
 }
 
+test('the selection is read by the plugin, whose failures are the caller\'s and not errors of the document', async t => {
+  let options, answer = async () => ({touched:true}); const shown = [], asked = [];
+  const f = fixture();
+  globalThis.officeFixture.mount = (_container, value) => {
+    options = value;
+    const instance = {getState:()=>({status:'ready',readonly:false}), destroy:async()=>{}, invokePlugin:(...given)=>{asked.push(given); return answer();}};
+    return {activate:async()=>instance, destroy:instance.destroy};
+  };
+  const selection = {plugin:'asc.{1}', configUrl:'/internal/x/config.json'};
+  const open = (more) => createBoundOfficeEditor({...f.options, onError:(error)=>shown.push(error.message), ...more});
+  try {
+    assert.equal(await (await open({})).readSelection('word'), null);
+    assert.equal('plugins' in options, false, 'an editor opened for something else gets no plugin');
+    const editor = await open({selection});
+    assert.deepEqual(options.plugins, {configUrls:['/internal/x/config.json'], autostart:['asc.{1}']});
+    options.onPluginReady('asc.{1}');
+    assert.deepEqual(await editor.readSelection('cell'), {touched:true});
+    assert.deepEqual(asked, [['asc.{1}', {editor:'cell', editable:true}]]);
+    answer = () => { const error = new Error('plugin failed'); const failed = Promise.reject(error); options.onError(error); options.onError(new Error('engine failed')); return failed; };
+    await assert.rejects(editor.readSelection('cell'), /plugin failed/);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(shown, ['engine failed']);
+    answer = async () => undefined;
+    await assert.rejects(editor.readSelection('cell'), /did not tell/);
+    // A plugin that never started: the caller goes on without it.
+    const without = await open({selection});
+    t.mock.timers.enable({apis:['setTimeout']});
+    const waiting = without.readSelection('cell');
+    t.mock.timers.tick(3000);
+    assert.equal(await waiting, null);
+  } finally { delete globalThis.officeFixture; }
+});
+
 test('a disabled ONLYOFFICE application is reported, not thrown as a startup failure', async () => {
   const answer = (body) => async () => new Response(JSON.stringify(body), {status: 200});
   const disabled = await officeHostAvailability('abc', answer({available:false, reason:OFFICE_EDITOR_DISABLED}));

@@ -20,6 +20,7 @@ from threading import RLock
 from typing import Any, Optional
 
 from openprogram.host import runtime_facts
+from openprogram.host._platform.language import tr
 
 from .frontmatter import ParsedCommand
 from .loader import LoadedCommand, load_project, load_user
@@ -31,6 +32,31 @@ _log = logging.getLogger(__name__)
 # Source priority (low → high). Later entries override earlier on
 # name collisions; aliases follow the same rule.
 SOURCE_ORDER: list[str] = ["builtin", "plugin", "mcp", "skill", "user", "project"]
+
+
+#: What the built-in commands do, for a client in Chinese. The key is the command's name.
+_DESCRIPTIONS_ZH = {
+    "commit-message": "根据当前的 Git 差异生成提交说明",
+    "terminal-setup": "设置此终端，使 Shift+Enter 换行",
+    "security-review": "审查当前更改中的安全漏洞",
+    "commit-push-pr": "提交并推送当前更改，然后创建拉取请求",
+    "translate": "把 Word、PowerPoint、Excel 或 PDF 文件翻译成另一种语言，保存为新文件",
+    "usage": "显示最近几天的 token 用量和费用",
+    "references": "列出、添加或移除 @名称 所指的文件夹",
+    "hooks": "列出事件发生时运行的命令，打开、关闭或移除其中一个",
+    "vim": "打开或关闭输入框的 Vim 键位",
+    "simple-view": "用平常的话说明每一步，不显示分支、差异、工具细节和终端",
+    "hide-personal": "在屏幕上遮住你的姓名、邮箱地址、账号标签和电脑名称",
+    "keybindings": "查看或更改快捷键",
+    "goal": "以当前会话的上下文运行 Goal 工作流，或查看、清除它的状态",
+    "persistent": "启动持久 Goal：它自行工作、休息和继续，直到截止时间（不指定时为 24 小时）",
+    "import": "导入这台电脑上其他 Agent 的设置，或撤销一次导入",
+    "pull-requests": "列出此仓库打开的拉取请求，显示其中一个，或开关对失败检查的自动修复",
+    "research": "深度研究一个问题：先给出需要确认的计划，再给出带编号来源的报告",
+    "deep-research": "深度研究一个问题：先给出需要确认的计划，再给出带编号来源的报告",
+    "routine": "把这个会话的工作保存为 routine，或列出、运行、定时和分享 routine",
+    "knowledge": "列出、搜索、添加和更新知识库，或选择此会话使用的知识库",
+}
 
 
 @dataclass
@@ -66,7 +92,8 @@ class CommandSpec:
             "source_label": self.source_label,
             "plugin": self.plugin_name,
             "path": self.path,
-            "description": (r.description if r else ""),
+            "description": self.description if self.source != "builtin" else tr(
+                self.description, _DESCRIPTIONS_ZH.get(self.name) or self.description),
             "when_to_use": (r.when_to_use if r else ""),
             "argument_hint": (r.argument_hint if r else ""),
             "arguments": (r.arguments if r else []),
@@ -129,6 +156,20 @@ def _resync(source: str) -> None:
         _log.warning("command source %s not synced", source, exc_info=True)
 
 
+def _of_project(spec: CommandSpec, project: Any) -> bool:
+    """Whether a prompt of an MCP server is for the conversations of the project in folder ``project``."""
+    limited = (spec.raw.extras or {}).get("_mcp_projects") if spec.raw else None
+    if not limited:
+        return True
+    if project is None:
+        return False
+    from openprogram.state.store.project import project_store
+
+    folder = Path(project).resolve()
+    known = (project_store.get_project(ident) for ident in limited)
+    return any(entry is not None and entry.path and Path(entry.path).expanduser().resolve() == folder for entry in known)
+
+
 def _with_project(project: Any) -> tuple[dict[str, dict[str, CommandSpec]], dict[str, dict[str, str]]]:
     """The buckets and aliases of every source, with what ``project`` adds."""
     _ensure_loaded()
@@ -137,6 +178,7 @@ def _with_project(project: Any) -> tuple[dict[str, dict[str, CommandSpec]], dict
             _resync(source)
         buckets = {source: dict(_buckets.get(source, {})) for source in SOURCE_ORDER}
         aliases = {source: dict(_aliases.get(source, {})) for source in SOURCE_ORDER}
+    buckets["mcp"] = {name: spec for name, spec in buckets["mcp"].items() if _of_project(spec, project)}
     if project is None:
         return buckets, aliases
     added = [_file_spec(item) for item in load_project(Path(project))]
@@ -261,6 +303,12 @@ def reload() -> None:
     _loaded = True
 
 
+def builtin_names() -> set[str]:
+    """The names and aliases of the built-ins registered so far, in lower case; nothing is loaded for it."""
+    with _lock:
+        return {name.casefold() for name in (*_buckets["builtin"], *_aliases["builtin"], *_shared_builtins)}
+
+
 def register_shared_builtins() -> None:
     """Package-owned builtins with CALLABLE handlers, usable by every
     host (web chat handler, invoke API). Idempotent. A host that
@@ -280,11 +328,13 @@ def register_shared_builtins() -> None:
         )
 
     from .directory_references import references_builtin_handler
+    from .hooks import hooks_builtin_handler
+    from .interface_view import hide_personal_builtin_handler, simple_view_builtin_handler
     from .keybindings import keybindings_builtin_handler
     from .terminal_setup import terminal_setup_handler
     from .usage_report import usage_builtin_handler
     from .vim_mode import vim_builtin_handler
-    from .workflow_prompts import commit_push_pr_handler, deep_research_handler, security_review_handler
+    from .workflow_prompts import commit_push_pr_handler, security_review_handler, translate_handler
 
     for name, handler, description, hint in (
         ("terminal-setup", terminal_setup_handler,
@@ -293,15 +343,23 @@ def register_shared_builtins() -> None:
          "review the current changes for security vulnerabilities", "[focus]"),
         ("commit-push-pr", commit_push_pr_handler,
          "commit the current changes, push them and open a pull request", "[notes]"),
-        ("deep-research", deep_research_handler,
-         "run a multi-source deep-research investigation and write a cited report", "[topic]"),
+        ("translate", translate_handler,
+         "translate a Word, PowerPoint, Excel or PDF file into another language, as a new file", "[FILE] [LANGUAGE]"),
+
         ("usage", usage_builtin_handler,
          "report token use and cost over the last days", "[DAYS]"),
         ("references", references_builtin_handler,
          "list, add or remove the folders @name mentions refer to",
          "[add NAME FOLDER [--writable] | remove NAME | refresh NAME]"),
+        ("hooks", hooks_builtin_handler,
+         "list the commands that run at an event, switch one on or off, or remove it",
+         "[on N | off N | remove N]"),
         ("vim", vim_builtin_handler,
          "turn Vim keybindings for the message input on or off", "[on|off]"),
+        ("simple-view", simple_view_builtin_handler,
+         "tell steps in ordinary words and leave out branches, diffs, tool details and terminals", "[on|off]"),
+        ("hide-personal", hide_personal_builtin_handler,
+         "cover your name, e-mail addresses, account labels and computer names on screen", "[on|off]"),
         ("keybindings", keybindings_builtin_handler,
          "show or change keyboard shortcuts",
          "[set ACTION KEYS | add ACTION KEYS | remove ACTION | reset ACTION|all]"),
@@ -327,17 +385,19 @@ async def sync_mcp_prompts(clients: Any) -> None:
     """Re-snapshot MCP prompts from ``clients``, the connected MCP
     servers. Runs in an event loop so it can await
     ``client.list_prompts()`` against live sessions. Called from the
-    MCP registry after a server reaches ready state."""
+    MCP registry after a server reaches ready state. A server in standby
+    is not started for it: its prompts are known from its last run."""
     with _lock:
         _buckets["mcp"] = {}
         _aliases["mcp"] = {}
 
     for client in list(clients or ()):
-        if not getattr(client, "is_ready", False):
+        standby = bool(getattr(client, "standby", False))
+        if not standby and not getattr(client, "is_ready", False):
             continue
         server_name = client.config.name
         try:
-            prompts = await client.list_prompts()
+            prompts = client.prompts if standby else await client.list_prompts()
         except Exception:
             prompts = []
         for p in prompts or []:
@@ -366,6 +426,7 @@ async def sync_mcp_prompts(clients: Any) -> None:
                 extras={
                     "_mcp_server": server_name,
                     "_mcp_prompt": remote_name,
+                    "_mcp_projects": list(getattr(client.config, "projects", None) or ()),
                 },
             )
             register_external(

@@ -553,6 +553,25 @@ def opencode_text(out: str) -> str:
     return "\n".join(said).strip()
 
 
+def _folder_files_out(folder: str, agent: str) -> list[str]:
+    """The arguments that leave out the files of ``folder`` that the person has not agreed to
+    (``state.store.project.folder_trust``). ``RuntimeError`` says which ones keep the agent from starting."""
+    from openprogram.state.store.project import folder_trust
+    provider = {"claude": "claude-code"}.get(agent, agent) + "-harness"
+    if why := folder_trust.refused_elsewhere(folder, provider, AGENT_NAMES.get(agent, agent)):
+        raise RuntimeError(why)
+    if agent not in ("claude", "codex") or not folder_trust.asked_about(folder):
+        return []
+    found = folder_trust.review(folder, provider)
+    waiting = found.for_engine()
+    if agent == "codex":
+        return ["-c", "project_doc_max_bytes=0"] if any(item.kind == "instructions" for item in waiting) else []
+    # The servers of the folder's ``.mcp.json`` do not start without its settings; the person's own do, and
+    # publishing the page needs one of them.
+    more = folder_trust.claude_code_settings(found)
+    return [*(["--setting-sources", "user"] if waiting else []), *(["--settings", json.dumps(more)] if more else [])]
+
+
 def run_agent(a: store.Artifact, t: dict[str, Any], agent: str, key: str) -> str:
     """Runs ``agent`` on the thread and answers what it said (magpie ``sendAgent``)."""
     exe = _find(agent)
@@ -565,10 +584,11 @@ def run_agent(a: store.Artifact, t: dict[str, Any], agent: str, key: str) -> str
     if not folder or not os.path.isdir(folder):
         folder = str(store.root() / ".runs" / a.id)
         os.makedirs(folder, mode=PRIVATE_DIRECTORY_MODE, exist_ok=True)
+    kept_out = _folder_files_out(folder, agent)
     prompt = prompt_of(a, t)
     if agent == "claude":
         argv = [exe, "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools",
-                ",".join(CLAUDE_TOOLS)] + (["--resume", sid] if sid else [])
+                ",".join(CLAUDE_TOOLS)] + kept_out + (["--resume", sid] if sid else [])
         out, err, code = _run(argv, folder, prompt, key)
         line = next((x for x in reversed(out.strip().splitlines()) if x.strip().startswith("{")), "")
         try:
@@ -583,7 +603,7 @@ def run_agent(a: store.Artifact, t: dict[str, Any], agent: str, key: str) -> str
         os.close(fd)
         try:
             argv = [exe, "exec"] + (["resume", sid] if sid else []) + [
-                "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", last, "-"]
+                *kept_out, "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-o", last, "-"]
             out, err, code = _run(argv, folder, prompt, key)
             said = Path(last).read_text(encoding="utf-8", errors="replace").strip()
         finally:

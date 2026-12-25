@@ -1,12 +1,14 @@
 <title>提交、推送与拉取请求</title>
-<meta name="description" content="OpenProgram 不内置 commit-push-pr skill；请用普通工具、Program 或自己的 skill。">
+<meta name="description" content="让 Agent 或通过表单提交、推送并创建拉取请求，然后跟进它的检查、审阅和合并。">
 <h1>提交、推送与拉取请求</h1>
-<p>不内置 <code translate="no">commit-push-pr</code> skill，也没有 <code translate="no">/commit-push-pr</code> 命令。</p>
+<p>从未提交的修改到已合并的拉取请求。所有 GitHub 操作都通过 GitHub CLI 进行：安装 <a href="https://cli.github.com"><code translate="no">gh</code></a>，并运行一次 <code translate="no">gh auth login</code>。对于 GitLab，请在窗口中或用 <code translate="no">openprogram gitlab sign-in</code> 以访问令牌登录；拉取请求在那里称为<a href="../interfaces/web.zh.html#merge-requests">合并请求</a>。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">需要</th><th scope="col">使用</th></tr></thead>
 <tbody>
-<tr><th scope="row">Git 操作</th><td>普通工具，遵循常规权限策略，远程写入需明确授权</td></tr>
-<tr><th scope="row">可复用的产品工作流</th><td>Program</td></tr>
-<tr><th scope="row">只要一段说明</th><td>安装你自己的 skill</td></tr>
+<tr><th scope="row">全部交给 agent</th><td><code translate="no">/commit-push-pr [notes]</code>：在功能分支上提交这次修改，推送并创建拉取请求，不加 AI 署名。某一步失败时会停下并说明。</td></tr>
+<tr><th scope="row">只要提交信息</th><td><code translate="no">/commit-message</code></td></tr>
+<tr><th scope="row">自己填写拉取请求</th><td>文件夹 Git 菜单中的<strong>创建 PR</strong>：标题、说明、基础分支、草稿</td></tr>
+<tr><th scope="row">跟进它</th><td><a href="../interfaces/web.zh.html#pull-requests">拉取请求窗口</a>：检查、审阅评论、自动修复未通过的检查、合并。在终端或聊天渠道里用 <code translate="no">/pull-requests</code>。</td></tr>
+<tr><th scope="row">自己的工作流</th><td>Program，或你自己的 skill</td></tr>
 </tbody>
 </table>

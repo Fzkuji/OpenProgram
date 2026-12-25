@@ -25,17 +25,16 @@ import {
   shouldStopMicOnSessionStopped,
   type DuplexSessionSnapshot,
 } from "@/lib/live-control/duplex-audio";
-import {
-  DEFAULT_LIVE_CONTROL_MODE,
-  type LiveControlNeedsDrive,
-  type LiveControlSnapshot,
-} from "@/lib/live-control/live-control-application";
+import type { LiveControlNeedsDrive, LiveControlSnapshot } from "@/lib/live-control/live-control-application";
+import { liveControlErrorText, liveControlRefusal, liveVoiceErrorText } from "./live-control-text";
 import { createLiveConfirmations, scheduleConfirmationExpiry, type ConfirmationNotice } from "./confirmations";
 import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
+import { translateText } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
-import { jsonFetch } from "@/lib/net/fetch-client";
+import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
 import { useSessionStore } from "@/lib/session-store";
+import { dictating } from "@/lib/voice/microphone-use";
 import type { VoiceRecorder } from "@/lib/voice/recorder";
 
 export interface LiveControlAudioSnapshot extends LiveControlSnapshot {
@@ -57,6 +56,7 @@ interface StatusPayload {
   available?: boolean;
   reason?: string;
   capability?: string | null;
+  code?: string | null;
   active?: LiveControlAudioSnapshot | null;
   models?: {
     planners?: LivePlannerModelOption[];
@@ -107,6 +107,10 @@ export interface LiveControlStoreState {
   confirmNotice: ConfirmationNotice | null;
   missingPermission: MissingLivePermission | null;
   needsDrive: LiveControlNeedsDrive | null;
+  /** The notice the user has closed, by its time. */
+  seenNotice: number;
+  /** The session's error the user has closed. */
+  seenError: string;
 
   start: (originSessionId?: string, opts?: { inFloatingSurface?: boolean }) => Promise<void>;
   stop: () => Promise<void>;
@@ -119,11 +123,13 @@ export interface LiveControlStoreState {
   resume: () => Promise<void>;
   sendUtterance: (rawText: string) => Promise<boolean>;
   toggleMic: () => Promise<void>;
-  respondToConfirmation: (id: string, confirmId: string, approved: boolean) => Promise<void>;
+  respondToConfirmation: (id: string, confirmId: string, approved: boolean, always?: boolean) => Promise<void>;
   approveForegroundClick: () => Promise<void>;
+  leaveRealPointer: () => Promise<void>;
   dismissNeedsDrive: () => Promise<void>;
   openSystemSettings: (capability: string) => Promise<void>;
   clearError: () => void;
+  closeNotice: () => void;
 }
 
 /** The same surface must own the decision when shown and when submitted. */
@@ -141,8 +147,11 @@ let recorder: VoiceRecorder | null = null;
 let duplex: DuplexVoiceController | null = null;
 let activeSessionId: string | null = null;
 let replacingSessionId: string | null = null;
+let originSession: string | undefined;
 let floatingExitedSubscribed = false;
 let inFlightAudio = 0;
+// The live voice connection failed since the start: speech is recorded and transcribed instead.
+let transcribeInstead = false;
 
 const confirmations = createLiveConfirmations<LiveControlAudioSnapshot>();
 
@@ -185,6 +194,49 @@ function currentDraftSnapshot(matchedArea?: HTMLElement | null, fallbackKey?: st
       ? textareaValue
       : (sessionState.composerDrafts[draftKey] ?? "");
   return { draftKey, draftText };
+}
+
+interface NewSession {
+  transport: "realtime" | "cascaded";
+  mode?: string;
+  driveConsent?: boolean;
+  realtimeModel?: string;
+  /** The session this one takes the place of: its answers about programs go on. */
+  continues?: string;
+}
+
+/** A session on the server; null when the user ended Live Control while it was starting. */
+async function createSession(options: NewSession): Promise<LiveControlAudioSnapshot | null> {
+  const snap = await jsonFetch<LiveControlAudioSnapshot>("/api/live-control/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      // Without a mode the server uses the one chosen in Settings.
+      mode: options.mode,
+      transport: options.transport,
+      realtime_model: options.realtimeModel,
+      drive_consent: Boolean(options.driveConsent),
+      origin_session_id: originSession || undefined,
+      continues: options.continues,
+    }),
+  });
+  if (useLiveControlStore.getState().active) return snap;
+  await jsonFetch(`/api/live-control/sessions/${encodeURIComponent(snap.id)}/stop`, { method: "POST" }).catch(() => {});
+  return null;
+}
+
+/** Whether only the live voice connection kept a session from starting. */
+function voiceConnectionFailed(error: unknown): boolean {
+  return error instanceof HttpError
+    && (error.status >= 500 || error.code === "model_disabled" || Boolean(error.code?.includes("realtime")));
+}
+
+function voiceFallbackText(error: unknown): string {
+  const reason = errorDetailText(error, translateText("no connection", "无法连接"));
+  return translateText(
+    `The live voice connection failed (${reason}). What you say is transcribed instead, and typing works as before.`,
+    `实时语音连接失败（${reason}）。你说的话将改为转写后发送，输入文字不受影响。`,
+  );
 }
 
 function ensureFloatingExitedListener() {
@@ -288,6 +340,7 @@ async function connectSse(id: string) {
         if (snap.state === "paused" || snap.state === "stopped") {
           patch.confirmNotice = null;
         }
+        if (!snap.error) patch.seenError = "";
         useLiveControlStore.setState(patch);
       }
       if (isStopped) {
@@ -310,17 +363,21 @@ async function connectSse(id: string) {
         }
         return;
       }
+      if (connectionLost) {
+        connectionLost = false;
+        useLiveControlStore.setState({ errorMsg: "" });
+      }
       const evType = parsed.event?.type;
       const data = parsed.event?.data;
-      if (evType === "overlay.update" && data?.control) {
+      if (evType === "overlay.control" && data?.control) {
         desktopBridge()?.nativeControl?.(data.control);
       } else if (evType === "overlay.cue" && data?.cue) {
         desktopBridge()?.nativeActionCue?.(data.cue);
-      } else if (evType === "action.needs_drive" && data?.command) {
+      } else if (evType === "mode.needs_drive" && data?.command) {
         useLiveControlStore.setState({
           needsDrive: { command: data.command, error: data.error, at: data.at },
         });
-      } else if (evType === "action.needs_drive.cleared") {
+      } else if (evType === "mode.needs_drive_dismissed") {
         useLiveControlStore.setState({ needsDrive: null });
       }
     } catch {
@@ -335,10 +392,46 @@ async function connectSse(id: string) {
       if (activeSessionId !== id || sseSource) return;
       clearTimeout(sseReopenTimer);
       sseReopenTimer = setTimeout(() => {
-        if (activeSessionId === id && !sseSource) void connectSse(id);
+        if (activeSessionId === id && !sseSource) void reconnect(id);
       }, REOPEN_SSE_MS);
     });
   };
+}
+
+// The bar says that OpenProgram's Worker does not answer.
+let connectionLost = false;
+
+/** Follow the session again, or start one in its place when the Worker that held it has restarted. */
+async function reconnect(id: string) {
+  try {
+    await jsonFetch(`/api/live-control/sessions/${encodeURIComponent(id)}`, { cache: "no-store" });
+  } catch (err) {
+    if (activeSessionId !== id) return;
+    if (!(err instanceof HttpError)) {
+      connectionLost = true;
+      useLiveControlStore.setState({
+        errorMsg: translateText("OpenProgram's Worker does not answer. Nothing is operated until it is back.",
+          "OpenProgram 的后台没有响应。恢复之前不会执行任何操作。"),
+      });
+    }
+    if (err instanceof HttpError && err.status === 404) {
+      connectionLost = false;
+      const { floatingSurface, start } = useLiveControlStore.getState();
+      stopLocalMic();
+      clearOverlayForSession(id);
+      activeSessionId = null;
+      useLiveControlStore.setState({ snapshot: null, needsDrive: null, confirmNotice: null, transcribing: false });
+      await start(originSession, { inFloatingSurface: floatingSurface });
+      if (useLiveControlStore.getState().snapshot) {
+        useLiveControlStore.setState({
+          errorMsg: translateText("OpenProgram's Worker restarted, which ended the task. Say or type it again to go on.",
+            "OpenProgram 的后台已重启，任务随之结束。要继续，请重新下达指令。"),
+        });
+      }
+      return;
+    }
+  }
+  if (activeSessionId === id && !sseSource) void connectSse(id);
 }
 
 export const useLiveControlStore = create<LiveControlStoreState>((set, get) => ({
@@ -358,6 +451,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
   confirmNotice: null,
   missingPermission: null,
   needsDrive: null,
+  seenNotice: 0,
+  seenError: "",
 
   setFloatingRevealed(revealed: boolean) {
     set({ floatingRevealed: revealed });
@@ -396,9 +491,12 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
 
   async start(originSessionId?: string, opts?: { inFloatingSurface?: boolean }) {
     if (get().starting) return;
+    originSession = originSessionId;
+    transcribeInstead = false;
+    connectionLost = false;
     const inFloatingSurface = Boolean(opts?.inFloatingSurface);
 
-    // On macOS Electron from the main window, morph out into the transparent
+    // From the App's main window, morph out into the transparent
     // frameless floating Composer window (which mounts the exact same real
     // <Composer> component and runs start(..., { inFloatingSurface: true })).
     if (!inFloatingSurface && typeof window !== "undefined") {
@@ -492,14 +590,16 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
             starting: false,
             missingPermission: {
               capability: status.capability,
-              reason: status.reason || "需要授予 macOS 系统权限后才能控制桌面。",
+              reason: status.reason || translateText("macOS has to allow OpenProgram to operate the desktop.",
+                "需要授予 macOS 系统权限后才能控制桌面。"),
             },
           });
           return;
         }
         set({
           starting: false,
-          errorMsg: status.reason || "当前环境暂不可用实时控制。",
+          errorMsg: liveControlRefusal(status.code) || status.reason
+            || translateText("Live Control cannot run here.", "当前环境无法使用实时控制。"),
         });
         return;
       }
@@ -512,23 +612,24 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       }
 
       const transport = status.voice_model?.transport === "realtime" ? "realtime" : "cascaded";
-      const snap = await jsonFetch<LiveControlAudioSnapshot>("/api/live-control/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: DEFAULT_LIVE_CONTROL_MODE,
-          transport,
-          drive_consent: false,
-          origin_session_id: originSessionId || undefined,
-        }),
+      let fallback = "";
+      const snap = await createSession({ transport }).catch((err: unknown) => {
+        if (transport !== "realtime" || !voiceConnectionFailed(err) || !get().active) throw err;
+        transcribeInstead = true;
+        fallback = voiceFallbackText(err);
+        return createSession({ transport: "cascaded" });
       });
+      if (!snap) return;
       activeSessionId = snap.id;
-      set({ starting: false, snapshot: confirmations.receive(snap, get().snapshot), needsDrive: snap.needs_drive ?? null });
+      set({
+        starting: false, snapshot: confirmations.receive(snap, get().snapshot), needsDrive: snap.needs_drive ?? null,
+        errorMsg: fallback, seenError: "",
+      });
       void connectSse(snap.id);
     } catch (err) {
       set({
         starting: false,
-        errorMsg: errorDetailText(err, "无法启动实时控制。"),
+        errorMsg: liveControlErrorText(err, translateText("Live Control could not be started.", "无法启动实时控制。")),
       });
     }
   },
@@ -614,7 +715,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       );
       applySessionUpdate(before, snap, { errorMsg: "" });
     } catch (err) {
-      set({ errorMsg: errorDetailText(err, "切换模型失败。") });
+      set({ errorMsg: liveControlErrorText(err, translateText("The model could not be changed.", "切换模型失败。")) });
     }
   },
 
@@ -648,7 +749,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       );
       applySessionUpdate(before, snap, { errorMsg: "" });
     } catch (err) {
-      set({ errorMsg: errorDetailText(err, "暂停失败。") });
+      set({ errorMsg: liveControlErrorText(err, translateText("Live Control could not be paused.", "暂停失败。")) });
     }
   },
 
@@ -663,7 +764,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       );
       applySessionUpdate(before, snap, { errorMsg: "" });
     } catch (err) {
-      set({ errorMsg: errorDetailText(err, "恢复失败。") });
+      set({ errorMsg: liveControlErrorText(err, translateText("Live Control could not go on.", "恢复失败。")) });
     }
   },
 
@@ -672,7 +773,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     const before = get().snapshot;
     const id = activeSessionId ?? before?.id;
     if (!trimmed || !id) return false;
-    set({ errorMsg: "", lastTranscript: trimmed });
+    set({ errorMsg: "", seenError: "", lastTranscript: trimmed });
     try {
       const resp = await jsonFetch<unknown>(
         `/api/live-control/sessions/${encodeURIComponent(id)}/utterance`,
@@ -687,7 +788,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       applySessionUpdate(before, resp);
       return true;
     } catch (err) {
-      set({ errorMsg: errorDetailText(err, "发送指令失败。") });
+      set({ errorMsg: liveControlErrorText(err, translateText("The instruction was not sent.", "发送指令失败。")) });
       return false;
     }
   },
@@ -698,6 +799,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       stopLocalMic(true);
       return;
     }
+    // The voice connection is being made.
+    if (duplex) return;
     const id = activeSessionId ?? get().snapshot?.id;
     const snap = get().snapshot;
     if (!id || !snap) return;
@@ -706,14 +809,18 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     let resolvedModel: string | null = snap.transport === "realtime" ? (snap.realtime_model ?? null) : null;
     try {
       const status = await jsonFetch<StatusPayload>("/api/live-control/status", { cache: "no-store" });
-      if (status.voice_model?.transport === "realtime" && status.voice_model.resolved) {
+      if (transcribeInstead) {
+        resolvedModel = null;
+      } else if (status.voice_model?.transport === "realtime" && status.voice_model.resolved) {
         resolvedModel = status.voice_model.resolved;
       }
     } catch {
       // Fall back to existing snapshot transport.
     }
 
+    let fallback = "";
     if (resolvedModel) {
+      const replaced = get().snapshot;
       const controller = new DuplexVoiceController({
         stopSession: async (oldId) => {
           replacingSessionId = oldId;
@@ -724,17 +831,10 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           }).catch(() => {});
         },
         startRealtimeSession: async ({ mode, driveConsent, realtimeModel }) => {
-          await waitForOwnerAuthBootstrap();
-          const next = await jsonFetch<LiveControlAudioSnapshot>("/api/live-control/sessions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              mode,
-              transport: "realtime",
-              realtime_model: realtimeModel,
-              ...(driveConsent ? { drive_consent: true } : {}),
-            }),
+          const next = await createSession({
+            transport: "realtime", mode, driveConsent, realtimeModel, continues: replaced?.id,
           });
+          if (!next) throw new Error(translateText("Live Control has ended.", "实时控制已结束。"));
           return next;
         },
       });
@@ -758,7 +858,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
             void connectSse(fullSnap.id);
           },
           onError: (reason: string) => {
-            set({ errorMsg: reason });
+            set({ errorMsg: liveVoiceErrorText(reason) });
           },
           onClose: () => {
             if (duplex === controller) {
@@ -768,17 +868,49 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           },
         });
         set({ micOn: true });
+        return;
       } catch (err) {
         stopLocalMic();
-        set({ errorMsg: errorDetailText(err, "无法启动实时语音。") });
+        if (!get().active) return;
+        const ended = replacingSessionId !== null;
+        replacingSessionId = null;
+        if (ended) {
+          // The session it was to take the place of is over: without another one, typing would not reach anything.
+          try {
+            const next = await createSession({
+              transport: "cascaded", mode: replaced?.mode, driveConsent: replaced?.drive_consent, continues: replaced?.id,
+            });
+            if (!next) return;
+            activeSessionId = next.id;
+            set({ snapshot: confirmations.receive(next, null), needsDrive: null });
+            void connectSse(next.id);
+          } catch (failure) {
+            activeSessionId = null;
+            set({
+              snapshot: null,
+              errorMsg: liveControlErrorText(failure, translateText("Live Control could not be started.", "无法启动实时控制。")),
+            });
+            return;
+          }
+        }
+        if (typeof DOMException !== "undefined" && err instanceof DOMException) {
+          set({ errorMsg: liveControlErrorText(err, "") });
+          return;
+        }
+        transcribeInstead = true;
+        fallback = voiceFallbackText(err);
       }
-      return;
     }
 
     try {
       const { VoiceRecorder: RecorderCtor } = await import("@/lib/voice/recorder");
       const rec = new RecorderCtor({
         onLevel: (level: number, isSpeaking: boolean) => {
+          // What someone dictates is not for the session.
+          if (dictating()) {
+            rec.restart();
+            [level, isSpeaking] = [0, false];
+          }
           set((state) => ({
             speaking: isSpeaking || level > VOICE_LEVEL_SPEAKING_THRESHOLD,
             levels: pushLevel(state.levels, level, isSpeaking),
@@ -802,9 +934,9 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
                 | null;
               if (!resp.ok || payload?.error) {
                 set({
-                  errorMsg: errorDetailText(
+                  errorMsg: liveControlRefusal(typeof payload?.code === "string" ? payload.code : null) || errorDetailText(
                     payload?.error ?? payload?.detail,
-                    `语音转写失败 (HTTP ${resp.status})。`,
+                    translateText(`The speech could not be transcribed (HTTP ${resp.status}).`, `语音转写失败 (HTTP ${resp.status})。`),
                   ),
                 });
                 return;
@@ -816,7 +948,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
               }
             })
             .catch((err) => {
-              set({ errorMsg: errorDetailText(err, "语音上传失败，请检查后台连接。") });
+              set({ errorMsg: liveControlErrorText(err, translateText("The recording was not sent. Check that OpenProgram's Worker is running.", "语音上传失败，请确认 OpenProgram 的后台在运行。")) });
             })
             .finally(() => {
               inFlightAudio = Math.max(0, inFlightAudio - 1);
@@ -826,14 +958,14 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       });
       recorder = rec;
       await rec.start();
-      set({ micOn: true });
+      set({ micOn: true, ...(fallback && { errorMsg: fallback }) });
     } catch (err) {
       stopLocalMic(false);
-      set({ errorMsg: errorDetailText(err, "无法访问麦克风。") });
+      set({ errorMsg: liveControlErrorText(err, translateText("The microphone could not be opened.", "无法访问麦克风。")) });
     }
   },
 
-  respondToConfirmation: (id, confirmId, approved) => confirmations.respond(id, confirmId, approved, {
+  respondToConfirmation: (id, confirmId, approved, always = false) => confirmations.respond(id, confirmId, approved, {
     current: () => {
       const state = get();
       return canShowLiveControlDecision(state) && (!activeSessionId || activeSessionId === state.snapshot?.id)
@@ -842,7 +974,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     publish: (confirmNotice, snapshot) => set({
       confirmNotice, ...(snapshot && { snapshot }), ...(confirmNotice?.pending && { errorMsg: "" }),
     }),
-  }),
+  }, always),
 
   async approveForegroundClick() {
     const before = get().snapshot;
@@ -860,7 +992,23 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       );
       applySessionUpdate(before, snap, { needsDrive: null });
     } catch (err) {
-      set({ errorMsg: errorDetailText(err, "无法切换前台操作。") });
+      set({ errorMsg: liveControlErrorText(err, translateText("The real pointer could not be used.", "无法切换前台操作。")) });
+    }
+  },
+
+  /** Go on without the real pointer and keyboard, which the user had handed over. */
+  async leaveRealPointer() {
+    const before = get().snapshot;
+    const id = activeSessionId ?? before?.id;
+    if (!id) return;
+    try {
+      const snap = await jsonFetch<LiveControlAudioSnapshot>(`/api/live-control/sessions/${encodeURIComponent(id)}/mode`, {
+        method: "POST",
+        body: JSON.stringify({ mode: "background", drive_consent: false }),
+      });
+      applySessionUpdate(before, snap, { errorMsg: "" });
+    } catch (err) {
+      set({ errorMsg: liveControlErrorText(err, translateText("The mouse and keyboard could not be taken back.", "无法收回鼠标和键盘。")) });
     }
   },
 
@@ -883,11 +1031,15 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
         method: "POST",
       });
     } catch {
-      set({ errorMsg: "无法打开系统设置。" });
+      set({ errorMsg: translateText("System Settings could not be opened.", "无法打开系统设置。") });
     }
   },
 
   clearError() {
-    set({ errorMsg: "" });
+    set({ errorMsg: "", seenError: get().snapshot?.error ?? "" });
+  },
+
+  closeNotice() {
+    set({ seenNotice: get().snapshot?.notice?.at ?? 0 });
   },
 }));

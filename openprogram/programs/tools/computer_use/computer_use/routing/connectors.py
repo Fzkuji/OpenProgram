@@ -49,7 +49,8 @@ def matching(app: str) -> list[tuple[str, list[str]]]:
     allowed = allowed_tool_names()
     found = []
     for status in mcp.server_status():
-        if not status.get("enabled") or not status.get("ready") or not _matches(app, str(status.get("name") or "")):
+        usable = status.get("ready") or status.get("standby")
+        if not status.get("enabled") or not usable or not _matches(app, str(status.get("name") or "")):
             continue
         tools = [name for name in status.get("registered_tool_names") or [] if allowed is None or name in allowed]
         if tools:

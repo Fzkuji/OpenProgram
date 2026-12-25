@@ -85,7 +85,8 @@ const UNRESPONSIVE_AFTER_MS = 12_000;
  * installer holds the App install lock: the backend is down because it is
  * being replaced, so the App only waits for it (starting a worker from a
  * half-installed runtime would run stale code, and the installer boots it
- * out anyway). `workerPid` is the live worker process, or null.
+ * out anyway). It is also set while the worker restores a backup, which a
+ * restart would reverse. `workerPid` is the live worker process, or null.
  */
 function finishRecoveryProbe(
   state,
@@ -107,7 +108,7 @@ function finishRecoveryProbe(
     coordinator.restartIssued = false;
     coordinator.unreachableProbes = 0;
   } else if (installing) {
-    // The outage is the installer's; its end starts the clock afresh.
+    // The outage is the installer's or the restore's; its end starts the clock afresh.
     coordinator.unreachableProbes = 0;
     return "installing";
   } else {

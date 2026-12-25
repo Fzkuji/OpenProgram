@@ -131,7 +131,7 @@ def test_two_servers_added_at_once_are_both_saved(call, monkeypatch):
         time.sleep(0.05)
         return loaded
 
-    async def started(cfg):
+    async def started(cfg, **_named):
         return {"name": cfg.name}
 
     monkeypatch.setattr(mcp, "load_configs_with_revision", slow_load)

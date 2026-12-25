@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   handleDomainSlash,
   isUrgentSlashCommand,
+  signInState,
   URGENT_SLASH_COMMANDS,
   type DomainSlashContext,
 } from '../../src/commands/domainCommands.js';
@@ -81,6 +82,9 @@ describe('registry parity & urgent mid-turn dispatch', () => {
     }
     expect(isUrgentSlashCommand('  /steer focus on tests  ')).toBe(true);
     expect(isUrgentSlashCommand('/compact')).toBe(false);
+    // The panel only; with a word it is a message to the Worker.
+    expect(isUrgentSlashCommand('/import')).toBe(true);
+    expect(isUrgentSlashCommand('/import undo')).toBe(false);
     expect(isUrgentSlashCommand('regular chat message')).toBe(false);
   });
 });
@@ -108,7 +112,7 @@ describe('handleDomainSlash', () => {
   it('/harness lists harnesses and switches active session harness', async () => {
     globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const target = String(url);
-      if (target.endsWith('/api/harnesses')) {
+      if (target.split('?')[0]!.endsWith('/api/harnesses')) {
         return new Response(JSON.stringify({
           harnesses: [{ id: 'codex', installed: true, signedIn: true, permissionPreset: 'auto', version: '1.0' }],
         }), { status: 200 });
@@ -133,6 +137,116 @@ describe('handleDomainSlash', () => {
     expect(handleDomainSlash('/harness codex', ctx)).toBe(true);
     await flush();
     expect(system.join('\n')).toContain('Harness set to codex');
+  });
+
+  it('says how to sign in to an ACP agent before the first message', async () => {
+    const asked: string[] = [];
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      asked.push(target);
+      return target.split('?')[0]!.endsWith('/check')
+        ? Response.json({ harness: { id: 'pi', label: 'Pi', installed: true, signedIn: false, models: [],
+          signIn: { state: 'unauthenticated', command: 'pi', then: '/login' } } })
+        : Response.json({ session_id: 'local_s1', switched: true, chat: { harness: 'pi' } });
+    }) as typeof fetch;
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    handleDomainSlash('/harness pi', ctx);
+    await flush();
+    await flush();
+    expect(asked.some(target => target.endsWith('/api/harnesses/pi/check?session_id=local_s1'))).toBe(true);
+    expect(system.at(-1)).toBe('Pi is not signed in. Run `pi` in a terminal and enter /login, then /harness check pi.');
+    handleDomainSlash('/harness check', ctx);
+    expect(system.at(-1)).toContain('/harness check <id>');
+  });
+
+  it('names what to run where the project is when an agent is missing there', async () => {
+    const setup = { machine: 'The box', connect: 'wsl -d Ubuntu', install: 'npm install -g @openai/codex', signIn: 'codex login', then: '' };
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => String(url).includes('/check')
+      ? Response.json({ harness: { id: 'codex', label: 'Codex', installed: false, signedIn: false, models: [], setup } })
+      : Response.json({ error: 'harness_unavailable', code: 'not_installed', setup }, { status: 409 })) as typeof fetch;
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    handleDomainSlash('/harness codex', ctx);
+    await flush();
+    await flush();
+    expect(system.at(-1)).toBe([
+      'Codex is not installed on The box.',
+      '  Open a terminal there: wsl -d Ubuntu',
+      '  Install: npm install -g @openai/codex',
+      '  Sign in: codex login',
+      '  Then: /harness check codex',
+    ].join('\n'));
+  });
+
+  it('names what an agent on this computer needs', async () => {
+    const setup = { machine: '', connect: '', install: 'npm install -g @github/copilot', url: '', signIn: 'copilot login', then: '' };
+    let harness: object = { id: 'copilot', label: 'GitHub Copilot CLI', installed: false, setup };
+    globalThis.fetch = vi.fn(async () => Response.json({ harness })) as typeof fetch;
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    const said = async (row: object) => {
+      harness = row;
+      handleDomainSlash('/harness check it', ctx);
+      await flush();
+      return system.at(-1);
+    };
+    expect(await said(harness)).toBe([
+      'GitHub Copilot CLI is not installed on this computer.',
+      '  Install: npm install -g @github/copilot',
+      '  Sign in: copilot login',
+      '  Then: /harness check copilot',
+    ].join('\n'));
+    expect(await said({ id: 'acp-qwen', label: 'Qwen', installed: false })).toContain('harnesses edit acp-qwen --command');
+    expect(await said({ id: 'acp-qwen', label: 'Qwen', installed: true, signedIn: true, missingEnv: ['KEY'] }))
+      .toContain('harnesses edit acp-qwen --env KEY=VALUE');
+    expect(signInState({ id: 'x', signedIn: true, checkError: 'x did not start: no' })).toBe('did not start');
+  });
+
+  it('/harness import lists an agent\'s own conversations and brings them in a few at a time', async () => {
+    const candidates = Array.from({ length: 6 }, (_, at) => ({ source_id: `s${at}`, title: `Chat ${at}`, state: at ? 'new' : 'imported' }));
+    const sent: string[][] = [];
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes('/pi/')) return Response.json({ error: 'no', code: 'not_supported' }, { status: 409 });
+      if (!String(url).endsWith('/import')) return Response.json({ candidates });
+      const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+      sent.push(ids);
+      return Response.json({ results: ids.map(() => ({ status: 'created' })) });
+    }) as typeof fetch;
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    const run = async (line: string) => {
+      handleDomainSlash(line, ctx);
+      for (let at = 0; at < 6; at += 1) await flush();
+      return system.at(-1);
+    };
+    expect(await run('/harness import opencode')).toMatch(/^5 to import:\ns1 .*Chat 1/);
+    expect(sent).toEqual([]);
+    expect(await run('/harness import opencode nope')).toBe('Not one of its conversations: nope');
+    expect(await run('/harness import opencode all')).toBe('Imported 5 conversations. /resume opens them.');
+    expect(sent).toEqual([['s1', 's2', 's3', 's4'], ['s5']]);
+    expect(await run('/harness import pi')).toContain('does not list its conversations');
+  });
+
+  it('/harness import reads conversations again whose agent gives no time', async () => {
+    const candidates = [{ source_id: 'a', title: 'A', state: 'unchecked' }, { source_id: 'b', title: 'B', state: 'imported' }];
+    const sent: string[][] = [];
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(url).endsWith('/import')) return Response.json({ candidates });
+      const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+      sent.push(ids);
+      return Response.json({ results: ids.map(() => ({ status: 'appended' })) });
+    }) as typeof fetch;
+    const { client } = makeMockClient();
+    const { ctx, system } = makeCtx(client);
+    const run = async (line: string) => {
+      handleDomainSlash(line, ctx);
+      for (let at = 0; at < 6; at += 1) await flush();
+      return system.at(-1);
+    };
+    expect(await run('/harness import goose')).toContain('/harness import goose all reads the 1 that were read before again');
+    expect(await run('/harness import goose all')).toBe('Imported 1 conversation. /resume opens them.');
+    expect(sent).toEqual([['a']]);
   });
 
   it('/project lists projects, opens picker, and moves sessions', () => {
@@ -363,6 +477,12 @@ describe('Worker session controls', () => {
     } });
     expect(system.join('\n')).toContain('Sandbox: off');
     expect(system.join('\n')).toContain('missing runtime');
+    handleDomainSlash('/sandbox', ctx);
+    emit({ type: 'sandbox_changed', data: {
+      ...base, request_id: sent[2]!.request_id, branch_id: 'chosen', sandbox: true,
+      sandbox_available: true, sandbox_limits_writing_only: true,
+    } });
+    expect(system.join('\n')).toContain('Sandbox: on — limits writing only');
   });
 
   it.each(['session_delete_result', 'operation_error', 'action_error', 'error'])('keeps the conversation on %s rejection', type => {

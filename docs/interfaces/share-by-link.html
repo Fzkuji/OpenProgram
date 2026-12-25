@@ -1,0 +1,99 @@
+<title>Share by link and export</title>
+<meta name="description" content="Give somebody a link to a copy of a conversation or a page your agent made, served by this computer; choose what is in it, who can open it and for how long, end it, or save the conversation as PDF, HTML or Markdown.">
+<meta name="covers" content="openprogram/operations/sharing openprogram/interfaces/server/share_app.py openprogram/interfaces/server/share_listener.py openprogram/interfaces/server/routes/files/shares.py openprogram/interfaces/server/routes/files/export.py openprogram/interfaces/cli/commands/conversations/shares.py openprogram/host/resources/page_pdf.py openprogram/state/store/session/reading/export_page.py apps/web/components/share apps/web/components/settings/sections/shared-links-settings.tsx apps/web/lib/share">
+<h1>Share by link and export</h1>
+<ol class="flow fig-narrow">
+  <li><strong>Choose Share</strong><small>In a conversation's menu, under a reply, or above an HTML preview</small></li>
+  <li><strong>Create link</strong><small>What is in it, who can open it, how long, a password</small></li>
+  <li class="flow-end"><strong>Send the address</strong><small>Or let a phone scan the QR code</small></li>
+</ol>
+<p>A link opens a <strong>copy</strong> that this computer makes and serves. It opens only while this computer is on and OpenProgram runs. OpenProgram puts nothing on the internet and sends the copy to no service.</p>
+
+<h2 id="share">Share</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Where</th><th scope="col">Shares</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Share by link…</strong> in a conversation's menu (<code translate="no">S</code>), in the chat list, on the phone under <strong>Details</strong>, or <code translate="no">/share</code></th><td>The whole conversation</td></tr>
+<tr><th scope="row"><strong>Share up to here</strong> under a reply</th><td>The conversation up to that reply</td></tr>
+<tr><th scope="row"><strong>Share by link</strong> above the preview of an HTML file, or in the menu of that file in a reply</th><td>The page and the files it names</td></tr>
+<tr><th scope="row"><code translate="no">/share</code> in the <a href="tui.html">terminal chat</a></th><td>The conversation; the same panel lists the links and ends them</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share conversation "Trip plan"</code><span class="arg"><code translate="no">openprogram share page site/index.html</code></span></th><td>The same from a terminal (<a href="#command-line">command line</a>)</td></tr>
+</tbody>
+</table>
+<p class="note">The desktop App and the browser, also on a phone, offer the same. In the iOS app send <code translate="no">/share</code> in a conversation, or open its settings with <code translate="no">/settings</code>; pages are shared from the other clients.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Choice</th><th scope="col">Starts as</th></tr></thead>
+<tbody>
+<tr><th scope="row">Files, tool calls, thinking</th><td>Left out. Without files, a message shows only their names</td></tr>
+<tr><th scope="row">Who can open it</th><td><strong>This network</strong>: devices on the same Wi-Fi or cable. <strong>My tailnet</strong>: your own devices with Tailscale, wherever they are</td></tr>
+<tr><th scope="row">How long</th><td>1 day; up to 30 days, with the command line a year, or until you end it</td></tr>
+<tr><th scope="row">Password</th><td>None, or 6 to 200 characters. With one, a visitor is asked before anything is shown, and again after twelve hours or on another device</td></tr>
+</tbody>
+</table>
+<p class="note">On this network the address is <code translate="no">http://</code>, so others on the same network could read what is sent. Use it on networks you trust; over a tailnet Tailscale encrypts the way.</p>
+
+<h2 id="visitor">What a visitor gets</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Can do</th><td>Read. A link has no way to write, to send a message or to reach another conversation, the App or the files of this computer</td></tr>
+<tr><th scope="row">Address</th><td>Random and 32 characters long, on a port of its own. It holds no sign-in of yours, and no cookie is set</td></tr>
+<tr><th scope="row">Secrets</th><td>API keys, tokens and passwords that OpenProgram recognizes, the keys it holds for model services and the values under <strong>Settings → Model Services → Hidden secrets</strong> are removed from messages and text files. The dialog says how many. Read the copy yourself before you send the address: a secret made of plain words is not recognized, nor one inside a picture, a PDF, an Office file or an archive</td></tr>
+<tr><th scope="row">Left out in any case</th><td>Hidden files, files whose name marks a secret such as <code translate="no">id_rsa</code> or <code translate="no">credentials.json</code>, files over 100 MB, texts over 32 MB, and files that belong to another conversation. A file of another conversation that a message here holds as an attachment belongs to this one too. The dialog says how many</td></tr>
+<tr><th scope="row">Later changes</th><td>Not in the copy until you choose <strong>Update the copy</strong>. The address stays the same</td></tr>
+</tbody>
+</table>
+
+<h2 id="pages">Pages and small web apps</h2>
+<p>A page takes along the files it names: pictures, styles, scripts, modules, and data its scripts load by a fixed name. Turn on <strong>Everything in its folder</strong> for a page that puts file names together while it runs, such as the result of a build (<code translate="no">dist/index.html</code>). Files outside the project never go along.</p>
+<p>The page runs in the visitor's browser, apart from everything else at that address. What it saves with <code translate="no">localStorage</code> is kept until the visitor closes it. A web app that needs its own server program cannot be shared this way, because a link only reads files; for your own devices, use <a href="other-devices.html">Anywhere</a>.</p>
+
+<h2 id="manage">See, change and end links</h2>
+<p><strong>Settings → Shared links</strong> lists every link with who can open it, until when, and how often it was opened. <strong>Show</strong> has the address, the QR code and the files in the copy. The menu updates the copy, changes who can open it, the time and the password, and ends the link; <strong>End all</strong> ends every one. The panel of <code translate="no">/share</code> in the terminal chat does the same.</p>
+<p>If you close the dialog while the copy is being made, there is no link.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">When</th><th scope="col">Then</th></tr></thead>
+<tbody>
+<tr><th scope="row">A link ends, or its time is over</th><td>Its address shows a page that says it does not open, and the copy is deleted</td></tr>
+<tr><th scope="row">You delete the conversation</th><td>Its links end too</td></tr>
+<tr><th scope="row">OpenProgram restarts</th><td>The links open again at the same address</td></tr>
+<tr><th scope="row">This computer joins another network</th><td>The links get an address there; send the new one. In between they are marked <strong>Not reachable now</strong></td></tr>
+<tr><th scope="row">A backup or a move to another computer</th><td>Links are not part of it</td></tr>
+</tbody>
+</table>
+
+<h2 id="troubles">When a link does not open</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Sign</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">The other device finds no page at all</th><td>It has to be on the same network, and a guest Wi-Fi often keeps devices apart. On Windows, the dialog shows the command that lets the port through the firewall when it is closed</td></tr>
+<tr><th scope="row"><strong>My tailnet</strong> cannot be chosen</th><td>Connect the Tailscale app on this computer, or turn on <strong>Anywhere</strong> in <strong>Settings → Devices</strong>. With Anywhere, the link opens only from devices of your tailnet, not from the internet</td></tr>
+<tr><th scope="row"><strong>No port is free</strong></th><td>Another program has the ports from 18190. OpenProgram tries again by itself</td></tr>
+<tr><th scope="row">A private chat, or a conversation of another computer</th><td>A private chat is not shared. Share the other from the OpenProgram on that computer</td></tr>
+</tbody>
+</table>
+
+<h2 id="command-line">Command line</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram share conversation ID</code><span class="arg"><code translate="no">--up-to N</code> <code translate="no">--files</code> <code translate="no">--tools</code> <code translate="no">--thinking</code></span></th><td>Share by id or title, up to the message with that number in the export</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share page FILE</code><span class="arg"><code translate="no">--folder</code></span></th><td>Share an HTML page</td></tr>
+<tr><th scope="row"><code translate="no">--network lan|tailnet|both</code><span class="arg"><code translate="no">--for 1h|7d|forever</code> <code translate="no">--password</code></span></th><td>For both. The password is asked for, or read from the input, so it is in no command history</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share list</code></th><td>The links with their ids</td></tr>
+<tr><th scope="row"><code translate="no">openprogram share change|update|end ID</code><span class="arg"><code translate="no">openprogram share end --all</code></span></th><td>Change access, make the copy again, end</td></tr>
+</tbody>
+</table>
+
+<h2 id="export">Export a file instead</h2>
+<p><strong>Export</strong> in a conversation's menu saves it as a file, with its tool calls and without known secrets. HTML and PDF have the pictures of the messages in them, up to 10 MB each and 40 MB together; other files are named.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Format</th><th scope="col">What it is</th><th scope="col">Command</th></tr></thead>
+<tbody>
+<tr><th scope="row">Markdown</th><td>Plain text for notes and other programs</td><td><code translate="no">openprogram sessions export ID</code></td></tr>
+<tr><th scope="row">HTML</th><td>One page that opens in every browser</td><td><code translate="no">--format html</code></td></tr>
+<tr><th scope="row">PDF</th><td>For paper and mail. An installed Chrome, Edge or Chromium makes it, without opening a window; where there is none, or it makes none, the App opens the print dialog, which saves a PDF too</td><td><code translate="no">--format pdf</code></td></tr>
+</tbody>
+</table>
+<p>In the message box and the terminal chat, <code translate="no">/export</code> does the same: <code translate="no">/export pdf</code>, and in the terminal also with a name, <code translate="no">/export plan.html</code>. In the iOS app <code translate="no">/export</code> asks for the format and opens the share sheet.</p>
+<p class="next"><a href="other-devices.html">Use OpenProgram from other devices</a> · <a href="web.html">Web interface</a> · <a href="../server/backup.html">Backup</a></p>

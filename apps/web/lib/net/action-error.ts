@@ -1,6 +1,7 @@
 import { showToast } from "@/lib/format-utils/toast";
 import { isWsRequestPending } from "@/lib/net/ws/ws-request";
 import { missedSinceLoad } from "@/lib/net/ws/missed-since-load";
+import { DISK_FULL_EVENT } from "@/lib/settings/disk-full";
 
 export interface ActionErrorNotice {
   action: string;
@@ -42,6 +43,18 @@ export function operationErrorNotice(
       code,
       en: `Unknown action ${action} — no backend handler`,
       zh: `未知操作 ${action} — 后端没有对应处理器`,
+      requestId,
+      sessionId,
+      retryable,
+    };
+  }
+  if (code === "disk_full") {
+    window.dispatchEvent(new CustomEvent(DISK_FULL_EVENT));
+    return {
+      action,
+      code,
+      en: "The disk is full, so this could not be saved. Free some space, then try again.",
+      zh: "磁盘已满，未能保存。请先释放空间，然后重试。",
       requestId,
       sessionId,
       retryable,

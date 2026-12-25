@@ -33,6 +33,7 @@ a rule key that names the device (``studio window safari``).
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import logging
 import math
 import threading
@@ -79,14 +80,17 @@ class PairedTarget(Provider):
     forwards = True
     state_scope = "conversation"
 
-    def __init__(self, machine_id: str, name: str, family: str, app: str = "") -> None:
+    def __init__(self, machine_id: str, name: str, family: str, app: str = "",
+                 also: tuple[str, ...] = ()) -> None:
         self.machine = machine_id
+        # The machine's earlier ids, which the owner's rules may still name.
+        self.also = also
         self.name = name
         self.family = family
         self.app = app
 
     def for_app(self, app: str) -> "PairedTarget":
-        return PairedTarget(self.machine, self.name, self.family, app)
+        return PairedTarget(self.machine, self.name, self.family, app, self.also)
 
     # -- what the model reads -------------------------------------------------
 
@@ -103,6 +107,13 @@ class PairedTarget(Provider):
     # -- permission -----------------------------------------------------------
 
     def approval(self, subject: dict, steps: Steps) -> Approval | None:
+        asked = self._asked(subject, steps)
+        if asked is None or not asked.rule or not self.also:
+            return asked
+        what = asked.rule.removeprefix(self.machine)
+        return replace(asked, earlier=tuple(f"{old}{what}" for old in self.also))
+
+    def _asked(self, subject: dict, steps: Steps) -> Approval | None:
         if any(action == "upload_file" for action, _ in steps):
             what = f"your {self.app}" if self.app else "OpenProgram's browser"
             uploads = [str(step.get("path") or "").strip() for action, step in steps if action == "upload_file"]
@@ -187,7 +198,7 @@ def _sent(call_args: dict) -> dict:
 def _forward(target: PairedTarget, call_args: dict, call: Call) -> ToolReturn:
     import httpx
 
-    from openprogram.host.machines import peer, status
+    from openprogram.host.machines import peer, proof, status
     from .. import tool as tool_mod
 
     if "timeout" in call_args and call_args.get("timeout") is not None:
@@ -217,6 +228,13 @@ def _forward(target: PairedTarget, call_args: dict, call: Call) -> ToolReturn:
     read_seconds = max(code_seconds, registry.FINISH_SECONDS) + 30
     reasons: list[str] = []
     for route in routes:
+        try:
+            if not proof.trusted(route, token):
+                reasons.append(f"{route}: another computer")
+                continue
+        except httpx.HTTPError as exc:
+            reasons.append(f"{route}: {exc.__class__.__name__}")
+            continue
         try:
             response = _bounded(lambda route=route: httpx.post(
                 f"{route}{PATH}", json=body, headers={"Authorization": f"Bearer {token}"},
@@ -272,7 +290,7 @@ def _answer(machine: Machine, route: str, response) -> ToolReturn:
         status.note(machine, True, route)
         raise errors.PermissionMissing(
             f"{machine.name} does not let paired devices operate it; nothing was sent. Its owner turns it on there: "
-            "Settings → Devices → This computer → Let paired devices operate this computer.")
+            "Settings → Permissions → Let paired devices operate this computer.")
     if response.status_code == 401:
         status.note(machine, False, "the other computer revoked this one; pair again")
         raise errors.MachineUnreachable(f"{machine.name} revoked this computer; pair it again in Settings → "
@@ -315,7 +333,7 @@ def _bounded(fn, call: Call):
 
 
 def _open(machine: Machine, conversation: str) -> list[Provider]:
-    return [PairedTarget(machine.id, machine.name, family) for family in ("window", "screen", "browser")]
+    return [PairedTarget(machine.id, machine.name, family, also=machine.also) for family in ("window", "screen", "browser")]
 
 
 registry.offer(METHOD, _open)

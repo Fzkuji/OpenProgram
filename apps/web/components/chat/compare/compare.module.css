@@ -1,0 +1,94 @@
+/* The card above the input box: the column and surface of the side question
+   card (composer/side-question/side-question.module.css). */
+.card {
+  max-width: min(var(--chat-column-max), calc(100% - 2 * var(--composer-column-gutter, var(--chat-column-gutter))));
+  margin: 0 auto 8px;
+  background: var(--bg-input);
+  box-shadow: var(--composer-shadow);
+  border-radius: var(--radius-2xl);
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.title { font-weight: 500; white-space: nowrap; color: var(--text-bright); }
+.sub {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.muted { color: var(--text-muted); font-size: var(--fs-xs); }
+.warn { color: var(--accent-yellow); font-size: var(--fs-xs); }
+.error { color: var(--accent-red); }
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 10px 14px;
+  max-height: 40vh;
+  margin: 0;
+  padding: 4px 14px 10px;
+  overflow: auto;
+  list-style: none;
+}
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 8px 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* The replies of a sent comparison, under the message. As many columns as
+   there are models; where a column would be too narrow to read they stand
+   one below another, as on a phone and in a narrow split pane. */
+.comparison {
+  container-type: inline-size;
+  width: 100%;
+  margin: 4px 0 12px;
+  color: var(--text-primary);
+}
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.columns {
+  display: grid;
+  grid-auto-columns: minmax(260px, 1fr);
+  grid-auto-flow: column;
+  gap: 10px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 1px;
+}
+.column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-input);
+  box-shadow: var(--composer-shadow);
+}
+.column[data-taken] { box-shadow: 0 0 0 1px var(--accent-blue); }
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.facts { padding: 2px 12px 0; color: var(--text-muted); font-size: var(--fs-xs); }
+.body { flex: 1; min-width: 0; padding: 4px 12px; overflow-wrap: anywhere; }
+@container (max-width: 540px) {
+  .columns { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); }
+}

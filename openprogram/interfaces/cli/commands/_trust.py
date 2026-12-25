@@ -14,6 +14,10 @@ def person_trusts(name: str, path: str, text: str) -> int:
         return 2
     # Raw control characters could hide or rewrite lines of what is shown.
     print("".join(c if c.isprintable() or c in "\n\t" else "\ufffd" for c in text))
+    from openprogram.state.store.project import folder_trust
+
+    if scripts := folder_trust.scripts_of(path):
+        print(f"\nIt names these files to be run, which are trusted with it as they are now: {folder_trust.visible(', '.join(scripts))}")
     print(f"\n{path}\nEvery conversation of this project may then follow these instructions.")
     try:
         answer = input(f"Trust {name}? [y/N] ").strip().lower()

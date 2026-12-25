@@ -143,12 +143,20 @@ class _ChatRequest:
     # has no id to set them on, so its first message brings them
     # (additional-working-directories.html); ``None`` leaves the list alone.
     additional_working_dirs: Any = None
+    # The knowledge collections chosen for a draft, by id, brought by its first
+    # message (``session_settings/knowledge.py``); ``None`` leaves the choice alone.
+    knowledge: Any = None
     # ``openprogram --print --no-web``: no web tool and no provider search
     # this turn.
     turn_no_web: bool | None = None
     # The message sets a Goal (``/goal <objective>``): written on its user
     # message as ``starts_goal``.
     starts_goal: bool = False
+    # Several models answer the message (``conversation/comparison.py``).
+    comparison: Any = None
+    # Whether the sender has the owner's access: the files of this computer
+    # that the message only names are then read for it.
+    from_owner: bool = True
 
 
 @dataclass(frozen=True)
@@ -198,6 +206,8 @@ TURN_OVERRIDES: tuple[TurnOverride, ...] = (
     TurnOverride("sandbox_flag", "sandbox_enabled", lambda value: value, True, "set_sandbox"),
     TurnOverride("additional_working_dirs", "additional_working_dirs", lambda value: value, True,
                  "set_working_dirs"),
+    TurnOverride("knowledge", "knowledge", lambda value: value if isinstance(value, list) else None, True,
+                 "set_working_dirs"),
     # Speed / priority tier from the composer's Fast control ("priority" =
     # Fast, "default" = standard).
     TurnOverride("service_tier", "service_tier", lambda value: value or None, True),
@@ -246,8 +256,20 @@ def _permitted_overrides(ws, overrides: dict[str, Any]) -> tuple[dict[str, Any],
     return permitted, refused
 
 
+def _read_comparison(raw: Any, text: str, pictures: bool) -> tuple[Any, tuple[str, str] | None]:
+    """The models a message goes to (``compare``), or the code and the words of the refusal."""
+    from openprogram.runtime.conversation.comparison import ComparisonError
+    from ..compare import parse_comparison
+    try:
+        return parse_comparison(raw, text, pictures=pictures), None
+    except ComparisonError as exc:
+        return None, (exc.code, str(exc))
+
+
 async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     """Read the composer's fields. ``None`` means the turn stops here."""
+    from openprogram.interfaces.server.rbac import limited_access
+
     text = cmd.get("text", "").strip()
     session_id = cmd.get("session_id")
     from openprogram.runtime.conversation.turn_admission.turn_input import INPUT_TOO_LARGE, input_too_large
@@ -304,6 +326,15 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
         return None
     if not text and attachments:
         text = "(see attachment)"
+    comparison = None
+    if cmd.get("compare") is not None:
+        # It looks up the models, which can load their catalogue.
+        comparison, refused = await asyncio.to_thread(
+            _read_comparison, cmd["compare"], text,
+            bool(recording_images) or any(item.get("type") == "image" for item in attachments or ()))
+        if refused is not None:
+            await _send_chat_error(ws, session_id, *refused, retry_query=text)
+            return None
     return _ChatRequest(
         cmd=cmd,
         text=text,
@@ -315,6 +346,8 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
         attachments=attachments,
         recording_meta=recording_meta,
         recording_images=recording_images,
+        comparison=comparison,
+        from_owner=not limited_access(getattr(ws, "scope", None)),
     )
 
 

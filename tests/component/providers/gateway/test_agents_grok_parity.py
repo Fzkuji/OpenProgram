@@ -29,6 +29,7 @@ GROK_USER = ('[model.my-own]\nmodel = "x"\nname = "Mine"\nbase_url = "https://x/
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     for name in ("GROK_HOME", "KIGI_SHARE_DIR", "GROK_APP_HOME", "XDG_DATA_HOME", "APPDATA"):
         monkeypatch.delenv(name, raising=False)
     from openprogram.models.gateway import address, conversion

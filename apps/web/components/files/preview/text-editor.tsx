@@ -33,6 +33,8 @@ export function EditorArea({
   const [replaceQuery, setReplaceQuery] = useState("");
   const [matchCase, setMatchCase] = useState(false);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
+  // Until it is moved the cursor says nothing about where the reader is.
+  const [cursorMoved, setCursorMoved] = useState(false);
 
   const lineCount = value.split("\n").length;
   const gutter = useMemo(
@@ -58,6 +60,7 @@ export function EditorArea({
     const before = el.value.slice(0, pos);
     const lines = before.split("\n");
     setCursor({ line: lines.length, col: lines[lines.length - 1].length + 1 });
+    setCursorMoved(true);
   };
 
   const closeFind = () => {
@@ -137,6 +140,7 @@ export function EditorArea({
   return (
     <div
       className="flex h-full min-h-0 flex-col"
+      data-cursor-line={cursorMoved ? cursor.line : undefined}
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
           event.preventDefault();

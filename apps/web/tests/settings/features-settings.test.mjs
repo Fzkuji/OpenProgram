@@ -28,7 +28,7 @@ const BROWSER = {
   state: "not_installed", progress: null, cancellable: true, error: "", size: "about 150 MB", size_zh: "约 150 MB",
   used: null, detail: "", detail_zh: "", covered: false, unavailable: "", unavailable_zh: "",
 };
-const AGENT = { id: "agent", label: "Agent", label_zh: "智能体" };
+const AGENT = { id: "agent", label: "Agent", label_zh: "Agent" };
 const report = (feature, browsers = []) => ({ schema: 3, groups: [AGENT], features: [feature], browsers });
 
 function serve(first, answers = {}) {

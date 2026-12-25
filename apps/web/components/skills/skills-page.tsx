@@ -6,11 +6,12 @@ import { useCurrentProject } from "@/lib/files/files-shared";
 import { SkillsList } from "./skills-list";
 import { NewSkillDialog } from "./new-skill-dialog";
 import { DiscoverySources } from "./discovery";
+import { RoutinesList } from "@/components/routines/routines-list";
 import { ManagePageHeader, ManageSubnav, managePageStyles as styles } from "@/components/ui/manage-page";
 import { useTranslation } from "@/lib/i18n";
 import { PlusIcon } from "@/components/animated-icons";
 
-export type SkillsTab = "browse" | "discovery";
+export type SkillsTab = "browse" | "routines" | "discovery";
 
 export function SkillsPage({
   embedded,
@@ -41,6 +42,7 @@ export function SkillsPage({
   const [localNewOpen, setLocalNewOpen] = useState(false);
   const newOpen = newOpenProp ?? localNewOpen;
   const closeNew = onNewClose ?? (() => setLocalNewOpen(false));
+  const [importing, setImporting] = useState(false);
 
   useEffect(() => { fetchSkills(); }, [fetchSkills]);
   useEffect(() => { if (projectId !== undefined) setProject(projectId); }, [projectId, setProject]);
@@ -52,6 +54,7 @@ export function SkillsPage({
 
   const tabs = [
     { id: "browse", label: text("Installed", "已安装"), count: ready ? skills.length : undefined },
+    { id: "routines", label: text("Routines", "Routine") },
     { id: "discovery", label: text("Discover", "发现") },
   ];
   const enabledCount = skills.filter((skill) => skill.enabled && skill.trusted !== false).length;
@@ -69,7 +72,9 @@ export function SkillsPage({
           projectName={projectId ? project?.name : undefined}
         />
       ) : null
-    : <DiscoverySources query={query} />;
+    : tab === "routines"
+      ? <RoutinesList query={query} importing={importing} onImport={setImporting} />
+      : <DiscoverySources query={query} />;
 
   const content = (
     <>
@@ -79,10 +84,10 @@ export function SkillsPage({
         onTabChange={(id) => handleTabChange(id as SkillsTab)}
         summary={ready ? text(`${enabledCount} available`, `可用 ${enabledCount} 个`) : undefined}
         action={{
-          label: text("Add skill", "添加技能"),
-          onClick: () => setLocalNewOpen(true),
+          label: tab === "routines" ? text("Import a routine", "导入 routine") : text("Add skill", "添加技能"),
+          onClick: () => (tab === "routines" ? setImporting(true) : setLocalNewOpen(true)),
           icon: PlusIcon,
-          primary: true,
+          primary: tab !== "routines",
         }}
         ariaLabel={text("Skill sections", "技能分区")}
         panelId="skills-panel"

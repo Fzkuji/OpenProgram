@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Any, Callable, ClassVar, Self, TypeVar
 
 from openprogram.host._platform.filesystem import is_sharing_violation, read_json_or_none, retry_sharing_violation
-from openprogram.state.store.record.database import WAIT, Damaged, Database, Deleted, Transaction
+from openprogram.state.store.record.database import (
+    _WINDOWS, WAIT, Damaged, Database, Deleted, Transaction, _Connection)
 from openprogram.state.store.record.record import conversations_root, id_of
 from openprogram.state.store.record.scrub import scrub
 
@@ -77,16 +78,21 @@ class Derived(Database):
                 found = _open[key] = cls(key[1])
         return found    # type: ignore[return-value]
 
-    def _connect(self, mode: str) -> sqlite3.Connection:
-        self._opened = _inode(self.path)
-        return super()._connect(mode)
+    def _connect(self, mode: str) -> _Connection:
+        while True:
+            self._opened = _inode(self.path)
+            connection = super()._connect(mode)
+            # A read on a kept connection does not look again (``_Connection``).
+            if not _WINDOWS or _inode(self.path) == self._opened:
+                return connection
+            connection.close()
 
     def _writer(self) -> sqlite3.Connection:
         if self._writer_connection is not None and _inode(self.path) != self._opened:
             self._drop()    # somebody deleted the file and left its journal
         return super()._writer()
 
-    def _reader(self) -> tuple[sqlite3.Connection, tuple[int, int] | None]:
+    def _reader(self) -> tuple[_Connection, tuple[int, int] | None]:
         if self._readers and _inode(self.path) != self._opened:
             self._close_readers()
         return super()._reader()
@@ -95,7 +101,7 @@ class Derived(Database):
 
     def ask(self, fn: Callable[[sqlite3.Connection], T], *, long: bool = False) -> T:
         """:meth:`read`, on a new empty file when this one is gone or damaged."""
-        file = _inode(self.path)
+        file = self._opened if self._is_held() else _inode(self.path)
         try:
             return self.read(fn, long=long)
         except (Damaged, Deleted):

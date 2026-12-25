@@ -1,10 +1,8 @@
 import { onReconnected } from "@/lib/net/ws/change-bus";
-import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
+import { REPLY_WAIT_MS, wsFire, wsRequest } from "@/lib/net/ws/ws-request";
 import { getSocket } from "@/lib/net/ws/socket";
 import type { DiffState, ReviewCategory, ReviewScope, ReviewSort } from "./review-tab-types";
 import type { ReviewHunk } from "./review-diff-rows.ts";
-
-const TIMEOUT_MS = 10_000;
 
 export function requestReviewDiff(
   values: {
@@ -44,7 +42,7 @@ export function requestReviewDiff(
       && value.category === values.category
       && value.query === values.query
       && value.sort === values.sort,
-    TIMEOUT_MS,
+    REPLY_WAIT_MS,
     { signal: values.signal },
   );
 }
@@ -53,9 +51,13 @@ export interface RevertHunkResult {
   status?: string;
   error_code?: string;
   error?: string;
+  /** What takes the revert back while the file stays as it left it. */
+  undo?: UndoHunk;
 }
 
-/** Put one hunk back to its old side in the working file. */
+export type UndoHunk = Pick<ReviewHunk, "new_start" | "old_lines" | "new_lines" | "final_newline"> & { text_digest: string };
+
+/** Put one hunk back to its old side in the working file, or take that back with the hunk its answer gave. */
 export function requestRevertHunk(values: {
   sessionId: string;
   assistantMsgId?: string;
@@ -66,9 +68,10 @@ export function requestRevertHunk(values: {
   sort: ReviewSort;
   path: string;
   snapshotId: string;
-  hunk: ReviewHunk;
+  hunk: ReviewHunk | UndoHunk;
 }): Promise<RevertHunkResult | null> {
   const { new_start, old_lines, new_lines, final_newline } = values.hunk;
+  const undone = "text_digest" in values.hunk ? { text_digest: values.hunk.text_digest } : null;
   return wsRequest<RevertHunkResult>(
     "review_revert_hunk",
     {
@@ -81,12 +84,12 @@ export function requestRevertHunk(values: {
       sort: values.sort,
       path: values.path,
       snapshot_id: values.snapshotId,
-      hunk: { new_start, old_lines, new_lines, ...(final_newline ? { final_newline } : {}) },
+      hunk: { new_start, old_lines, new_lines, ...(final_newline ? { final_newline } : {}), ...undone },
+      ...(undone ? { undo: true } : {}),
       idempotency_key: globalThis.crypto.randomUUID(),
     },
     "review_revert_hunk_result",
     { requestId: true },
-    TIMEOUT_MS,
   );
 }
 
@@ -122,7 +125,6 @@ export function requestStage(values: {
     },
     "review_stage_result",
     { requestId: true },
-    TIMEOUT_MS,
   );
 }
 

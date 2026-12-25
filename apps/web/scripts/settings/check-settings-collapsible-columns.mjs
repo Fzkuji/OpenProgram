@@ -15,8 +15,8 @@ const tabsBlock = layout.match(/const groups = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
 const tabs = [...tabsBlock.matchAll(/id: "([^"]+)"[^\n]*?href: "([^"]+)"/g)].map((match) => [match[1], match[2]]);
 assert.deepEqual(
   tabs.map(([id]) => id),
-  ["general", "permissions", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "memory", "search", "voice",
-    "machines", "browser", "channels", "import", "versions"],
+  ["general", "permissions", "features", "appearance", "keyboard", "providers", "usage", "harnesses", "hooks", "memory", "search", "voice",
+    "machines", "shares", "browser", "channels", "import", "backup", "storage", "versions"],
   "Settings tab ids and order",
 );
 for (const [id, href] of tabs) assert.equal(href, `/settings/${id}`, `the ${id} tab lives at /settings/${id}`);

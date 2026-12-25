@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -58,7 +59,9 @@ def test_install_stages_with_runtime_pins_then_moves_into_place(state, monkeypat
         calls.append(command)
         staging = command[command.index("--target") + 1]
         constraints = command[command.index("--constraint") + 1]
-        assert open(constraints).read() == "numpy==2.4.6\n"
+        # numpy's own group, installed first where the runtime has none, is not pinned by the runtime.
+        own = command[-1].startswith("numpy")
+        assert Path(constraints).read_text() == ("\n" if own else "numpy==2.4.6\n")
         _fake_package(embedding_model.Path(staging), *embedding_model.EMBEDDING_PACKAGES.modules)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -80,7 +83,7 @@ def test_a_distribution_the_group_names_is_pinned_by_it_not_by_the_environment(s
     monkeypatch.setattr(embedding_model, "packages_available", iter([False, True]).__next__)
 
     def run(command, **_kwargs):
-        seen.append(open(command[command.index("--constraint") + 1]).read())
+        seen.append(Path(command[command.index("--constraint") + 1]).read_text())
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(extra_packages.subprocess, "run", run)

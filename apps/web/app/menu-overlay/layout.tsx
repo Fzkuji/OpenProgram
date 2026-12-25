@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
+import { startPersonalCover } from "@/lib/interface-view/personal-cover";
+import { followOtherWindows } from "@/lib/interface-view/store";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -26,6 +28,14 @@ export default function MenuOverlayLayout({
     return () => {
       root.removeAttribute("data-menu-overlay");
     };
+  }, []);
+
+  // These small windows read no settings: they follow the App's windows
+  // through localStorage, the names to cover included.
+  useIsomorphicLayoutEffect(() => {
+    const stopFollowing = followOtherWindows();
+    const stopCover = startPersonalCover();
+    return () => { stopCover(); stopFollowing(); };
   }, []);
 
   return (

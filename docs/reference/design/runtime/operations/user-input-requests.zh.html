@@ -55,6 +55,32 @@ runtime.ask(prompt=None, *, options=None, multi=False, allow_custom=True,
 <dt>拒绝</dt><dd>重复回答和其他 execution 的回答，由命令协议拒绝</dd>
 </dl>
 
+<h2 id="protected-form">受保护的表单</h2>
+<p><code translate="no">request_secure_input</code> 为用户输入到页面或命令的内容创建一个 <code translate="no">secure_input</code> 类型的运行中等待（<a href="../../../../capabilities/protected-input.zh.html">用户看到的内容</a>）。内容只存在于一个请求和负责送达的进程内存里；在两个进程之间只以加密形式存储。</p>
+<dl class="pairs">
+<dt>记录</dt><dd>网站和地址或命令、输入框的标签（页面自己的优先于 agent 给出的），以及回答 <code translate="no">{"status": "filled"}</code>。等待存储拒绝该类型的其他任何回答</dd>
+<dt>送达</dt><dd><code translate="no">POST /api/execution/wait/secure-input</code> 携带等待回答命令和 <code translate="no">values</code>。路由取出内容，像其他等待回答一样鉴权，把内容交给正在等待的工具，填入后再记录回答</dd>
+<dt>另一个进程</dt><dd>多个 Worker 共用存储时，或者 ACP 等接口在自己的进程中运行时，内容可能到达没有该表单的进程。该进程以<a href="#sealed">加密形式</a>转交</dd>
+<dt>页面</dt><dd>浏览器驱动保留向用户展示过的元素，只在页面仍是同一地址的同一文档、并且没有 agent 的脚本（它可能监听输入框）在其中运行过时填入这些元素，之后从 agent 读到的页面内容中去除这些值</dd>
+<dt>命令</dt><dd>内容通过由 token 保护的 supervisor 本地套接字传递，不经过进程数据库。输出读取线程不把它写入保存的输出</dd>
+<dt>为什么用运行中等待</dt><dd>只有正在运行的工具持有页面元素和命令的终端。Worker 重启后，该调用重新运行并打开新的表单</dd>
+</dl>
+<table class="stack">
+<thead><tr><th scope="col">拒绝代码</th><th scope="col">表单</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">secure_input_incomplete</code>、<code translate="no">secure_input_too_long</code>、<code translate="no">secure_input_not_text</code></th><td>保持打开</td><td>缺少内容、超过输入框长度，或不是一行文字</td></tr>
+<tr><th scope="row"><code translate="no">secure_input_busy</code></th><td>保持打开</td><td>agent 此刻正在操作该页面</td></tr>
+<tr><th scope="row"><code translate="no">secure_input_moved_on</code>、<code translate="no">secure_input_failed</code></th><td>关闭</td><td>页面或命令已变化，或没有接受内容</td></tr>
+<tr><th scope="row"><code translate="no">secure_input_unavailable</code></th><td>已关闭</td><td>发出请求的进程已经结束，无论它在哪个 Worker 上</td></tr>
+</tbody></table>
+<h3 id="sealed">在两个进程之间加密传递</h3>
+<ol>
+<li>表单所在进程为此表单生成密钥对（X25519），把公钥放入共享状态存储。私钥只在其内存中。</li>
+<li>收到内容的进程用公钥加密内容（AES-GCM），在该存储中保存数秒。</li>
+<li>表单所在进程取出内容、填入，并回报结果。</li>
+</ol>
+<p>无论输入了什么，存储的数据长度都相同，并会自动过期（<code translate="no">approvals/secure_relay.py</code>）。只有一个 Worker 时不生成密钥。</p>
+
 <h2 id="browser-and-process-lifecycle">浏览器与进程生命周期</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">事件</th><th scope="col">结果</th></tr></thead>

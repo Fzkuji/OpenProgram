@@ -50,6 +50,7 @@ METADATA = {
     "list_sessions": lambda store: store.list_sessions(include_archived=True),
     "listed_session": lambda store: store.listed_session(SID),
     "merged_heads": lambda store: store.merged_heads(SID),
+    "private_sessions": lambda store: store.private_sessions(),
     "read_disk_meta": lambda store: store.read_disk_meta(SID),
     "read_run_rows": lambda store: store.read_run_rows(SID, ("executions",)),
     "reconcile_index": lambda store: store.reconcile_index(),
@@ -57,6 +58,7 @@ METADATA = {
     "sessions_with_binding": lambda store: store.sessions_with_binding("telegram", None),
     "search_messages": lambda store: store.search_messages("zircon"),  # of conversations already indexed
     "search_sessions": lambda store: store.search_sessions("zircon"),
+    "showing_recording": lambda store: store.showing_recording("r1"),  # from the search index
     "stamp_of": lambda store: store.stamp_of(SID),
     "state_file": lambda store: store.state_file(SID, "todo.json").exists(),
     "state_file_at": lambda store: store.state_file_at(store.session_workdir(SID), "todo.json").exists(),
@@ -80,7 +82,7 @@ CONTENT = frozenset({
 #: Methods that change a conversation. What decides on a write reads what the
 #: write is conditional on (``compare_and_set_*``), so these open it.
 WRITE = frozenset({
-    "append_after_head", "append_message", "append_messages",
+    "append_after_head", "append_message", "append_messages", "append_on_new_branch",
     "assign_project", "bump_branch_turns", "carry_branch_entry", "change_operations", "change_state_line", "clear_session_field", "compare_and_set_head",
     "compare_and_set_session_dict", "create_session", "delete_branch_name", "delete_branch_tail", "delete_nodes",
     "delete_session", "drop_message", "ensure_branch_config", "mark_merged", "merge_node", "merge_node_metadata",

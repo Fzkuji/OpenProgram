@@ -173,6 +173,9 @@ class LoopDriver:
         self._recall = getattr(opts, "recall", True)
         self._dated = getattr(opts, "dated", False)
         self._raise_if_stopped = opts.raise_if_stopped
+        #: ``AgentLoopConfig.backup_models`` and the one of them that answers the turn around this call.
+        self.backup_models: list[Model] = []
+        self.answering_model: Model | None = None
         self._web_search: bool | None = opts.web_search
         self._response_format = opts.response_format
 
@@ -370,6 +373,8 @@ class LoopDriver:
 
         config = AgentLoopConfig(
             model=model,
+            backup_models=self.backup_models,
+            answering_model=self.answering_model,
             reasoning=reasoning,
             session_id=self._session_id,
             transport=self._transport,

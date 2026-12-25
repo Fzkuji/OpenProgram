@@ -110,12 +110,31 @@ export function reviewHunks(diff: string, op?: string, continued = false): Revie
   });
 }
 
+/** The line of the working file where a hunk's first change is, for a code
+ *  editor: a removed line counts as the one that follows it. */
+export function hunkFirstChange(hunk: Pick<ReviewHunk, "new_start" | "lines">): number {
+  const before = hunk.lines.findIndex((line) => !line.startsWith(" "));
+  return Math.max(1, hunk.new_start + Math.max(0, before));
+}
+
 /** Where a diff row sits in its file: a removed line by its old number,
  *  any other by its new one. */
 export function rowLine(row: Pick<DiffLine, "kind" | "oldNo" | "newNo">): { side: "old" | "new"; line: number } {
   return row.kind === "del"
     ? { side: "old", line: Number(row.oldNo) }
     : { side: "new", line: Number(row.newNo) };
+}
+
+/** The line of the working file a diff row stands at: a removed line counts
+ *  as the one that follows it, as in hunkFirstChange. */
+export function workingLine(rows: readonly Pick<DiffLine, "kind" | "newNo">[], index: number): number {
+  for (let at = index; at < rows.length && rows[at].kind !== "hunk"; at += 1) {
+    if (rows[at].kind === "add" || rows[at].kind === "ctx") return Number(rows[at].newNo);
+  }
+  for (let at = index - 1; at >= 0 && rows[at].kind !== "hunk"; at -= 1) {
+    if (rows[at].kind === "add" || rows[at].kind === "ctx") return Number(rows[at].newNo) + 1;
+  }
+  return 1;
 }
 
 function commentBlock(rel: string, side: "old" | "new", line: number | string, quote: string, comment: string): string {

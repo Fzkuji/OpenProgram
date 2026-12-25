@@ -90,6 +90,29 @@ def test_cron_schedules_a_reminder_that_wakes_this_conversation(routine_env):
     assert len(tasks) == 1 and tasks[0]["id"] == task["id"] and tasks[0]["cron"] == "30 8 * * 1"
 
 
+def test_a_renamed_routine_is_updated_by_either_name(routine_env):
+    from openprogram.extensions.skills import routines
+
+    _save()
+    routines.save(routines.Routine(title="Team report", description="d", steps=["One."]), leaf="weekly-report")
+    assert _save(name="routines/weekly-report", steps=["Two."]).startswith("Updated routine `routines/weekly-report`")
+    reply = _save(name="team report", steps=["Three."])
+    assert reply.startswith("Updated routine `routines/weekly-report`") and "/routine undo weekly-report" in reply
+    [saved] = routines.saved_routines()
+    assert saved.routine.title == "team report" and saved.routine.steps == ["Three."]
+
+
+def test_lines_only_the_file_holds_are_not_dropped(routine_env):
+    from openprogram.extensions.skills import routines
+
+    _save()
+    path = routines.found("weekly-report").path
+    path.write_text(path.read_text(encoding="utf-8").replace("## Steps\n", "## Steps\n\nread this first\n"), encoding="utf-8")
+    reply = _save(steps=["Two."])
+    assert reply.startswith("Error") and "read this first" in reply and str(path) in reply
+    assert "read this first" in path.read_text(encoding="utf-8")
+
+
 def test_deleted_schedule_is_recreated(routine_env):
     from openprogram.runtime.scheduler import service
 
@@ -101,7 +124,7 @@ def test_deleted_schedule_is_recreated(routine_env):
 
 def test_bad_input_and_refused_schedule_write_nothing(routine_env, monkeypatch):
     from openprogram.runtime.scheduler import store as task_store
-    from openprogram.programs.tools.jobs.routine import routine_path
+    from openprogram.extensions.skills.routines import routine_path
 
     assert _save(name="  !! ").startswith("Error")
     assert _save(steps=[]).startswith("Error")

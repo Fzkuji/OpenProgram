@@ -280,6 +280,7 @@ class GeminiAcpServer(AcpServer):
 
     label = "Gemini CLI"
     thread_name = "gemini-acp"
+    provider = "gemini-cli-harness"
     version = ""
 
     def _initialized(self, answer: dict) -> None:

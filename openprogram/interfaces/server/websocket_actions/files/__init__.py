@@ -52,6 +52,7 @@ from .websocket import handle_project_file_reveal
 from .websocket import handle_project_file_search
 from .websocket import handle_project_file_tree
 from .websocket import handle_project_file_write
+from .websocket import handle_project_text_search
 
 __all__ = [
     "handle_project_file_info", "handle_project_folder_size",
@@ -59,7 +60,7 @@ __all__ = [
     "handle_project_file_delete", "handle_project_file_operation_status",
     "handle_project_file_read", "handle_project_file_rename",
     "handle_project_file_reveal", "handle_project_file_search",
-    "handle_project_file_tree", "handle_project_file_write",
+    "handle_project_file_tree", "handle_project_file_write", "handle_project_text_search",
     # Settable limits; assignments here are forwarded to ``shared``.
     "_QUERY_MAX_CURSORS", "_QUERY_MAX_SNAPSHOTS", "_QUERY_MAX_SNAPSHOT_ITEMS",
     "_QUERY_MAX_TOTAL_BYTES", "_QUERY_MAX_TOTAL_ITEMS", "_QUERY_SNAPSHOT_TTL",

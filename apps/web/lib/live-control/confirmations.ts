@@ -1,6 +1,7 @@
 import { translateText } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
 import { HttpError, jsonFetch } from "@/lib/net/fetch-client";
+import { isWindowsPlatform } from "@/lib/shortcut-keys";
 import type { LiveControlConfirmation, LiveControlSnapshot } from "./live-control-application";
 
 export interface ConfirmationNotice {
@@ -21,10 +22,13 @@ function failureText(error: unknown): string {
       return translateText("Please click to confirm with your mouse.", "请用鼠标点击确认。");
     }
     if (error.code === "physical_check_unavailable") {
-      return translateText(
-        "Grant Accessibility permission in System Settings to approve confirmations.",
-        "请在系统设置中开启辅助功能权限后再确认。",
-      );
+      return isWindowsPlatform()
+        ? translateText("OpenProgram cannot detect the mouse and keyboard. Restart it, then try again.",
+          "OpenProgram 无法检测鼠标和键盘输入，请重启后再试。")
+        : translateText(
+          "Grant Accessibility permission in System Settings to approve confirmations.",
+          "请在系统设置中开启辅助功能权限后再确认。",
+        );
     }
   }
   return errorDetailText(error, translateText("Confirmation failed.", "确认操作失败。"));
@@ -90,7 +94,7 @@ export function createLiveConfirmations<S extends LiveControlSnapshot>() {
   async function respond(sessionId: string, confirmId: string, approved: boolean, owner: {
     current: () => S | null;
     publish: (notice: ConfirmationNotice | null, snapshot?: S) => void;
-  }) {
+  }, always = false) {
     const snapshot = owner.current();
     const prompt = snapshot?.pending_confirmations?.[0];
     if (!sessionId || !confirmId || snapshot?.id !== sessionId || prompt?.id !== confirmId) return;
@@ -105,7 +109,7 @@ export function createLiveConfirmations<S extends LiveControlSnapshot>() {
     try {
       const reply = await jsonFetch<{ ok?: unknown; approved?: unknown }>(
         `/api/live-control/sessions/${encodeURIComponent(sessionId)}/confirm/${encodeURIComponent(confirmId)}`,
-        { method: "POST", body: JSON.stringify({ approved }) },
+        { method: "POST", body: JSON.stringify({ approved, ...(approved && always && { always }) }) },
       );
       if (reply?.ok !== true || reply.approved !== approved) failure = failureText(null);
     } catch (error) {

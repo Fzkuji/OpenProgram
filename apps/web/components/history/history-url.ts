@@ -2,10 +2,11 @@
  * URL query-parameter helpers for History (`/history`, `/chats`, `/projects`, `/memory`).
  * Keeps `?project=<id>&tab=<tab>` synchronized across reloads and shared links.
  */
-export type ProjectTab = "chats" | "workbenches" | "memory" | "settings" | "info";
+export type ProjectTab = "chats" | "board" | "workbenches" | "memory" | "settings" | "info";
 
 export const PROJECT_TABS: readonly ProjectTab[] = [
   "chats",
+  "board",
   "workbenches",
   "memory",
   "settings",
@@ -45,5 +46,5 @@ export function buildHistoryUrl(
 
 /** Tabs whose main workspace actively consumes the header search input. */
 export function tabSupportsSearch(tab: ProjectTab): boolean {
-  return tab === "chats" || tab === "workbenches" || tab === "memory";
+  return tab === "chats" || tab === "board" || tab === "workbenches" || tab === "memory";
 }

@@ -276,7 +276,8 @@ class BanditModelRouter:
             is_cooled = bool(
                 prov
                 and (
-                    router.rate_limit_remaining_s(prov, matched.model) > 0.0
+                    # A limit is recorded under the provider's own model id (``failures/failover.py``).
+                    router.rate_limit_remaining_s(prov, matched.model.removeprefix(f"{prov}/")) > 0.0
                     or router.rate_limit_remaining_s(prov, "*") > 0.0
                 )
             )

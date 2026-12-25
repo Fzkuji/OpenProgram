@@ -136,7 +136,8 @@ class Session:
                 else:
                     event.deny()
             elif isinstance(event, ev.Question):
-                answer = on_question(event) if on_question is not None else None
+                asks = on_question is not None and event.kind != ev.PROTECTED_FORM
+                answer = on_question(event) if asks else None
                 if answer is None:
                     event.decline()
                 else:

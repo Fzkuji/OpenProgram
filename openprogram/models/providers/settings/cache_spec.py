@@ -15,6 +15,10 @@ Cache modes (the ``mode`` field):
   "out_of_band"  — caching is a separate API call (Gemini cachedContent);
                    not driven from the request body.
   "none"         — no caching control (fallback for unknown providers).
+
+``lifetime_seconds`` is how long a plain cache is kept after the start of the
+request that last wrote or read it. Only a provider that declares it has a
+resting conversation's cache refreshed (``conversation/cache_refresh.py``).
 """
 from __future__ import annotations
 

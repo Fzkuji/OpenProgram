@@ -1,4 +1,5 @@
 import type { BackendClient, PermissionMode } from '../../ws/client.js';
+import { tr } from '../../i18n.js';
 
 export interface REPLProps {
   client: BackendClient;
@@ -8,6 +9,8 @@ export interface REPLProps {
   altScreen?: boolean;
   /** Flatten terminal chrome for assistive technology; implies inline mode. */
   screenReader?: boolean;
+  /** The first conversation is a private chat. */
+  startsPrivate?: boolean;
 }
 
 export interface AgentInfo {
@@ -24,6 +27,18 @@ export interface HarnessRow {
   installed?: boolean;
   version?: string;
   signedIn?: boolean;
+  /** An ACP agent: what it said of its sign-in, and the command that signs in. */
+  signIn?: { state?: string; command?: string; then?: string };
+  models?: { id: string; label?: string }[];
+  /** An added agent's environment variables whose value is not on that computer. */
+  missingEnv?: string[];
+  /** Why the agent's server did not start the last time. */
+  checkError?: string | null;
+  /** `this_computer_only` or `unreachable` for a conversation on another machine; `detail` says why. */
+  error?: string;
+  detail?: string;
+  /** What to run to install it or sign in; `machine` and `connect` are empty for this computer. */
+  setup?: { machine: string; connect: string; install?: string; url?: string; signIn?: string; then?: string };
   permissionPreset?: string;
 }
 
@@ -51,11 +66,11 @@ export const PERMISSION_MODES: PermissionMode[] =
   ['bypass', 'auto', 'ask', 'plan'];
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
-  bypass: 'Bypass permissions',
-  auto: 'Auto',
-  ask: 'Manual',
-  plan: 'Plan',
-  acceptEdits: 'Accept edits',
+  get bypass() { return tr('Bypass permissions', '跳过权限确认'); },
+  get auto() { return tr('Auto', '自动'); },
+  get ask() { return tr('Manual', '手动'); },
+  get plan() { return tr('Plan', '计划'); },
+  get acceptEdits() { return tr('Accept edits', '接受编辑'); },
 };
 
 export interface Activity {
@@ -87,7 +102,7 @@ export interface Activity {
  */
 export type PickerKind =
   | null
-  | 'model' | 'resume' | 'agent' | 'harness' | 'project' | 'channel' | 'channel_account' | 'theme' | 'effort'
+  | 'model' | 'resume' | 'agent' | 'harness' | 'project' | 'channel' | 'channel_account' | 'theme' | 'language' | 'effort'
   // Permission tier picker, numbered like the web menu.
   | 'permission'
   | 'branch'
@@ -119,7 +134,7 @@ export interface PendingDecision {
   executionId: string;
   waitGeneration: number;
   expectedVersion: number;
-  kind: 'ask' | 'confirm' | 'approval' | 'form' | 'ask_many';
+  kind: 'ask' | 'confirm' | 'approval' | 'form' | 'ask_many' | 'secure_input';
   prompt: string;
   options: string[];
   multi: boolean;
@@ -128,6 +143,11 @@ export interface PendingDecision {
   /** approval-only: the gated tool + its args, for the danger summary. */
   tool?: string;
   args?: Record<string, unknown>;
+  /** approval-only: how far an answer may allow (`once`, `session`, `always`, `always_path`).
+   *  The Worker refuses any other. */
+  scopes?: string[];
+  /** approval-only: a folder the tool may also write to once it is allowed for the conversation. */
+  writeRoot?: string;
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
   /** form-only: flat-object field schema (field name → field def). The
@@ -136,6 +156,8 @@ export interface PendingDecision {
   /** ask_many-only: a packed group of questions answered one screen with
    *  prev/next switching, submitted together as a list. runtime.ask_many. */
   questions?: AskOne[];
+  /** secure_input-only: the page or command that asks, and the fields. */
+  secureForm?: import('../../ws/wire.generated.js').SecureForm;
 }
 
 /** One question inside an ask_many group. */

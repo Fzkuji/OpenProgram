@@ -3,18 +3,26 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from openprogram.host._platform.filesystem import filesystem_path
 from openprogram.state.store.document_history import (
     DocumentHistory, DocumentHistoryError, MAX_BYTES, resolve_document,
 )
+
+from .limited_callers import refuse_home_project, refuse_outside_projects
+
+_WITHIN = [Depends(refuse_outside_projects)]
+#: What the ONLYOFFICE editor tells about its selection: at most 2000 paragraphs and those around them.
+MAX_SELECTION_BYTES = 4 * 1024 * 1024
 
 
 def _error(exc: DocumentHistoryError) -> JSONResponse:
@@ -28,6 +36,22 @@ def _result(value: dict) -> JSONResponse:
     if value.get("ok"):
         return JSONResponse(value)
     return JSONResponse(value, status_code=409 if value.get("error_code") == "CONFLICT" else 503)
+
+
+def _is_scoped(request: Request) -> bool:
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+    state = request.scope.get("state")
+    authority = state.get("authority") if isinstance(state, dict) else None
+    return isinstance(authority, dict) and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+
+
+def _publish_for_person(project_id: str, path: str, raw: bytes, **how: Any) -> dict:
+    """Save what the owner wrote in the editor. A file that instructs the agent stays agreed to with it."""
+    from openprogram.state.store.project import folder_trust
+
+    with folder_trust.edited_by_person(resolve_document(project_id, path)[0]):
+        return DocumentHistory().publish(project_id, path, raw, **how)
 
 
 def _files_write_refusal(request: Request) -> JSONResponse | None:
@@ -83,24 +107,64 @@ def _document(project_id: str, path: str) -> tuple[Path, str]:
     return target, relative
 
 
-def _current_content(project_id: str, path: str) -> Response:
-    target, relative = _document(project_id, path)
-    before = disk_version(target)
-    raw, mode = DocumentHistory._read_bounded(target)
-    version = before if before == disk_version(target) else ""
+def _on_its_machine(project_id: str, call: Callable[[Any], Any]) -> Any:
+    """``call`` with the project whose folder is on another machine, or None when the folder is on this computer."""
+    from openprogram.host.machines.remote import TooLarge
+    from openprogram.interfaces.server.websocket_actions.files import remote
+
+    project = remote.target(project_id)
+    if project is None:
+        return None
+    try:
+        return call(project)
+    except FileNotFoundError as exc:
+        raise DocumentHistoryError("document not found", "NOT_FOUND") from exc
+    except TooLarge as exc:
+        raise DocumentHistoryError(str(exc), "PAYLOAD_TOO_LARGE") from exc
+    except ConnectionError as exc:
+        raise DocumentHistoryError(str(exc), "PROJECT_LOCATION_UNAVAILABLE") from exc
+    except OSError as exc:
+        raise DocumentHistoryError(str(exc), "INVALID_REQUEST") from exc
+
+
+def _remote_content(remote, path: str) -> Response:
+    from openprogram.interfaces.server.websocket_actions.files.remote import content
+
+    raw, version = content(remote, path)
+    return _bytes_response(raw, path, version)
+
+
+def _remote_save(project_id: str, path: str, raw: bytes, baseline: str) -> dict | None:
+    from openprogram.interfaces.server.websocket_actions.files.remote import replace
+
+    return _on_its_machine(project_id, lambda remote: replace(remote, path, raw, baseline))
+
+
+def _bytes_response(raw: bytes, relative: str, version: str, **headers: str) -> Response:
     return Response(raw, media_type="application/octet-stream", headers={
         "X-Document-Path": quote(relative, safe="/"), "X-Document-Version": version,
-        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), "X-Document-Mode": str(mode),
-        "Content-Disposition": "inline; filename*=UTF-8''" + quote(target.name, safe=""),
+        "X-Document-Revision": hashlib.sha256(raw).hexdigest(), **headers,
+        "Content-Disposition": "inline; filename*=UTF-8''" + quote(relative.rsplit("/", 1)[-1], safe=""),
         "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox",
         "Cache-Control": "no-store",
     })
 
 
+def _current_content(project_id: str, path: str) -> Response:
+    there = _on_its_machine(project_id, lambda remote: _remote_content(remote, path))
+    if there is not None:
+        return there
+    target, relative = _document(project_id, path)
+    before = disk_version(target)
+    raw, mode = DocumentHistory._read_bounded(target)
+    version = before if before == disk_version(target) else ""
+    return _bytes_response(raw, relative, version, **{"X-Document-Mode": str(mode)})
+
+
 def register(app):
     router = APIRouter()
 
-    @router.get("/api/documents/content")
+    @router.get("/api/documents/content", dependencies=_WITHIN)
     async def get_content(project_id: str, path: str):
         try:
             return await asyncio.to_thread(_current_content, project_id, path)
@@ -109,10 +173,15 @@ def register(app):
         except FileNotFoundError:
             return _error(DocumentHistoryError("document not found", "NOT_FOUND"))
 
-    @router.get("/api/documents/stat")
+    @router.get("/api/documents/stat", dependencies=_WITHIN)
     async def get_stat(path: str, project_id: str = "", session_id: str = ""):
         def metadata():
             if project_id:
+                from openprogram.interfaces.server.websocket_actions.files.remote import version
+
+                there = _on_its_machine(project_id, lambda remote: version(remote, path))
+                if there is not None:
+                    return {"version": there}  # Nothing on this computer announces its changes.
                 target, _ = _document(project_id, path)
             else:
                 from openprogram.state import attachments
@@ -135,7 +204,7 @@ def register(app):
         except OSError:
             raise HTTPException(status_code=404, detail="file metadata unavailable")
 
-    @router.put("/api/documents/content")
+    @router.put("/api/documents/content", dependencies=_WITHIN)
     async def put_content(request: Request, project_id: str, path: str):
         if (refusal := _files_write_refusal(request)) is not None:
             return refusal
@@ -143,7 +212,11 @@ def register(app):
             baseline = _baseline(request.headers.get("x-baseline-revision"))
             key = _key(request.headers.get("idempotency-key"))
             raw = await _raw_body(request)
-            result = await asyncio.to_thread(DocumentHistory().publish, project_id, path, raw,
+            there = await asyncio.to_thread(_remote_save, project_id, path, raw, baseline)
+            if there is not None:
+                return _result(there)
+            publish = DocumentHistory().publish if _is_scoped(request) else _publish_for_person
+            result = await asyncio.to_thread(publish, project_id, path, raw,
                 editor_id=request.headers.get("x-editor-id", "manual"),
                 baseline_revision=baseline, idempotency_key=key,
                 close=request.headers.get("x-history-close") == "true")
@@ -153,14 +226,17 @@ def register(app):
         except (OSError, RuntimeError, ValueError):
             return _error(DocumentHistoryError("document publication could not be confirmed", "RECOVERY_REQUIRED"))
 
-    @router.get("/api/documents/history")
+    @router.get("/api/documents/history", dependencies=_WITHIN)
     async def get_history(project_id: str, path: str, limit: int = 50, cursor: str = "0"):
         try:
+            # Versions are kept of the files on this computer only.
+            if await asyncio.to_thread(_on_its_machine, project_id, lambda _remote: True):
+                return JSONResponse({"entries": [], "next_cursor": None})
             return JSONResponse(await asyncio.to_thread(DocumentHistory().list, project_id, path, limit=limit, cursor=cursor))
         except DocumentHistoryError as exc:
             return _error(exc)
 
-    @router.get("/api/documents/history/content")
+    @router.get("/api/documents/history/content", dependencies=_WITHIN)
     async def get_history_content(project_id: str, path: str, version: str, side: str = "after"):
         try:
             raw = await asyncio.to_thread(DocumentHistory().content, project_id, path, version, side)
@@ -179,6 +255,7 @@ def register(app):
             payload = json.loads(await _raw_body(request, 16 * 1024))
             if not isinstance(payload, dict):
                 raise ValueError("object required")
+            await asyncio.to_thread(refuse_home_project, request, payload.get("project_id"))
             result = await asyncio.to_thread(DocumentHistory().restore,
                 payload.get("project_id"), payload.get("path"), payload.get("version"),
                 side=payload.get("side", "after"), baseline_revision=_baseline(payload.get("baseline_revision")),
@@ -191,21 +268,59 @@ def register(app):
         except (OSError, RuntimeError):
             return _error(DocumentHistoryError("document restore could not be confirmed", "RECOVERY_REQUIRED"))
 
-    @router.get("/api/documents/office-preview")
-    async def get_office_preview(path: str, project_id: str = "", session_id: str = ""):
+    @router.get("/api/documents/office-preview", dependencies=_WITHIN)
+    async def get_office_preview(path: str, project_id: str = "", session_id: str = "", looks: bool = False):
         def load_preview():
-            if project_id:
-                target, _ = resolve_document(project_id, path)
-            else:
-                from openprogram.state import attachments
-                target = attachments.resolve_session_attachment(
-                    path, session_id or None, attachments.readable_roots(session_id or None),
-                    allow_missing=True,
-                )
-                if target is None:
-                    raise HTTPException(status_code=403, detail="path not allowed")
             from .office_fallback import extract_office_preview
-            return extract_office_preview(target)
+            return extract_office_preview(_office_source(project_id, path, session_id), path, looks=looks)
+        return await _office_preview(load_preview)
+
+    def _office_source(project_id: str, path: str, session_id: str) -> Path | bytes:
+        """The file of a document, or its bytes when it is on another machine."""
+        if project_id:
+            from openprogram.interfaces.server.websocket_actions.files.remote import content
+            there = _on_its_machine(project_id, lambda remote: content(remote, path)[0])
+            return there if there is not None else resolve_document(project_id, path)[0]
+        from openprogram.state import attachments
+        target = attachments.resolve_session_attachment(
+            path, session_id or None, attachments.readable_roots(session_id or None),
+            allow_missing=True,
+        )
+        if target is None:
+            raise HTTPException(status_code=403, detail="path not allowed")
+        return target
+
+    @router.post("/api/documents/office-place", dependencies=_WITHIN)
+    async def post_office_place(request: Request, path: str, project_id: str = "", session_id: str = ""):
+        """The places of the file that the selection sent, one of the ONLYOFFICE editor, may be. Changes nothing."""
+        try:
+            selection = json.loads(await _raw_body(request, MAX_SELECTION_BYTES))
+            if not isinstance(selection, dict):
+                raise ValueError("a selection is an object")
+        except DocumentHistoryError as exc:
+            return _error(exc)
+        except ValueError:
+            return _error(DocumentHistoryError("invalid selection", "INVALID_REQUEST"))
+
+        def look_up():
+            from .office_fallback import find_office_place
+            return find_office_place(_office_source(project_id, path, session_id), path, selection)
+        return await _office_preview(look_up)
+
+    @router.post("/api/documents/office-preview")
+    async def post_office_preview(request: Request, path: str, looks: bool = False):
+        """The preview of the bytes sent: an earlier version of a file, which no path names."""
+        try:
+            raw = await _raw_body(request)
+        except DocumentHistoryError as exc:
+            return _error(exc)
+
+        def load_preview():
+            from .office_fallback import extract_office_preview
+            return extract_office_preview(raw, path, looks=looks)
+        return await _office_preview(load_preview)
+
+    async def _office_preview(load_preview: Callable[[], dict]):
         try:
             return JSONResponse(await asyncio.to_thread(load_preview), headers={"Cache-Control": "no-store"})
         except DocumentHistoryError as exc:
@@ -213,7 +328,7 @@ def register(app):
         except Exception as exc:
             from .office_fallback import OfficeFallbackError
             if isinstance(exc, OfficeFallbackError):
-                raise HTTPException(status_code=exc.status_code, detail=str(exc))
+                return JSONResponse({"error": str(exc), "code": exc.code}, status_code=exc.status_code)
             raise
 
     app.include_router(router)

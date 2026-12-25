@@ -226,9 +226,8 @@ def running_app(platform: str, environ: Mapping[str, str] | None = None) -> Runn
         root = executables.parent.parent
         if executables.name != "MacOS" or root.suffix != ".app" or root.is_symlink():
             return None
-        resolved = str(root.resolve())
-        if "/AppTranslocation/" in str(root) or "/AppTranslocation/" in resolved \
-                or str(root).startswith("/Volumes/") or resolved.startswith("/Volumes/"):
+        if any("/AppTranslocation/" in path or path.startswith("/Volumes/")
+               for path in (root.as_posix(), root.resolve().as_posix())):
             return None
         if not (_writable(root.parent) and _writable(root)):
             return None

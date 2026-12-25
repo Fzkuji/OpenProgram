@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import replace_file
 
 #: What a kitty-protocol terminal sends for Shift+Enter; the TUI reads it as such.
@@ -280,15 +281,19 @@ def _plan_editor(terminal: str, home: Path, env: Mapping[str, str]) -> Plan:
     name = EDITORS[terminal][0]
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("VSCODE_REMOTE_CONTAINERS_SESSION"):
         return Plan(terminal, name, "unsupported",
-                    f"This is a remote {name} session; its key bindings live on your own computer. "
-                    f"Run this in {name}'s terminal there, or add the binding by hand:\n{_EDITOR_ENTRY}")
+                    tr(f"This is a remote {name} session; its key bindings live on your own computer. "
+                       f"Run this in {name}'s terminal there, or add the binding by hand:",
+                       f"这是远程 {name} 会话，它的快捷键保存在你自己的电脑上。请在那台电脑的 {name} 终端里运行，或手动添加："
+                       ) + f"\n{_EDITOR_ENTRY}")
     path = _editor_keybindings(terminal, home, env)
     text = _read(path)
     if text is None:
         new = "// Place your key bindings in this file to override the defaults\n[\n" \
               + "\n".join("  " + line for line in _EDITOR_ENTRY.splitlines()) + "\n]\n"
-        return Plan(terminal, name, "changes", f"{name} will send Shift+Enter to the terminal UI.",
-                    [Change(path, "create it with a Shift+Enter binding for the integrated terminal", new)])
+        return Plan(terminal, name, "changes", tr(f"{name} will send Shift+Enter to the terminal UI.",
+                                                  f"{name} 会把 Shift+Enter 发送给终端界面。"),
+                    [Change(path, tr("create it with a Shift+Enter binding for the integrated terminal",
+                                     "创建文件，并为集成终端添加 Shift+Enter 绑定"), new)])
     try:
         bindings = parse_jsonc(text) or []
         if not isinstance(bindings, list):
@@ -296,7 +301,8 @@ def _plan_editor(terminal: str, home: Path, env: Mapping[str, str]) -> Plan:
         start = _root_array_start(text) if text.strip() else None
     except ValueError as exc:
         return Plan(terminal, name, "refused",
-                    f"{path} could not be read as a list of key bindings ({exc}). Fix it, then run this again.")
+                    tr(f"{path} could not be read as a list of key bindings ({exc}). Fix it, then run this again.",
+                       f"无法把 {path} 读取为快捷键列表（{exc}）。请修正后重新运行。"))
     for binding in bindings:
         if not isinstance(binding, dict) or str(binding.get("key", "")).lower() != "shift+enter":
             continue
@@ -305,15 +311,20 @@ def _plan_editor(terminal: str, home: Path, env: Mapping[str, str]) -> Plan:
             continue  # an editor-only binding does not reach the terminal
         args = binding.get("args") if isinstance(binding.get("args"), dict) else {}
         if binding.get("command") == "workbench.action.terminal.sendSequence" and args.get("text") == SHIFT_ENTER:
-            return Plan(terminal, name, "configured", f"{name} already sends Shift+Enter to the terminal UI.")
+            return Plan(terminal, name, "configured", tr(f"{name} already sends Shift+Enter to the terminal UI.",
+                                                         f"{name} 已经会把 Shift+Enter 发送给终端界面。"))
         return Plan(terminal, name, "refused",
-                    f"{path} already binds Shift+Enter in the terminal to something else; it is left as it is. "
-                    "Remove that binding and run this again, or keep it.")
+                    tr(f"{path} already binds Shift+Enter in the terminal to something else; it is left as it is. "
+                       "Remove that binding and run this again, or keep it.",
+                       f"{path} 已把终端里的 Shift+Enter 绑定到其他操作，未作更改。可以删除该绑定后重新运行，或保留它。"))
     new = _insert_first(text, start, _EDITOR_ENTRY, "  ") if start is not None else "[\n" + _EDITOR_ENTRY + "\n]\n"
     if not _still_parses(new, lambda value: isinstance(value, list) and len(value) == len(bindings) + 1):
-        return Plan(terminal, name, "refused", f"{path} could not be edited safely; add this binding by hand:\n{_EDITOR_ENTRY}")
-    return Plan(terminal, name, "changes", f"{name} will send Shift+Enter to the terminal UI.",
-                [Change(path, "add a Shift+Enter binding for the integrated terminal", new)])
+        return Plan(terminal, name, "refused", tr(
+            f"{path} could not be edited safely; add this binding by hand:", f"无法安全地编辑 {path}；请手动添加：") + f"\n{_EDITOR_ENTRY}")
+    return Plan(terminal, name, "changes", tr(f"{name} will send Shift+Enter to the terminal UI.",
+                                              f"{name} 会把 Shift+Enter 发送给终端界面。"),
+                [Change(path, tr("add a Shift+Enter binding for the integrated terminal",
+                                 "为集成终端添加 Shift+Enter 绑定"), new)])
 
 
 def _windows_terminal_settings(env: Mapping[str, str]) -> list[Path]:
@@ -339,7 +350,8 @@ def _plan_windows_terminal(env: Mapping[str, str]) -> Plan:
     path = next((p for p in _windows_terminal_settings(env) if p.is_file()), None)
     if path is None:
         return Plan("windows-terminal", name, "unsupported",
-                    "Windows Terminal's settings.json was not found. Open Windows Terminal once, then run this again.")
+                    tr("Windows Terminal's settings.json was not found. Open Windows Terminal once, then run this again.",
+                       "没有找到 Windows Terminal 的 settings.json。请先打开一次 Windows Terminal，然后重新运行。"))
     text = _read(path) or ""
     try:
         settings = parse_jsonc(text) or {}
@@ -347,16 +359,19 @@ def _plan_windows_terminal(env: Mapping[str, str]) -> Plan:
             raise ValueError("not a JSON object")
     except ValueError as exc:
         return Plan("windows-terminal", name, "refused",
-                    f"{path} could not be read ({exc}). Fix it, then run this again.")
+                    tr(f"{path} could not be read ({exc}). Fix it, then run this again.",
+                       f"无法读取 {path}（{exc}）。请修正后重新运行。"))
     actions = settings.get("actions") if isinstance(settings.get("actions"), list) else []
     for action in actions:
         if not isinstance(action, dict) or str(action.get("keys", "")).lower() != "shift+enter":
             continue
         command = action.get("command") if isinstance(action.get("command"), dict) else {}
         if command.get("action") == "sendInput" and command.get("input") == SHIFT_ENTER:
-            return Plan("windows-terminal", name, "configured", "Windows Terminal already sends Shift+Enter.")
+            return Plan("windows-terminal", name, "configured", tr("Windows Terminal already sends Shift+Enter.",
+                                                                   "Windows Terminal 已经会发送 Shift+Enter。"))
         return Plan("windows-terminal", name, "refused",
-                    f"{path} already binds Shift+Enter to something else; it is left as it is.")
+                    tr(f"{path} already binds Shift+Enter to something else; it is left as it is.",
+                       f"{path} 已把 Shift+Enter 绑定到其他操作，未作更改。"))
     start = _member_array_start(text, "actions")
     if start is not None:
         new = _insert_first(text, start, _WT_ENTRY, "        ")
@@ -367,10 +382,13 @@ def _plan_windows_terminal(env: Mapping[str, str]) -> Plan:
     if not _still_parses(new, lambda value: isinstance(value, dict)
                          and len(value.get("actions") or []) == len(actions) + 1):
         return Plan("windows-terminal", name, "refused",
-                    f"{path} could not be edited safely; add this action by hand:\n{_WT_ENTRY}")
-    return Plan("windows-terminal", name, "changes", "Windows Terminal will send Shift+Enter to the terminal UI.",
-                [Change(path, "add a Shift+Enter sendInput action", new)],
-                ["Close every Windows Terminal window and open it again for the change to apply."])
+                    tr(f"{path} could not be edited safely; add this action by hand:", f"无法安全地编辑 {path}；请手动添加：")
+                    + f"\n{_WT_ENTRY}")
+    return Plan("windows-terminal", name, "changes", tr("Windows Terminal will send Shift+Enter to the terminal UI.",
+                                                        "Windows Terminal 会把 Shift+Enter 发送给终端界面。"),
+                [Change(path, tr("add a Shift+Enter sendInput action", "添加 Shift+Enter 的 sendInput 操作"), new)],
+                [tr("Close every Windows Terminal window and open it again for the change to apply.",
+                    "关闭所有 Windows Terminal 窗口并重新打开后生效。")])
 
 
 def _alacritty_config(home: Path, env: Mapping[str, str]) -> Path:
@@ -397,13 +415,16 @@ def _plan_alacritty(home: Path, env: Mapping[str, str]) -> Plan:
     text = _read(path)
     if text is None and (path.parent / "alacritty.yml").is_file():
         return Plan("alacritty", name, "unsupported",
-                    f"Alacritty reads {path.parent / 'alacritty.yml'}, the old format this does not edit. "
-                    "Run `alacritty migrate` to turn it into alacritty.toml, then run this again.")
+                    tr(f"Alacritty reads {path.parent / 'alacritty.yml'}, the old format this does not edit. "
+                       "Run `alacritty migrate` to turn it into alacritty.toml, then run this again.",
+                       f"Alacritty 使用旧格式的 {path.parent / 'alacritty.yml'}，此命令不编辑它。"
+                       "请先运行 `alacritty migrate` 转换为 alacritty.toml，然后重新运行。"))
     if text is not None:
         try:
             config = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
-            return Plan("alacritty", name, "refused", f"{path} could not be read ({exc}). Fix it, then run this again.")
+            return Plan("alacritty", name, "refused", tr(f"{path} could not be read ({exc}). Fix it, then run this again.",
+                                                         f"无法读取 {path}（{exc}）。请修正后重新运行。"))
         bindings = (config.get("keyboard") or {}).get("bindings") or []
         for binding in bindings if isinstance(bindings, list) else []:
             if not isinstance(binding, dict) or str(binding.get("key", "")).lower() not in ("enter", "return"):
@@ -411,9 +432,11 @@ def _plan_alacritty(home: Path, env: Mapping[str, str]) -> Plan:
             if str(binding.get("mods", "")).replace(" ", "").lower() != "shift":
                 continue
             if binding.get("chars") == SHIFT_ENTER:
-                return Plan("alacritty", name, "configured", "Alacritty already sends Shift+Enter.")
+                return Plan("alacritty", name, "configured", tr("Alacritty already sends Shift+Enter.",
+                                                                "Alacritty 已经会发送 Shift+Enter。"))
             return Plan("alacritty", name, "refused",
-                        f"{path} already binds Shift+Enter to something else; it is left as it is.")
+                        tr(f"{path} already binds Shift+Enter to something else; it is left as it is.",
+                           f"{path} 已把 Shift+Enter 绑定到其他操作，未作更改。"))
     new = (text or "") + ("" if not text or text.endswith("\n") else "\n") + _ALACRITTY_ENTRY
     try:
         tomllib.loads(new)
@@ -421,11 +444,14 @@ def _plan_alacritty(home: Path, env: Mapping[str, str]) -> Plan:
         # The bindings are written inline (``bindings = [...]``), which a
         # ``[[keyboard.bindings]]`` table cannot extend.
         return Plan("alacritty", name, "refused",
-                    f"{path} lists its key bindings in a way this cannot extend; add this entry to them by hand:\n"
+                    tr(f"{path} lists its key bindings in a way this cannot extend; add this entry to them by hand:\n",
+                       f"{path} 中快捷键的写法无法自动扩展；请手动添加这一项：\n") +
                     '{ key = "Enter", mods = "Shift", chars = "\\u001b[13;2u" }')
-    return Plan("alacritty", name, "changes", "Alacritty will send Shift+Enter to the terminal UI.",
-                [Change(path, "add a Shift+Enter key binding", new)],
-                ["Alacritty reloads its configuration on its own; open a new window if it does not."])
+    return Plan("alacritty", name, "changes", tr("Alacritty will send Shift+Enter to the terminal UI.",
+                                                 "Alacritty 会把 Shift+Enter 发送给终端界面。"),
+                [Change(path, tr("add a Shift+Enter key binding", "添加 Shift+Enter 绑定"), new)],
+                [tr("Alacritty reloads its configuration on its own; open a new window if it does not.",
+                    "Alacritty 会自动重新加载配置；如果没有，请打开新窗口。")])
 
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -439,18 +465,22 @@ def _plan_apple_terminal(runner: Runner) -> Plan:
     name = NAMES["apple-terminal"]
     exported = _defaults(runner, "export", "com.apple.Terminal", "-")
     if exported.returncode != 0 or not exported.stdout:
-        return Plan("apple-terminal", name, "unsupported", "Terminal.app's settings could not be read.")
+        return Plan("apple-terminal", name, "unsupported", tr("Terminal.app's settings could not be read.",
+                                                              "无法读取 Terminal.app 的设置。"))
     try:
         prefs = plistlib.loads(exported.stdout)
     except Exception as exc:  # noqa: BLE001 - plistlib raises several kinds
-        return Plan("apple-terminal", name, "refused", f"Terminal.app's settings could not be read ({exc}).")
+        return Plan("apple-terminal", name, "refused", tr(f"Terminal.app's settings could not be read ({exc}).",
+                                                          f"无法读取 Terminal.app 的设置（{exc}）。"))
     profile = prefs.get("Default Window Settings") or "Basic"
     windows = prefs.get("Window Settings") if isinstance(prefs.get("Window Settings"), dict) else {}
     current = windows.get(profile) if isinstance(windows.get(profile), dict) else {}
     if current.get("useOptionAsMetaKey") is True:
         return Plan("apple-terminal", name, "configured",
-                    f"The {profile} profile already uses Option as Meta: Option+Enter adds a new line. "
-                    "Terminal.app sends Shift+Enter as a plain Enter, so Shift+Enter cannot.")
+                    tr(f"The {profile} profile already uses Option as Meta: Option+Enter adds a new line. "
+                       "Terminal.app sends Shift+Enter as a plain Enter, so Shift+Enter cannot.",
+                       f"描述文件 {profile} 已把 Option 用作 Meta 键：Option+Enter 换行。"
+                       "Terminal.app 把 Shift+Enter 当作普通 Enter 发送，因此 Shift+Enter 不能换行。"))
     original = exported.stdout
 
     def write(backup: Path) -> None:
@@ -464,19 +494,23 @@ def _plan_apple_terminal(runner: Runner) -> Plan:
     change = Change(Path("com.apple.Terminal"), f'turn on "Use Option as Meta key" in the {profile} profile',
                     write=write)
     return Plan("apple-terminal", name, "changes",
-                "Terminal.app sends Shift+Enter as a plain Enter, so it cannot add a new line there. "
-                "With Option as Meta, Option+Enter adds one instead.",
+                tr("Terminal.app sends Shift+Enter as a plain Enter, so it cannot add a new line there. "
+                   "With Option as Meta, Option+Enter adds one instead.",
+                   "Terminal.app 把 Shift+Enter 当作普通 Enter 发送，因此不能用它换行。把 Option 用作 Meta 键后，可以用 Option+Enter 换行。"),
                 [change],
-                ["Option then no longer types special characters such as é or ©; "
-                 "the Option+letter shortcuts of the terminal UI work instead.",
-                 "Open a new Terminal window for the change to apply."])
+                [tr("Option then no longer types special characters such as é or ©; "
+                    "the Option+letter shortcuts of the terminal UI work instead.",
+                    "之后 Option 不再输入 é、© 等特殊字符；终端界面的 Option+字母快捷键可以使用。"),
+                 tr("Open a new Terminal window for the change to apply.", "打开新的“终端”窗口后生效。")])
 
 
 def _tmux_notes(env: Mapping[str, str]) -> list[str]:
     if not env.get("TMUX"):
         return []
-    return ["Inside tmux, Shift+Enter also needs tmux to pass extended keys on. Add to ~/.tmux.conf:\n"
-            + "\n".join(f"  {line}" for line in TMUX_LINES) + "\nthen run `tmux source-file ~/.tmux.conf`."]
+    return [tr("Inside tmux, Shift+Enter also needs tmux to pass extended keys on. Add to ~/.tmux.conf:\n",
+               "在 tmux 中，还需要让 tmux 传递扩展按键。请在 ~/.tmux.conf 中添加：\n")
+            + "\n".join(f"  {line}" for line in TMUX_LINES)
+            + tr("\nthen run `tmux source-file ~/.tmux.conf`.", "\n然后运行 `tmux source-file ~/.tmux.conf`。")]
 
 
 def plan(env: Optional[Mapping[str, str]] = None, *, home: Optional[Path] = None,
@@ -487,13 +521,16 @@ def plan(env: Optional[Mapping[str, str]] = None, *, home: Optional[Path] = None
     terminal = terminal or detect(env)
     notes = _tmux_notes(env)
     if terminal is None:
-        inside = " (tmux hides which terminal runs it; name it with --terminal)" if env.get("TMUX") else ""
-        result = Plan(None, "this terminal", "unsupported",
-                      f"Could not tell which terminal this is{inside}. Alt+Enter adds a new line in any terminal. "
-                      "Supported: " + ", ".join(sorted(NAMES)) + ".")
+        inside = tr(" (tmux hides which terminal runs it; name it with --terminal)",
+                    "（tmux 隐藏了所在的终端；请用 --terminal 指定）") if env.get("TMUX") else ""
+        result = Plan(None, tr("this terminal", "此终端"), "unsupported",
+                      tr(f"Could not tell which terminal this is{inside}. Alt+Enter adds a new line in any terminal. Supported: ",
+                         f"无法判断这是哪个终端{inside}。Alt+Enter 在任何终端中都可以换行。支持：")
+                      + ", ".join(sorted(NAMES)) + tr(".", "。"))
     elif terminal in NATIVE:
         result = Plan(terminal, NATIVE[terminal], "native",
-                      f"{NATIVE[terminal]} reports Shift+Enter on its own; nothing needs to change.")
+                      tr(f"{NATIVE[terminal]} reports Shift+Enter on its own; nothing needs to change.",
+                         f"{NATIVE[terminal]} 本身支持 Shift+Enter，无需更改。"))
     elif terminal in EDITORS:
         result = _plan_editor(terminal, home, env)
     elif terminal == "windows-terminal":
@@ -504,7 +541,8 @@ def plan(env: Optional[Mapping[str, str]] = None, *, home: Optional[Path] = None
         result = _plan_apple_terminal(runner)
     else:
         result = Plan(terminal, terminal, "unsupported",
-                      f"Unknown terminal {terminal!r}. Supported: " + ", ".join(sorted(NAMES)) + ".")
+                      tr(f"Unknown terminal {terminal!r}. Supported: ", f"未知终端 {terminal!r}。支持：")
+                      + ", ".join(sorted(NAMES)) + tr(".", "。"))
     result.notes = [*result.notes, *notes]
     return result
 
@@ -532,19 +570,19 @@ def apply(result: Plan) -> Plan:
 
 def render(result: Plan, *, applied: bool = False, apply_hint: str = "") -> str:
     """The plan or its outcome as text."""
-    lines = [f"Terminal: {result.name}", result.message]
+    lines = [tr(f"Terminal: {result.name}", f"终端：{result.name}"), result.message]
     if result.changes:
         lines.append("")
-        lines.append("Changed:" if applied else "Will change:")
+        lines.append(tr("Changed:", "已更改：") if applied else tr("Will change:", "将更改："))
         for change in result.changes:
             if applied and not change.undo:
                 continue  # not reached
-            where = change.path if change.write is None else "Terminal.app settings"
-            lines.append(f"  - {where}: {change.summary}")
+            where = change.path if change.write is None else tr("Terminal.app settings", "Terminal.app 的设置")
+            lines.append(tr(f"  - {where}: ", f"  - {where}：") + change.summary)
             if applied and change.undo:
-                lines.append(f"    Undo: {change.undo}")
+                lines.append(tr("    Undo: ", "    撤销：") + change.undo)
         if not applied:
-            lines.append("  Each file is backed up beside itself first.")
+            lines.append(tr("  Each file is backed up beside itself first.", "  更改之前会在原位置备份每个文件。"))
             if apply_hint:
                 lines.append("")
                 lines.append(apply_hint)
@@ -554,17 +592,20 @@ def render(result: Plan, *, applied: bool = False, apply_hint: str = "") -> str:
 
 
 def run(*, apply_changes: bool, terminal: Optional[str] = None, env: Optional[Mapping[str, str]] = None,
-        apply_hint: str = "Run `openprogram terminal-setup --apply` to make these changes.") -> tuple[int, str]:
+        apply_hint: str = "") -> tuple[int, str]:
     """``(exit code, text)`` of one run, for the CLI and ``/terminal-setup`` alike."""
+    apply_hint = apply_hint or tr("Run `openprogram terminal-setup --apply` to make these changes.",
+                                  "运行 `openprogram terminal-setup --apply` 进行这些更改。")
     if terminal is not None and terminal not in NAMES:
-        return 2, f"Unknown terminal {terminal!r}. Choose one of: {', '.join(sorted(NAMES))}."
+        return 2, tr(f"Unknown terminal {terminal!r}. Choose one of: {', '.join(sorted(NAMES))}.",
+                     f"未知终端 {terminal!r}。可选：{'、'.join(sorted(NAMES))}。")
     result = plan(env, terminal=terminal)
     if not apply_changes or result.state != "changes":
         return (1 if result.state == "refused" else 0), render(result, apply_hint=apply_hint)
     try:
         apply(result)
     except OSError as exc:
-        return 1, render(result, applied=True) + f"\n\nStopped before the rest: {exc}"
+        return 1, render(result, applied=True) + tr(f"\n\nStopped before the rest: {exc}", f"\n\n其余更改未完成：{exc}")
     return 0, render(result, applied=True)
 
 

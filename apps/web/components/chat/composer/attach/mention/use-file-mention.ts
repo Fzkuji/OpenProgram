@@ -17,6 +17,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from "react";
 
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
+import type { SearchProblem } from "@/lib/files/search-problem";
 import { findAtToken, mentionScopeParams, type MentionScope } from "./at-mention";
 import type { FileMatch } from "./file-menu";
 import { matchApps, matchTabs, matchWindows, mentionInsert, type FileMention, type MentionSources } from "./mention-sources";
@@ -51,6 +52,8 @@ export interface UseFileMentionResult {
   setFileMenuIndex: (n: number | ((prev: number) => number)) => void;
   /** True while a debounced fetch is in flight. */
   fileMenuLoading: boolean;
+  /** Why the matches are not from all files, or why there are none. */
+  fileMenuProblem: SearchProblem | null;
   /** Where to render the popover (anchored to the textarea), or null
    *  when not shown. */
   fileMenuPos: { left: number; top: number; bottom?: number } | null;
@@ -77,8 +80,9 @@ export function useFileMention({
   const tokenKey = atToken ? JSON.stringify([atToken.start, atToken.partial]) : null;
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const activeToken = tokenKey !== null && tokenKey !== dismissedKey;
-  const [result, setResult] = useState<{ key: string; matches: FileMatch[]; loading: boolean } | null>(null);
+  const [result, setResult] = useState<{ key: string; matches: FileMatch[]; loading: boolean; problem?: SearchProblem | null } | null>(null);
   const fileMatches = activeToken && result?.key === tokenKey ? result.matches : [];
+  const fileMenuProblem = activeToken && result?.key === tokenKey ? result.problem ?? null : null;
   const fileMenuLoading = activeToken && (result?.key !== tokenKey || result.loading);
   const [fileMenuIndex, setFileMenuIndex] = useState(0);
   const [fileMenuPos, setFileMenuPos] =
@@ -102,6 +106,7 @@ export function useFileMention({
     if (!activeToken || tokenKey === null) return;
     setResult({ key: tokenKey, matches: [], loading: true });
     let cancelled = false;
+    let problem: SearchProblem | null = null;
     const t = setTimeout(async () => {
       const searchFiles = async (): Promise<FileMention[]> => {
         try {
@@ -111,9 +116,11 @@ export function useFileMention({
           }));
           const r = await fetch(`/api/file-search?${q.toString()}`);
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          const data = (await r.json()) as { matches: FileMention[] };
+          const data = (await r.json()) as { matches: FileMention[]; incomplete?: string; detail?: string };
+          if (data.incomplete) problem = { code: data.incomplete, detail: data.detail };
           return data.matches || [];
         } catch {
+          problem = { code: "FAILED" };
           return [];
         }
       };
@@ -129,7 +136,7 @@ export function useFileMention({
         ...matchApps(apps, atToken.partial),
         ...files,
       ];
-      setResult({ key: tokenKey, matches, loading: false });
+      setResult({ key: tokenKey, matches, loading: false, problem });
       setFileMenuIndex(0);
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -197,6 +204,7 @@ export function useFileMention({
     fileMenuIndex,
     setFileMenuIndex,
     fileMenuLoading,
+    fileMenuProblem,
     fileMenuPos,
     pickFile,
     closeMenu,

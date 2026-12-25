@@ -205,7 +205,7 @@ def test_wave17b_call_graph_impact_analysis_selective_pytest_and_flaky_quarantin
         runner=_mock_runner,
     )
     assert rep.passed is True and rep.checker == "selective_pytest"
-    assert len(seen_cmds) == 1 and any(arg.endswith("tests/test_service.py") for arg in seen_cmds[0])
+    assert len(seen_cmds) == 1 and any(Path(arg).as_posix().endswith("tests/test_service.py") for arg in seen_cmds[0])
 
     # REST /api/evals/tests/{impact,quarantine}: scoped path escape blocked (403) + workspace quarantine
     app = FastAPI()

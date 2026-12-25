@@ -104,7 +104,7 @@
   },
   {
     "name": "bash",
-    "description": "Execute a host shell command and return its starting directory, output (stdout and stderr together) and exit code. macOS/Linux use bash (sh on a host without it); Windows uses Git Bash when available and otherwise PowerShell. The environment section names the one in use. In bash, echo prints backslash escapes such as \\n as written; use printf for them.\n\nThe call waits up to yield_time_ms (default 30000, at most 30000). A command that is still running then keeps running in the background and the result says `Process running with session ID <id>`: call write_stdin with that session_id and empty chars to wait for more output and the exit code, or with \"\\u0003\" to interrupt it. Use this for servers, watchers and long builds. When a background command ends and you have not seen its exit, you are told in a later message. Set tty=true for programs you will type into (REPLs, prompts; local backend only); without it stdin is closed. At most 64 commands run at once per conversation; starting another stops the least recently used one.\n\nEach call starts a new shell subprocess. Use workdir to choose the starting directory for this call only. With workdir omitted, use the currently bound agent worktree directory, or the active backend's default working directory when no worktree is bound. Relative workdir paths are resolved from that worktree (local process directory when unbound), not from the previous command. Paths are literal: no ~ or variable expansion. Directory changes (`cd`) and shell state (exported variables, aliases) do not persist between calls. workdir does not change file-tool paths or grant new filesystem permissions. Invalid or denied directories fail without executing the command.\n\n- Prefer workdir over cd'ing around. Change directories in the same call as the commands that need them if a shell-specific sequence requires cd.\n- SSH/Docker workdir uses POSIX paths; a relative path requires a bound POSIX worktree. Explicit remote workdir is refused under a host sandbox policy until backend-native path authorization is available.\n- Prefer dedicated file/search tools or Python for portable file and text operations. Avoid assuming Unix coreutils exist on Windows.\n- For Word/PPT and other binary documents, write the completed output to a staged ordinary local file, then publish it with `write(file_path=..., source_path=...)`. Read the existing target first; `content` and `source_path` cannot be used together.\n- Emit independent commands as parallel tool calls in one turn. When chaining is necessary, use syntax supported by the active host shell.\n- To wait on a background command, call write_stdin with empty chars rather than running sleep.\n- For a long command, pass description (\"Evaluate 100 samples\") so the user can tell what is running. If it works through a known number of items, have it print `##progress <done>/<total> <what>` lines (for example `##progress 45/100 samples`) as it goes; the user sees them as a progress bar. tqdm bars and `Epoch 3/10`-style counters are picked up too.\n- For git, prefer new commits over amending, and never skip hooks (--no-verify) unless explicitly asked.\n\nWhen the sandbox is on, commands have no network and can write only the workspace. On macOS it also blocks GUI windows/apps (tkinter, AppKit/Cocoa, `open`, `osascript`), Metal/GPU acceleration (`whisper-cli`, CoreML), and host process inspection (`ps`, `pgrep`). A command that needs more — git push/pull/fetch/clone, gh, package installs, curl, writes outside the workspace, GUI windows, Metal/GPU tools, or host process inspection — should be called with sandbox_permissions=\"require_escalated\" and a one-sentence justification from the start: the user is asked before it runs and, once approved, it runs outside the sandbox. Do the same when a result says the sandbox blocked a command; never retry a blocked command unchanged.\n",
+    "description": "Execute a host shell command and return its starting directory, output (stdout and stderr together) and exit code. macOS/Linux use bash (sh on a host without it); Windows uses Git Bash when available and otherwise PowerShell. The environment section names the one in use. In bash, echo prints backslash escapes such as \\n as written; use printf for them.\n\nThe call waits up to yield_time_ms (default 30000, at most 30000). A command that is still running then keeps running in the background and the result says `Process running with session ID <id>`: call write_stdin with that session_id and empty chars to wait for more output and the exit code, or with \"\\u0003\" to interrupt it. Use this for servers, watchers and long builds. When a background command ends and you have not seen its exit, you are told in a later message. Set tty=true for programs you will type into (REPLs, prompts; local backend only); without it stdin is closed. When one asks for a password, PIN or one-time code, call request_secure_input with its session_id: the person types it, unseen by you. At most 64 commands run at once per conversation; starting another stops the least recently used one.\n\nEach call starts a new shell subprocess. Use workdir to choose the starting directory for this call only. With workdir omitted, use the currently bound agent worktree directory, or the active backend's default working directory when no worktree is bound. Relative workdir paths are resolved from that worktree (local process directory when unbound), not from the previous command. Paths are literal: no ~ or variable expansion. Directory changes (`cd`) and shell state (exported variables, aliases) do not persist between calls. workdir does not change file-tool paths or grant new filesystem permissions. Invalid or denied directories fail without executing the command.\n\n- Prefer workdir over cd'ing around. Change directories in the same call as the commands that need them if a shell-specific sequence requires cd.\n- SSH/Docker workdir uses POSIX paths; a relative path requires a bound POSIX worktree. Explicit remote workdir is refused under a host sandbox policy until backend-native path authorization is available.\n- Prefer dedicated file/search tools or Python for portable file and text operations. Avoid assuming Unix coreutils exist on Windows.\n- For Word/PPT and other binary documents, write the completed output to a staged ordinary local file, then publish it with `write(file_path=..., source_path=...)`. Read the existing target first; `content` and `source_path` cannot be used together.\n- Emit independent commands as parallel tool calls in one turn. When chaining is necessary, use syntax supported by the active host shell.\n- To wait on a background command, call write_stdin with empty chars rather than running sleep.\n- For a long command, pass description (\"Evaluate 100 samples\") so the user can tell what is running. If it works through a known number of items, have it print `##progress <done>/<total> <what>` lines (for example `##progress 45/100 samples`) as it goes; the user sees them as a progress bar. tqdm bars and `Epoch 3/10`-style counters are picked up too.\n- For git, prefer new commits over amending, and never skip hooks (--no-verify) unless explicitly asked.\n\nWhen the sandbox is on, commands have no network and can write only the workspace. On macOS it also blocks GUI windows/apps (tkinter, AppKit/Cocoa, `open`, `osascript`), Metal/GPU acceleration (`whisper-cli`, CoreML), and host process inspection (`ps`, `pgrep`). A command that needs more — git push/pull/fetch/clone, gh, package installs, curl, writes outside the workspace, GUI windows, Metal/GPU tools, or host process inspection — should be called with sandbox_permissions=\"require_escalated\" and a one-sentence justification from the start: the user is asked before it runs and, once approved, it runs outside the sandbox. Do the same when a result says the sandbox blocked a command; never retry a blocked command unchanged.\n",
     "parameters": {
       "type": "object",
       "properties": {
@@ -338,7 +338,7 @@
   },
   {
     "name": "glob",
-    "description": "Find files matching a glob pattern (like `**/*.py`), sorted by modification time (newest first).\n\n- Use this instead of `find` or `ls` for file discovery.\n- Supports recursive `**` and standard glob syntax.\n- Respects `.gitignore` and skips build/vendor dirs (`node_modules`, `.venv`, `.git`) by default; pass `include_ignored=true` to include ignored/hidden files.\n- `path` defaults to cwd.\n- ALWAYS scope `path` to the smallest known project / target root. Do not glob `$HOME` or `/` — recursive `**` over a home directory walks tens of thousands of files and stalls the turn.",
+    "description": "Find files matching a glob pattern (like `**/*.py`), sorted by modification time (newest first).\n\n- Use this instead of `find` or `ls` for file discovery.\n- Supports `**`, `*`, `?`, `[ab]` and `{a,b}`. A pattern without `/` matches names at any depth.\n- Leaves out ignored files (`.gitignore`), `node_modules`, `.venv` and caches unless `include_ignored=true`. Lists hidden files such as `.github/`, but not `.git`.\n- `path` defaults to cwd.\n- ALWAYS scope `path` to the smallest known project / target root. Do not glob `$HOME` or `/` — recursive `**` over a home directory walks tens of thousands of files and stalls the turn.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -358,7 +358,7 @@
             "boolean",
             "null"
           ],
-          "description": "Include gitignored and hidden files. Default false."
+          "description": "Include ignored files, installed packages and caches. Default false."
         }
       },
       "required": [
@@ -368,7 +368,7 @@
   },
   {
     "name": "grep",
-    "description": "Search file contents for a regular expression or fixed string. Uses ripgrep when available, falls back to a pruned Python regex walker otherwise.\n\n- Pattern is a standard regex (or literal substring with `fixed_strings=true`).\n- `path` defaults to cwd; absolute paths recommended.\n- Output modes: `files_with_matches` (default), `content`, `count`.\n- Supports `file_type`, `context_lines`/`before_context`/`after_context`, `multiline`, `head_limit`, and `offset` pagination.\n- Use `glob` for pure filename matching.",
+    "description": "Search file contents for a regular expression or fixed string. Uses ripgrep when available, falls back to a pruned Python regex walker otherwise.\n\n- Pattern is a standard regex (or literal substring with `fixed_strings=true`).\n- `path` defaults to cwd; absolute paths recommended.\n- Searches the files `glob` lists, without ignored ones unless `include_ignored=true` or `path` names the file.\n- Output modes: `files_with_matches` (default), `content`, `count`.\n- Supports `file_type`, `context_lines`/`before_context`/`after_context`, `multiline`, `head_limit`, and `offset` pagination.\n- Use `glob` for pure filename matching.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -459,6 +459,13 @@
             "null"
           ],
           "description": "Number of leading result lines to skip before head_limit."
+        },
+        "include_ignored": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Also search ignored files, installed packages and caches. Default false."
         }
       },
       "required": [
@@ -609,7 +616,7 @@
   },
   {
     "name": "read",
-    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, on macOS HEIC) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
+    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Word, OpenDocument text and RTF files are read as Markdown lines, presentations (.pptx, .ppt, .odp) as one block per slide with speaker notes (`offset` and `limit` are SLIDES), workbooks (.xlsx, .xls, .ods) as rows with each cell's value and formula, then merged ranges, comments and charts (`cells` picks a sheet and range).\n- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, on macOS HEIC) are shown to you. A large one is scaled down, and the result says its original size; `region` then shows one part in full size.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -640,6 +647,13 @@
             "type": "integer"
           },
           "description": "For an image: [left, top, right, bottom] in pixels of the original, to see that part in full size. Null shows it all."
+        },
+        "cells": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For a workbook: \"Sheet1\", \"A1:F40\" or \"Sheet1!A1:F40\". Null shows every sheet from its first row."
         }
       },
       "required": [
@@ -810,7 +824,7 @@
   },
   {
     "name": "write",
-    "description": "Write content or publish a staged local file to a file on disk, creating it (and any missing parent directories) if it doesn't exist, or overwriting it if it does.\n\n- Paths MUST be absolute.\n- Prefer the `edit` tool for modifying existing files — it sends only the diff and is safer for concurrent edits. Use `write` for new files or full rewrites.\n- For binary documents, stage the completed ordinary local file and pass `source_path`; `content` and `source_path` are mutually exclusive. Sources are limited to 64 MiB.",
+    "description": "Write content or publish a staged local file to a file on disk, creating it (and any missing parent directories) if it doesn't exist, or overwriting it if it does.\n\n- Paths MUST be absolute.\n- Prefer the `edit` tool for modifying existing files — it sends only the diff and is safer for concurrent edits. Use `write` for new files or full rewrites.\n- A new file is UTF-8. A file written anew keeps its byte order mark, and a legacy encoding that the result names.\n- For binary documents, stage the completed ordinary local file and pass `source_path`; `content` and `source_path` are mutually exclusive. Sources are limited to 64 MiB.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -823,7 +837,7 @@
             "string",
             "null"
           ],
-          "description": "Full UTF-8 file contents to write."
+          "description": "Full text of the file to write."
         },
         "source_path": {
           "type": [

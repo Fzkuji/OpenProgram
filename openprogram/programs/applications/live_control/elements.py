@@ -25,6 +25,7 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
     hidden_from_capture,
 )
 
+from . import host, own_page
 from .frames import Frame
 from .macos_capture import read_refused_apps
 
@@ -34,6 +35,10 @@ MAX_ELEMENTS = 60
 OCR_FALLBACK_THRESHOLD = 5
 DEFAULT_WAIT_BUDGET_S = 0.15
 DEFAULT_COOLDOWN_S = 30.0
+# UI Automation answers for a whole window in one request that takes 70 to 600 ms. It starts with the picture, so
+# most of it has passed when the prompt is written.
+WINDOWS_WAIT_BUDGET_S = 0.7
+WINDOWS_COOLDOWN_S = 10.0
 _LABEL_MAX_CHARS = 60
 _BOUNDS_TOLERANCE_PT = 2.0
 
@@ -59,6 +64,9 @@ _INTERACTIVE_ROLES = frozenset({
     "AXDisclosureTriangle",
     "AXColorWell",
     "AXDateField",
+    # The control types UI Automation names on Windows (desktop/windows/controls.py).
+    "button", "check box", "combo box", "edit", "link", "list item", "menu item", "radio button", "slider",
+    "spinner", "split button", "tab item", "tree item",
 })
 _INTERACTIVE_ACTIONS = frozenset({
     "AXPress",
@@ -259,7 +267,12 @@ def _pixel_frame_to_screen_frame(
 
 
 def _default_active_window(frame: Frame | None, target_app: str | None = None) -> WindowTarget | None:
-    if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    if host.windows():
+        from . import windows_desktop
+        return windows_desktop.element_window(target_app, read_refused_apps())
+    if sys.platform != "darwin":
         return None
     try:
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
@@ -287,8 +300,16 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
         _, _, cg, _ = _frameworks()
         rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
         chosen = None
+        # While OpenProgram's page is in front in a browser, the user works in the window below it, as on Windows.
+        below_page = not target_app and own_page.mac_page_in_use(front)
         for row in rows:
-            if int(row.get("kCGWindowOwnerPID", -1)) != pid:
+            if below_page:
+                owner = screen_backend()._owner(int(row.get("kCGWindowOwnerPID", -1)))
+                if owner.own or own_page.mac_page_titled(
+                        owner.pid, str(row.get("kCGWindowName") or ""), owner.bundle, owner.name):
+                    continue
+                pid, bundle, app_name = owner.pid, owner.bundle, owner.name
+            elif int(row.get("kCGWindowOwnerPID", -1)) != pid:
                 continue
             if int(row.get("kCGWindowLayer", 0) or 0) != 0:
                 continue
@@ -323,6 +344,9 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
 
 
 def _default_read_elements(pid: int, window_id: int) -> list[tuple[Any, tuple[float, float, float, float] | None, Any]]:
+    if host.windows():
+        from . import windows_desktop
+        return windows_desktop.read_elements(pid, window_id)
     if sys.platform != "darwin":
         return []
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
@@ -331,6 +355,9 @@ def _default_read_elements(pid: int, window_id: int) -> list[tuple[Any, tuple[fl
 
 
 def _default_inspect_element(element: Any) -> tuple[Any, tuple[float, float, float, float] | None] | None:
+    if host.windows():
+        from . import windows_desktop
+        return windows_desktop.inspect_element(element)
     if sys.platform != "darwin" or element is None:
         return None
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
@@ -371,8 +398,8 @@ class ElementTracker:
         *,
         target_app: str | None = None,
         refused: frozenset[str] | None = None,
-        wait_budget_s: float = DEFAULT_WAIT_BUDGET_S,
-        cooldown_s: float = DEFAULT_COOLDOWN_S,
+        wait_budget_s: float | None = None,
+        cooldown_s: float | None = None,
         max_elements: int = MAX_ELEMENTS,
         ocr_threshold: int = OCR_FALLBACK_THRESHOLD,
         active_window_fn: Callable[[Frame | None, str | None], WindowTarget | None] | None = None,
@@ -383,6 +410,10 @@ class ElementTracker:
     ) -> None:
         self.target_app = target_app
         self.refused: frozenset[str] = read_refused_apps() if refused is None else frozenset(refused)
+        if wait_budget_s is None:
+            wait_budget_s = WINDOWS_WAIT_BUDGET_S if host.windows() else DEFAULT_WAIT_BUDGET_S
+        if cooldown_s is None:
+            cooldown_s = WINDOWS_COOLDOWN_S if host.windows() else DEFAULT_COOLDOWN_S
         self.wait_budget_s = max(0.01, float(wait_budget_s))
         self.cooldown_s = max(0.0, float(cooldown_s))
         self.max_elements = max(1, int(max_elements))
@@ -451,6 +482,15 @@ class ElementTracker:
             if snap is None or not norm:
                 return None
             return snap.by_ref.get(norm)
+
+    def label_at(self, point: tuple[float, float]) -> str:
+        """The label of the smallest known control at a point of the screen, or ""."""
+        with self._lock:
+            entries = self._snapshot.entries if self._snapshot is not None else ()
+        at_point = [entry for entry in entries
+                    if entry.screen_frame[0] <= point[0] < entry.screen_frame[0] + entry.screen_frame[2]
+                    and entry.screen_frame[1] <= point[1] < entry.screen_frame[1] + entry.screen_frame[3]]
+        return min(at_point, key=lambda entry: entry.screen_frame[2] * entry.screen_frame[3]).label if at_point else ""
 
     def peek_window(self) -> WindowTarget | None:
         with self._lock:
@@ -786,7 +826,8 @@ class ElementTracker:
                 return ResolvedTarget(
                     ok=False,
                     ref=norm,
-                    error="refused: target element is AXSecureTextField",
+                    error="refused: target element is "
+                          + ("AXSecureTextField" if entry.raw_role.startswith("AX") else "a password field"),
                 )
             if live_frame is None or live_frame[2] <= 0 or live_frame[3] <= 0:
                 return ResolvedTarget(ok=False, ref=norm, error="target_changed")

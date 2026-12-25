@@ -1,0 +1,46 @@
+<title>Project board: design</title>
+<meta name="description" content="One record of the tasks of a project, how a task is run and ended, and how its state is kept true.">
+<meta name="covers" content="openprogram/programs/tools/planning/work_board openprogram/state/store/project/work_board.py openprogram/interfaces/server/routes/project_board.py">
+<h1>Project board: design</h1>
+<p>How it is used: <a href="../../../../capabilities/project-board.html">Project board</a>. This page names the parts and the rules between them.</p>
+
+<h2>Parts</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Task</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">state/store/project/work_board.py</code></th><td>The record: tasks, order, dependencies, events, claims and limits in one SQLite file per project. It is made with the first task</td></tr>
+<tr><th scope="row"><code translate="no">work_board/tasks.py</code></th><td>Changes that need no Worker: add, edit, order, split, remove, limits. A refusal is a <code translate="no">BoardError</code> with a code</td></tr>
+<tr><th scope="row"><code translate="no">work_board/runs.py</code></th><td>Start, end, stop, accept, send back, the queue and the coordinator</td></tr>
+<tr><th scope="row"><code translate="no">work_board/service.py</code></th><td>The one interface for clients: <code translate="no">view</code> and <code translate="no">act</code>. It turns the stored status into the state that is shown</td></tr>
+<tr><th scope="row"><code translate="no">work_board_manage</code></th><td>The same actions as a tool for agents, in the project of their conversation. The claim actions for external workers use the same tasks</td></tr>
+</tbody>
+</table>
+<p>The web page, the terminal interface and the command line call <code translate="no">/api/projects/ID/board</code>. Every change signals the topic <code translate="no">project_board</code>, and open windows read the board again.</p>
+
+<h2>Where a task runs</h2>
+<table class="grid">
+<thead><tr><th scope="col">Started by</th><th scope="col">Runs as</th><th scope="col">Result goes to</th></tr></thead>
+<tbody>
+<tr><th scope="row">A person, or the automatic start</th><td>A conversation of its own, in a worktree from the worktree manager</td><td>The board</td></tr>
+<tr><th scope="row">An agent</th><td>A background sub-agent of that agent, with its permissions and limits</td><td>The board, and the agent as a notice</td></tr>
+<tr><th scope="row">An agent that takes the task</th><td>The agent's own conversation</td><td>The board, when the agent reports</td></tr>
+</tbody>
+</table>
+
+<h2>Rules</h2>
+<ul>
+<li><strong>One start</strong>: status, dependencies and the number of running tasks are checked in the transaction that marks the task as started. Two windows cannot start it twice.</li>
+<li><strong>End of a run</strong>: the hook <code translate="no">execution_terminal</code> looks up the task by its conversation, and only then does work. It is ignored while the Worker stops.</li>
+<li><strong>Missed ends</strong>: reading the board compares its running tasks with the executions. This corrects the state after a restart or a deleted conversation, without work at the start of the Worker. The same read goes on with the queue, gives back the tasks of claims that have expired, and marks a task as interrupted whose conversation was still being opened when the Worker ended.</li>
+<li><strong>Parts</strong>: a split task waits for its parts, and they wait for what it waits for. A dependency under which a part would wait for its own whole is refused like any other circle.</li>
+<li><strong>Cost</strong>: the runs of a board share one tracker of the <a href="agent-collaboration.html">sub-agent limits</a>. It is checked before each model request.</li>
+<li><strong>Acceptance</strong>: the merge comes first, and a conflict leaves both the project and the task as they were. A worktree with a commit or a change is never removed by itself (<code translate="no">holds_work</code>), and accepting removes one only when it is merged or holds nothing.</li>
+<li><strong>API keys</strong>: a key with <code translate="no">projects:write</code> changes tasks. It cannot start, stop, accept or change limits, because work runs as the owner of the computer. Tasks it adds, edits or splits wait for a person even with the automatic start. The claim routes refuse a task the board runs, and metadata of the board itself.</li>
+</ul>
+
+<h2>Implementation status</h2>
+<ul>
+<li>The iOS app has no board. It shows the conversations of the tasks; the phone layout of the web page has the complete board.</li>
+<li>An outside agent reports its use at the end of a turn, so the cost limit holds before and after such a turn, not during it.</li>
+<li>A board belongs to one project. There is no view across projects, and tasks have no due dates; <a href="../../../../capabilities/reminders.html">reminders</a> and scheduled tasks cover those.</li>
+</ul>

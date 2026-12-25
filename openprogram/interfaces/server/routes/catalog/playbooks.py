@@ -8,21 +8,11 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.interfaces.server.rbac import authorize_route_actor, caller_tenant
 from openprogram.runtime.evals.playbook_distiller import PlaybookDistiller
-from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.playbook_store import get_playbook_store, render_skill_markdown
 
 _MAX_PLAYBOOK_BODY_BYTES = 256 * 1024
-
-
-def _caller_tenant(actor: dict[str, Any] | None) -> tuple[str, str | None, bool]:
-    if not isinstance(actor, dict):
-        return "default", None, True
-    ws = str(actor.get("workspace_id") or "default").strip() or "default"
-    org = str(actor.get("org_id")).strip() if isinstance(actor.get("org_id"), str) and actor.get("org_id").strip() else None
-    unrestricted = actor.get("speaker_kind") not in SCOPED_SPEAKER_KINDS or "*" in (actor.get("scopes") or ())
-    return ws, org, unrestricted
 
 
 def _authorize_any(request: Request, *scopes: str) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -76,7 +66,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:write", "executions:write", "workflows:run")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -162,7 +152,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         st = get_playbook_store()
         if query and query.strip():
             rows = await asyncio.to_thread(
@@ -186,7 +176,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:write", "executions:write")
         if err is not None:
             return err
-        ws, org, unrestricted = _caller_tenant(actor)
+        ws, org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -221,7 +211,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         pb = await asyncio.to_thread(
             get_playbook_store().get_playbook,
             playbook_id,
@@ -236,7 +226,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         deleted = await asyncio.to_thread(
             get_playbook_store().delete_playbook,
             playbook_id,
@@ -251,7 +241,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:write", "executions:write")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -296,7 +286,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:write", "executions:write", "workflows:run")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         body, jerr = await _json_obj(request)
         if jerr is not None:
             return jerr
@@ -334,7 +324,7 @@ def register(app) -> None:
         actor, err = _authorize_any(request, "evals:read", "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
         tel = await asyncio.to_thread(
             get_playbook_store().telemetry,
             playbook_id,

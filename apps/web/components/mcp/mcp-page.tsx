@@ -36,6 +36,7 @@ import {
 } from "./mcp-detail-view";
 import { EditDialog, type EditTarget } from "./mcp-edit-dialog";
 import { confirmAction } from "@/components/ui/confirm-dialog";
+import { reasonText } from "./mcp-words";
 import { MCP_SERVERS_KEY, mcpDetailKey, readMcpDetail, readMcpServers } from "./mcp-reads";
 
 export function McpPage({
@@ -108,6 +109,13 @@ export function McpPage({
     };
   }, [reload]);
 
+  // An action that connects a server lasts until the user has signed in: the
+  // page to do it on is shown meanwhile. Only such servers are taken over.
+  async function showSignIns(signal: AbortSignal) {
+    const list = await readMcpServers().catch(() => []);
+    if (!signal.aborted) list.filter((server) => server.sign_in_url).forEach(upsertServer);
+  }
+
   // The Worker says when a server connects, drops, fails or is added or
   // removed. A change during an action waits for it to end: the action
   // upserts its own result, and a list read inside a restart's stop→spawn
@@ -116,7 +124,7 @@ export function McpPage({
   useChanged("mcp", () => {
     const signal = lifetime.current?.signal;
     if (!signal) return;
-    if (busyRef.current !== null) { changedWhileBusy.current = true; return; }
+    if (busyRef.current !== null) { changedWhileBusy.current = true; return showSignIns(signal); }
     return reload(signal);
   });
   useEffect(() => {
@@ -161,15 +169,17 @@ export function McpPage({
   }, [selected, fetchDetail]);
 
   async function runAction(action: Exclude<BusyAction, null>, fn: () => Promise<void>) {
+    cancelledAction.current = false;
     setBusy(action);
     setActionErr(null);
     try {
       await fn();
     } catch (e) {
+      if (cancelledAction.current) return;
       // A restart that failed answers with a code, not a sentence.
       setActionErr((e as Partial<HttpError> | null)?.code === "mcp_runtime_restart_failed"
         ? text("The server could not be restarted.", "这个服务无法重启。")
-        : e instanceof Error ? e.message : String(e));
+        : reasonText(text, e instanceof Error ? e.message : String(e)));
     } finally {
       setBusy(null);
     }
@@ -214,10 +224,22 @@ export function McpPage({
       await refreshDetail(name);
     });
   }
+  // The action that waits for this connection answers a conflict, which is
+  // what was asked for.
+  const cancelledAction = useRef(false);
+  async function doCancel(name: string) {
+    cancelledAction.current = busyRef.current !== null;
+    try {
+      await jsonFetch(`/api/mcp/servers/${encodeURIComponent(name)}/auth/cancel`, { method: "POST" });
+    } catch (e) {
+      setActionErr(e instanceof Error ? e.message : String(e));
+    }
+    await reload(lifetime.current?.signal);
+  }
   async function doDelete(name: string) {
     if (!(await confirmAction({
       title: text(`Remove MCP server "${name}"?`, `移除 MCP 服务器“${name}”？`),
-      description: text("Config will be deleted.", "配置会被删除。"),
+      description: text("Its configuration and sign-in will be deleted.", "它的配置和登录信息会被删除。"),
       confirmLabel: text("Remove", "移除"),
       destructive: true,
     }))) return;
@@ -252,10 +274,15 @@ export function McpPage({
       oauthClientSecret: "",
       hasStoredClientSecret: !!s.auth?.has_client_secret,
       oauthRedirectPort: s.auth?.redirect_port || 0,
+      oauthRedirectHost: s.auth?.redirect_address ? new URL(s.auth.redirect_address).hostname : undefined,
       enabled: s.enabled,
       timeout_seconds: s.timeout_seconds,
       toolTimeout: s.tool_timeout_seconds == null ? "" : String(s.tool_timeout_seconds),
       alwaysLoad: !!s.always_load,
+      keepRunning: !!s.keep_running,
+      idleMinutes: s.idle_minutes == null ? "" : String(s.idle_minutes),
+      projects: s.projects ?? [],
+      cwd: s.cwd ?? "",
     });
   }
   function openAdd() {
@@ -285,14 +312,17 @@ export function McpPage({
       // flip this on for a small focused server whose tools the model
       // uses every turn (e.g. drawio) so its 3-5 schemas are immediate.
       alwaysLoad: false,
+      keepRunning: false,
+      idleMinutes: "",
     });
   }
 
   const selectedServer = servers.find((s) => s.name === selected) || null;
-  const readyCount = servers.filter((server) => server.ready).length;
+  const readyCount = servers.filter((server) => server.ready || server.standby).length;
   const issueCount = servers.filter((server) => server.enabled && !!server.error && server.error !== "disabled").length;
   const stateLabelFor = (label: string) => text(label, {
     ready: "就绪",
+    standby: "使用时启动",
     disabled: "已禁用",
     error: "错误",
     starting: "启动中",
@@ -346,6 +376,9 @@ export function McpPage({
           <div className={shared.body}>
             <CatalogPanel
               existingNames={new Set(servers.map((server) => server.name))}
+              servers={servers}
+              onChanged={() => reload(lifetime.current?.signal)}
+              onOpen={setSelected}
               query={filterValue}
               onInstalled={async (name) => {
                 await reload(lifetime.current?.signal);
@@ -375,7 +408,7 @@ export function McpPage({
                     compact
                     icon={<PlugZapIcon size={20} />}
                     title={text("No external MCP servers yet", "还没有外部 MCP 服务器")}
-                    description={text("Add a server, or install one from Discover, to make its tools available.", "添加服务器，或在“发现”中安装，即可使用其工具。")}
+                    description={text("Connect a service or install a server in Discover, or add one yourself, to make its tools available.", "在“发现”中连接服务或安装服务器，或者自行添加，即可使用其工具。")}
                   />
             ) : (
               shownServers.map((s) => {
@@ -428,7 +461,8 @@ export function McpPage({
             {selectedServer && <DetailView
               server={selectedServer}
               detail={detail}
-              onRestart={() => void doRestart(selectedServer.name)}
+              onChanged={(server) => { upsertServer(server); void refreshDetail(server.name); }}
+              onCancel={() => void doCancel(selectedServer.name)}
             />}
           </div>
           {selectedServer && (
@@ -480,6 +514,7 @@ export function McpPage({
       {editing !== null && (
         <EditDialog
           target={editing}
+          servers={servers}
           onClose={() => setEditing(null)}
           onSaved={async (newName) => {
             setEditing(null);

@@ -97,6 +97,7 @@ def _scan() -> None:
     """Walk installed plugins, fill ``_available``. Catches errors
     per-plugin so one bad source doesn't block the whole scan."""
     from openprogram.extensions.plugins.loader import list_plugins
+    from openprogram.extensions.plugins.paths import npm_package
     new: dict[str, dict[str, str]] = {}
     for p in list_plugins():
         if not p.enabled or not p.loaded:
@@ -106,7 +107,7 @@ def _scan() -> None:
         latest: str | None = None
         try:
             if src == "npm":
-                latest = _check_npm(p.name, current)
+                latest = _check_npm(npm_package(p.manifest.root), current)
             # git / path sources have no reliable upstream-version
             # concept — skip.
         except Exception:

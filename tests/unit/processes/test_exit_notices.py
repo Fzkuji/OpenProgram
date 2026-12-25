@@ -114,6 +114,19 @@ def test_the_notice_turn_reuses_the_last_chat_request(store, runtime):
     assert call["trusted_actor"] == {"speaker_kind": "human"}
 
 
+def test_the_notice_of_a_tool_call_carries_the_images_of_its_result(store, runtime, tmp_path):
+    from PIL import Image
+
+    drawn = tmp_path / "drawn.png"
+    Image.new("RGB", (4, 3), "red").save(drawn)
+    record = _exited(store)
+    store.update(record["id"], images=[{"path": str(drawn), "mime": "image/png"},
+                                       {"path": str(tmp_path / "gone.png"), "mime": "image/png"}])
+    notices.sweep(store)
+    (attached,) = runtime.admitted[0]["payload"]["request"]["attachments"]
+    assert (attached["type"], attached["path"]) == ("image", str(drawn)) and attached["data"]
+
+
 def test_a_conversation_without_a_chat_is_not_notified(store, runtime):
     record = _exited(store)
     runtime.executions.chat = False
@@ -229,3 +242,16 @@ def test_deliver_drops_notice_and_releases_slot_if_cancelled_before_reserve(stor
     assert runtime.admitted == []
     assert store.get(record["id"])["reported"] is True
     assert calls == [("reserve", "conversation"), ("release", "conversation")]
+
+
+def test_a_background_tool_call_hands_over_its_result(store, runtime):
+    record = store.create(session_id="conversation", execution_id=None, tool_call_id=None,
+                          command="tracker__sync {}", cwd=None, backend_id="mcp")
+    store.append_output(record["id"], b"first row\n" + b"x" * 30_000 + b"\n")
+    store.update(record["id"], status="exited", exit_code=1, ended_at=record["started_at"] + 90, background=True,
+                 kind="mcp", mcp={"server": "tracker", "tool": "sync", "task_id": None})
+    notices.sweep(store)
+    (call,) = runtime.admitted
+    text = call["payload"]["request"]["user_text"]
+    assert "server: tracker" in text and "tool: sync" in text and "status: failed after 90 s" in text
+    assert "first row" in text and "more characters" in text and len(text) < 21_000

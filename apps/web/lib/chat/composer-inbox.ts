@@ -33,6 +33,8 @@ export function onComposerFiles(listener: () => void): () => void {
 export interface QueuedComposerPrompt {
   text: string;
   autoSend?: boolean;
+  /** Pictures sent with the text. */
+  files?: File[];
 }
 
 const waitingPrompts = new Map<string, QueuedComposerPrompt[]>();

@@ -39,7 +39,7 @@ from typing import Any
 from openprogram.runtime.agent.tool_execution import ToolReturn
 from openprogram.programs._host.runtime import function
 from openprogram.programs._authoring import guides, prechecks
-from openprogram.runtime.permissions import tool_profiles
+from openprogram.runtime.permissions import site_rules, tool_profiles
 
 from .code_mode import calls as code_mode
 from . import errors
@@ -51,6 +51,7 @@ from .context import NAME, operator
 from .type_guides import _provider_of, _register_guides, _target_guides
 from . import context
 from . import devices
+from . import site_access
 from . import trace
 
 
@@ -329,6 +330,12 @@ def rule_aliases(call: Any) -> tuple[str, ...]:
     return asked.also if asked is not None else ()
 
 
+def earlier_rule_keys(call: Any) -> tuple[str, ...]:
+    """``rule_key`` as it was before the device's entries were merged; every rule holds for it too."""
+    asked = approval(call)
+    return asked.earlier if asked is not None else ()
+
+
 def requires_approval(**call: Any) -> bool | str:
     asked = approval(call)
     return asked.shown if asked is not None and asked.shown else False
@@ -368,6 +375,15 @@ def evaluates(call: Any) -> bool:
     """A call that runs page JavaScript: part of operating its browser, refused where nobody attends."""
     found = facts(call)
     return found is not None and found.runs and not found.code and found.provider.runs_page_script(found.steps)
+
+
+def sites(call: Any) -> tuple[site_rules.Site, ...]:
+    """The web addresses a call opens, reads or acts on, for the owner's rules per website."""
+    found = facts(call)
+    if found is None or not found.runs:
+        return ()
+    session = context._session_id()
+    return site_access.planned(found.provider, found.subject, found.steps, found.code, session, operator(session))
 
 
 def _check_cancelled() -> None:
@@ -479,6 +495,11 @@ def _run(call: dict, session: str, active: trace.Trace) -> ToolReturn:
     # Code builds its own call from its timeout.
     call = Call(conversation=session, agent=agent, deadline=time.monotonic() + registry.FINISH_SECONDS,
                 check_cancelled=_check_cancelled)
+    if provider.family == "browser" and not code:
+        # Code checks each of its steps itself.
+        from openprogram.runtime.agent.turns.request import get_turn_request
+        call.sites = site_rules.gates(NAME, session, get_turn_request())(
+            site_access.planned(provider, subject, steps, False, session, agent))
     with ExitStack() as held:
         try:
             # Refused when the machine was switched off or removed since the target was resolved.
@@ -585,6 +606,11 @@ def _has_active_conversation_turn(session: str, ending_execution: str, store: An
     return False
 
 
+def _loaded(name: str) -> Any:
+    """The module of this package if a call has used it, else None: a turn that used no computer loads nothing."""
+    return sys.modules.get(f"{__package__}.{name}")
+
+
 def run_ended(session: str, execution: str) -> None:
     """A run of a conversation ended: its code interpreter stops, and when it ran as an agent of its own
     (a job), what the providers kept for that agent is closed. The conversation's own turns share one
@@ -601,13 +627,13 @@ def run_ended(session: str, execution: str) -> None:
             and not registry.agent_running(session, session)
             and not _has_active_conversation_turn(session, execution, store)
         ):
-            from .desktop.macos import computer as macos_computer
-            active = getattr(macos_computer, "_BACKEND", None)
+            active = getattr(_loaded("desktop.macos.computer"), "_BACKEND", None)
             if active is not None:
                 active.release_turn(session)
         # A Mac OpenProgram unlocked for this conversation's turn locks again.
-        from .desktop.macos import locked_use
-        locked_use.release(execution)
+        if _loaded("desktop.macos.locked_use") is not None:
+            from .desktop.macos import locked_use
+            locked_use.release(execution)
 
 
 def _released(*, machine: str | None = None, conversation: str | None = None) -> None:
@@ -667,9 +693,11 @@ tool_profiles.register(NAME, tool_profiles.ToolProfile(
     approval=lambda call: approval(call),
     rule_key=lambda call: rule_key(call),
     rule_aliases=lambda call: rule_aliases(call),
+    earlier_rule_keys=lambda call: earlier_rule_keys(call),
     page_surface=lambda call: page_surface(call),
     resolves=lambda call: facts(call) is not None,
+    sites=lambda call: sites(call),
 ))
 
 
-__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "system_access"]
+__all__ = ["DESCRIPTION", "Facts", "MAX_STEPS", "approval", "authority", "computer_use", "earlier_rule_keys", "evaluates", "facts", "page_surface", "page_surface_call", "requires_approval", "rule_aliases", "rule_key", "run", "run_ended", "sites", "system_access"]

@@ -32,12 +32,12 @@ from __future__ import annotations
 
 import functools
 import os
-import re
 import stat
 from pathlib import Path
 from typing import Iterable, Optional
 
 from openprogram.host._platform.filesystem import drive_path, renamed_by_windows
+from openprogram.state.files.secret_names import is_secret_name
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +106,10 @@ def _bound_project_dir(session_id: str | None) -> list[Path]:
     path = getattr(proj, "path", None)
     if not path:
         return []
+    from openprogram.state.store.project.project_store import folder_is_here
+    # A folder on another machine: one of the same path here is not the project's.
+    if not folder_is_here(proj):
+        return []
     p = Path(os.path.expanduser(str(path)))
     return [p.resolve()] if p.is_dir() else []
 
@@ -124,15 +128,6 @@ class WorkdirRoot(Path):
     roots of their own.
     """
 
-    _SECRET_SUFFIXES = frozenset({
-        ".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
-        ".gpg", ".asc", ".ppk", ".ovpn",
-    })
-    _SECRET_NAMES = re.compile(
-        r"^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?|credentials?|secrets?"
-        r"|tokens?|passwords?)(\.[a-z0-9]+)?$",
-        re.IGNORECASE,
-    )
     _APP_DATA = frozenset({"library", "appdata"})
 
     def admits(self, target: Path) -> bool:
@@ -143,9 +138,8 @@ class WorkdirRoot(Path):
         if any(part.startswith(".") or part.lower() in self._APP_DATA
                for part in parts):
             return False
-        name = target.name
-        if (target.suffix.lower() in self._SECRET_SUFFIXES
-                or self._SECRET_NAMES.match(name)):
+        # An .asc file can be a key of GnuPG, and elsewhere a text in AsciiDoc.
+        if is_secret_name(target.name) or target.suffix.lower() == ".asc":
             return False
         state = _state_dir()
         if state is not None and (target == state or target.is_relative_to(state)):
@@ -282,6 +276,12 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
     # A file an ``@name/...`` mention attached from a directory reference.
     from openprogram.state.directory_references import list_references
     roots.extend(Path(item.path) for item in list_references())
+    # A file the user opened from the Explorer, outside every project.
+    from openprogram.state import opened_files
+    roots.extend(opened_files.readable())
+    # The files of a knowledge collection, which a reply links to.
+    from openprogram.state.knowledge.collections import viewer_paths
+    roots.extend(viewer_paths())
     return roots
 
 
@@ -401,6 +401,28 @@ def resolve_session_attachment(
             return moved
     target = resolve_within(path, roots)
     return target if target is not None and (allow_missing or target.is_file()) else None
+
+
+def kept_file(path: str | os.PathLike, session_id: str | None) -> Optional[Path]:
+    """A file conversation ``session_id`` itself keeps (an attachment of a message), or None.
+
+    It is on this computer also when the conversation works on another machine.
+    """
+    folders = _session_repo_candidates(session_id) if session_id else []
+    return resolve_session_attachment(path, session_id, [folder / "files" for folder in folders]) if folders else None
+
+
+#: The field of a conversation on another machine that names the files and folders of this computer attached to it by
+#: their place, which are not copied: ``{absolute path: true}``. Only a message the owner sends from a client adds one.
+ATTACHED_HERE = "attached_here"
+
+
+def attached_here(path: str | os.PathLike, session_id: str | None) -> Optional[Path]:
+    """What ``path`` names of the files and folders in ``ATTACHED_HERE``, or None."""
+    attached = _session_meta(session_id).get(ATTACHED_HERE) if session_id else None
+    if not isinstance(attached, dict) or not attached:
+        return None
+    return resolve_within(drive_path(path), [Path(str(place)).resolve() for place in attached])
 
 
 def sendable_roots(session_id: str | None = None) -> list[Path]:

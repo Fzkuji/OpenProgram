@@ -38,6 +38,7 @@ run that started it.
 from __future__ import annotations
 
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -267,8 +268,29 @@ def duration_words(seconds: float) -> tuple[str, str]:
     return (f"{hours} h {rest} min", f"{hours} 小时 {rest} 分") if rest else (f"{hours} h", f"{hours} 小时")
 
 
+def _limit_reason(limit: Mapping[str, Any]) -> dict[str, str]:
+    """That a usage limit ended the run, and whether it is run again
+    (``conversation/limit_continuation.py``)."""
+    state = limit.get("state")
+    if state == "waiting" and limit.get("continues_at"):
+        at = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(limit["continues_at"])))
+        return {"en": f"It met a usage limit and runs again at {at}.", "zh": f"遇到用量限制，将在 {at} 重新运行。"}
+    why = {
+        "off": ("continuing after a usage limit is off in Settings", "设置中已关闭用量限制后的自动继续"),
+        "cancelled": ("running it again was cancelled", "已取消重新运行"),
+        "stopped": (f"it was run again {limit.get('max_in_a_row')} times in a row",
+                    f"已连续重新运行 {limit.get('max_in_a_row')} 次"),
+        "expired": ("OpenProgram was not running when the limit reset", "限制重置时 OpenProgram 没有运行"),
+        "failed": ("it could not be started again", "未能重新启动"),
+    }.get(str(state))
+    if why is None:
+        return {"en": "It met a usage limit.", "zh": "遇到用量限制。"}
+    return {"en": f"It met a usage limit and waits for its next time: {why[0]}.",
+            "zh": f"遇到用量限制，等待下一次触发：{why[1]}。"}
+
+
 def failure_reason(outcome: str, reason_code: str | None, seconds: float | None,
-                   note: str | None = None) -> dict[str, str] | None:
+                   note: str | None = None, limit: Mapping[str, Any] | None = None) -> dict[str, str] | None:
     """One sentence of why a run did not finish or could not check, in English
     and Chinese; a run's own words stay in the language it wrote them in."""
     if outcome == "unable":
@@ -276,13 +298,15 @@ def failure_reason(outcome: str, reason_code: str | None, seconds: float | None,
         return {"en": text or "It could not do its check.", "zh": text or "没能完成检查。"}
     if outcome not in UNFINISHED:
         return None
+    if limit and outcome == "failed":
+        return _limit_reason(limit)
     en_took, zh_took = duration_words(seconds) if seconds is not None else ("", "")
     after_en = f" after {en_took}" if en_took else ""
     after_zh = f"运行 {zh_took} 后" if zh_took else ""
     code = reason_code or ""
     if code == "agent_runner_error":
         return {"en": f"The agent runner stopped with an error{after_en}.",
-                "zh": f"智能体运行器出错，{after_zh}停止。" if after_zh else "智能体运行器出错，运行停止。"}
+                "zh": f"Agent 运行器出错，{after_zh}停止。" if after_zh else "Agent 运行器出错，运行停止。"}
     if code == "time_limit":
         return {"en": f"It reached its time limit and was stopped{after_en}.",
                 "zh": f"到了运行时长上限，{after_zh}被停止。" if after_zh else "到了运行时长上限，被停止。"}
@@ -317,6 +341,8 @@ class TaskRun:
     reason_code: str | None
     outcome: str
     note: str | None = None
+    #: What becomes of a run a usage limit ended (``limit_continuation.view``).
+    limit: Mapping[str, Any] | None = None
 
     @property
     def unfinished(self) -> bool:
@@ -331,7 +357,7 @@ class TaskRun:
             "status": self.status,
             "reason_code": self.reason_code,
             "outcome": self.outcome,
-            "reason": failure_reason(self.outcome, self.reason_code, seconds, self.note),
+            "reason": failure_reason(self.outcome, self.reason_code, seconds, self.note, self.limit),
             "cost": cost,
         }
 
@@ -466,6 +492,8 @@ def read_runs(session_id: str, store: Any = None, index: Any = None) -> dict[str
     tasks = run_tasks(index, anchors)
     ended = {status.value for status in TERMINAL_EXECUTION_STATUSES}
     recorded = _recorded_runs(set(tasks.values()))
+    from openprogram.runtime.conversation import limit_continuation
+    limits = limit_continuation.of_conversation(session_id)
     always_on: list[bool] = []
     runs: dict[str, list[TaskRun]] = {}
     for record in records:
@@ -490,6 +518,7 @@ def read_runs(session_id: str, store: Any = None, index: Any = None) -> dict[str
             execution_id=record.execution_id, task_id=task_id, started_at=float(record.created_at or 0.0),
             ended_at=float(record.terminal_at) if record.terminal_at is not None else None,
             status=status, reason_code=record.reason_code, outcome=outcome, note=note,
+            limit=limits.get(record.execution_id),
         ))
     for listed in runs.values():
         listed.sort(key=lambda run: run.started_at, reverse=True)

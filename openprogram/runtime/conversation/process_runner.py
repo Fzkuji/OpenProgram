@@ -484,6 +484,7 @@ def _child_entry(
     if answer_queue is not None:
         try:
             from openprogram.runtime.agent.questions import get_question_registry
+            from openprogram.runtime.permissions.approvals import secure_input
             from openprogram.host.resources import desktop_link
 
             parent_request, handle_webtab_answer = _new_child_webtab_bridge(
@@ -501,6 +502,8 @@ def _child_entry(
                     if msg is None:  # shutdown sentinel
                         return
                     if handle_webtab_answer(msg) or to_worker.handle_message(msg):
+                        continue
+                    if secure_input.from_parent(msg, event_queue.put):
                         continue
                     try:
                         qid = msg.get("id")
@@ -1178,6 +1181,8 @@ def run_agent_method_in_subprocess(
     progress = _ChildProgress()
     from openprogram.runtime.execution.worker_calls import WorkerCallServer
     worker_call_server = WorkerCallServer(answer_queue, p.is_alive)
+    from openprogram.runtime.permissions.approvals.secure_input import ChildForms
+    child_forms = ChildForms(answer_queue.put)
 
     def _handle(env) -> None:
         if prepared_process.note_modules(env):
@@ -1187,7 +1192,7 @@ def run_agent_method_in_subprocess(
         except Exception:
             # Progress is diagnostic; the event is still handled below.
             _log.debug("child progress not recorded for execution %s", eid, exc_info=True)
-        if worker_call_server.handle_message(env):
+        if worker_call_server.handle_message(env) or child_forms.answered(env):
             return
         if isinstance(env, dict) and env.get("__op_webtab__"):
             data = env.get("data") or {}
@@ -1232,6 +1237,7 @@ def run_agent_method_in_subprocess(
                 attempt_id=attempt_id,
                 generation=generation,
                 producer_id=f"process:{p.pid}",
+                forms=child_forms,
             )
             return
         if isinstance(env, dict) and env.get("__op_function_admitted__"):

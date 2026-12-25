@@ -11,10 +11,19 @@ export const CHANNEL_BINDINGS_URL = "/api/channels/bindings";
 export const CHANNEL_ACCESS_URL = "/api/channels/access";
 export const SEARCH_PROVIDERS_URL = "/api/search-providers/list";
 export const SETTINGS_URL = "/api/settings";
+export const AUTO_MODELS_URL = "/api/models/auto";
 export const MEMORY_STATUS_URL = "/api/memory/status?settings=true";
 export const VOICE_STATUS_URL = "/api/voice/status";
 export const FEATURES_URL = "/api/features";
 export const IMPORT_CANDIDATES_URL = "/api/sessions/import/candidates";
+export const APP_IMPORT_URL = "/api/app-import";
+export const APP_IMPORT_PREVIEW_URL = "/api/app-import/preview";
+export const APP_IMPORT_HISTORY_URL = "/api/app-import/history";
+export const APP_IMPORT_UNDO_URL = "/api/app-import/undo";
+export const BACKUPS_URL = "/api/backups";
+export const STORAGE_URL = "/api/storage";
+export const PROJECT_SNAPSHOTS_URL = "/api/project-snapshots";
+export const REQUEST_REDACTION_URL = "/api/request-redaction";
 export const SYSTEM_VERSION_URL = "/api/system/version";
 export const PROVIDER_STATUS_URL = "/api/providers/status";
 export const PROVIDERS_DETECTED_URL = "/api/providers/detected";
@@ -53,8 +62,9 @@ export function harnessSessionUrl(agent: string, id: string): string {
 /** Every page's reads, started as Settings opens: one task per address, ordered
  *  lightweight-first so bounded prefetching warms quick tabs first without
  *  clogging the Worker or browser connection pool. Import is left out: it
- *  scans the disk for other agents' conversations, so it reads on its own
- *  page only. */
+ *  scans the disk for other agents' conversations and setup, so it reads on
+ *  its own page only. So do the backups, the storage and the shared links,
+ *  which are opened seldom. */
 export function settingsPrefetchReads(now = Date.now()): Array<() => Promise<void>> {
   const usage = usageUrls(now);
   return [

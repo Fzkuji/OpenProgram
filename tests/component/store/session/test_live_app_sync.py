@@ -207,6 +207,7 @@ def test_a_turn_sent_here_waits_for_the_apps_own_turn(monkeypatch) -> None:
     from openprogram.state.store.session.external_import import claude_live
 
     turn = engine.ClaudeTurn.__new__(engine.ClaudeTurn)
+    turn.machine = None
     turn.req = type("Req", (), {"session_id": "local_x"})()
     turn.cancel_event = threading.Event()
     monkeypatch.setattr(engine.handoff, "read_records", lambda db, sid, provider: {"main": {"thread_id": "cli-1"}})

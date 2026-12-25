@@ -97,6 +97,9 @@ DEFAULT_TOOLS: list[str] = [
     # user (chip in web chat, native upload on a chat platform).
     # Hidden by ``unsafe_in`` wherever there is no attachment channel.
     "send_file",
+    # A password, PIN or one-time code the person types into a page's field or
+    # a command, unseen by the agent. Deferred below: a sign-in is rare.
+    "request_secure_input",
     # Speaking in a chat channel on the agent's own initiative: the only
     # voice of an ambient room event, hidden outside channel sources.
     "chat_send",
@@ -143,6 +146,11 @@ DEFAULT_TOOLS: list[str] = [
     # "Do this every Monday": turns the work just done into a Skill and,
     # optionally, a waking reminder. Deferred below; asked for rarely.
     "save_routine",
+    # Runs the project's web server and looks at its page. Deferred below;
+    # the prompt names it while a preview runs.
+    "project_preview",
+    # A whole document in another language, in parts. Deferred below; asked for rarely.
+    "translate_document",
     # The loader of the deferred tools above: a set that names them without
     # it would list tools nothing can load.
     "tool_search",
@@ -156,6 +164,8 @@ DEFAULT_TOOLS: list[str] = [
 # 入选标准：schema 大 + 调用频率低。四个大头合计 ~2.5k token，占常驻 ~7.9k 的三分之一，
 # 而绝大多数会话一次都不调它们。
 DEFERRED_DEFAULT_TOOLS: set = {
+    # A document in another language is asked for rarely; its catalog line says when.
+    "translate_document",
     *MEMORY_TOOL_NAMES,
     "scheduler",
     # 644 tok。只在 plan mode 内有意义；plan 提示块已指名要调它。
@@ -168,6 +178,9 @@ DEFERRED_DEFAULT_TOOLS: set = {
     "skill",
     # Saving a routine is rare; its catalog line says when to load it.
     "save_routine",
+    "project_preview",
+    # The browser guide and the shell's tools name it where a sign-in shows up.
+    "request_secure_input",
     # A step moves on with a real call's ``task_progress`` (todo/progress.py);
     # resident, the model sent it alone in half the measured replies.
     # ``task_start`` stays resident: deferred, the model loaded it and still
@@ -193,7 +206,7 @@ DEFERRED_DEFAULT_TOOLS: set = {
 # 这是治「exec 默认全塞 ~14000 token」的唯一旋钮 —— 保守取，宁多勿缺。
 RESIDENT_TOOLS: set = (
     (set(DEFAULT_TOOLS) - DEFERRED_DEFAULT_TOOLS)
-    | {"read_conversation"}
+    | {"read_conversation", "search_knowledge"}
 )
 
 
@@ -238,7 +251,8 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
         "includes": [],
     },
     "research": {
-        "tools":    ["web_search", "web_fetch", "pdf", "image_analyze"],
+        "tools":    ["web_search", "web_fetch", "pdf", "image_analyze",
+                     "research_plan", "research_sources", "research_report"],
         "includes": ["default"],
     },
     "coding": {

@@ -295,7 +295,7 @@ class _Reply:
 
 def _calls(message: AssistantMessage) -> list[dict[str, Any]]:
     return [{"id": cv.client_tool_call_id(None, block.id, prefix=f"call_{i}_", max_len=64),
-             "function": {"index": i, "name": block.name, "arguments": block.arguments or {}}}
+             "function": {"index": i, "name": block.name, "arguments": cv.object_arguments(block)}}
             for i, block in enumerate(b for b in message.content if isinstance(b, ToolCall))]
 
 

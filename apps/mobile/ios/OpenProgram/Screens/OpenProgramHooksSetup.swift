@@ -137,6 +137,9 @@ enum OpenProgramHooksSetup {
                     OpenProgramDeviceHooks.changed.putNext(Void())
                 }
             }
+            catalogue.asks = { question in
+                DispatchQueue.main.async { DeviceQuestions.ask(question) }
+            }
             catalogue.forgotten = { files in
                 DispatchQueue.main.async {
                     guard let mediaBox = currentAccountContext()?.account.postbox.mediaBox else { return }
@@ -254,6 +257,14 @@ enum OpenProgramHooksSetup {
                 + TelegramCatalogue.lost(with: ids, linked)
         }
 
+        OpenProgramDeviceHooks.removal = { context, hash, remove in
+            return TelegramGlance.devices[hash].map { DeviceQuestions.removal(of: $0, hash: hash, context: context, remove: remove) }
+        }
+
+        OpenProgramDeviceHooks.hasSettings = { hash in
+            return TelegramGlance.computers.contains(where: { TelegramServer.computerHash($0.id) == hash })
+        }
+
         OpenProgramDeviceHooks.openSettings = { context, navigationController, hash in
             Self.ask({ catalogue in
                 catalogue.worlds.first(where: { TelegramServer.computerHash($0.computer.id) == hash })
@@ -306,6 +317,32 @@ enum OpenProgramHooksSetup {
         }
     }
 
+    /// Sharing and exporting ask the computer of the chat; the demo has none, so nothing answers there and the alert says so.
+    static func share(_ chatId: String, on world: TelegramWorld) {
+        Task { @MainActor in
+            ShareAlert.share(chatId: chatId) { method, path, body, answer in
+                world.queue.async {
+                    // The copy of a long conversation with many files takes a while.
+                    world.connection.http(path, body: body, method: method, timeout: 300) { value in
+                        DispatchQueue.main.async { answer(value) }
+                    }
+                }
+            }
+        }
+    }
+
+    static func export(_ chatId: String, on world: TelegramWorld) {
+        Task { @MainActor in
+            ShareAlert.export(chatId: chatId) { path, answer in
+                world.queue.async {
+                    world.connection.file(path, timeout: 300) { content, said in
+                        DispatchQueue.main.async { answer(content, said) }
+                    }
+                }
+            }
+        }
+    }
+
     /// What a command written in a chat opens. Asked on the server's queue,
     /// and run on the main thread.
     static func opening(_ command: String, of chat: TelegramWorld.Chat) -> () -> Void {
@@ -313,6 +350,19 @@ enum OpenProgramHooksSetup {
         let (projectId, chatId) = (chat.project, chat.id)
         let initial = TurnSettingsState(chat)
         return {
+            switch command {
+            case "trust":
+                world.queue.async { world.reviewFolder(of: chat, asked: true) }
+                return
+            case "share":
+                Self.share(chatId, on: world)
+                return
+            case "export":
+                Self.export(chatId, on: world)
+                return
+            default:
+                break
+            }
             guard let context = currentAccountContext(),
                   let navigationController = currentNavigationController() else {
                 return

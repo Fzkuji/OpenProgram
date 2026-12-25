@@ -11,7 +11,7 @@
   <li class="via"><strong>项目里的对话</strong><small><code translate="no">/chats?project=&lt;id&gt;</code></small></li>
   <li class="via"><strong>一个对话</strong><small><code translate="no">/s/&lt;id&gt;</code>，新对话在 <code translate="no">/chat</code></small></li>
   <li class="via"><strong>详情</strong><small><code translate="no">?details</code></small></li>
-  <li class="flow-end"><strong>改动、文件、活动、资源</strong><small><code translate="no">?details=files</code> …</small></li>
+  <li class="flow-end"><strong>改动、拉取请求、文件、活动、资源</strong><small><code translate="no">?details=files</code> …</small></li>
 </ol>
 
 <h2 id="screens">页面</h2>
@@ -35,9 +35,11 @@
 <tr><th scope="row">对话</th><td>照“信息”App：Framework7 的导航栏，‹ 返回、标题和下面的状态、ⓘ 打开详情。对话内容在导航栏下面滚动。</td></tr>
 <tr><th scope="row">输入框</th><td>输入框是一个框，离屏幕两边 10pt、圆角 30pt：上面是文字，下面一排按钮：Framework7 的 <code translate="no">+</code> 链接，一个色调按钮里放模型和思考力度、权限的盾牌和 ▾，以及麦克风，有文字后变成实心的发送按钮。框是玻璃的。完全权限时盾牌变红。</td></tr>
 <tr><th scope="row">输入框按钮</th><td>对话的模型确定前按钮留空，确定后淡入。只有新对话在输入框上方显示它所在的电脑、频道和项目那一行。</td></tr>
-<tr><th scope="row">消息</th><td>用户消息是浅色气泡；每组工具调用折成一行灰字，点开后点其中一步会以一页打开。消息下面没有按钮：长按时按住的文字或气泡浮起来，弹出它的操作。</td></tr>
+<tr><th scope="row">打开的私密对话</th><td>手机上有打开的私密对话时，排在项目页最前面：没有列表会列出这种对话，手机也不显示标签页。点一下打开，<strong>结束</strong>把它删除</td></tr>
+<tr><th scope="row">设置弹窗的最后几行</th><td>新对话以<a href="../../../interfaces/web.zh.html#private-chat">私密对话</a>开关结尾，已有消息的对话以<a href="../../../interfaces/web.zh.html#side-question">旁支提问</a>和已提问的数量结尾</td></tr>
+<tr><th scope="row">消息</th><td>用户消息是浅色气泡；每组工具调用折成一行灰字，点开后点其中一步会以一页打开。消息下面没有按钮：长按时按住的文字或气泡浮起来，弹出它的操作和回答它的模型。</td></tr>
 <tr><th scope="row">设置菜单</th><td>点这个按钮，在一个 Framework7 弹出页里列出这一轮的全部设置，标题旁边是完成：Harness、模型、权限和智能体是智能选择行，点开在弹出页里推入选项页；思考力度是分段控件（超过五档时改成一行选项）；然后是高速模式、网页搜索、沙箱和无人值守的开关（外部智能体没有网页搜索和沙箱）。</td></tr>
-<tr><th scope="row">详情</th><td>推到对话上面，照“设置”的布局：最上面是这个对话的卡片（智能体标志、标题、“项目 · harness”）；置顶、重命名、复制链接、复制对话是四个色调按钮；然后是列表：改动（带 +增加 −删除 行数）、文件、活动和资源，各自打开一页（桌面的右侧面板）；用分段控件选对话的显示方式；自动重命名；归档和删除。删除后回到项目。</td></tr>
+<tr><th scope="row">详情</th><td>推到对话上面，照“设置”的布局：最上面是这个对话的卡片（智能体标志、标题、“项目 · harness”）；置顶、重命名、复制链接、复制对话是四个色调按钮；然后是列表：改动（带 +增加 −删除 行数）、拉取请求（文件夹在 Git 仓库中时；即 git 菜单的窗口，作为一页显示）、文件、活动和资源，各自打开一页（桌面的右侧面板）；用分段控件选对话的显示方式；自动重命名；归档和删除。删除后回到项目。</td></tr>
 <tr><th scope="row">其他页面</th><td>设置、历史和其他路由都在 Framework7 的导航栏下打开，‹ 项目；页面自己不画导航栏。有列表的页面（设置、智能体）先显示列表；点一行打开内容，导航栏变成 ‹ 设置，返回回到列表（<code translate="no">lib/layout/phone-route.ts</code>）。</td></tr>
 <tr><th scope="row">列表保持与滚动</th><td>列表与内容共用同一个 Next 页面，因此推入详情时列表会保留一份静止副本垫在下方，返回滑动时离开页也维持原貌，与 Telegram 推入控制器时父级保持一致。滚动条使用 iOS 原生指示器，桌面端浮层滚动条在手机上停用。</td></tr>
 </tbody>

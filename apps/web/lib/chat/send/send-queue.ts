@@ -30,6 +30,7 @@ import {
   type DraftTexts, type SendRequest,
 } from "./returned-sends";
 import type { ChatAttachment } from "@/components/chat/composer/submit/send-chat-message";
+import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
 import type { PastedTextElement } from "./paste-elements";
 import { queuedAttachmentIds, queuedFilesReady, queuedHasAttachments, queuedMessagePayload, snapshotQueuedAttachments, type QueuedAttachments, type QueuedRecording } from "./queued-attachments";
 import {
@@ -60,6 +61,7 @@ type SendFn = (args: {
   onAck?: () => void;
   onReject?: RejectCallback;
   request?: SendRequest;
+  compare?: CompareRequest;
 }) => boolean;
 
 let sendImpl: SendFn | null = null;
@@ -90,6 +92,8 @@ export interface QueuedMessage extends QueuedAttachments {
   thinking: string;
   webSearchEnabled: boolean;
   serviceTier?: string;
+  /** The models the message goes to, when it goes to several. */
+  compare?: CompareRequest;
   background: boolean;
   queuedAt: number;
   /** An unresolved IndexedDB reference. Keep it across failed reads and
@@ -395,6 +399,7 @@ export const useSendQueue = create<SendQueueState>((set, get) => ({
       webSearchEnabled: head.webSearchEnabled,
       serviceTier: head.serviceTier,
       background: head.background,
+      ...(head.compare ? { compare: head.compare } : {}),
     });
     if (ok) return;
     // Socket closed mid-drain: retain the complete payload at the head.

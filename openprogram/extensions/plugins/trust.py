@@ -46,3 +46,10 @@ def set_trust(name: str, level: str) -> None:
     d = _load()
     d[name] = level
     _save(d)
+
+
+def forget(name: str) -> None:
+    """No level is kept for a plugin that is gone."""
+    d = _load()
+    if d.pop(name, None) is not None:
+        _save(d)

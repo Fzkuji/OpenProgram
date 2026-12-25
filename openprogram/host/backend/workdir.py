@@ -22,7 +22,7 @@ def prepare_command(
     Remote paths are interpreted by the remote shell, not the host filesystem.
     """
     from openprogram.host import sandbox
-    from openprogram.host._platform.filesystem import drive_path
+    from openprogram.host._platform.filesystem import container_path, drive_path
 
     if workdir is None:
         if backend_id == "mesh" and worktree:
@@ -60,7 +60,9 @@ def prepare_command(
             # The sandbox grants its starting cwd. Launch under the ORIGINAL
             # root and change directory INSIDE it, so even a symlink swap after
             # validation cannot turn the requested workdir into a new grant.
-            reason = sandbox.unavailable_reason()
+            reason = sandbox.command_sandbox_reason()
+            if reason is None and not sandbox.confines(policy):
+                return command, target, target  # Approved to run outside the sandbox.
             if reason is not None:
                 if sandbox.runs_without_a_sandbox(policy):
                     # The command runs in the host shell with or without a
@@ -68,6 +70,9 @@ def prepare_command(
                     # guard; its result says that no sandbox held it.
                     return command, target, target
                 raise sandbox.SandboxPathDenied(f"an explicit workdir needs the sandbox, which is unavailable here: {reason}")
+            if sandbox.limits_writing_only():
+                from openprogram.host._platform.command_shell import powershell_quoted
+                return f"Set-Location -LiteralPath {powershell_quoted(target)} -ErrorAction Stop\n{command}", base, target
             shell_target = target
             if os.name == "nt":
                 from openprogram.host._platform.environment import windows_path_to_wsl
@@ -75,16 +80,19 @@ def prepare_command(
             return f"cd {shlex.quote(shell_target)} || exit\n{command}", base, target
         return command, target, target
 
-    if backend_id not in {"ssh", "docker", "mesh"}:
+    if backend_id not in {"ssh", "wsl", "docker", "mesh"}:
         raise ValueError(f"backend {backend_id!r} does not support explicit workdir")
     # A host policy cannot authorize paths in another filesystem. Do not use
     # host realpath/stat, or silently disable sandboxing for a remote override.
     if sandbox.resolve_policy() is not None:
-        raise sandbox.SandboxPathDenied("an explicit workdir on an SSH or Docker backend cannot be checked against the sandbox")
+        raise sandbox.SandboxPathDenied("an explicit workdir on an SSH, WSL or Docker backend cannot be checked against the sandbox")
     if drive or "\\" in workdir:
-        raise ValueError("SSH/Docker workdir must use a POSIX path")
+        raise ValueError("SSH/WSL/Docker workdir must use a POSIX path")
     if posixpath.isabs(workdir):
         target = workdir
+    elif backend_id == "docker" and worktree and ntpath.splitdrive(worktree)[0]:
+        # A folder of this Windows computer, at the path the container has it mounted at.
+        target = posixpath.join(container_path(worktree), workdir)
     elif worktree and posixpath.isabs(worktree) and "\\" not in worktree:
         # Preserve symlink/.. semantics for the remote filesystem.
         target = posixpath.join(worktree, workdir)

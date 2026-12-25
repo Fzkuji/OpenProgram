@@ -64,9 +64,9 @@
   color: var(--text-muted);
 }
 
-/* Revert and Stage sit at the end of their hunk header; the comment
-   button floats over the end of the hovered line (only that line renders
-   one). */
+/* Revert and Stage sit at the end of their hunk header; the buttons of a
+   line float over the end of the hovered one (only that line renders
+   them). */
 .hunkActions {
   margin-left: auto;
   align-self: center;
@@ -79,19 +79,14 @@
   outline: 1.5px solid var(--focus-ring);
   outline-offset: -1.5px;
 }
-.commentButton {
+.lineActions {
   position: absolute;
   top: -2px;
   right: 8px;
-  color: var(--text-muted);
+  border-radius: var(--radius-md);
   background: var(--bg-primary);
 }
-@media (hover: none) {
-  .commentButton {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
+.lineAction { color: var(--text-muted); }
 /* A commented line ends in a small accent dot. */
 .dot {
   position: absolute;

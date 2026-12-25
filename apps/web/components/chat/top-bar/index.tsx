@@ -36,6 +36,7 @@ import { TriggerMark } from "./menus/provider-quota";
 import { PICKER_QUERY_KEY, triggerMark } from "@/lib/models/provider-state";
 import { readCachedModelNames } from "@/lib/session-store/session-ui-snapshot";
 import { ModelMark } from "./chips/model-mark";
+import { autoDetail, autoLabel, isAuto } from "@/lib/models/auto-model";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { useBoundChat } from "./bound-chat";
 import { useHarness } from "./menus/harness-menu";
@@ -132,7 +133,7 @@ export function useChatModel(provider: string | undefined, model: string | undef
     // An unlisted one shows without its provider (DeepSeek Harness's ``provider:model``).
     ? listedModel(harness.entry, model)?.label ?? (model ?? "").replace(/^[^:/]+:/, "")
     : null;
-  const label = harnessLabel ?? (routed
+  const label = harnessLabel ?? (!routed && isAuto(provider) ? autoLabel(text) : routed
     ? fmtAgentLabel(routed.provider, routed.model, nameById)
     : fmtAgentLabel(provider, model, nameById));
   const providerLabel = (provider && enabledModels?.find((m) => m.provider === provider)?.providerLabel) || provider;
@@ -203,6 +204,7 @@ export function AgentBadge({
       title={text(`Model: ${label || "none"}`, `模型：${label || "未选择"}`)}
       detail={mark
         ? `${chat.providerLabel} · ${mark.detail}`
+        : isAuto(chat.provider) ? autoDetail(text)
         : text("Talks with you and plans the work. Click to change model.", "和你对话并规划工作。点击更换模型。")}
     />
   );

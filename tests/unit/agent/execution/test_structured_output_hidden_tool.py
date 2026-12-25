@@ -293,6 +293,21 @@ def test_failed_ordinary_tool_can_be_followed_by_hidden_submission():
     assert final.structured_output == {"answer": 4}
 
 
+def test_a_submission_that_is_no_json_object_is_asked_for_again_with_its_error():
+    from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
+
+    unread = _submit().model_copy(update=read_tool_arguments('{"answer": "four" 4}').fields())
+    outcome, contexts, _options = asyncio.run(_run_loop(
+        [_assistant([unread]), _assistant([_submit()])], [],
+        response_format=normalize_response_format({
+            "type": "json_schema", "schema": SCHEMA, "max_validation_retries": 1,
+        }),
+    ))
+    asked = str(contexts[1].messages[-1].content)
+    assert "invalid_json" in asked and "Reading stopped at line 1" in asked
+    assert outcome[-1].structured_output == {"answer": 4}
+
+
 def test_iteration_cap_without_hidden_submission_is_missing_submission():
     ordinary = AgentTool(
         name="ordinary",

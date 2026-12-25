@@ -39,7 +39,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
 
     #: What a read-only store refuses: every method that changes a conversation.
     _WRITES = frozenset({
-        "append_after_head", "append_message", "append_messages",
+        "append_after_head", "append_message", "append_messages", "append_on_new_branch",
         "assign_project", "bump_branch_turns", "carry_branch_entry", "clear_session_field", "compare_and_set_head",
         "compare_and_set_session_dict", "create_session", "delete_branch_name", "delete_branch_tail", "delete_nodes",
         "delete_session", "drop_message", "ensure_branch_config", "mark_merged", "merge_node", "merge_node_metadata",

@@ -3,7 +3,7 @@
  * context_tree / callRoots. Rendered recursively by TreeStep
  * (execution-strip.tsx) in chat, and by the right-dock detail panel.
  */
-import type { StreamAttempt } from "@/lib/execution-stream/types";
+import type { StreamAttempt } from "../../../../lib/execution-stream/types.ts";
 
 export interface TNode {
   path?: string;

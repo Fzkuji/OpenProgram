@@ -484,7 +484,8 @@ const managementRoutes = ["/agents",
   "/projects",
   "/memory",
   "/history",
-  "/tasks"];
+  "/tasks",
+  "/research"];
 
 test("page names and history follow each route in the current tab", (t) => {
   const location = window.location; delete window.location;

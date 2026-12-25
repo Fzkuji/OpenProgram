@@ -1632,3 +1632,72 @@ def test_the_transcript_command_writes_the_rebuilt_file(provider, tmp_path, monk
         cli.main()
     assert info.value.code == 1 and "has no run" in capsys.readouterr().err
 
+
+
+# ---------------------------------------------------------------------------
+# --private: the conversation of one call
+# ---------------------------------------------------------------------------
+
+def test_a_private_call_answers_and_leaves_no_conversation(provider, monkeypatch, tmp_path, capsys):
+    from openprogram.interfaces.cli import application as cli
+    from openprogram.runtime.context.session_database import default_db
+
+    fake = provider(1)
+    while_it_ran: list = []
+    stream = fake.stream_simple
+
+    async def looking(model, context, options=None):
+        while_it_ran.extend(row["title"] for row in default_db().private_sessions())
+        async for event in stream(model, context, options):
+            yield event
+
+    monkeypatch.setattr(fake, "stream_simple", looking)
+    monkeypatch.setattr(sys, "argv", ["openprogram", "-p", "a secret plan", "--private", "--model", MODEL,
+                                      "--permission-mode", "bypass", "--output-format", "json"])
+    cli.main()
+
+    record = json.loads(capsys.readouterr().out)
+    assert record["reply"] == "wrote 1 files"
+    assert while_it_ran and set(while_it_ran) == {"Private chat"}
+    db = default_db()
+    assert db.private_sessions() == [] and db.get_session(record["session_id"]) is None
+    # What the agent wrote in the project is the user's and stays.
+    assert (tmp_path / "task" / "round_1.txt").exists()
+
+
+def test_a_private_call_on_the_worker_is_deleted_there(monkeypatch, tmp_path, capsys):
+    from openprogram.interfaces.cli.commands.conversations import sessions
+
+    seen: dict = {}
+    deleted: list = []
+
+    def fake_run(_endpoint, session_id, _text, **kwargs):
+        seen.update(kwargs)
+        return worker_turn.WorkerTurn(reply="ok", session_id=session_id, tool_calls=0)
+
+    def fake_http(_endpoint, method, path, body, **_kwargs):
+        deleted.append((method, path, body["session_id"]))
+        return {}
+
+    monkeypatch.setattr(worker_turn, "resolve_worker", lambda: object())
+    monkeypatch.setattr(worker_turn, "run_turn_via_worker", fake_run)
+    monkeypatch.setattr(sessions, "_session_http", fake_http)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    chat_module.run_cli_chat(oneshot="ping", tui=False, private=True, new_session_id="local_private")
+    assert seen["private"] is True
+    assert deleted == [("POST", "/api/sessions/delete", "local_private")]
+    assert capsys.readouterr().err == ""
+
+    # The Worker went away meanwhile: said, with what happens to it.
+    def gone(*_args, **_kwargs):
+        raise RuntimeError("not reached")
+
+    monkeypatch.setattr(sessions, "_session_http", gone)
+    chat_module.run_cli_chat(oneshot="ping", tui=False, private=True)
+    said = capsys.readouterr()
+    assert said.out == "ok\n" and "was not confirmed (not reached)" in said.err
+
+    seen.clear()
+    chat_module.run_cli_chat(oneshot="ping", tui=False)
+    assert "private" not in seen

@@ -30,6 +30,7 @@ one agent stands for both, found by the app too.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -116,11 +117,33 @@ def _notice() -> str:
     return ""
 
 
+#: The largest program file read for the interpreter it starts; those pip, pipx and uv write are far smaller.
+_LAUNCHER_SIZE = 4 << 20
+
+
 def avibe(path: str) -> bool:
     """Avibe's ``vibe`` (a Python package that installs one too) lives under an
     avibe folder; that binary isn't Mistral Vibe's (magpie ``vibeNotAvibe``)."""
     return any("avibe" in candidate.lower().replace("\\", "/")
-               for candidate in (path, os.path.realpath(path)))
+               for candidate in (path, os.path.realpath(path))) or _starts_avibe(path)
+
+
+def _starts_avibe(path: str) -> bool:
+    """The Windows program file at ``path`` starts a Python of an avibe folder.
+
+    What is a link elsewhere is a small program there: pip, pipx and uv write
+    the path of the interpreter into it, in UTF-8 or in UTF-16.
+    """
+    if not path.lower().endswith(".exe"):
+        return False
+    try:
+        if os.path.getsize(path) > _LAUNCHER_SIZE:
+            return False
+        with open(path, "rb") as file:
+            data = file.read().lower()
+    except OSError:
+        return False
+    return re.search(rb"[\\/]avibe[^\\/\0\r\n]*[\\/][^\0\r\n]*python", data.replace(b"\0", b"")) is not None
 
 
 def agent() -> Agent:

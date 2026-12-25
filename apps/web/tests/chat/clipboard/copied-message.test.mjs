@@ -3,6 +3,7 @@ import { beforeEach, test } from "node:test";
 import {
   copiedFilesFor, copiedParts, loadCopiedFiles, rememberCopiedMessage,
 } from "../../../lib/chat/clipboard/copied-message.ts";
+import { setPrivateChat } from "../../../lib/chat/private-chats.ts";
 
 const stored = new Map();
 globalThis.localStorage = {
@@ -34,6 +35,18 @@ test("pasting the copied text gives its files back; other text gives none", () =
   assert.equal(copiedFilesFor("Look at this", Date.now() + 25 * 60 * 60 * 1000), null);
   rememberCopiedMessage("plain", "s1", []);
   assert.equal(copiedFilesFor("Look at this"), null);
+});
+
+test("a copy from a private chat is not stored, and still pastes in this window", () => {
+  const files = [{ filename: "chart.png", source: "/work/out/chart.png" }];
+  setPrivateChat("p1", true);
+  rememberCopiedMessage("Said in private", "p1", files);
+  assert.equal([...stored.values()].some((value) => value.includes("Said in private")), false);
+  assert.deepEqual(copiedFilesFor("Said in private")?.files, files);
+  rememberCopiedMessage("Said openly", "s1", files);
+  assert.equal(copiedFilesFor("Said in private"), null);
+  assert.deepEqual(copiedFilesFor("Said openly")?.files, files);
+  setPrivateChat("p1", false);
 });
 
 test("files are read from the conversation they were copied in; a lost one is counted", async () => {

@@ -60,10 +60,12 @@ _HARNESS_ALIASES = {
 
 _DESCRIPTION = (
     "Inspect, create, configure, or sync sessions and external harnesses across "
-    "OpenProgram and all 7 external frameworks (Codex, Claude Code, Antigravity, "
-    "Cursor, Gemini CLI, DeepSeek Harness, Hermes). Actions:\n"
+    "OpenProgram and the external agents (Codex, Claude Code, Antigravity, Cursor, "
+    "Gemini CLI, DeepSeek Harness, Hermes, Grok Build, OpenCode, Pi, Goose, GitHub "
+    "Copilot CLI, and ACP agents the person added). Actions:\n"
     "  * action=\"harnesses\" — list all harnesses installed here, sign-in state, "
-    "version, and available models (pass refresh=true to re-probe);\n"
+    "version, and available models, as last read (refresh=true starts every agent to read it "
+    "again: only when the user asks for that);\n"
     "  * action=\"inspect\"   — inspect one session's full state (active harness, "
     "model, permission mode, workdir, queued inbox, running jobs, branches);\n"
     "  * action=\"create\"    — create a new standalone session (idle until "
@@ -79,16 +81,24 @@ _DESCRIPTION = (
 
 def _norm_harness(value: str) -> str:
     folded = " ".join(str(value or "").split()).casefold()
-    return _HARNESS_ALIASES.get(folded, folded)
+    if folded in _HARNESS_ALIASES:
+        return _HARNESS_ALIASES[folded]
+    from openprogram.runtime.harnesses.acp.agents import named
+    agent = named(folded)
+    return agent.id if agent else folded.removesuffix("-harness")
 
 
-def _broadcast_session(session_id: str, row: dict | None = None) -> None:
+def _broadcast_session(session_id: str, row: dict | None = None, *, created: bool = False) -> None:
+    if (row or {}).get("private"):
+        return      # no list shows it
     try:
         from openprogram.runtime import interface_link
         interface_link.broadcast({
             "type": "session_updated",
             "data": row or {"id": session_id},
         })
+        if created:  # The lists of projects say which conversations each one has.
+            interface_link.broadcast({"type": "projects_changed", "data": {}})
     except Exception:  # noqa: BLE001 - UI refresh only
         _log.debug("session_updated broadcast failed for %s", session_id, exc_info=True)
 
@@ -353,10 +363,18 @@ def _effective_inspect_workdir(sid: str, row: dict) -> str:
 
 
 def _action_harnesses(refresh: bool) -> str:
-    from openprogram.runtime.harnesses.models import list_harnesses
+    from openprogram.runtime.harnesses.machine import MachineAgentError, of_session
+    from openprogram.runtime.harnesses.models import kept_harnesses, list_harnesses
 
-    entries = list_harnesses(refresh=bool(refresh))
-    lines = ["Available execution engines (1 native + 7 external harnesses):", "- openprogram (native OpenProgram loop) [ready]"]
+    try:
+        machine = of_session(current_session_id() or "")
+    except MachineAgentError as exc:
+        return f"[manage_session error] {exc}"
+    # Reading an agent starts it, which may renew its sign-in or ask the person for the keychain.
+    entries = list_harnesses(refresh=True, machine=machine) if refresh else kept_harnesses(machine)
+    where = f" on {machine.name}, where this conversation's project is" if machine is not None else ""
+    lines = [f"Available execution engines{where} (1 native + {len(entries)} external harnesses):",
+             "- openprogram (native OpenProgram loop) [ready]"]
     for entry in entries:
         hid = entry.get("id") or "?"
         label = entry.get("label") or hid
@@ -368,6 +386,10 @@ def _action_harnesses(refresh: bool) -> str:
             flags.append("signed_in" if signed_in else "not_signed_in")
         if ver:
             flags.append(f"v{ver}")
+        if entry.get("error") in ("this_computer_only", "unreachable"):
+            flags = [str(entry["error"])]
+        if entry.get("unread"):
+            flags = ["not read yet"]
         models = [str(m.get("id")) for m in (entry.get("models") or []) if m.get("id")]
         default_m = next((str(m.get("id")) for m in (entry.get("models") or []) if m.get("default") and m.get("id")), None)
         model_info = ""
@@ -435,18 +457,29 @@ def _action_inspect(db, session_id: str) -> str:
     return "\n".join(lines)
 
 
-def _validate_harness_choice(harness_norm: str) -> tuple[dict | None, str | None]:
-    from openprogram.runtime.harnesses import HARNESS_IDS
+def _validate_harness_choice(harness_norm: str, session_id: str = "") -> tuple[dict | None, str | None]:
+    """The harness as it is where ``session_id``'s project is, and why it cannot run there. "" is this computer."""
+    from openprogram.runtime.harnesses import HARNESS_IDS, provider_of
+    from openprogram.runtime.harnesses.machine import MachineAgentError, of_session
     from openprogram.runtime.harnesses.models import read_harness
 
     if harness_norm == _OPENPROGRAM:
         return None, None
-    if harness_norm not in set(HARNESS_IDS.values()):
+    if provider_of(harness_norm) is None:
         known = ", ".join((_OPENPROGRAM, *sorted(set(HARNESS_IDS.values()))))
         return None, f"[manage_session error] unknown harness {harness_norm!r} — choose from: {known}."
-    entry = read_harness(harness_norm)
+    try:
+        machine = of_session(session_id) if session_id else None
+    except MachineAgentError as exc:
+        return None, f"[manage_session error] {exc}"
+    entry = read_harness(harness_norm, machine=machine) if machine is not None else read_harness(harness_norm)
+    where = machine.name if machine is not None else "this computer"
+    if entry.get("error") == "this_computer_only":
+        return entry, f"[manage_session error] harness {harness_norm!r} runs on this computer only, and the project is on {where}."
+    if entry.get("error") == "unreachable":
+        return entry, f"[manage_session error] {where} does not answer: {entry.get('detail') or 'connection error'}"
     if not entry.get("installed"):
-        return entry, f"[manage_session error] harness {harness_norm!r} is not installed on this computer."
+        return entry, f"[manage_session error] harness {harness_norm!r} is not installed on {where}."
     return entry, None
 
 
@@ -470,7 +503,8 @@ def _action_create(
             return f"[manage_session error] working_dir {working_dir!r} does not exist or is not a directory."
 
     chosen_harness = _norm_harness(harness) if (harness or "").strip() else _OPENPROGRAM
-    entry, h_err = _validate_harness_choice(chosen_harness)
+    # Without a folder of its own the new conversation is in the caller's project.
+    entry, h_err = _validate_harness_choice(chosen_harness, "" if resolved_workdir else current_session_id() or "")
     if h_err:
         return h_err
 
@@ -507,6 +541,10 @@ def _action_create(
         if _validate_agent_id(chosen_agent) is not None:
             chosen_agent = "main"
 
+    if parent_row.get("private"):
+        # It is private as the conversation it comes from, and ends with it.
+        extra.update(private=True, private_of=cur, _user_titled=True)
+
     new_sid = f"local_{uuid.uuid4()}"
     db.create_session(
         new_sid,
@@ -540,7 +578,7 @@ def _action_create(
         branch_patch["permission_mode"] = effective_perm
     if branch_patch:
         db.update_branch_config(new_sid, active_bid, branch_patch)
-    _broadcast_session(new_sid, _lookup_session_meta(db, new_sid))
+    _broadcast_session(new_sid, _lookup_session_meta(db, new_sid), created=True)
     return (
         f"[manage_session] created session_id={new_sid} "
         f"[agent={chosen_agent} | harness={chosen_harness}] "
@@ -588,7 +626,7 @@ def _action_update(
     entry: dict | None = None
     if h_raw:
         target_harness = _norm_harness(h_raw)
-        entry, h_err = _validate_harness_choice(target_harness)
+        entry, h_err = _validate_harness_choice(target_harness, "" if resolved_workdir else sid)
         if h_err:
             return h_err
 
@@ -767,7 +805,7 @@ def manage_session(
         permission_mode: Permission mode (``ask``, ``plan``, ``acceptEdits``,
             ``auto``, ``bypass``) on create/update.
         archived: Archive (true) or restore (false) on update.
-        refresh: Re-probe installed harnesses (with ``action="harnesses"``).
+        refresh: Start every installed harness to read it again (with ``action="harnesses"``).
     """
     return _manage_session_impl(
         action=action,

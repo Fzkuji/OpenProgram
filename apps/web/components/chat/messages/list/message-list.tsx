@@ -39,6 +39,7 @@ import { ConversationFind } from "../navigation/conversation-find";
 import { AgentBranchBanner } from "../cards/agent-branch-banner";
 import { WorktreeBranchMarker } from "../cards/worktree-branch-marker";
 import { BranchedFromBanner } from "../cards/branched-from-banner";
+import { ContinuedBanner } from "../cards/continued-banner";
 import { SelectionQuote } from "../editing/quote-to-chat";
 import { TranscriptRows, usePlacedDecisions } from "./transcript-rows";
 import { BotStatus, BotTyping } from "../bubbles/bot-message";
@@ -213,6 +214,7 @@ export const MessageList = memo(function MessageList({
       <TranscriptReadStatus sessionId={sessionId} />
       <SelectionQuote key={`quote-${sessionId}`} sessionId={sessionId} />
       <BranchedFromBanner />
+      <ContinuedBanner />
       <AgentBranchBanner />
       <WorktreeBranchMarker />
       {paintRows ? (

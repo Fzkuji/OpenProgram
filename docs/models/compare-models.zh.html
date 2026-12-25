@@ -1,0 +1,81 @@
+<title>比较模型</title>
+<meta name="description" content="把一条消息发给两到四个模型，并排查看回复及其时间、token 和费用，再从你选择的回复继续。">
+<meta name="covers" content="openprogram/runtime/conversation/comparison.py openprogram/interfaces/server/websocket_actions/compare.py openprogram/interfaces/cli/commands/conversations/compare.py apps/web/components/chat/compare apps/web/lib/chat/compare apps/cli/src/screens/repl/panels/ComparePanel.tsx apps/cli/src/screens/repl/useCompareModels.ts">
+<h1>比较模型</h1>
+<ol class="flow fig-narrow">
+  <li><strong>选择两到四个模型</strong><small><code translate="no">+</code> → 比较模型，或 <code translate="no">/compare</code></small></li>
+  <li><strong>发送一条消息</strong><small>每个模型收到同一条消息和同样的先前对话</small></li>
+  <li><strong>并排阅读回复</strong><small>附带时间、token 和费用</small></li>
+  <li class="flow-end"><strong>从这条回复继续</strong><small>其他回复保留为分支</small></li>
+</ol>
+
+<h2 id="choose">选择模型</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">位置</th><th scope="col">方法</th></tr></thead>
+<tbody>
+<tr><th scope="row">网页和桌面 App</th><td>输入框 <code translate="no">+</code> 菜单中的<strong>比较模型</strong>、<code translate="no">/compare</code>，或 Ctrl+Shift+M（macOS 为 ⌘⇧M）</td></tr>
+<tr><th scope="row">手机浏览器</th><td>对话设置中的<strong>比较模型</strong>。回复上下排列</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.zh.html">终端对话</a></th><td><code translate="no">/compare</code></td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram compare</code>（<a href="#command-line">见下文</a>）</td></tr>
+<tr><th scope="row">iPhone App</th><td>没有此功能：它的对话界面对一条消息只显示一条回复，显示的是你继续的那个分支。要在手机上比较，请在手机上打开网页（<a href="../interfaces/other-devices.zh.html">其他设备</a>）</td></tr>
+</tbody>
+</table>
+<p>输入框上方的卡片默认填入上次比较的模型；第一次使用时是当前对话的模型和另一个 provider 的模型。每一行包含模型及其思考强度；同一个模型可以用不同的强度出现两次。这个选择只用于下一条消息。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">卡片内容</th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row">约 $0.012</th><td>发送前的粗略费用：模型读取的内容（对话和你的消息）按其价格计算，每张图片按 1,600 token、每条回复按 1,000 token 计算。更长的回复、思考和工具会更贵。套餐内的模型和价格未知的模型在旁边单独计数</td></tr>
+<tr><th scope="row">不使用工具</th><td>默认值。每个模型都会运行同样的命令或改动同一个文件，所以从不提供会改动内容的工具。设置中的<strong>比较模型时的工具</strong>可以更改比较的默认值</td></tr>
+<tr><th scope="row">只读工具</th><td>模型可以读取文件和网页。它们需要更多请求，因此费用更高</td></tr>
+<tr><th scope="row">图片</th><td>不支持图片的模型会被指出；在你换一个模型之前，带图片的消息不会发送</td></tr>
+<tr><th scope="row">其他文件</th><td>文件通过工具读取。不使用工具时，模型只能看到附件和用 <code translate="no">@</code> 指定的文件的名称；卡片会提示这一点</td></tr>
+<tr><th scope="row">只启用了一个模型</th><td>可以比较它的不同思考强度。如果它只有一种强度，就没有可比较的对象：<strong>打开模型服务设置</strong>会转到启用其他模型的位置</td></tr>
+<tr><th scope="row">不提供的选项</th><td>Auto（它自己选择模型）和<a href="third-party-harnesses.zh.html">外部 agent</a>（它们使用自己的工具）。<code translate="no">/命令</code> 不能比较</td></tr>
+</tbody>
+</table>
+
+<h2 id="replies">回复</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">按钮</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row">从这条回复继续</th><td>对话从这条回复继续，并使用这个模型和思考强度。之后可以用同样的方法改选另一条，这也是撤销的方法。其他模型仍在回答时也可以选择</td></tr>
+<tr><th scope="row">停止、全部停止</th><td>停止一个或全部模型。已经写出的内容会保留。输入框中的停止按钮会停止全部模型</td></tr>
+<tr><th scope="row">重新提问</th><td>再问一次同一个模型，或者换另一个模型。先前的回复保留为分支；失败的尝试会被移除。如果对话停在这条回复上，就会从新的回复继续</td></tr>
+<tr><th scope="row">收起比较</th><td>用一行代替各列。继续对话后也会自动收起；<strong>显示全部回复</strong>会再次展开</td></tr>
+</tbody>
+</table>
+<p>如果直接发送下一条消息，对话会从第一列继续。每条回复都是对话的一个分支，所以右侧边栏的<strong>分支</strong>会以模型名称列出它们。</p>
+
+<h2 id="problems">出现问题时</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">一个模型失败</th><td>它的列显示原因，其他模型继续。不会由别的模型代替回答，因为你指定的是这个模型</td></tr>
+<tr><th scope="row">连接中断，或你关闭了窗口</th><td>模型继续回答。再次打开对话时各列仍在</td></tr>
+<tr><th scope="row">OpenProgram 重启</th><td>所有正在回答的模型都会同时继续。无法继续的回复（例如关闭了重启后继续时）标为<strong>已中断</strong>，尚未询问的模型标为<strong>未开始</strong>。用<strong>重新提问</strong>再次询问</td></tr>
+<tr><th scope="row">分支已删除，或你复制了对话</th><td>没有对应回复的列显示<strong>不在此对话中</strong>。用<strong>重新提问</strong>在这里询问这些模型</td></tr>
+<tr><th scope="row">另一条消息正在运行</th><td>消息连同所选模型在队列中等待</td></tr>
+<tr><th scope="row"><a href="../interfaces/web.zh.html#private-chat">私密对话</a></th><td>用法相同。在其中选择的模型不会被记住，所有回复随对话一起删除</td></tr>
+</tbody>
+</table>
+<p>每条回复的时间、token 和费用也计入 <a href="token-tracking.zh.html">token 用量</a>。</p>
+
+<h2 id="command-line">命令行</h2>
+<pre><code translate="no">openprogram compare "Which index fits this query?" \
+  --model anthropic/claude-sonnet-5 --model openai/gpt-6=high</code></pre>
+<table class="stack fixed">
+<thead><tr><th scope="col">选项</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">--model PROVIDER/MODEL=EFFORT</code></th><td>一个模型，给出两到四次。思考强度可以省略。不带 <code translate="no">--model</code> 时使用上次比较的模型</td></tr>
+<tr><th scope="row"><code translate="no">--tools read-only</code></th><td>允许模型读取文件和网页</td></tr>
+<tr><th scope="row"><code translate="no">--estimate</code></th><td>输出大致费用，不发送</td></tr>
+<tr><th scope="row"><code translate="no">--session ID</code></th><td>在这个对话中提问。不带消息时，再次显示最近一次比较的回复</td></tr>
+<tr><th scope="row"><code translate="no">--session ID --take 2</code></th><td>从第 2 条回复继续</td></tr>
+<tr><th scope="row"><code translate="no">--session ID --again 2</code></th><td>再次询问第 2 条回复的模型；带一个 <code translate="no">--model</code> 时改问该模型</td></tr>
+<tr><th scope="row"><code translate="no">--json</code></th><td>以 JSON 输出模型、状态、时间、token、费用和文本</td></tr>
+</tbody>
+</table>
+<p>每条回复完成后输出。Ctrl+C 停止全部模型。所有模型都回复时退出码为 0，有模型没有回复时为 1，选项错误时为 2。OpenProgram 必须正在运行（<code translate="no">openprogram status</code>）。</p>
+<p>在<a href="../interfaces/tui.zh.html">终端对话</a>中，<code translate="no">/compare</code> 先选择模型，然后显示回复：← → 切换模型，Enter 从该回复继续，<code translate="no">s</code> 和 <code translate="no">a</code> 停止一个或全部，<code translate="no">r</code> 重新提问，<code translate="no">y</code> 复制。<code translate="no">/compare replies</code> 再次打开回复，<code translate="no">/compare new</code> 为下一条消息选择模型，<code translate="no">/compare off</code> 放弃选择。</p>
+
+<p class="next"><a href="thinking-effort.zh.html">思考强度</a> · <a href="token-tracking.zh.html">Token 用量</a> · <a href="../interfaces/web.zh.html">Web UI</a></p>

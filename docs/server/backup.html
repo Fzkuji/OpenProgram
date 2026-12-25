@@ -1,16 +1,68 @@
 <title>Backup and restore</title>
-<meta name="description" content="Snapshot and restore OpenProgram memory, conversations, configuration and channel bindings with openprogram backup.">
-<meta name="covers" content="openprogram/operations/backup.py">
+<meta name="description" content="Back up and restore OpenProgram memory, conversations, configuration and channel bindings in Settings or with openprogram backup.">
+<meta name="covers" content="openprogram/operations/backup.py openprogram/operations/backup_requests.py openprogram/interfaces/server/routes/settings/project_snapshots.py">
 <h1>Backup and restore</h1>
+
+<h2 id="app">In the App</h2>
+<p><strong>Settings → Backup</strong> does the same as the commands below, for the owner of this computer.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Control</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Create backup</th><td>One file in the backups folder. The page shows how far it is; <strong>Cancel</strong> ends it and leaves nothing. A separate process makes the file, so OpenProgram stays usable, and one is made at a time. <strong>Include keys and sign-ins</strong> adds the <a href="#credentials">credentials</a> as plain text</td></tr>
+<tr><th scope="row">Automatic backup</th><td><code translate="no">backup.automatic</code>: off (default), every day or every week while OpenProgram runs, without credentials. The newest five automatic ones are kept; others are never removed. One that fails is tried again after six hours, and one that was cut off when OpenProgram stopped is made after the next start</td></tr>
+<tr><th scope="row">Last backup</th><td>When the last one was made and its size, or why it was not: see <a href="#failures">failures</a></td></tr>
+<tr><th scope="row">Save a copy</th><td>Downloads the file, for another disk or computer</td></tr>
+<tr><th scope="row">Restore, Restore from a file…</th><td>Stops running tasks and restarts OpenProgram, which restores before it opens anything, then loads the page again. The state before is saved as a backup of its own. If it fails, the page says why and the earlier state is put back</td></tr>
+<tr><th scope="row">While a restore runs</th><td>The App's window says so, and neither offers nor makes a restart. When OpenProgram is stopped meanwhile, the next start puts the earlier state back and the page says that the restore was interrupted</td></tr>
+<tr><th scope="row">Last restore</th><td>When it ended and from which backup, or why it failed. The restart signs a page in a browser out: run <code translate="no">openprogram web</code> to open it signed in, and read here how the restore ended</td></tr>
+</tbody>
+</table>
+
+<h3 id="failures">When no backup was made</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Reason</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">The disk is full</th><td>A backup needs room for the archive and for a copy of the largest conversation or database. Free some space or delete older backups</td></tr>
+<tr><th scope="row">The backups folder cannot be reached, or OpenProgram may not write to it</th><td>The page names the folder: connect its drive, or give your account write permission</td></tr>
+<tr><th scope="row">A file could not be read</th><td>The page names the file. Close the program that uses it, then try again</td></tr>
+<tr><th scope="row">Another backup or restore is running</th><td>Wait for it, or cancel the backup on the page</td></tr>
+<tr><th scope="row">OpenProgram stopped, or the process ended, before it was finished</th><td>What was written is deleted. Create it again; the log says more about a process that ended</td></tr>
+</tbody>
+</table>
+
+<h2 id="project-snapshots">Project snapshots</h2>
+<p>Copies of a project folder from before and after each command, each turn of an outside agent and each turn with a tool that does not say which files it changed, such as one of an MCP server. <a href="../interfaces/web.html">Rewind</a> restores files from them. They are not part of a backup. <strong>Settings → Backup → Project snapshots</strong>:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Row</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Record files around commands</th><td><code translate="no">execution.file_snapshots</code>: snapshots (default), only a scan for files up to 512 KB, or both, with the differences in the log</td></tr>
+<tr><th scope="row">Space used</th><td>Of all projects together. Above 5 GB the oldest changes are deleted; every change goes after 30 days, or later while a conversation still needs it</td></tr>
+<tr><th scope="row">Each project</th><td>Its space, how many turns have changes recorded, and when the last snapshot was taken. A project that gets none says why</td></tr>
+<tr><th scope="row">Delete</th><td>After a question, removes the snapshots of one project. The files of the project stay; Rewind can no longer restore what commands and agents changed or deleted in it until then. Refused while a command or an agent works there. The next command starts a new first copy</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">No snapshots because</th><th scope="col">What to do</th></tr></thead>
+<tbody>
+<tr><th scope="row">The project has more than 50,000 files or 2 GB</th><td>Open a smaller folder as the project, or name large data folders in <code translate="no">.gitignore</code>. Dependency, cache and build folders do not count, unless Git tracks their files. Of a project near the limit, the largest folders Git ignores are left out, and its row names them: Rewind cannot restore what changes there</td></tr>
+<tr><th scope="row">Git was not found</th><td>Install Git; the App brings its own</td></tr>
+<tr><th scope="row">The disk has less free space than twice the project's size</th><td>Free some space</td></tr>
+<tr><th scope="row">The chat has no project</th><td>Move it to a project: the home folder is not recorded</td></tr>
+</tbody>
+</table>
+<p class="note">Without snapshots a scan keeps files up to 512 KB, 64 for each command.</p>
+
+<h2 id="commands">Commands</h2>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Goal</th><th scope="col">Command</th></tr></thead>
 <tbody>
 <tr><th scope="row">Snapshot now</th><td><code translate="no">openprogram backup create</code></td></tr>
-<tr><th scope="row">See what exists</th><td><code translate="no">openprogram backup list</code></td></tr>
+<tr><th scope="row">See what exists</th><td><code translate="no">openprogram backup list</code><span class="arg">also says why the last one of the App was not made</span></td></tr>
 <tr><th scope="row">See what a restore overwrites</th><td><code translate="no">openprogram backup restore &lt;name&gt; --dry-run</code></td></tr>
 <tr><th scope="row">Restore</th><td><code translate="no">openprogram backup restore &lt;name&gt;</code><span class="arg"><code translate="no">-y</code> skips the confirmation</span></td></tr>
-<tr><th scope="row">Delete all but the newest N</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">default 5; below 1 is rejected. Nothing is ever pruned automatically</span></td></tr>
+<tr><th scope="row">In the <a href="../interfaces/tui.html">terminal chat</a></th><td><code translate="no">/backup</code>: create, restore, delete</td></tr>
+<tr><th scope="row">Delete all but the newest N</th><td><code translate="no">openprogram backup prune --keep 5</code><span class="arg">default 5; below 1 is rejected. Only automatic backups are ever pruned by themselves</span></td></tr>
 </tbody>
 </table>
 <p class="note">Archives: <code translate="no">~/.openprogram/backups/&lt;profile&gt;-&lt;timestamp&gt;.tar.gz</code>. Each command acts on the active profile only; under <code translate="no">--profile alpha</code>, <code translate="no">~/.openprogram-alpha/backups/</code>, and a restore cannot cross profiles.</p>
@@ -21,6 +73,7 @@
 <thead class="sr"><tr><th scope="col">Included</th><th scope="col">Holds</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">memory/</code>, <code translate="no">projects/</code></th><td>Memory, and projects with their settings and memory</td></tr>
+<tr><th scope="row"><code translate="no">knowledge/</code></th><td><a href="../capabilities/knowledge.html">Knowledge collections</a>: their sources, notes and copied files. The search index is built again.</td></tr>
 <tr><th scope="row"><code translate="no">session_aliases.json</code>, <code translate="no">revisions.jsonl</code></th><td>Chat names, Workflow versions</td></tr>
 <tr><th scope="row"><code translate="no">config.json</code>, <code translate="no">cli-config.json</code></th><td>Configuration</td></tr>
 <tr><th scope="row"><code translate="no">agents/</code>, <code translate="no">agents.json</code></th><td>Agent definitions</td></tr>
@@ -32,7 +85,7 @@
 <tr><th scope="row"><code translate="no">programs/</code>, <code translate="no">workflow_archives/</code>, <code translate="no">recordings/</code></th><td>Installed and your own programs with what applications keep (meetings among it), archived Workflows, recorded demonstrations</td></tr>
 <tr><th scope="row"><code translate="no">scheduler/</code>, <code translate="no">always_on/</code>, <code translate="no">memory-spaces/</code></th><td>Scheduled jobs, always-on agents, memory kept per agent</td></tr>
 <tr><th scope="row"><code translate="no">conversations/</code></th><td>Every conversation: its record with the files it names, as both are at one moment, then what lies beside them. A conversation somebody writes meanwhile is archived whole, and the writer neither waits nor loses anything. See <a href="../reference/design/runtime/session/conversation-record.html#copies">Conversation record</a></td></tr>
-<tr><th scope="row"><code translate="no">project-file-history/</code>, <code translate="no">imports/</code></th><td>Earlier document versions; for conversations not yet converted, which outside sessions they were imported from</td></tr>
+<tr><th scope="row"><code translate="no">project-file-history/</code>, <code translate="no">imports/</code></th><td>Earlier document versions; what each <a href="../reference/session-import.html#setup">import from other apps</a> brought and replaced; for conversations not yet converted, which outside sessions they were imported from</td></tr>
 <tr><th scope="row"><code translate="no">output-styles/</code>, <code translate="no">plugin-trust.json</code>, <code translate="no">plugins-enabled.json</code>, <code translate="no">AGENTS.md</code></th><td>Output styles, plugin trust and enablement, instructions for every project</td></tr>
 </tbody>
 </table>
@@ -40,7 +93,7 @@
 <details>
 <summary>Left out, regenerated or not state</summary>
 <ul>
-<li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">shadow-git/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
+<li><code translate="no">cache/</code>, <code translate="no">tool_results/</code>, <code translate="no">browser-states/</code>, <code translate="no">chrome-profile/</code>, <code translate="no">trash/</code>, <code translate="no">shadow-git/</code>, <code translate="no">project-snapshots/</code>, <code translate="no">logs/</code>, <code translate="no">references/</code> (repository clones, cloned again by <code translate="no">openprogram references refresh</code>)</li>
 <li><code translate="no">catalog.sqlite</code>, <code translate="no">search.sqlite</code>: the list of conversations and the search index, made again from <code translate="no">conversations/</code></li>
 <li><code translate="no">conversations-before/</code>: the old files of conversations that were <a href="../reference/design/runtime/session/conversation-conversion.html">converted</a></li>
 <li><code translate="no">*.log</code>, <code translate="no">*.lock</code>, <code translate="no">*.pid</code>, <code translate="no">*.port</code>, <code translate="no">*.sock</code>, recovery copies of state files, the Web token</li>
@@ -54,7 +107,7 @@
 <table class="grid">
 <thead><tr><th scope="col">Data</th><th scope="col">Default</th><th scope="col"><code translate="no">--include-credentials</code></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">auth/</code>, <code translate="no">mcp_tokens/</code>, <code translate="no">plugin-options/</code>, <code translate="no">web_push/</code>, <code translate="no">gateway/</code>, profile AuthStore and <code translate="no">.env</code> files, Channel <code translate="no">channels/*/credentials.json</code></th><td class="deny">Left out</td><td class="ask">Archived, plaintext</td></tr>
+<tr><th scope="row"><code translate="no">auth/</code>, <code translate="no">mcp_tokens/</code>, <code translate="no">plugin-options/</code>, <code translate="no">web_push/</code>, <code translate="no">gateway/</code>, <code translate="no">event_accounts.json</code>, profile AuthStore and <code translate="no">.env</code> files, Channel <code translate="no">channels/*/credentials.json</code></th><td class="deny">Left out</td><td class="ask">Archived, plaintext</td></tr>
 <tr><th scope="row"><code translate="no">config.json[api_keys]</code>; MCP env, header, bearer-token and OAuth client-secret fields</th><td class="review">Removed, rest of file kept</td><td class="ask">Archived, plaintext</td></tr>
 <tr><th scope="row">Web runtime token, pending Channel pairing codes, the Tailscale node key in <code translate="no">tailnet/</code></th><td class="deny">Left out</td><td class="deny">Left out</td></tr>
 </tbody>

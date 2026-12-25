@@ -10,7 +10,7 @@ import stat
 
 import pytest
 
-from .test_pi_agents import _json, _write, home  # noqa: F401 - the fixture
+from .test_pi_agents import _json, _mothx, _write, home  # noqa: F401 - the fixture
 from .test_pi_agents_kept import _serve
 
 
@@ -23,7 +23,7 @@ def test_an_edited_provider_block_goes_on_disconnect(home, agent_id, rel) -> Non
     from openprogram.models.gateway.agents import engine
     for folder in (".stepcode", ".pencil", ".aside/u/0"):
         (home / folder).mkdir(parents=True, exist_ok=True)
-    path = home / rel
+    path = _mothx(home) if agent_id == "mothx" else home / rel
     _write(path, {"providers": {"mine": {"baseUrl": "http://x"}}})
     engine.connect(agent_id, {"model": "deepseek/deepseek-chat"})
     data = _json(path)
@@ -54,10 +54,11 @@ def test_the_gateway_key_is_never_written(home, agent_id, rel) -> None:
     path = home / rel
     _write(path, "providers: {}\n" if rel.endswith("yml") else {"providers": {}})
     os.chmod(path, 0o644)
+    mode = stat.S_IMODE(path.stat().st_mode)  # 0666 on Windows, which has no bits for others
     if agent_id == "omp":
         _write(path.parent / "config.yml", "modelRoles: {}\n")
     engine.connect(agent_id, {"model": "deepseek/deepseek-chat"})
-    assert stat.S_IMODE(path.stat().st_mode) == 0o644 and gateway_key() not in path.read_text()
+    assert stat.S_IMODE(path.stat().st_mode) == mode and gateway_key() not in path.read_text()
     from openprogram.models.gateway.edit import load
     block = load("yaml" if rel.endswith("yml") else "json", path.read_text())["providers"]["openprogram"]
     assert agent_of_key(block["apiKey"]) == agent_id
@@ -70,7 +71,7 @@ def test_the_gateway_key_is_never_written(home, agent_id, rel) -> None:
     ("prime-agent", ".prime/agent/settings.json"), ("mothx", ".mothx/settings.json")])
 def test_the_agents_own_model_switch_is_no_takeover(home, agent_id, rel) -> None:
     from openprogram.models.gateway.agents import engine
-    path = home / rel
+    path = _mothx(home) if agent_id == "mothx" else home / rel
     _write(path, {"defaultProvider": "mine", "defaultModel": "x"})
     engine.connect(agent_id, {"model": "deepseek/deepseek-chat"})
     data = _json(path)
@@ -98,7 +99,7 @@ def test_a_pick_moved_off_openprogram_stays(home) -> None:
 
 def test_mothx_sync_keeps_its_own_pick(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import engine
-    path = home / ".mothx" / "settings.json"
+    path = _mothx(home)
     _write(path, {"defaultProvider": "mine", "defaultModel": "x", "providers": {"mine": {"baseUrl": "u"}}})
     engine.connect("mothx", {"model": "deepseek/deepseek-chat"})
     data = _json(path)

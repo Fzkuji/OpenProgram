@@ -4,6 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+from types import SimpleNamespace
 
 from openprogram.runtime.execution import hooks
 
@@ -44,9 +45,10 @@ def test_terminal_settlement_reaches_the_goal_tool_at_call_time(monkeypatch):
     seen = []
     monkeypatch.setattr(chat, "after_terminal", lambda store, execution: seen.append((store, execution)))
 
-    hooks.settle_terminal("store", "execution")
+    execution = SimpleNamespace(session_id="", execution_id="e1")
+    hooks.settle_terminal("store", execution)
 
-    assert seen == [("store", "execution")]
+    assert seen == [("store", execution)]
 
 
 def test_session_goals_use_the_goal_owner_lock(tmp_path):

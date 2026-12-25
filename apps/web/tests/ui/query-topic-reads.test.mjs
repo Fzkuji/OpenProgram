@@ -39,7 +39,9 @@ function watched(client, queryKey) {
 }
 
 test("the inbox is a topic of the query client, read under the inbox's own key", () => {
-  assert.deepEqual(QUERY_TOPICS.inbox, [[...PENDING_QUERY_KEY]]);
+  // A question of a task's agent also changes the board of its project.
+  assert.deepEqual(QUERY_TOPICS.inbox, [[...PENDING_QUERY_KEY], ["project-board"]]);
+  assert.deepEqual(QUERY_TOPICS.project_board, [["project-board"]]);
 });
 
 test("the socket coming back reads each query on screen once, with no read cancelled", async () => {

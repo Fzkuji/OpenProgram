@@ -39,18 +39,16 @@ import { navigate } from "@/lib/nav/navigate";
 import { mapTabPages } from "@/lib/tabs/navigation/page-history";
 import { sessionHistory } from "@/lib/tabs/navigation/session-history";
 import { cancelTabRouteNavigation, navigateTabRoute } from "@/lib/tabs/navigation/route";
-import { openNewChat } from "@/lib/tabs/navigation/open-session";
+import { openNewChat, openNewPrivateChat } from "@/lib/tabs/navigation/open-session";
+import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { TAB_SHORTCUT_ACTIONS, tabForShortcut, type TabShortcut } from "@/lib/tabs/navigation/tab-shortcuts";
 import { useTranslation } from "@/lib/i18n";
 import { selectTabsReadyForHumanClose } from "@/lib/browser/control/browser-control";
 import { documentControllers } from "@/lib/files/document/document-controller";
 import { applicationRequest } from "@/lib/net/applications";
 import { showToast } from "@/lib/format-utils/toast";
+import { isChatRoute } from "@/lib/tabs/navigation/chat-shown";
 import { toggleUnread } from "@/lib/prefs/recents-view";
-
-export function isChatRoute(pathname: string) {
-  return pathname === "/chat" || pathname.startsWith("/s/");
-}
 
 /** The conversations the open tabs show or can go back to. */
 function tabConversations(): Set<string> {
@@ -471,6 +469,9 @@ export function useTabLifecycle({
 
   const onTabsCloseRef = useRef(onTabsClose);
   onTabsCloseRef.current = onTabsClose;
+  const smallWindow = useSmallWindowAction();
+  const smallWindowRef = useRef(smallWindow);
+  smallWindowRef.current = smallWindow;
   const onTabClickRef = useRef(onTabClick);
   onTabClickRef.current = onTabClick;
   useEffect(() => {
@@ -506,9 +507,17 @@ export function useTabLifecycle({
       if (active?.kind === "web" && bridge) bridge.webTab.reload(active.id, { hard });
       else window.location.reload();
     };
-    // Cmd+Shift+T: the last closed tab comes back where it was. A closed
+    // Cmd+Shift+T in the desktop App: the last closed window when it closed
+    // after this window's last closed tab, or when there is no such tab.
+    const reopenClosed = async () => {
+      const reopen = desktopBridge()?.reopenClosedWindow;
+      const closedWindow = (newerThan: number) => reopen?.(newerThan).catch(() => false) ?? false;
+      if (await closedWindow(useCenterTabs.getState().closedTabs.at(-1)?.closedAt ?? 0)) return;
+      if (!reopenClosedTab()) await closedWindow(0);
+    };
+    // The last closed tab comes back where it was. A closed
     // conversation deleted since then is skipped, never reopened empty.
-    const reopenClosedTab = () => {
+    const reopenClosedTab = (): boolean => {
       const { conversations } = useSessionStore.getState();
       const listed = Object.keys(conversations).length > 0;
       const id = useCenterTabs.getState().reopenClosedTab(
@@ -517,6 +526,7 @@ export function useTabLifecycle({
       const tab = useCenterTabs.getState().tabs.find((candidate) => candidate.id === id);
       if (tab && tab.kind !== "session" && !tab.navigationRoute
         && !isChatRoute(window.location.pathname)) pushPath("/chat");
+      return Boolean(id);
     };
     window.addEventListener("op-desktop-close-tab", onDesktopClose);
     window.addEventListener("op-desktop-reload", onDesktopReload);
@@ -536,8 +546,16 @@ export function useTabLifecycle({
         openNewChat();
         return;
       }
+      if (shortcut.action === "new-private-chat") {
+        openNewPrivateChat();
+        return;
+      }
       if (shortcut.action === "reopen-tab") {
-        reopenClosedTab();
+        void reopenClosed();
+        return;
+      }
+      if (shortcut.action === "small-window") {
+        smallWindowRef.current?.run();
         return;
       }
       if (shortcut.action === "open-settings") {

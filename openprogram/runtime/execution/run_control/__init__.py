@@ -13,6 +13,7 @@ The turn side (turn tokens, cancel events, active exec runtimes) lives in
 records come from the engines through ``openprogram.runtime.execution.hooks``.
 """
 from openprogram.runtime.execution.run_control.binding import (
+    as_conversation,
     get_current_execution_id,
     get_current_session_id,
     reset_current_execution_id,

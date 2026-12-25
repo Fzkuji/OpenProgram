@@ -4,6 +4,8 @@
  * StructuredDiff and Codex's diff_render draw.
  */
 
+import { tr } from '../../i18n.js';
+
 export interface WordSpan {
   text: string;
   changed: boolean;
@@ -248,9 +250,9 @@ export function patchRows(patch: string): LineDiff {
 }
 
 export function changeSummary(added: number, removed: number): string {
-  const part = (n: number, verb: string) => `${verb} ${n} line${n === 1 ? '' : 's'}`;
-  if (added && removed) return `${part(added, 'Added')}, ${part(removed, 'removed')}`;
-  if (added) return part(added, 'Added');
-  if (removed) return part(removed, 'Removed');
-  return 'No changes';
+  const part = (n: number, verb: string) => tr(`${verb} ${n} line${n === 1 ? '' : 's'}`, `${verb} ${n} 行`);
+  if (added && removed) return `${part(added, tr('Added', '增加了'))}, ${part(removed, 'removed')}`;
+  if (added) return part(added, tr('Added', '增加了'));
+  if (removed) return part(removed, tr('Removed', '删除了'));
+  return tr('No changes', '没有更改');
 }

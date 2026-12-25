@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as _wait_futures
 from dataclasses import dataclass
 import hashlib
@@ -16,7 +17,8 @@ from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, urlsplit
 import uuid
 
-from openprogram.host.backend.base import Backend, RunResult, running_on
+from openprogram.host.backend.base import Backend, RunResult, running_on, spawned_on
+from openprogram.host.backend.mesh_transfer import MARKER, PIECE, Transfer
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
@@ -27,8 +29,6 @@ if TYPE_CHECKING:
     import httpx
 
 _MAX_MESH_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB response cap
-#: In every command ``run_bytes`` sends; ``operations.mesh.remote_ops`` looks for it too.
-_BYTE_TRANSFER_MARKER = "__OP_BYTES_B64__:"
 _METADATA_NETS = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("100.100.100.200/32"),
@@ -243,6 +243,7 @@ class MeshExecutionBackend(Backend):
 
     backend_id = "mesh"
     max_run_seconds = 120.0  # The peer's own limit for one request.
+    answer_bytes = PIECE - 100  # What tells the size and the range of the bytes goes with them.
 
     def __init__(
         self,
@@ -465,7 +466,7 @@ class MeshExecutionBackend(Backend):
         }
         # The peer keeps what an agent's command deletes in its own trash. A
         # byte transfer is no agent's command and removes its temporary file.
-        if _BYTE_TRANSFER_MARKER not in eff_cmd:
+        if MARKER not in eff_cmd:
             from openprogram.host.sandbox.recoverable_delete import current_trash_scope
 
             if scope := current_trash_scope():
@@ -498,43 +499,17 @@ class MeshExecutionBackend(Backend):
     ) -> tuple[int, bytes, bytes]:
         """Binary-safe command shim enabling ``RemoteFS`` to operate transparently on paired peers.
 
-        Python encodes the output on the peer. A peer without a POSIX one, as
-        a Windows computer that runs this in Git Bash, uses ``base64``. Both
-        ways read the command from one variable: the whole text is a single
-        argument on the peer, and Linux limits that to 131,072 bytes.
+        Bytes of any number, in pieces (``host.backend.mesh_transfer``). Exit code 255 means that the
+        command did not run there, -1 that it took too long.
         """
-        marker_b64 = _BYTE_TRANSFER_MARKER
-        inner = str(command or "")
-        if data is not None:
-            b64_in = base64.b64encode(data).decode("ascii")
-            eff_inner = f"printf '%s' {shlex.quote(b64_in)} | base64 -d | /bin/sh -lc {shlex.quote(inner)}"
-        else:
-            eff_inner = f"/bin/sh -lc {shlex.quote(inner)}"
-        py_code = (
-            "import base64,subprocess,sys;"
-            "p=subprocess.run(sys.argv[2],shell=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE);"
-            "sys.stdout.write(sys.argv[1]+base64.b64encode(p.stdout).decode()+chr(10));"
-            "sys.stderr.buffer.write(p.stderr);"
-            "sys.exit(p.returncode)"
-        )
-        py_wrapper = f"python3 -c {shlex.quote(py_code)} {shlex.quote(marker_b64)} \"$_op_in\""
-        sh_wrapper = (
-            '_op_out=$(mktemp) || exit 1; ( eval "$_op_in" ) > "$_op_out"; _op_code=$?; '
-            f"printf '%s' {shlex.quote(marker_b64)}; base64 < \"$_op_out\" | tr -d '\\r\\n'; "
-            'rm -f -- "$_op_out"; exit $_op_code'
-        )
-        has_python = "python3 -c 'import os, sys; sys.exit(os.name != \"posix\")' >/dev/null 2>&1"
-        res = self.run(f"_op_in={shlex.quote(eff_inner)}; if {has_python}; then {py_wrapper}; else {sh_wrapper}; fi",
-                       timeout=timeout)
-        out_txt = res.stdout or ""
-        idx = out_txt.rfind(marker_b64)
-        if idx != -1:
-            payload = out_txt[idx + len(marker_b64) :].strip()
-            try:
-                return res.exit_code, base64.b64decode(payload.encode("ascii"), validate=True), res.stderr.encode("utf-8")
-            except (ValueError, UnicodeEncodeError):
-                return res.exit_code, out_txt.encode("utf-8"), res.stderr.encode("utf-8")
-        return res.exit_code, out_txt.encode("utf-8"), res.stderr.encode("utf-8")
+        transfer = Transfer(self.run, str(command or ""), timeout)
+        with contextlib.suppress(OSError):  # communicate says why
+            transfer.write(data or b"")
+        out, err = transfer.communicate()
+        return transfer.returncode or 0, out, err
+
+    def feed(self, command: str) -> Transfer:
+        return spawned_on(self.machine_id, Transfer(self.run, str(command or "")))
 
     def _file_op(
         self,
@@ -588,8 +563,21 @@ class MeshExecutionBackend(Backend):
         entries = res.get("entries")
         return list(entries) if isinstance(entries, list) else []
 
+    def find_files(self, rel_path: str, pattern: str, *, include_ignored: bool = False) -> list[str] | None:
+        """The files under ``rel_path`` that a glob matches, newest first, as paths from the project folder.
+
+        ``None`` from a computer whose version does not search by glob.
+        """
+        res = self._file_op("list", rel_path, pattern=pattern, options={"find": True, "include_ignored": include_ignored})
+        files = res.get("files")
+        return [str(name) for name in files] if isinstance(files, list) else None
+
     def stat_file(self, rel_path: str) -> dict[str, Any]:
         return self._file_op("stat", rel_path)
+
+    def grep_result(self, pattern: str, rel_path: str = "", **options: Any) -> dict[str, Any]:
+        """The answer to a search: ``matches``, and under ``incomplete`` why files were left out."""
+        return self._file_op("grep", rel_path, pattern=pattern, options=options or None)
 
     def grep_files(
         self,
@@ -597,8 +585,7 @@ class MeshExecutionBackend(Backend):
         rel_path: str = "",
         **options: Any,
     ) -> list[dict[str, Any]]:
-        res = self._file_op("grep", rel_path, pattern=pattern, options=options or None)
-        matches = res.get("matches")
+        matches = self.grep_result(pattern, rel_path, **options).get("matches")
         return list(matches) if isinstance(matches, list) else []
 
     def code_graph(

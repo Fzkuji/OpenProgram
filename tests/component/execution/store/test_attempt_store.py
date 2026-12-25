@@ -177,7 +177,7 @@ def test_failure_text_is_scrubbed_then_bounded(tmp_path) -> None:
     "key" * 30_000,
     "http://" + "a:" * 40_000,
     "a.b-" * 25_000,
-])
+], ids=lambda token: token[:12])  # pytest puts the id in the environment, where Windows takes 32,767 characters
 def test_scrubbing_a_long_unbroken_token_stays_quick(token: str) -> None:
     started = time.perf_counter()
     stored = stored_failure_text(f"BadRequest: invalid image data: {token}")

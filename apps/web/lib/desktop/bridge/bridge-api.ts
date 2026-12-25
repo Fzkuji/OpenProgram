@@ -33,9 +33,43 @@ export interface DesktopBridge {
   getPathForFile?(file: File): string;
   /** shell.openExternal — http/https only. */
   openExternal(url: string): void;
-  /** Open a local file in the app the system opens it with; false for a
-   *  folder, a missing file or one the system would run. */
+  /** Open a local file in the app the system opens it with, or in the code
+   *  editor when it is a script the system would run; false for a folder, a
+   *  missing file or a program. */
   openFileInDefaultApp?(path: string): Promise<boolean>;
+  /** The code editors installed on this computer. */
+  editors?: DesktopEditorsApi;
+  /** The language in force, for the App's tray menu. Absent in older shells. */
+  setLanguage?(language: string): void;
+  /** The view and the hiding of personal information, for the check marks of
+   *  the App's View menu and tray menu, which ask the page to switch them.
+   *  Absent in older shells. */
+  interfaceView?: {
+    set(state: { simple: boolean; hidePersonal: boolean }): void;
+    onToggle(cb: (name: "simple" | "hidePersonal") => void): () => void;
+  };
+  /** Folders and files the system asks the App to open. Absent in older shells. */
+  onOpenPath?(cb: (target: OpenPathPayload) => void): () => void;
+  /** A settings page the App asks for, as "voice". Absent in older shells. */
+  onOpenSettings?(cb: (page: string) => void): () => void;
+  /** Links that prepare a new conversation (openprogram://new?…). Absent in older shells. */
+  onChatLink?(cb: (link: string) => void): () => void;
+  /** Keep this window above the others; without a value, whether it is; null where the
+   *  desktop leaves that to the user (Wayland). Absent in older shells. */
+  pinWindow?(pinned?: boolean): Promise<boolean | null>;
+  /** A conversation in a small window above other programs: in the open one of `holders`,
+   *  else in a new one, unless only an open one will do. Absent in older shells. */
+  openSmallWindow?(sessionId: string, holders: string[], onlyOpen?: boolean): Promise<boolean>;
+  /** Open the window closed last, when it closed after `newerThan`; false when there is none. */
+  reopenClosedWindow?(newerThan: number): Promise<boolean>;
+  /** The windows that are open or can come back; null in any window but the main one. */
+  knownWindows?(): Promise<string[] | null>;
+  /** Open the App at sign-in; without a value, whether it does. Windows only;
+   *  null where this App cannot be started so (a source checkout). */
+  startAtLogin?(enabled?: boolean): Promise<boolean | null>;
+  /** "Open with OpenProgram" in the Explorer menu; without a value, whether it is
+   *  on. Windows only; null where this App has no such entry (a source checkout). */
+  explorerMenu?(enabled?: boolean): Promise<boolean | null>;
   /** Close this window (last tab closed → close window). */
   closeWindow?(): void;
   /** Move this window by a pixel delta (single-tab drag = move window). */
@@ -106,12 +140,16 @@ export interface DesktopBridge {
    *  (lib/keybindings/desktop.ts, apps/desktop/main/keybindings.js). */
   setKeybindings?(keys: DesktopKeybindings): void;
   /** The floating bar of a demonstration recording. Absent in shells older
-   *  than this build and on platforms without a recorder. */
+   *  than this build; shells before `browser` have it on macOS only. */
   recording?: DesktopRecordingApi;
   /** The screenshot tool. Absent in shells older than this build. */
   screenshot?: DesktopScreenshotApi;
   /** Floating Spotlight-style Quick Entry overlay. Absent in older shells. */
   quickEntry?: DesktopQuickEntryApi;
+  /** The dictation box over other programs. Absent in older shells. */
+  dictation?: DesktopDictationApi;
+  /** The toolbar beside text selected in any program. Absent in older shells. */
+  selectionToolbar?: DesktopSelectionToolbarApi;
   /** Floating Live Control HUD. Absent in older shells. */
   liveControl?: DesktopLiveControlApi;
 }
@@ -169,6 +207,16 @@ export interface DesktopLiveControlApi {
 export interface QuickEntryAppContext {
   appName: string;
   windowTitle?: string;
+  /** The window, when a picture of it can be sent along (Windows). */
+  windowId?: number;
+  /** The text selected in that window (Windows). */
+  selection?: string;
+}
+
+export interface OpenPathPayload {
+  kind: "folder" | "file";
+  /** Absolute path. */
+  path: string;
 }
 
 export interface QuickEntryDeliverPayload {
@@ -178,6 +226,8 @@ export interface QuickEntryDeliverPayload {
   sessionId?: string | null;
   appContext?: QuickEntryAppContext | null;
   autoSend?: boolean;
+  /** The picture of the window the user asked for; null when it could not be taken. */
+  picture?: { png: Uint8Array; name: string } | null;
 }
 
 export interface DesktopQuickEntryApi {
@@ -190,12 +240,111 @@ export interface DesktopQuickEntryApi {
     sessionId?: string | null;
     appContext?: QuickEntryAppContext | null;
     includeContext?: boolean;
+    includePicture?: boolean;
     autoSend?: boolean;
   }): Promise<boolean>;
   resize?(height: number): void;
   close(): void;
   onShow(cb: (ctx: QuickEntryAppContext | null) => void): () => void;
   onDeliver(cb: (payload: QuickEntryDeliverPayload) => void): () => void;
+}
+
+/** One use of the dictation box (apps/desktop/main/windows/dictation.js). */
+export interface DictationRun {
+  id: number;
+  mode: "dictate" | "rewrite";
+  /** The program the text goes to; "" when it is not known. */
+  app: string;
+  /** The text to rewrite; "" while dictating. */
+  selection: string;
+  /** `selection` is the copied text, and the result is copied too. */
+  copied: boolean;
+  /** Opened by a button rather than its shortcut: the microphone waits for its button. Absent in older shells. */
+  typed?: boolean;
+  /** Why the box cannot start; "" when it can. */
+  refused: "" | "password" | "elevated" | "no-selection" | "too-long";
+}
+
+export interface SelectionToolbarSettings {
+  enabled: boolean;
+  /** The programs where the toolbar stays away, by the name the system shows for them. */
+  excluded: string[];
+  /** The language "Translate" writes, by its English name; "" for the interface's. */
+  translateTo: string;
+}
+
+export interface SelectionRun {
+  id: number;
+  app: string;
+  selection: string;
+  /** Opened by its shortcut, with the keyboard in it. */
+  keyboard: boolean;
+  translateTo: string;
+}
+
+export interface DesktopSelectionToolbarApi {
+  /** The settings, after the change when one is given; null outside the App's own pages. Rejects when it cannot be kept. */
+  settings(patch?: Partial<SelectionToolbarSettings>): Promise<SelectionToolbarSettings | null>;
+  onChanged(cb: (settings: SelectionToolbarSettings) => void): () => void;
+  /** The toolbar's page listens now. */
+  ready(): Promise<null>;
+  onRun(cb: (run: SelectionRun | null) => void): () => void;
+  /** The size drawn, in CSS px: the window is placed with it, and shown the first time. */
+  resize(id: number, size: { width: number; height: number }): void;
+  hover(over: boolean): void;
+  act(id: number, action: "answer" | "answered" | "rewrite" | "ask" | "exclude" | "disable" | "settings" | "close"): void;
+  copy(text: string): void;
+  /** Write the text over the selection; null when done, else why it is on the clipboard instead. */
+  replace(id: number, text: string): Promise<string | null>;
+}
+
+export interface DesktopDictationApi {
+  current(): Promise<DictationRun | null>;
+  /** Write the text at the cursor; null when done, else why it is on the clipboard instead.
+   *  With `keep` the box stays open after the text was written, and the answer is "written". */
+  insert(payload: { id: number; text: string; keep?: boolean }): Promise<string | null>;
+  /** The box shows an error and closes by itself a little later. */
+  failed(id: number): void;
+  close(): void;
+  /** Close the box and open a settings page in the App's window. Absent in older shells. */
+  openSettings?(page: string): void;
+  /** A new run, or null when the box closed. */
+  onRun(cb: (run: DictationRun | null) => void): () => void;
+  /** The shortcut was pressed again, or released after it was held: the recording is done. */
+  onFinish(cb: () => void): () => void;
+}
+
+/** One code editor found on this computer. */
+export interface CodeEditor {
+  id: string;
+  name: string;
+  /** Whether it opens a folder as a project. */
+  folders: boolean;
+}
+
+export interface CodeEditorList {
+  editors: CodeEditor[];
+  /** The id of the editor in use: the one chosen last, else the first found. */
+  current: string | null;
+  /** The user's own editor, also while its program is missing. Absent in older shells. */
+  custom?: CustomCodeEditor | null;
+}
+
+/** An editor described by a command line with `{file}`, `{line}` and `{column}`. */
+export interface CustomCodeEditor {
+  name: string;
+  command: string;
+}
+
+export interface DesktopEditorsApi {
+  list(): Promise<CodeEditorList>;
+  choose(id: string): Promise<CodeEditorList>;
+  /** Add, change or (null) remove the user's own editor; `error` names what is wrong. Absent in older shells. */
+  setCustom?(editor: CustomCodeEditor | null): Promise<CodeEditorList & { ok: boolean; error?: string }>;
+  /** The system's dialog for a program; null when it was closed. */
+  pickProgram?(): Promise<string | null>;
+  /** Open an absolute path, a file or a folder; false when nothing started. */
+  open(path: string, options?: { editor?: string; line?: number; column?: number }): Promise<boolean>;
 }
 
 export type DesktopZoomAction = "in" | "out" | "reset";
@@ -263,6 +412,8 @@ export interface RecordingBarOptions {
   maxSeconds: number;
   mic: boolean;
   deviceId?: string;
+  /** The App's browser is recorded: the window stays, and its web tabs report the steps. */
+  browser?: boolean;
 }
 
 /** The bar's result: the stopped recording's summary, or null when discarded. */
@@ -279,9 +430,21 @@ export interface RecordingSummary {
   duration_ms: number;
   images: number;
   end_reason?: string;
+  /** It was taken from the list of recordings, which keeps it when it is taken out of the message. */
+  saved?: boolean;
 }
 
 export interface DesktopRecordingApi {
+  /** This shell records what is done in the App's browser. */
+  browser?: boolean;
+  /** Whether a bar is open anywhere in the App. */
+  barOpen?(): Promise<boolean>;
+  /** Called by the bar before it stops the recording: posts the last steps. */
+  flush?(): Promise<boolean>;
+  /** End the recording as the bar's Stop does; false when no bar is open. */
+  askStop?(): Promise<boolean>;
+  /** The bar hears that here. */
+  onStopAsked?(callback: () => void): () => void;
   /** Open the bar and move the calling window out of the way. */
   openBar(options: RecordingBarOptions): Promise<boolean>;
   /** Called by the bar: close it and tell the window that opened it. */
@@ -324,6 +487,8 @@ export interface NativeControl {
   buttons: number[] | null;
   occluders: number[][];
   glow?: boolean;
+  /** Live Control on Windows marks the display it works on until the session ends. */
+  border?: boolean;
   annotations?: NativeControlAnnotation[];
   companionState?: "idle" | "listening" | "thinking" | "working" | "confirming" | "paused" | "error" | "stopped";
 }

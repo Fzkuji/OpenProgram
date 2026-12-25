@@ -50,7 +50,7 @@ export interface PendingDecision {
   anchorId?: string;
   waitGeneration: number;
   expectedVersion: number;
-  kind: "ask" | "confirm" | "approval" | "form" | "ask_many";
+  kind: "ask" | "confirm" | "approval" | "form" | "ask_many" | "secure_input";
   prompt: string;
   options: string[];
   multi: boolean;
@@ -75,6 +75,11 @@ export interface PendingDecision {
    *  The answer is an ordered list (one
    *  per question). See runtime.ask_many. */
   questions?: AskOne[];
+  /** secure_input-only: the page or command that asks, and the fields. What is
+   *  typed goes to `POST /api/execution/wait/secure-input`, never into an answer. */
+  secureForm?: import("../net/ws/wire.generated").SecureForm;
+  /** When the request closes by itself, in seconds since 1970. */
+  expiresAt?: number;
 }
 
 /** One question inside an ask_many group. */
@@ -117,6 +122,9 @@ export interface ComposerSettings {
   /** Session Sandbox override. true/false is explicit; omitted inherits
    *  the project/global default (system default is on). */
   sandbox?: boolean;
+  /** The knowledge collections chosen for the branch, by id; empty is none, null or left out follows its
+   *  project and Agent. */
+  knowledge?: string[] | null;
   /** Controls the person changed in a draft (``thinking``, ``webSearch``):
    *  its first message carries only these; the rest follow the Agent. */
   draftTouched?: string[];
@@ -174,6 +182,8 @@ export interface ConvSummary {
   status?: "needs_input" | "done" | "failed" | "running" | "idle" | (string & {});
   unread?: boolean;
   project?: string;
+  /** Shown by its tab alone, never by a list (lib/chat/private-chats.ts). */
+  private?: boolean;
   /** A conversation of an earlier version that could not be brought into the present form: why. */
   not_converted?: string;
   workspace_alignment?: {

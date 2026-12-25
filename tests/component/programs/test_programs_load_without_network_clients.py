@@ -10,6 +10,8 @@ import json
 import subprocess
 import sys
 
+from openprogram.host._platform.environment import windows_system_environment
+
 HEAVY = ("httpx", "httpcore", "mcp", "fastapi", "openai", "anthropic")
 
 
@@ -17,6 +19,6 @@ def test_loading_the_programs_imports_no_network_client(tmp_path):
     code = ("import json, sys; import openprogram.programs; "
             f"print(json.dumps([name for name in {HEAVY!r} if name in sys.modules]))")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
-                          env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+                          env={**windows_system_environment(), "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stderr[-2000:]
     assert json.loads(done.stdout.strip().splitlines()[-1]) == []

@@ -80,7 +80,9 @@ test("no row's type is decided from its display, function or content", () => {
 test("rows are folded only in the transcript package", () => {
   // Passing a server field on as itself (`attachCards: msg.attachCards`) folds nothing.
   const folds = /\b(attachCards|runtimeChildren|steeringReplyId|continuedBy|continues|coveredBy)\s*:(?!\s*\w+\??\.\1\b)/g;
-  const transcript = (path) => path.startsWith("lib/chat/transcript/") || path === "lib/session-store/types.ts";
+  // A live call also names the call it `continues`, which is no row.
+  const transcript = (path) => path.startsWith("lib/chat/transcript/") || path.startsWith("lib/live-control/")
+    || path === "lib/session-store/types.ts";
   const found = ROW_CODE.flatMap(sources).filter((path) => !transcript(path))
     .flatMap((path) => [...code(path).matchAll(folds)].map((match) => `${path}: ${match[0]}`));
   assert.deepEqual(found, []);

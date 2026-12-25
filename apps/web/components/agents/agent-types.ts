@@ -53,12 +53,13 @@ export type Agent = AgentConfigDTO & {
   updated_at: number;
 };
 export type Text = (english: string, chinese: string) => string;
-export type TabId = "overview" | "programs" | "skills" | "mcp" | "memory" | "context" | "always_on" | "advanced";
+export type TabId = "overview" | "programs" | "skills" | "mcp" | "knowledge" | "memory" | "context" | "always_on" | "advanced";
 export const TABS: Array<{ id: TabId; en: string; zh: string }> = [
   { id: "overview", en: "General", zh: "常规" },
   { id: "programs", en: "Programs", zh: "程序" },
   { id: "skills", en: "Skills", zh: "技能" },
   { id: "mcp", en: "MCP", zh: "MCP" },
+  { id: "knowledge", en: "Knowledge", zh: "知识库" },
   { id: "memory", en: "Memory", zh: "长期记忆" },
   { id: "context", en: "Context", zh: "上下文" },
   { id: "always_on", en: "Always-on", zh: "常驻" },

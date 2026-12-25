@@ -48,6 +48,7 @@ import { escHtml } from "@/lib/runtime-bridge/dom/esc-html";
 import { loadAgentSettings } from "@/lib/runtime-bridge/providers";
 import { responseSessionId, responseTargetsActiveChat } from "@/lib/runtime-bridge/session/chat-response-routing";
 import { conversationSummary } from "@/lib/session-store/conversation-summary";
+import { isPrivateChat } from "@/lib/chat/private-chats";
 import { fetchBranches } from "@/lib/runtime-bridge/session/conversations";
 import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
 import { applyFirstRead } from "@/lib/runtime-bridge/session/transcript-updates";
@@ -224,6 +225,7 @@ export function wsHandleChatAck(data: ChatAckData): void {
         title: "New conversation",
         preview: pending.trim().replace(/\s+/g, " ").slice(0, 80) || null,
         created_at: Date.now() / 1000,
+        private: isPrivateChat(sid),
       }));
     }
     // Keep the ACK boundary here as well as in the message reducer so a
@@ -494,7 +496,9 @@ export function handleChatResponse(data: ChatResponseData): void {
     // that run going. Only the command's own send settles here: it was
     // no message, so a bubble drawn for it (a command typed before the
     // registry loaded) goes, and only the reply line stays.
-    const content = String((data as { content?: unknown }).content ?? "");
+    // A reply is in this page's language already; a notice to every client brings both.
+    const said = data as { content?: unknown; content_zh?: unknown };
+    const content = translateText(String(said.content ?? ""), String(said.content_zh || said.content || ""));
     const store = useSessionStore.getState();
     if (sid) {
       const pendingId = getPendingUserMessageId(sid);

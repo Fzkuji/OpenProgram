@@ -10,7 +10,7 @@ from typing import Any, Callable, Iterable, Sequence
 from openprogram.state.store.session.conversation_work import run_for_conversation
 from openprogram.state.store.session.read_marks import unread_fields
 
-from .lifecycle import _close_browser_tabs, _remove_conversation_instances
+from .lifecycle import _close_browser_tabs, _remove_conversation_instances, end_pull_request_repairs, end_shared_links
 
 _log = logging.getLogger(__name__)
 
@@ -310,6 +310,8 @@ async def delete_sessions_batch(
 
     if deleted_ids:
         _remove_conversation_instances(*deleted_ids)
+        await end_pull_request_repairs(*deleted_ids)
+        await end_shared_links(*deleted_ids)
         _s._broadcast(json.dumps({
             "type": "sessions_batch_deleted",
             "data": {"session_ids": deleted_ids},

@@ -16,6 +16,9 @@ MODELS = [
      "vision": True, "reasoning": False, "thinking_levels": [], "default_thinking_level": None},
 ]
 
+#: Hermes's default folder below the home folder when LOCALAPPDATA is not set.
+HERMES_FOLDER = "AppData/Local/hermes" if sys.platform == "win32" else ".hermes"
+
 
 @pytest.fixture(autouse=True)
 def windows_account(tmp_path, monkeypatch) -> None:

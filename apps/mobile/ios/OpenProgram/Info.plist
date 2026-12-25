@@ -46,7 +46,7 @@
 	<key>NSContactsUsageDescription</key>
 	<string>OpenProgram does not read your contacts.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>You can use Face ID to unlock the app.</string>
+	<string>You can use Face ID to unlock the app and to confirm changes to your devices.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Reach OpenProgram on your computer over the same Wi-Fi.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

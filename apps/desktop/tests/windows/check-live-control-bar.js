@@ -36,6 +36,7 @@ class FakeWindow {
     windows.push(this);
   }
   setAlwaysOnTop(_v, level) { this.onTopLevel = level; }
+  setContentProtection(value) { this.contentProtected = value; }
   setVisibleOnAllWorkspaces(flag, opts) { this.allWorkspaces = { flag, opts }; }
   setMenuBarVisibility() {}
   once(event, cb) { this.handlers.set(event, cb); }
@@ -316,7 +317,7 @@ createLiveControlBar({
   ownsPage: (event) => Boolean(event?.trusted),
 });
 
-// Non-macOS platform refuses open/toggle/enterFloating
+// Linux, where nothing operates the desktop, refuses open/toggle/enterFloating
 const linuxBar = createLiveControlBar({
   BrowserWindow: FakeWindow,
   ipcMain: { handle() {}, on() {} },
@@ -370,6 +371,58 @@ assert.equal(linuxBar.toggle({ trusted: true }), false);
   assert.equal(await gateHandlers.get("live-control:open-session")({ sender: {} }, "conv_7"), true);
   assert.equal(delivered[0][0], createdWin);
   assert.deepEqual(delivered[0].slice(1), ["live-control:open-session", { sessionId: "conv_7" }]);
+
+  // Windows: above the border and full-screen programs, out of the model's
+  // pictures. The tray and the shortcut start it in the conversation shown
+  // and end the session before the bar has gone back.
+  const winSent = [];
+  const states = [];
+  const order = [];
+  const keys = new Map();
+  const winHandlers = new Map();
+  const winBar = createLiveControlBar({
+    BrowserWindow: FakeWindow, path, platform: "win32", uiOrigin: () => "http://127.0.0.1:18200", morphMs: 0, fadeMs: 0,
+    ipcMain: { handle: (ch, fn) => winHandlers.set(ch, fn), on: () => {} },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1707, height: 920 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1707, height: 920 } }),
+    },
+    ownsPage: () => true, targetWindow: () => null, onCloseSession: () => { order.push("stopped"); },
+    ensureMainWindow: async () => ({ id: "main", win: createdWin }),
+    deliver: async (...message) => { winSent.push(message); return true; },
+    onChange: (open) => { states.push(open); if (!open) order.push("closed"); },
+    globalShortcut: { register: (key, run) => Boolean(keys.set(key, run)), unregister: (key) => keys.delete(key) },
+  });
+  assert.equal(winBar.registerShortcut("F8"), true);
+  keys.get("F8")();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(winSent, [[createdWin, "live-control:toggle-inline"]]);
+  assert.equal(winHandlers.get("live-control:enter-floating")({ sender: {} }, {}), true);
+  const winFloat = windows.at(-1);
+  assert.equal(winFloat.onTopLevel, "screen-saver");
+  assert.equal(winFloat.contentProtected, true);
+  assert.equal(winFloat.allWorkspaces, null);
+  assert.equal(await winBar.startOrStop(), false);
+  assert.equal(winFloat.destroyed, true);
+  assert.deepEqual(states, [true, false]);
+  assert.deepEqual(order.slice(0, 2), ["stopped", "closed"]);
+  winBar.registerShortcut(null);
+  assert.equal(keys.size, 0);
+
+  // A second window that starts it while the bar is open is told of the end too, or its input box would go on
+  // belonging to a session that is over. A bar whose page crashes closes, which ends the session.
+  const told = [];
+  const other = { send: (channel) => told.push(channel) };
+  assert.equal(winHandlers.get("live-control:enter-floating")({ sender: {} }, {}), true);
+  assert.equal(winHandlers.get("live-control:enter-floating")({ sender: other }, {}), true);
+  const crashing = windows.at(-1);
+  crashing.destroy = () => crashing.close();
+  assert.deepEqual(told, []);
+  order.length = 0;
+  crashing.wcHandlers.get("render-process-gone")();
+  assert.deepEqual(told, ["live-control:floating-exited"]);
+  assert.deepEqual(order, ["closed", "stopped"]);
+  assert.equal(winBar.isOpen(), false);
 
   console.log("live control bar: continuous morph, 1:1 geometry, ready handshake, crossfade, draft sync, zoom/viewport guard, and platform gate OK");
 })().catch((err) => {

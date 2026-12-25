@@ -3,7 +3,7 @@
 ``agy -p <prompt> --output-format json [-r <id>] [--model <m>] [--mode plan]`` writes the
 conversation's transcript in ``FAKE_AGY_HOME/brain/<id>/`` step by step, as agy does, then
 prints the envelope and exits. Each run takes the next turn of ``FAKE_AGY_SCENARIO`` (a JSON
-list): ``steps`` to write after the person's message, ``envelope`` fields (``null`` prints
+list): ``steps`` to write after the person's message (``{"run": [...]}`` runs a program instead), ``envelope`` fields (``null`` prints
 none), ``exit``, ``sleep`` before ending, ``stderr``, ``unread`` (ends without writing the
 message). Every run is logged to ``FAKE_AGY_LOG``.
 ``agy models`` lists two models.
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -63,7 +64,10 @@ def main(argv: list[str]) -> int:
                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"})
     for step in script.get("steps") or []:
         time.sleep(0.05)
-        write(step)
+        if "run" in step:
+            subprocess.run(step["run"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        else:
+            write(step)
     if script.get("stderr"):
         print(script["stderr"], file=sys.stderr, flush=True)
     time.sleep(float(script.get("sleep") or 0))

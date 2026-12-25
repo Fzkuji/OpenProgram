@@ -123,6 +123,8 @@ def _validate_tool_output_result(tool: Any, result: AgentToolResult) -> AgentToo
     """Validate structured tool output against ``tool.output_schema`` and record details['output_validation']."""
     if tool is None or result.is_error:
         return result
+    if isinstance(result.details, dict) and result.details.get("background_session"):
+        return result  # the call goes on; this says so and is not its output
     output_schema = getattr(tool, "output_schema", None)
     if not isinstance(output_schema, dict) or not output_schema:
         return result
@@ -303,6 +305,13 @@ def _apply_call_arguments(tools: Any, tool: Any, call: ToolCall, occurrence_id: 
 
 def _tool_repeat_key(name: str, args: Any) -> str:
     return failure_policy.repeat_key(name, args)
+
+
+def _counted_as(call: GuardedToolCall) -> str:
+    """The key the failures of ``call`` are counted under. Unreadable arguments
+    are not the empty ones that stand in for them."""
+    unreadable = call.tool_call.unreadable
+    return _tool_repeat_key(call.tool_call.name, call.checked if unreadable is None else unreadable.reading_error)
 
 
 _TOOL_NAME_ALIASES = {"Bash": "bash", "Read": "read", "ToolSearch": "tool_search"}
@@ -681,7 +690,7 @@ async def _dispatch_tool_calls(
             "call": call,
             "sent": sent,
             "asked": False,
-            "fail_key": _tool_repeat_key(tool_call.name, call.checked),
+            "fail_key": _counted_as(call),
             "task_effect": task_effect,
             "task_note": task_note,
             "dag_expose": dag_expose,
@@ -739,7 +748,7 @@ async def _dispatch_tool_calls(
             if call.rewritten:
                 meta["sent"] = call.tool_call
                 _look_at_effect(meta)
-                meta["fail_key"] = _tool_repeat_key(call.tool_call.name, call.checked)
+                meta["fail_key"] = _counted_as(call)
                 _read_streak(meta)
         return not call.denied and not call.stopped
 
@@ -995,7 +1004,12 @@ async def _dispatch_tool_calls(
         }
 
     async def _commit_outcome(outcome_rec: dict[str, Any], *, defer_stop: bool = False) -> bool:
-        """Commit one completed call strictly in index order. Returns True if paused."""
+        """Commit one completed call strictly in index order. Returns True if paused.
+
+        The tool has run. A stop while a verifier or a hook looks at its result
+        ends that, puts the result on record as it is, and is raised then.
+        """
+        stop: asyncio.CancelledError | None = None
         meta = outcome_rec["meta"]
         call: GuardedToolCall = meta["call"]
         tool_call = call.tool_call
@@ -1053,7 +1067,15 @@ async def _dispatch_tool_calls(
                     })
             except Exception:
                 _log.debug("post-edit verification skipped for %s", tool_call.name, exc_info=True)
-        result = call.finish(_rewrite_tool_result(tool_call, result, attached))
+            except asyncio.CancelledError as cancelled:
+                stop = cancelled
+        result = _rewrite_tool_result(tool_call, result, attached)
+        if stop is None:
+            try:
+                result = await call.ask_after(result)
+            except asyncio.CancelledError as cancelled:
+                stop = cancelled
+        result = call.finish(result)
         if not skipped_repeat:
             if execution.started and failure_policy.may_change_state(
                 call.tool, call.checked, failed=result.is_error,
@@ -1101,12 +1123,14 @@ async def _dispatch_tool_calls(
                 "failure_results": {key: dict(kept) for key, kept in (failure_results or {}).items()},
                 "tool_call_ids": [str(call.id) for call in tool_calls],
             }
-            if defer_stop:
+            if defer_stop or stop is not None:
                 after_payload["defer_stop"] = True
             paused = bool(await safe_point_hook("tool.after", after_payload))
         results.append(tool_result_msg)
         ev_stream.push(AgentEventMessageStart(message=tool_result_msg))
         ev_stream.push(AgentEventMessageEnd(message=tool_result_msg))
+        if stop is not None:
+            raise stop
         return paused
 
     async def _keep_ended(outcomes: list[dict[str, Any]], *, within: float | None = None) -> None:

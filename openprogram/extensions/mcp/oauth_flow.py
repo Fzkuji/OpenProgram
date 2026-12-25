@@ -13,14 +13,16 @@ do the OAuth dance ourselves — the SDK handles metadata discovery,
 dynamic client registration, PKCE, token exchange, refresh, step-up.
 
 Lifecycle: ``LocalhostCallback`` is built per OAuth attempt and torn
-down as soon as the code arrives (or the context manager exits).
+down as soon as the code arrives (or the context manager exits). Sign-ins
+whose redirect address is the same share one listener: the ``state`` of a
+request says which of them it answers.
 """
 from __future__ import annotations
 
 import asyncio
 import contextvars
 import html
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import logging
 import os
 import socket
@@ -36,51 +38,79 @@ _log = logging.getLogger(__name__)
 # Module-level so the API endpoint (``GET /api/mcp/servers/{name}
 # /auth/pending_url``) and tests can read the currently-pending OAuth
 # URL when running headless and the user can't see the worker's stderr.
-# Keyed by callback port (each LocalhostCallback has a unique one).
+# Maps each URL to its callback port, which several sign-ins can share.
 # Cleared on success / close.
-_pending_auth_urls: dict[int, str] = {}
+_pending_auth_urls: dict[str, int] = {}
 
-# Set while the worker connects its servers by itself, at startup and on its
-# own reconnects: nobody asked for a sign-in at that moment, so no browser is
-# brought in front of what the user is doing. The link stays pending, and
-# reconnecting the server from the App or the CLI opens it.
+# Set while OpenProgram connects servers by itself, as at startup: nobody asked
+# for a sign-in at that moment, so no browser is brought in front of what the
+# user is doing. The connection ends as ``needs_reauth``, and connecting the
+# server from the App or the CLI opens the sign-in page.
 unattended: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_oauth_unattended", default=False)
 _pending_auth_lock = threading.Lock()
 
 
-def get_all_pending_auth() -> dict[int, str]:
-    """Snapshot of every callback port → its pending URL."""
+def get_all_pending_auth() -> dict[str, int]:
+    """Snapshot of every pending URL → its callback port."""
     with _pending_auth_lock:
         return dict(_pending_auth_urls)
 
 
 def _set_pending_auth_url(port: int, url: str) -> None:
     with _pending_auth_lock:
-        _pending_auth_urls[port] = url
+        _pending_auth_urls[url] = port
 
 
-def _clear_pending_auth_url(port: int) -> None:
+def _clear_pending_auth_url(port: int, state: Optional[str]) -> None:
+    """Forget the URL of the sign-in with ``state`` on ``port``; without a state, every URL of the port."""
     with _pending_auth_lock:
-        _pending_auth_urls.pop(port, None)
+        for url in [url for url, its_port in _pending_auth_urls.items() if its_port == port]:
+            if state is None or _state_of(url.partition("?")[2]) == state:
+                del _pending_auth_urls[url]
 
 
-_SUCCESS_BODY = (
-    "<!doctype html><html><head><meta charset='utf-8'>"
-    "<title>OpenProgram MCP — authorised</title>"
-    "<style>body{font-family:system-ui;padding:48px;max-width:560px;"
-    "margin:auto;color:#1a1a1a}h1{font-size:20px}"
-    "code{background:#f3f3f3;padding:2px 6px;border-radius:4px}</style>"
-    "</head><body><h1>✓ Authorisation captured</h1>"
-    "<p>You can close this tab and return to OpenProgram.</p>"
-    "</body></html>"
-)
+def _state_of(query: str) -> Optional[str]:
+    return urllib.parse.parse_qs(query).get("state", [None])[0]
 
-_ERROR_BODY_FMT = (
-    "<!doctype html><html><head><meta charset='utf-8'>"
-    "<title>OpenProgram MCP — authorisation failed</title>"
-    "</head><body><h1>Authorisation failed</h1>"
-    "<pre>{msg}</pre></body></html>"
-)
+
+#: Why an address is not the answer to a sign-in.
+NO_ANSWER = "this address does not hold the answer of a sign-in"
+ANOTHER_SIGN_IN = "this address belongs to another sign-in"
+ALREADY_ENDED = "this sign-in has already ended"
+
+
+def answer_query(address: str) -> str:
+    """The query of the address the browser ended on, as a person pastes it:
+    whole, without its scheme, or the query alone."""
+    text = "".join(str(address or "").split()).partition("#")[0]
+    return text.partition("?")[2] if "?" in text else text
+
+
+_REASONS_ZH = {
+    NO_ANSWER: "这个地址不含登录结果",
+    ANOTHER_SIGN_IN: "这个地址属于另一次登录",
+    ALREADY_ENDED: "这次登录已经结束",
+}
+
+
+def _answer_page(problem: Optional[str], accept_language: str) -> str:
+    """The page the browser ends on, in Chinese for a browser that asks for it first."""
+    zh = accept_language.strip().lower().startswith("zh")
+    if problem is None:
+        title = "已收到登录结果" if zh else "Sign-in received"
+        said = "可以关闭这个标签页，回到 OpenProgram。" if zh else "You can close this tab and return to OpenProgram."
+    else:
+        title = "登录没有完成" if zh else "The sign-in was not finished"
+        said = _REASONS_ZH.get(problem, problem) if zh else problem
+        said += "。请回到 OpenProgram 重新连接。" if zh else ". Return to OpenProgram and connect again."
+    return (
+        f"<!doctype html><html lang='{'zh-CN' if zh else 'en'}'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>OpenProgram — {title}</title>"
+        "<style>:root{color-scheme:light dark}body{font-family:system-ui;padding:48px 24px;max-width:560px;"
+        "margin:auto}h1{font-size:20px}p{overflow-wrap:anywhere}</style>"
+        f"</head><body><h1>{title}</h1><p>{html.escape(said, quote=True)}</p></body></html>"
+    )
 
 
 def _validate_auth_url(url: str) -> str:
@@ -132,14 +162,15 @@ def _make_redirect_handler(callback_port: int):
                 f"  Forward the port first in a separate terminal:\n"
                 f"    ssh -N -L {callback_port}:127.0.0.1:{callback_port} "
                 f"<user>@<this-host>\n"
-                f"  Then open the URL above.\n",
+                f"  Then open the URL above. Without the forward, paste the address the\n"
+                f"  browser ends on into the MCP page of OpenProgram.\n",
                 file=sys.stderr,
             )
 
         # Best-effort browser open. Skip entirely when there's
         # obviously no display — webbrowser.open on a headless box
         # tends to either error or silently spawn a dead xdg-open.
-        if _can_open_browser() and not unattended.get():
+        if _can_open_browser():
             try:
                 if webbrowser.open(safe_url, new=2):
                     print("  (browser opened automatically)\n",  # noqa: T201 - terminal prompt
@@ -163,11 +194,62 @@ def _can_open_browser() -> bool:
     return can_open_browser()
 
 
-class _CallbackServer(HTTPServer):
+#: A connection that sends no request in this time is closed.
+_REQUEST_SECONDS = 30.0
+
+
+class _CallbackServer(ThreadingHTTPServer):
+    # Each connection has its own thread: a browser opens one it sends nothing
+    # on, and that one must not hold up the redirect or the end of the listener.
+
     # On Windows the option lets a second listener take a port another sign-in
     # waits on, and the redirect reaches either of the two. Without it the bind
     # fails there as on the other systems.
     allow_reuse_address = sys.platform != "win32"
+
+
+class _Listener:
+    """The HTTP server of one redirect address and the sign-ins that wait there."""
+
+    def __init__(self, host: str, port: int) -> None:
+        self.waiting: list[LocalhostCallback] = []
+        self._taking = threading.Lock()  # one answer at a time
+        self.server = _CallbackServer((host, port), _handler_of(self))
+        self.address = (host, self.server.server_address[1])
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, name=f"mcp-oauth-callback:{self.address[1]}", daemon=True)
+        self.thread.start()
+
+    def take(self, query: str) -> Optional[str]:
+        """Give the answer in ``query`` to the sign-in it belongs to; why there is none, or None."""
+        with self._taking:
+            return self._give(query)
+
+    def _give(self, query: str) -> Optional[str]:
+        state, waiting = _state_of(query), list(self.waiting)
+        asked = next((one for one in waiting if state is not None and one.expected_state == state), None)
+        if asked is None and len(waiting) == 1:
+            asked = waiting[0]
+        if asked is None:
+            return ANOTHER_SIGN_IN if state else NO_ANSWER
+        message = asked.take(query)
+        if message == NO_ANSWER and state is not None:
+            asked._result_event.set()  # the authorization server sent neither a code nor an error
+        return message or asked.refusal
+
+    def close(self) -> None:
+        try:
+            self.server.shutdown()
+        finally:
+            self.server.server_close()
+        if self.thread.is_alive():
+            self.thread.join(timeout=2)
+
+
+#: The listeners by redirect address. The lock is held while one opens or
+#: closes, so that a sign-in never finds the port of one that is closing.
+_listeners: dict[tuple[str, int], _Listener] = {}
+_listeners_lock = threading.Lock()
 
 
 class LocalhostCallback:
@@ -187,6 +269,10 @@ class LocalhostCallback:
 
     ``port=0`` picks a free ephemeral port; explicit ports are needed
     only when the MCP server pre-allowlists redirect URIs.
+
+    ``expected_state`` is the ``state`` of the sign-in it waits for, set before
+    ``start``. A request with another one belongs to no sign-in here and ends
+    nothing. Two that both have one can wait at the same address.
     """
 
     def __init__(self, *, port: int = 0,
@@ -204,6 +290,9 @@ class LocalhostCallback:
         self._state: Optional[str] = None
         self._error: Optional[str] = None
         self._port: int = 0
+        self._listener: Optional[_Listener] = None
+        self._closed = False
+        self.expected_state: Optional[str] = None
 
     @property
     def port(self) -> int:
@@ -214,19 +303,21 @@ class LocalhostCallback:
         return f"http://{self._host}:{self._port}/callback"
 
     async def start(self) -> None:
-        # http.server.HTTPServer wants a sync socket. We bind ourselves
-        # so port=0 still gives us the chosen port before the thread
-        # runs, then hand the socket to HTTPServer.
+        """Listen at the redirect address. ``OSError`` when something else has its port."""
+        await asyncio.to_thread(self._open)
+
+    def _open(self) -> None:
         port = self._requested_port or _pick_free_port(self._host)
-        handler = self._make_handler()
-        self._server = _CallbackServer((self._host, port), handler)
-        self._port = self._server.server_address[1]
-        self._thread = threading.Thread(
-            target=self._server.serve_forever,
-            name=f"mcp-oauth-callback:{self._port}",
-            daemon=True,
-        )
-        self._thread.start()
+        with _listeners_lock:
+            if self._closed:
+                return
+            listener = _listeners.get((self._host, port))
+            if listener is None or any(one.expected_state is None for one in (self, *listener.waiting)):
+                listener = _Listener(self._host, port)
+                _listeners[listener.address] = listener
+            listener.waiting.append(self)
+            self._listener, self._port = listener, listener.address[1]
+            self._server, self._thread = listener.server, listener.thread
 
     async def wait(self) -> tuple[str, Optional[str]]:
         """Block until the redirect arrives (or timeout).
@@ -248,65 +339,74 @@ class LocalhostCallback:
             raise RuntimeError("OAuth callback missing 'code' parameter")
         return self._code, self._state
 
+    def take(self, query: str) -> Optional[str]:
+        """Take the sign-in's answer from the query of the redirect address;
+        why it is none, or None. Usable from any thread."""
+        values = urllib.parse.parse_qs(query)
+        code, state, error = (values.get(key, [None])[0] for key in ("code", "state", "error"))
+        # An authorization server may leave the state out of an error.
+        if self.expected_state is not None and state != self.expected_state and not (error and state is None):
+            return ANOTHER_SIGN_IN if state else NO_ANSWER
+        if not error and not code:
+            return NO_ANSWER
+        if self._result_event.is_set():
+            return ALREADY_ENDED
+        if error:
+            described = values.get("error_description", [""])[0]
+            self._error = f"{error}: {described}" if described else error
+        else:
+            self._code, self._state = code, state
+        _clear_pending_auth_url(self._port or self._requested_port, self.expected_state)
+        self._result_event.set()
+        return None
+
+    @property
+    def refusal(self) -> Optional[str]:
+        """The error the authorization server sent back."""
+        return self._error
+
     async def close(self) -> None:
         # A canceled async waiter leaves its executor Event.wait running.
         # Release it without manufacturing an authorization result.
         self._result_event.set()
-        _clear_pending_auth_url(self._port)
-        srv = self._server
-        thread = self._thread
-        self._server = None
-        self._thread = None
+        self._closed = True
+        _clear_pending_auth_url(self._port or self._requested_port, self.expected_state)
+        await asyncio.to_thread(self._leave)
 
-        def _shutdown_sync() -> None:
-            if srv is not None:
-                try:
-                    srv.shutdown()
-                finally:
-                    srv.server_close()
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=2)
-
-        if srv is not None or thread is not None:
-            await asyncio.to_thread(_shutdown_sync)
-
-    def _make_handler(self):
-        outer = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            # Silence the default stderr access-log spam.
-            def log_message(self, fmt, *args):  # noqa: N802 — stdlib signature
+    def _leave(self) -> None:
+        with _listeners_lock:
+            listener, self._listener, self._server, self._thread = self._listener, None, None, None
+            if listener is None:
                 return
+            listener.waiting.remove(self)
+            if not listener.waiting:
+                _listeners.pop(listener.address, None)
+                listener.close()
 
-            def do_GET(self):  # noqa: N802 — stdlib signature
-                parsed = urllib.parse.urlparse(self.path)
-                if parsed.path not in ("/callback", "/"):
-                    self.send_response(404)
-                    self.end_headers()
-                    return
-                qs = urllib.parse.parse_qs(parsed.query)
-                err = qs.get("error", [None])[0]
-                if err:
-                    desc = qs.get("error_description", [""])[0]
-                    msg = f"{err}: {desc}" if desc else err
-                    outer._error = msg
-                    self._send_html(400, _ERROR_BODY_FMT.format(msg=html.escape(msg, quote=True)))
-                else:
-                    outer._code = qs.get("code", [None])[0]
-                    outer._state = qs.get("state", [None])[0]
-                    self._send_html(200, _SUCCESS_BODY)
-                _clear_pending_auth_url(outer._port)
-                outer._result_event.set()
 
-            def _send_html(self, status: int, body: str) -> None:
-                payload = body.encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(payload)))
+def _handler_of(listener: _Listener) -> type[BaseHTTPRequestHandler]:
+    class _Handler(BaseHTTPRequestHandler):
+        timeout = _REQUEST_SECONDS
+
+        # Silence the default stderr access-log spam.
+        def log_message(self, fmt, *args):  # noqa: N802 — stdlib signature
+            return
+
+        def do_GET(self):  # noqa: N802 — stdlib signature
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path not in ("/callback", "/"):
+                self.send_response(404)
                 self.end_headers()
-                self.wfile.write(payload)
+                return
+            problem = listener.take(parsed.query)
+            payload = _answer_page(problem, self.headers.get("Accept-Language") or "").encode("utf-8")
+            self.send_response(400 if problem else 200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
-        return _Handler
+    return _Handler
 
 
 def _pick_free_port(host: str) -> int:

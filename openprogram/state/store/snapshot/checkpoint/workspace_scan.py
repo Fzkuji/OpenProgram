@@ -21,6 +21,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import OrderedDict, deque
 from collections.abc import Collection, Container
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import logging
 import os
@@ -34,6 +35,7 @@ import threading
 import time
 from typing import NamedTuple
 
+from openprogram.host._platform.cloud_files import content_is_away
 from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata, made_ns, remove_file, resolved_path, under
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
 
@@ -70,12 +72,15 @@ _COARSE_TICK_NS = 2_000_000_000
 #: On macOS a program that sets a file's last change to an earlier time also sets when it was made.
 _MADE_FOLLOWS_CHANGE = sys.platform == "darwin"
 #: Windows remembers for so long which name a file had when it goes, and when that file was made.
-_NAME_REMEMBERED_NS = 15 * 10**9
+NAME_REMEMBERED_NS = 15 * 10**9
 _GIT_SECONDS = 20
-
-#: Windows' attributes ``OFFLINE`` and ``RECALL_ON_DATA_ACCESS``: the content is
-#: not on this computer, and reading it makes OneDrive or the like download it.
-_NOT_HERE = 0x1000 | 0x400000
+#: Contents read at the same time. A virus scanner looks at a file when it is
+#: opened: on Windows 2,500 small files took 25 s one after another and 2 s so.
+_READERS = 8
+#: Fewer files than this are read one after another.
+_FEW_FILES = 16
+#: A file here can be listed while its content is in the cloud only.
+_ONLINE_ONLY = os.name == "nt" or sys.platform == "darwin"
 
 
 class SeenFile(NamedTuple):
@@ -84,7 +89,7 @@ class SeenFile(NamedTuple):
     mode_bits: int
     device: int
     content: bytes | None = None
-    #: The content is not on this computer (:data:`_NOT_HERE`), so it is not read.
+    #: The content is not on this computer (:func:`content_is_away`), so it is not read.
     away: bool = False
     #: The digest of content that is not kept (:meth:`Workspace.name_contents`).
     digest: str | None = None
@@ -182,12 +187,8 @@ def _signature(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino
 
 
-def _away(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & _NOT_HERE)
-
-
 def _seen(info: os.stat_result) -> SeenFile:
-    return SeenFile(_signature(info), stat.S_IMODE(info.st_mode), info.st_dev, away=_away(info))
+    return SeenFile(_signature(info), stat.S_IMODE(info.st_mode), info.st_dev, away=content_is_away(info))
 
 
 def seen_now(path: str) -> SeenFile | None:
@@ -214,7 +215,7 @@ def older_than(
     ``names_made`` are those of the files known to have had this one.
     """
     try:
-        info = os.lstat(path)
+        info = os.lstat(_native(path))
     except OSError:
         return False
     if (info.st_dev, info.st_ino) != (item.device, item.signature[3]):
@@ -544,7 +545,7 @@ class Workspace:
             if len(seen) != len(self._files):
                 self._kept_for = None
             if os.name == "nt":
-                self._gone = {path: held for path, held in self._gone.items() if now - held[1] < _NAME_REMEMBERED_NS} | {
+                self._gone = {path: held for path, held in self._gone.items() if now - held[1] < NAME_REMEMBERED_NS} | {
                     path: (item.signature[2], now) for path, item in self._files.items() if path not in seen}
             self._files, self._listings = seen, listings
             return Scan(seen, truncated, self._index, listings, {path: made for path, (made, _) in self._gone.items()})
@@ -561,7 +562,7 @@ class Workspace:
             item = known(path)
             # Downloading a file, or freeing its space again, leaves the signature as it is.
             if item is None or item.signature != signature or (
-                windows and item.content is None and item.away != _away(info)
+                _ONLINE_ONLY and item.content is None and item.away != content_is_away(info)
             ):
                 if not regular(info.st_mode):
                     continue
@@ -675,14 +676,18 @@ class Workspace:
 
     # --- Contents ----------------------------------------------------------
 
-    def keep_contents(self, scan: Scan, max_total_bytes: int = MAX_CONTENT_BYTES) -> None:
+    def keep_contents(
+        self, scan: Scan, max_total_bytes: int = MAX_CONTENT_BYTES, until: float | None = None,
+    ) -> None:
         """Hold files' contents until the budget is spent, last modified first.
 
         A command most often changes files that were changed recently. In a
         checkout the files Git does not track have the same budget again:
         their contents are nowhere else. A file whose stat is as before keeps
-        the content read then.
+        the content read then. ``until`` is the ``time.monotonic`` after which
+        no further file is read.
         """
+        late = False
         with self.lock:
             if scan.files is self._files and self._kept_for == max_total_bytes:
                 return
@@ -690,13 +695,18 @@ class Workspace:
             left_untracked = max_total_bytes if self._tracked_files else 0
             kept = 0
             seen = scan.files
-            for path, item in sorted(seen.items(), key=lambda row: row[1].signature[0], reverse=True):
+            files = sorted(seen.items(), key=lambda row: row[1].signature[0], reverse=True)
+            ahead = self._read_ahead(files, left, left_untracked, until)
+            for path, item in files:
                 content = None
                 untracked = item.size > left and path not in self._tracked_files
                 if item.size <= min(left_untracked if untracked else left, MAX_FILE_BYTES):
                     content = item.content
-                    if content is None:
-                        content = self._read(path, item)
+                    if content is None and path in ahead:
+                        content = ahead[path]
+                    elif content is None:
+                        late = late or (until is not None and time.monotonic() > until)
+                        content = None if late else self._read(path, item)
                 if content is not item.content:
                     seen[path] = item._replace(content=content)
                 if untracked:
@@ -705,7 +715,34 @@ class Workspace:
                     left -= len(content or b"")
                 kept += len(content or b"")
             if scan.files is self._files:
-                self._kept_for, self._content_bytes = max_total_bytes, kept
+                self._kept_for, self._content_bytes = None if late else max_total_bytes, kept
+
+    def _read_ahead(
+        self, files: list[tuple[str, SeenFile]], left: int, left_untracked: int, until: float | None,
+    ) -> dict[str, bytes | None]:
+        """The contents :meth:`keep_contents` goes on to hold, read by several threads. Not there: too late."""
+        wanted = []
+        for path, item in files:
+            untracked = item.size > left and path not in self._tracked_files
+            if item.size > min(left_untracked if untracked else left, MAX_FILE_BYTES):
+                continue
+            if untracked:
+                left_untracked -= item.size
+            else:
+                left -= item.size
+            if item.content is None:
+                wanted.append((path, item))
+        if len(wanted) < _FEW_FILES:
+            return {}
+        ahead: dict[str, bytes | None] = {}
+
+        def read(row: tuple[str, SeenFile]) -> None:
+            if until is None or time.monotonic() <= until:
+                ahead[row[0]] = self._read(*row)
+
+        with ThreadPoolExecutor(_READERS, thread_name_prefix="workspace-read") as readers:
+            list(readers.map(read, wanted))
+        return ahead
 
     def name_contents(self, scan: Scan, sizes: Container[int], max_total_bytes: int) -> None:
         """Note the digest of files whose content is not kept and that have one of these ``sizes``, up to the budget.
@@ -731,7 +768,11 @@ class Workspace:
                     self._note_unsettled(path, item)
 
     def _read(self, path: str, item: SeenFile) -> bytes | None:
+        """The content the file had when the scan saw it; ``None`` when it was written since."""
         content = read_seen(path, item)
+        now = seen_now(path) if content is not None else None
+        if now is None or now.signature != item.signature:
+            return None
         self._note_unsettled(path, item)
         return content
 

@@ -8,7 +8,7 @@
 <tr><th scope="row">Notification</th><td>"Remind me in 20 minutes to take the bread out."</td><td>You get the message</td></tr>
 <tr><th scope="row">Wakes the agent</th><td>"Tomorrow at 9, check whether the CI run passed and tell me what failed."</td><td>You get the message, then a turn starts in the same conversation</td></tr>
 </tbody></table>
-<p class="note">Asking to be reminded notifies; asking the agent to do something wakes it. Say which if it matters. To repeat work already done, with your corrections kept, save a <a href="skills.html#save-work-as-a-routine">routine</a>.</p>
+<p class="note">Asking to be reminded notifies; asking the agent to do something wakes it. Say which if it matters. To repeat work already done, with your corrections kept, save a <a href="routines.html">routine</a>.</p>
 <h2 id="setting-one">Times</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">You say</th><th scope="col">Fires</th></tr></thead>
@@ -57,6 +57,6 @@
 <tr><th scope="row">Time limit</th><td>A scheduled agent run or command stops after 2 hours, counting time before a restart, and shows as a failed run.</td></tr>
 </tbody></table>
 <h2 id="run-your-own-command">Run your own command</h2>
-<p>Each firing is a <code translate="no">reminder.fired</code> event. A <code translate="no">hooks</code> entry in <code translate="no">config.json</code> gets it as JSON on standard input; hooks are read when the worker starts.</p>
+<p>Each firing is a <code translate="no">reminder.fired</code> event. A <code translate="no">hooks</code> entry in <code translate="no">config.json</code> gets it as JSON on standard input; a change to it applies within seconds.</p>
 <pre translate="no" tabindex="0"><code>{"hooks": {"reminder.fired": [{"command": "python ~/bin/on_reminder.py", "timeout": 30}]}}</code></pre>
 <p class="note">On Windows write the script's full path with forward slashes, such as <code translate="no">C:/Users/you/bin/on_reminder.py</code>. <code translate="no">payload</code> carries <code translate="no">message</code>, <code translate="no">title</code>, <code translate="no">session_id</code>, <code translate="no">wake</code> and <code translate="no">fired_at</code>. <a href="../reference/design/proactive/event-layer.html">Event layer design</a></p>

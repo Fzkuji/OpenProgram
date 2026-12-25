@@ -101,7 +101,7 @@
 <tr><th scope="row">Bound chat contact, or a group member with full access</th><td>The chat session's own mode and rules; approvals arrive in the chat, answered with <code translate="no">/answer</code>. <a href="../integrations/channels.html">Chat channels</a></td></tr>
 </tbody></table>
 <h2 id="manage-project-rules-in-history">Global and project rules</h2>
-<p><strong>Settings → General → Global Security Policy &amp; Rules</strong> and <strong>History → Projects →</strong> project <strong>→ Settings → Permission Rules</strong> hold Deny, Ask and Allow lists, curated security presets and a dry-run rule tester. Add <code translate="no">ToolName</code>, <code translate="no">mcp__server__*</code>, <code translate="no">ToolName(pattern)</code> or <code translate="no">web_fetch(domain:host)</code>; remove to revoke.</p>
+<p><strong>Settings → Permissions → Global Security Policy &amp; Rules</strong> and <strong>History → Projects →</strong> project <strong>→ Settings → Permission Rules</strong> hold Deny, Ask and Allow lists, curated security presets and a dry-run rule tester. Add <code translate="no">ToolName</code>, <code translate="no">mcp__server__*</code>, <code translate="no">ToolName(pattern)</code> or <code translate="no">web_fetch(domain:host)</code>; remove to revoke.</p>
 <details>
 <summary>Saving and timing</summary>
 <ul>
@@ -116,8 +116,33 @@
 <li>On Windows, a Deny or Ask rule for <code translate="no">git</code> also holds for <code translate="no">git.exe</code>, <code translate="no">git.cmd</code>, the program's full path, and the command inside <code translate="no">cmd /c</code> or <code translate="no">powershell -Command</code>. An Allow rule covers only the command as written.</li>
 <li>When a PowerShell command uses variables or script blocks and may delete, move or copy files, a Deny or Ask rule for <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code> makes OpenProgram ask.</li>
 <li>On Windows, a path rule holds for <code translate="no">C:\Users\me</code>, for the Git Bash spelling <code translate="no">/c/Users/me</code>, and for a share of this computer such as <code translate="no">\\localhost\C$\Users\me</code>. When commands run in Git Bash, <code translate="no">/tmp/x</code> is the file in your temporary folder that commands call by that name.</li>
-<li>On Windows, Auto reads PowerShell and Command Prompt commands as it reads POSIX ones: <code translate="no">Remove-Item -Recurse</code>, <code translate="no">rd /s</code>, <code translate="no">Format-Volume</code>, <code translate="no">irm … | iex</code>, also inside <code translate="no">cmd /c</code>, <code translate="no">powershell -Command</code> and <code translate="no">-EncodedCommand</code>.</li>
+<li>On Windows, Auto reads PowerShell and Command Prompt commands as it reads POSIX ones: <code translate="no">Remove-Item -Recurse</code>, <code translate="no">rd /s</code>, <code translate="no">robocopy</code> with <code translate="no">/MIR</code>, <code translate="no">/PURGE</code> or <code translate="no">/MOVE</code>, <code translate="no">Format-Volume</code>, <code translate="no">irm … | iex</code>, also inside <code translate="no">cmd /c</code>, <code translate="no">powershell -Command</code> and <code translate="no">-EncodedCommand</code>.</li>
 </ul>
+</details>
+<h2 id="websites">Websites</h2>
+<p><strong>Settings → Browser → Websites</strong> sets what the Agent may do on a website. Nothing is listed at first, and nothing is asked or blocked.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Rule</th><th scope="col">On that website</th></tr></thead>
+<tbody>
+<tr><th scope="row">Allow</th><td>Opening, reading and acting on it is not asked about, also where the permission mode would ask</td></tr>
+<tr><th scope="row">Ask</th><td>You are asked first, in every permission mode. <strong>Allow this conversation</strong> settles that website for the conversation</td></tr>
+<tr><th scope="row">Block</th><td>The Agent does not open, read or act on it. A click or redirect that ends there shows the Agent nothing of the page</td></tr>
+</tbody>
+</table>
+<ul>
+<li>A website covers its subdomains: <code translate="no">example.com</code> also holds for <code translate="no">www.example.com</code>. Block beats Ask, and Ask beats Allow.</li>
+<li>A rule holds in the built-in browser, in your own browsers behind <code translate="no">computer_use</code>, and for pages <code translate="no">web_fetch</code> reads as text. It does not limit what you open yourself.</li>
+<li>It also holds for <code translate="no">project_preview</code>. When the previewed project sends the visitor on to a website set to Ask or Block, such as a sign-in site, the Agent gets nothing of that page.</li>
+<li><strong>Ask on sign-in and payment pages</strong> covers such pages on every website that is not set to Allow. A page counts by its address (<code translate="no">/login</code>, <code translate="no">/checkout</code>, <code translate="no">accounts.google.com</code>) and, in the built-in browser, by a visible password or card field. Off at first.</li>
+<li>Uploading a file and running code keep their own question on a website set to Allow.</li>
+<li>Other agents that use OpenProgram's browser through the gateway are held to the same rules. They cannot show you a question, so an Ask website is refused to them until you allow it.</li>
+</ul>
+<details>
+<summary>As permission rules</summary>
+<p>Each row is two global rules, which <strong>Permission Rules</strong> lists too and a project can add of its own:</p>
+<pre translate="no" tabindex="0"><code>computer_use(domain:example.com)   the browsers
+web_fetch(domain:example.com)      pages read as text</code></pre>
+<p>The rules look at the page a tab shows. Operating a browser as an application window or through the whole screen is decided by the rules for that application or screen, and a frame inside a page counts as part of the page.</p>
 </details>
 <h2 id="understand-a-refusal">Refusals</h2>
 <pre translate="no" tabindex="0"><code>[blocked by &lt;layer&gt;] &lt;what&gt; did not run: &lt;why&gt;. To change this: &lt;change&gt;.</code></pre>
@@ -135,7 +160,9 @@
 <thead class="sr"><tr><th scope="col">Setting or case</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">sandbox.mode</code></th><td><code translate="no">off</code> (default): only in a conversation that turns Sandbox on. <code translate="no">auto</code>: on wherever its backend is available. <code translate="no">workspace-write</code>: required.</td></tr>
-<tr><th scope="row">The sandbox cannot run here</th><td>By <code translate="no">sandbox.unavailable_policy</code>: <code translate="no">refuse</code> (default) fails the command; <code translate="no">warn</code> (default on Windows) runs it without a sandbox, and the result says so. Windows needs WSL2 with bubblewrap; without it the Sandbox switch is disabled and names what is missing.</td></tr>
+<tr><th scope="row">The sandbox cannot run here</th><td>By <code translate="no">sandbox.unavailable_policy</code>: <code translate="no">refuse</code> (default) fails the command and says why; <code translate="no">warn</code> runs it without a sandbox, and the result says so.</td></tr>
+<tr><th scope="row">Windows without WSL2</th><td>The sandbox limits writing only: see <a href="#windows-write-limit">below</a>. <code translate="no">auto</code> does not turn it on; the switch and <code translate="no">workspace-write</code> do.</td></tr>
+<tr><th scope="row">Conversation in Claude Code, Codex or another outside agent</th><td>The agent has a sandbox of its own and refuses to run while this one is on. The composer then shows the Sandbox switch, to turn it off</td></tr>
 <tr><th scope="row">Network</th><td>None unless <code translate="no">sandbox.network</code> is on</td></tr>
 <tr><th scope="row">Writes</th><td>The workspace only; with no project folder, the workspace is your home folder</td></tr>
 <tr><th scope="row">Always read-only</th><td>Shell startup files, <code translate="no">.git/hooks</code>, <code translate="no">.git/config</code>, editor task folders, OpenProgram's state folder; so <code translate="no">~/.zshrc</code>, <code translate="no">~/.ssh</code> and login agents stay out of reach, and on Windows the Startup folder and PowerShell's profile folders</td></tr>
@@ -145,6 +172,21 @@
 <tr><th scope="row">Blocked after running, including a failed name lookup</th><td>The explanation returns to the Agent so it asks this way instead of retrying</td></tr>
 <tr><th scope="row">Under Bypass permissions</th><td>Leaves without a card. In other modes an ordinary approval never authorizes it.</td></tr>
 </tbody></table>
+<details id="windows-write-limit">
+<summary>Windows without WSL2: what the sandbox limits</summary>
+<p>With bubblewrap in the default WSL2 distribution, the sandbox on Windows has the limits above. Without it, commands run at a lower integrity level, which Windows does not let write to ordinary files. It needs no administrator and no download.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Can write</th><td>The project folder, <code translate="no">sandbox.writable_roots</code> and <code translate="no">openprogram-sandbox</code> in your temporary folder, which is <code translate="no">%TEMP%</code> for the command. The files listed as always read-only stay so. Existing programs (<code translate="no">.exe</code>) and files with a second name (hard links) in the project are not overwritten.</td></tr>
+<tr><th scope="row">Not limited</th><td><strong>Reading and the network.</strong> A command can read every file you can and send it away. A program outside the sandbox that does what it is asked, such as a local server, is not held either.</td></tr>
+<tr><th scope="row">No project folder</th><td>Your home folder stays read-only; only the temporary folder is writable. The same holds for a whole drive, a system folder and a network share.</td></tr>
+<tr><th scope="row">Shell</th><td>PowerShell. Git Bash and its tools cannot start inside while a Git Bash runs outside, so a git hook that is a shell script fails.</td></tr>
+<tr><th scope="row">Cannot start</th><td>For example on a FAT or exFAT drive, or in a folder that belongs to another account: the command does not run, and its result says why.</td></tr>
+<tr><th scope="row">Your files</th><td>Get a temporary integrity label, which is removed 5 seconds to 10 minutes after the last program of the sandbox in the project ended, when OpenProgram ends, or after a crash at its next start. Access rights stay as they are. The first command in a large project waits for the labels: about 2 seconds for 10,000 files.</td></tr>
+<tr><th scope="row">Programs you build</th><td>Until the labels are gone, a program newly built in the project runs with the same limits when you start it. A background command keeps them for as long as it runs, a language server until 15 minutes after its last use.</td></tr>
+</tbody></table>
+</details>
 <details>
 <summary>Restrict commands to public network domains</summary>
 <p>macOS: set <code translate="no">sandbox.network</code> to <code translate="no">true</code> and <code translate="no">sandbox.network_domains</code> to a map.</p>
@@ -176,7 +218,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <tr><th scope="row">Paired mesh computer</th><td>Kept in the trash of that computer's OpenProgram: run <code translate="no">openprogram trash list</code> and <code translate="no">restore</code> there</td></tr>
 <tr><th scope="row">Not restored on this computer</th><td><code translate="no">.env</code>, <code translate="no">.mcp.json</code>, shell startup files, and other files with secrets or that other programs run. The error names where the item is kept; move it from there yourself</td></tr>
 <tr><th scope="row">Kept</th><td>30 days after a run's last deletion, 5 GB on this computer (<a href="../server/configuration.html"><code translate="no">execution.trash_retention_days</code>, <code translate="no">execution.trash_max_mb</code></a>). <code translate="no">openprogram trash clean</code> applies it now.</td></tr>
-<tr><th scope="row">Not caught</th><td>An absolute path such as <code translate="no">/bin/rm</code>, <code translate="no">rsync --delete</code>, overwriting a file (<code translate="no">&gt;</code>, <code translate="no">truncate</code>, <code translate="no">mv</code> onto it), and programs that delete without these commands. On Windows also <code translate="no">Remove-Item</code> in PowerShell, <code translate="no">del</code> and <code translate="no">rd</code> in Command Prompt, and commands in the WSL2 sandbox: without Git Bash the Agent uses PowerShell, and what those commands delete is gone</td></tr>
+<tr><th scope="row">Not caught</th><td>An absolute path such as <code translate="no">/bin/rm</code>, <code translate="no">rsync --delete</code>, overwriting a file (<code translate="no">&gt;</code>, <code translate="no">truncate</code>, <code translate="no">mv</code> onto it), and programs that delete without these commands. On Windows also <code translate="no">Remove-Item</code> in PowerShell, <code translate="no">del</code> and <code translate="no">rd</code> in Command Prompt, and commands in the WSL2 sandbox: without Git Bash the Agent uses PowerShell. Inside a project, <a href="../interfaces/web.html">Rewind</a> brings back what those delete or overwrite; elsewhere it is gone</td></tr>
 <tr><th scope="row">Remote sandbox</th><td>Keeps no trash; deleted files are gone</td></tr>
 <tr><th scope="row">Off</th><td><code translate="no">execution.native_delete</code> on: later commands delete for good</td></tr>
 </tbody></table>
@@ -219,7 +261,7 @@ Restored 3f2a… to /work/app/build</code></pre>
 <thead class="sr"><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>Non-prompting checks only</td></tr>
-<tr><th scope="row"><strong>Settings → Devices → This computer</strong></th><td>Lists the permissions that can be switched on, each On or <strong>Turn on</strong>; it needs the local owner's click. Screen recording and Accessibility open their System Settings page with a small window to drag OpenProgram into the list; it closes once the switch is on.</td></tr>
+<tr><th scope="row"><strong>Settings → Permissions → This computer</strong></th><td>Lists the permissions that can be switched on, each On or <strong>Turn on</strong>; it needs the local owner's click. Screen recording and Accessibility open their System Settings page with a small window to drag OpenProgram into the list; it closes once the switch is on.</td></tr>
 <tr><th scope="row">Never prompts</th><td>Reconnects, polling, history replay, model output, startup checks, ordinary retries</td></tr>
 <tr><th scope="row">Missing capability</th><td>Pauses only the operation that declares it; browser, other machines, headless and ordinary chat do not inherit it</td></tr>
 </tbody></table>

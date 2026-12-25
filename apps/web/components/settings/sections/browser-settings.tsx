@@ -13,6 +13,7 @@ import { useSettingsData } from "@/lib/prefs/settings-cache";
 import type { FeaturesReport } from "@/lib/settings/optional-features";
 import { FEATURES_URL } from "@/lib/settings/settings-urls";
 import { SettingsHeading, SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
+import { SiteRulesSection } from "./site-rules-section";
 
 /**
  * The browsers found on this computer that the Agent can use with the user's
@@ -28,7 +29,7 @@ function YourBrowsers() {
       title={text("Your browsers", "你的浏览器")}
       description={text(
         "Browsers found on this computer that the Agent can use with your sign-ins. Chrome and its relatives need the Playwright Extension.",
-        "在这台电脑上检测到、智能体可以带着你的登录状态使用的浏览器。Chrome 及同类浏览器需要安装 Playwright Extension。",
+        "在这台电脑上检测到、Agent 可以带着你的登录状态使用的浏览器。Chrome 及同类浏览器需要安装 Playwright Extension。",
       )}
     >
       {browsers.map((browser) => (
@@ -93,8 +94,8 @@ export function BrowserSettings() {
     <SettingsPage
       title={t("settings.tab.browser")}
       description={text(
-        "The built-in browser's bookmarks bar, importing and clearing its local data, and your own browsers the Agent can use.",
-        "内置浏览器的书签栏、导入和清除它的本地数据，以及智能体可以使用的你自己的浏览器。",
+        "The built-in browser's bookmarks bar, what the Agent may do on each website, importing and clearing local data, and your own browsers the Agent can use.",
+        "内置浏览器的书签栏、Agent 在各个网站上可以做什么、导入和清除本地数据，以及 Agent 可以使用的你自己的浏览器。",
       )}
     >
       <SettingsSection title={text("Display", "显示")}>
@@ -102,6 +103,8 @@ export function BrowserSettings() {
           <Switch id="show-bookmarks-bar" checked={bookmarksVisible} onCheckedChange={(checked) => setShowBookmarksBar(checked)} />
         </SettingsRow>
       </SettingsSection>
+
+      <SiteRulesSection />
 
       {bridge?.browserImport ? (
         showImport ? (
@@ -113,7 +116,9 @@ export function BrowserSettings() {
           <SettingsSection title={text("Import", "导入")}>
             <SettingsRow
               label={text("Import from another browser", "从其他浏览器导入")}
-              description={text("Copies history, bookmarks and cookies from a browser on this computer.", "从这台电脑上的浏览器复制历史、书签和 Cookie。")}
+              description={bridge.platform === "win32"
+                ? text("Copies history and bookmarks from a browser on this computer. Google Chrome on Windows does not let its cookies be read, so its sign-ins are not copied.", "从这台电脑上的浏览器复制历史和书签。Windows 上的 Google Chrome 不允许读取它的 Cookie，所以不会复制它的登录状态。")
+                : text("Copies history, bookmarks and cookies from a browser on this computer.", "从这台电脑上的浏览器复制历史、书签和 Cookie。")}
             >
               <Button variant="elevated" onClick={() => setShowImport(true)}>
                 {text("Import data", "导入资料")}

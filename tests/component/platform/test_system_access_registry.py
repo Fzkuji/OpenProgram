@@ -49,6 +49,10 @@ def test_native_request_uses_the_registry_probe(monkeypatch):
 
 
 def test_gui_manifest_selects_only_operation_capabilities(monkeypatch):
+    import openprogram.runtime  # noqa: F401 - tells the host what each call needs of the system
+    from tests.support import screen_targets
+
+    screen_targets.install(monkeypatch, *screen_targets.every_kind())
     monkeypatch.setattr(system_access.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(
         system_access,

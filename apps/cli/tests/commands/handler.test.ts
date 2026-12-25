@@ -1,5 +1,6 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { contextBreakdownText, handleSlash, INIT_PROMPT, SlashContext } from '../../src/commands/handler.js';
+import { longThroughFetch } from '../workerRoutes.js';
 
 const originalCwd = process.cwd();
 
@@ -11,6 +12,7 @@ const makeCtx = (overrides: Partial<SlashContext> = {}): SlashContext => ({
   exit: vi.fn(),
   openPicker: vi.fn(),
   openClaudeAccounts: vi.fn(),
+  switchModel: vi.fn(),
   toggleBell: vi.fn(() => true),
   showWelcome: vi.fn(),
   showAgentInfo: vi.fn(),
@@ -19,6 +21,7 @@ const makeCtx = (overrides: Partial<SlashContext> = {}): SlashContext => ({
 });
 
 describe('handleSlash', () => {
+  beforeEach(longThroughFetch);
   afterEach(() => {
     process.chdir(originalCwd);
     vi.unstubAllGlobals();
@@ -140,6 +143,40 @@ describe('handleSlash', () => {
     const ctx = makeCtx();
     handleSlash('/model', ctx);
     expect(ctx.openPicker).toHaveBeenCalledWith('model');
+  });
+
+  it('/model with a name hands the whole name over', () => {
+    const ctx = makeCtx();
+    handleSlash('/model GPT 5.5 mini', ctx);
+    expect(ctx.switchModel).toHaveBeenCalledWith('GPT 5.5 mini');
+  });
+
+  it('/mcp add with an address adds a remote server that signs in, or takes a token', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ enabled: true, ready: true, error: null, tool_count: 1 }) });
+    vi.stubGlobal('fetch', fetchMock);
+    handleSlash('/mcp add docs https://mcp.example/mcp', makeCtx());
+    handleSlash('/mcp add docs https://mcp.example/mcp --bearer abc', makeCtx());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(sent[0]).toMatchObject({ type: 'http', url: 'https://mcp.example/mcp', auth: { kind: 'oauth' } });
+    expect(sent[1]).toMatchObject({ type: 'http', auth: { kind: 'bearer', token: 'abc' } });
+  });
+
+  it('/mcp add leaves --bearer to a command, and refuses it where it would be lost', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ enabled: true, ready: true, error: null, tool_count: 1 }) });
+    vi.stubGlobal('fetch', fetchMock);
+    handleSlash('/mcp add x npx some-server --bearer abc --timeout 9', makeCtx());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body))
+      .toMatchObject({ type: 'local', command: ['npx', 'some-server', '--bearer', 'abc'], timeout_seconds: 9 });
+    const ctx = makeCtx();
+    handleSlash('/mcp add x https://mcp.example/mcp extra --bearer abc', ctx);
+    handleSlash('/mcp add x --bearer abc npx some-server', ctx);
+    expect(vi.mocked(ctx.pushSystem).mock.calls.map(([line]) => line)).toEqual([
+      expect.stringContaining('here extra does'), expect.stringContaining('--bearer is for an address')]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('/agent with no arg opens agent picker', () => {
@@ -451,7 +488,7 @@ describe('handleSlash', () => {
     handleSlash('/mcp', ctx);
 
     await vi.waitFor(() => {
-      expect(ctx.pushSystem).toHaveBeenCalledWith('MCP servers: none configured.');
+      expect(ctx.pushSystem).toHaveBeenCalledWith('MCP servers: none configured. /mcp connect lists services to connect.');
     });
   });
 
@@ -494,12 +531,12 @@ describe('handleSlash', () => {
   });
 
   it.each([
-    ['restart', 'restarted'],
-    ['enable', 'enabled'],
+    ['restart', 'restarted: ready, 3 tools'],
+    ['enable', 'enabled: ready, 3 tools'],
     ['disable', 'disabled'],
   ])('/mcp %s invokes the server action', async (action, result) => {
     vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ enabled: true, ready: true, error: null, tool_count: 3 }) });
     vi.stubGlobal('fetch', fetchMock);
     const ctx = makeCtx();
 
@@ -550,9 +587,49 @@ describe('handleSlash', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
       { tool_timeout_seconds: 900 }, { url: 'https://mcp.example/mcp' }]);
+    handleSlash('/mcp edit demo idle-minutes 5', ctx);
+    handleSlash('/mcp edit demo keep-running on', ctx);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(fetchMock.mock.calls.slice(2).map(([, init]) => JSON.parse(init.body))).toEqual([
+      { idle_minutes: 5 }, { keep_running: true }]);
+    handleSlash('/mcp edit demo idle-minutes default', ctx);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+    expect(JSON.parse(fetchMock.mock.calls[4]![1].body)).toEqual({ idle_minutes: null });
+    fetchMock.mockClear();
+    handleSlash('/mcp edit demo idle-minutes 0', ctx);
+    expect(ctx.pushSystem).toHaveBeenLastCalledWith('Invalid MCP edit field/value: idle-minutes 0');
     handleSlash('/mcp edit demo tool-timeout soon', ctx);
     expect(ctx.pushSystem).toHaveBeenLastCalledWith('Invalid MCP edit field/value: tool-timeout soon');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('/mcp edit limits a server to a project found by its name or folder, and sets its own folder', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchMock);
+    const listeners = new Set<(frame: object) => void>();
+    const client = {
+      getState: () => 'connected', onState: () => () => {}, on: (listener: (frame: object) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      sendNow: (command: { request_id: string }) => {
+        const projects = [{ id: 'p1', name: 'My Site', path: originalCwd }, { id: 'p2', name: 'Other', path: null }];
+        queueMicrotask(() => { for (const one of listeners) one({ type: 'projects_list', data: { request_id: command.request_id, projects } }); });
+        return true;
+      },
+    };
+    const ctx = makeCtx({ client: client as never });
+    const bodies = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH').map(([, init]) => JSON.parse(init.body));
+    handleSlash('/mcp edit demo project My Site', ctx);
+    await vi.waitFor(() => expect(bodies()).toEqual([{ projects: ['p1'] }]));
+    handleSlash('/mcp edit demo project .', ctx);
+    handleSlash('/mcp edit demo project all', ctx);
+    await vi.waitFor(() => expect(bodies()).toHaveLength(3));
+    expect(bodies()).toContainEqual({ projects: [] });
+    expect(bodies().filter((body) => body.projects[0] === 'p1')).toHaveLength(2);
+    handleSlash('/mcp edit demo project nowhere', ctx);
+    await vi.waitFor(() => expect(ctx.pushSystem).toHaveBeenCalledWith("MCP edit failed for demo: 'nowhere' is no project here. /project lists them."));
+    handleSlash('/mcp edit demo cwd .', ctx);
+    handleSlash('/mcp edit demo cwd default', ctx);
+    await vi.waitFor(() => expect(bodies().slice(3)).toEqual([{ cwd: originalCwd }, { cwd: '' }]));
   });
 
   it('/mcp remove deletes the named server', async () => {

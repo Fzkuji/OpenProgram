@@ -1,9 +1,14 @@
-"""Background reaper sweeping idle LSP servers, MCP clients, Docker containers, and worktrees."""
+"""Background reaper sweeping idle LSP and MCP servers, Docker containers, and worktrees.
+
+A local MCP server is stopped only as a process: its tools stay listed and
+the next request starts it again (``extensions/mcp/registry.py``).
+"""
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
 import logging
+import sys
 import threading
 from typing import Any, Callable
 
@@ -34,7 +39,7 @@ class IdleResourceReaper:
         *,
         interval_s: float = 300.0,
         lsp_idle_seconds: float = 900.0,
-        mcp_idle_seconds: float = 900.0,
+        mcp_idle_seconds: float | None = 1800.0,
         docker_idle_seconds: float = 1800.0,
         worktree_max_age_seconds: float = 86400.0,
         lsp_reaper: Callable[[float], Any] | None = None,
@@ -48,7 +53,8 @@ class IdleResourceReaper:
     ) -> None:
         self.interval_s = max(1.0, float(interval_s))
         self.lsp_idle_seconds = max(0.0, float(lsp_idle_seconds))
-        self.mcp_idle_seconds = max(0.0, float(mcp_idle_seconds))
+        #: None: MCP servers keep running.
+        self.mcp_idle_seconds = None if mcp_idle_seconds is None else max(0.0, float(mcp_idle_seconds))
         self.docker_idle_seconds = max(0.0, float(docker_idle_seconds))
         self.worktree_max_age_seconds = max(0.0, float(worktree_max_age_seconds))
         self._lsp_reaper = lsp_reaper
@@ -85,10 +91,10 @@ class IdleResourceReaper:
         try:
             mcp_fn = self._mcp_reaper
             if mcp_fn is None:
-                from openprogram.extensions.mcp.registry import disconnect_idle_servers
-
-                mcp_fn = disconnect_idle_servers
-            res = mcp_fn(self.mcp_idle_seconds)
+                # Nothing runs before the registry is loaded, and loading it takes the MCP SDK along.
+                mcp_registry = sys.modules.get("openprogram.extensions.mcp.registry")
+                mcp_fn = getattr(mcp_registry, "stop_idle_servers", None) or (lambda _idle: ())
+            res = None if self.mcp_idle_seconds is None else mcp_fn(self.mcp_idle_seconds)
             if asyncio.iscoroutine(res):
                 try:
                     asyncio.get_running_loop()

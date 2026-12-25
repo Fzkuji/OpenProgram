@@ -164,7 +164,7 @@ def test_wave22f1_mesh_backend_revocation_run_bytes_sync_and_unified_exec(
             encoded = base64.b64encode(raw_sample).decode("ascii")
             return httpx.Response(
                 200,
-                json={"exit_code": 0, "stdout": f"__OP_BYTES_B64__:{encoded}\n", "stderr": ""},
+                json={"exit_code": 0, "stdout": f"__OP_BYTES_B64__:{len(raw_sample)}:{encoded}:\n", "stderr": ""},
             )
         return httpx.Response(404)
 

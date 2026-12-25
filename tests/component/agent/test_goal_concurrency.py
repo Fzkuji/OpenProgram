@@ -144,6 +144,10 @@ def test_a_goal_keeps_its_books_while_everything_touches_it(books, monkeypatch, 
         id="fake", name="fake", provider="openai", api="openai-completions", base_url="https://example.invalid"))
     monkeypatch.setattr("openprogram.runtime.context.prompt_assembly.components.build_system_prompt", lambda *a, **kw: "System")
     monkeypatch.setattr(shared, "todos_path", lambda sid: tmp_path / "todos.json")
+    # A refresh gives up after two seconds, which its callers expect and a machine that stalls can cause
+    # (``test_a_usage_refresh_never_holds_a_stream_behind_a_held_lock``). Here it waits like every other
+    # user of the lock, so an error means that the lock was not handed on.
+    monkeypatch.setattr(chat, "REFRESH_LOCK_WAIT_S", chat.GOAL_LOCK_WAIT_S)
 
     hammer = Hammer(goals)
     guard = threading.Lock()

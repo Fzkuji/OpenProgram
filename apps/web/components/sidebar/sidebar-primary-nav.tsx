@@ -153,7 +153,7 @@ export function navSectionFor(pathname: string): NavSection {
   if (pathname.startsWith("/tasks")) return "tasks";
   if (pathname.startsWith("/agents")) return "agents";
   if (pathname.startsWith("/skills") || pathname.startsWith("/plugins")
-    || pathname.startsWith("/mcp") || pathname.startsWith("/programs")) return "ability";
+    || pathname.startsWith("/mcp") || pathname.startsWith("/knowledge") || pathname.startsWith("/programs")) return "ability";
   if (pathname.startsWith("/applications")) return "applications";
   if (pathname.startsWith("/chats") || pathname.startsWith("/projects")
     || pathname.startsWith("/memory") || pathname.startsWith("/history")) return "history";
@@ -181,7 +181,7 @@ export function SidebarPrimaryNav({ line = false }: { line?: boolean }) {
     try {
       const kind = sessionStorage.getItem("op.ability.kind");
       if (kind === "mcp") setAbilityHref("/mcp");
-      else if (kind === "plugins" || kind === "skills" || kind === "programs") setAbilityHref(`/${kind}`);
+      else if (kind === "plugins" || kind === "skills" || kind === "programs" || kind === "knowledge") setAbilityHref(`/${kind}`);
     } catch { /* ignore */ }
   }, [pathname]);
   return <PrimaryNavLinks line={line} active={active} abilityHref={abilityHref} onPick={onPick} />;

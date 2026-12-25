@@ -292,7 +292,7 @@ def _copy_tool_with_execute(
         label=base_tool.label,
         execute=execute,
     )
-    for attr in ("_mcp_server", "_search_hint", "_sends_on_behalf", "_mcp_annotations"):
+    for attr in ("_mcp_server", "_search_hint", "_sends_on_behalf", "_mcp_annotations", "_may_change_files"):
         setattr(wrapped, attr, getattr(base_tool, attr, None))
     setattr(wrapped, "_openprogram_mcp_standalone", True)
     setattr(execute, "_openprogram_mcp_standalone", True)

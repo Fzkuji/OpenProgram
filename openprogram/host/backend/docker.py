@@ -33,6 +33,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from openprogram.host._platform.filesystem import container_path as _container_path
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.host.backend.base import (
     Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, write_script,
@@ -49,7 +50,6 @@ _ready: dict[str, str] = {}
 _last_used: dict[str, float] = {}
 _ready_lock = threading.Lock()
 _container_locks: dict[str, threading.Lock] = {}
-_WIN_DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
 
 
 def _lock_for(container: str) -> threading.Lock:
@@ -58,16 +58,6 @@ def _lock_for(container: str) -> threading.Lock:
         if lock is None:
             lock = _container_locks[container] = threading.Lock()
         return lock
-
-
-def _container_path(host_path: str) -> str:
-    """Map a Windows drive path like ``C:\\foo`` to a Linux container path ``/mnt/c/foo``."""
-    match = _WIN_DRIVE.match(host_path)
-    if not match:
-        return host_path
-    drive = match.group(1).lower()
-    rest = match.group(2).replace("\\", "/")
-    return f"/mnt/{drive}/{rest}" if rest else f"/mnt/{drive}"
 
 
 def _mount_hash(image: str, mounts: tuple[str, ...]) -> str:
@@ -447,7 +437,8 @@ class DockerBackend(Backend):
     @property
     def trash_dir(self) -> str | None:
         """The folder of this computer the conversation container keeps its
-        trash in, mounted at its own path; a one-shot container has none."""
+        trash in, mounted at :func:`_container_path` of it; a one-shot
+        container has none."""
         if not self.container:
             return None
         from openprogram.host.sandbox.recoverable_delete import container_trash_dir
@@ -485,6 +476,19 @@ class DockerBackend(Backend):
             self.image,
             (*self.mounts, self.trash_dir or "", *extra),
         )
+
+    def host_folder(self, folder: str | None) -> str | None:
+        """The mounted folder of this computer that holds ``folder``, else the first one: a command
+        started anywhere in the container can write into it. A one-shot container mounts none."""
+        if not self.container or not self.mounts:
+            return None
+        inside = _container_path(folder) if folder else ""
+        for path in self.mounts:
+            mounted = _container_path(path).rstrip("/")
+            if inside == mounted or inside.startswith(f"{mounted}/"):
+                here = os.path.normpath(os.path.join(path, *inside[len(mounted):].split("/")))
+                return here if os.path.isdir(here) else path
+        return self.mounts[0]
 
     # ---- session container ------------------------------------------------
 
@@ -604,7 +608,7 @@ class DockerBackend(Backend):
             # While agent work is bound, deletions in the container go to its
             # trash (``host.sandbox.remote_delete``).
             from openprogram.host.sandbox import remote_delete
-            command = remote_delete.wrap(command, shlex.quote(self.trash_dir or ""),
+            command = remote_delete.wrap(command, shlex.quote(_container_path(self.trash_dir or "")),
                                          origin={"machine": self.machine_id, "container": self.container,
                                                  "mounts": list(self.mounts)})
             argv = ["docker", "exec", "-i", *env_flags]

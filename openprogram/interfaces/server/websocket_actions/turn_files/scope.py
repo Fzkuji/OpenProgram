@@ -59,6 +59,9 @@ def _open_session(session_id: str):
 
 
 def _relative(path: str, root: Path | None) -> str:
+    if path.startswith("machine://"):
+        from .machine_folder import name_in_project
+        return name_in_project(path)
     if root is not None:
         try:
             return Path(path).resolve().relative_to(root).as_posix()
@@ -506,8 +509,10 @@ def _history_eligibility(session_id: str, turn_id: str) -> dict:
             "conflicts": plan.get("conflicts", []),
             "unavailable": plan.get("unavailable", []),
             # What the user is told; ``error`` keeps the engine's wording.
-            "reason": {"blocked": "files_changed", "unavailable": "not_recoverable"}.get(
-                plan.get("status", "unavailable"), ""),
+            # Files a command changed are kept, and Rewind offers them one by one.
+            "reason": "changed_by_command" if plan.get("observed") else {
+                "blocked": "files_changed", "unavailable": "not_recoverable",
+            }.get(plan.get("status", "unavailable"), ""),
             "error": plan.get("error"),
             "linked_impacts": ownership["linked"],
         }
@@ -535,11 +540,12 @@ def _turn_scope(
     opened = _open_session(session_id)
     if opened is None:
         return {"status": "error", "error": f"unknown session {session_id!r}"}
-    _store, _session_log, index, session_dir = opened
+    store, _session_log, index, session_dir = opened
     if turn_id not in index.nodes_by_id:
         return {"status": "error", "error": f"unknown turn {turn_id!r}"}
     root = _project_root(session_id)
     from openprogram.runtime.conversation.rewinds.history_ownership import owned_change_set_closure
+    from openprogram.runtime.conversation.rewinds.snapshot_facts import snapshot_facts
 
     ownership = owned_change_set_closure(session_id, [turn_id])
     producer_ids = [turn_id] + ownership["owned_turn_ids"]
@@ -662,6 +668,7 @@ def _turn_scope(
         owned_turn_ids=ownership["owned_turn_ids"],
         blockers=ownership["blockers"],
         linked_impacts=ownership["linked"],
+        **snapshot_facts(store, session_dir, (record[4] for record in records), turn_ids=producer_ids),
         category=category,
         query=query,
         sort=sort,
@@ -676,7 +683,7 @@ def _branch_scope(
     opened = _open_session(session_id)
     if opened is None:
         return {"status": "error", "error": f"unknown session {session_id!r}"}
-    _store, _session_log, index, session_dir = opened
+    store, _session_log, index, session_dir = opened
     root = _project_root(session_id)
     lineages: dict[str, dict] = {}
     active_llm = [
@@ -684,6 +691,7 @@ def _branch_scope(
         if node.role == "llm" and not (node.metadata or {}).get("reverted")
     ]
     from openprogram.runtime.conversation.rewinds.history_ownership import owned_change_set_closure
+    from openprogram.runtime.conversation.rewinds.snapshot_facts import snapshot_facts
 
     ownership = owned_change_set_closure(
         session_id, [node.id for node in active_llm],
@@ -767,6 +775,8 @@ def _branch_scope(
         head_id=index.head_id,
         blockers=ownership["blockers"],
         linked_impacts=ownership["linked"],
+        **snapshot_facts(
+            store, session_dir, (mutation for _node, mutation in records), turn_ids=[node.id for node in producer_nodes]),
         category=category,
         query=query,
         sort=sort,

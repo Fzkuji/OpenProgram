@@ -109,6 +109,27 @@ def _short_name(path: Path) -> str:
 
 
 @windows
+def test_one_reading_of_the_checkpoints_asks_for_each_file_once(work, tmp_path, monkeypatch):
+    from openprogram.state.store.snapshot.checkpoint import manifest, paths
+    from openprogram.state.store.snapshot.checkpoint.prompt_checkpoints import PromptCheckpoints
+
+    names = [str(work / f"f{number}.txt") for number in range(4)]
+    for name in names[:3]:
+        Path(name).write_text("x", encoding="utf-8")
+    checkpoints = PromptCheckpoints(tmp_path / "conversation")
+    checkpoints.directory.mkdir(parents=True)
+    for prompt in range(5):
+        manifest.save(checkpoints._path(f"u{prompt}"), {
+            "version": 1, "user_msg_id": f"u{prompt}", "sequence": prompt + 1, "created_at": 0, "turn_ids": [f"t{prompt}"],
+            "files": {name: {"kind": "absent", "captured_sequence": prompt} for name in names}})
+    asked, lexists = [], os.path.lexists
+    monkeypatch.setattr(paths.os.path, "lexists", lambda path: asked.append(path) or lexists(path))
+    rows = checkpoints.all()
+    assert len(rows) == 5 and all(set(row["files"]) == set(names) for row in rows)
+    assert sorted(path for path in asked if path in names) == names
+
+
+@windows
 @pytest.mark.parametrize("second", [
     lambda path: str(path),
     lambda path: str(path).upper(),

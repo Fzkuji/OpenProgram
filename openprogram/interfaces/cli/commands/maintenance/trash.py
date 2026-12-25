@@ -22,7 +22,7 @@ _SCOPE = (
 
 
 def _ssh_backend(machine_id: str) -> tuple[Any, str] | tuple[None, str]:
-    """``(backend, label)`` for an SSH machine, or ``(None, message)``."""
+    """``(backend, label)`` for an SSH or WSL machine, or ``(None, message)``."""
     from openprogram.host import machines
     from openprogram.host.backend import backend_for
 
@@ -33,9 +33,9 @@ def _ssh_backend(machine_id: str) -> tuple[Any, str] | tuple[None, str]:
         return None, f"{machine.id} is another OpenProgram computer with a trash of its own; run this command there."
     if machine.method == "remote_sandbox":
         return None, f"{machine.id} is a remote sandbox, which keeps no trash."
-    if machine.method != "ssh":
+    if machine.method not in ("ssh", "wsl"):
         return None, ""
-    return backend_for(machine), f"ssh:{machine.id}"
+    return backend_for(machine), f"{machine.method}:{machine.id}"
 
 
 def _records(machine_id: str | None) -> list[dict[str, Any]]:

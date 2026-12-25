@@ -25,6 +25,7 @@ import json
 import logging
 from typing import Any
 
+from openprogram.interfaces.server import client_language
 from openprogram.interfaces.server.remote_machines import links, mesh_bridge
 
 _log = logging.getLogger(__name__)
@@ -230,7 +231,7 @@ class Upstream:
             owner = links.owner_of(session_id)
             if owner is None:
                 links.claim(session_id, self.machine_id)
-            elif owner != self.machine_id:
+            elif owner != links.current_id(self.machine_id):
                 return
         _claim_execution_refs(frame, self.machine_id)
         try:
@@ -333,6 +334,10 @@ async def forward(page: Any, cmd: dict) -> bool:
     upstream = upstreams.get(machine_id)
     if upstream is None:
         upstream = upstreams[machine_id] = Upstream(page, machine_id)
+    language = client_language.of_socket(page)
+    if language and not str(cmd.get("action")).startswith("execution."):
+        # An execution command of an earlier version takes no field it does not know.
+        sent["language"] = language
     outcome = await upstream.send(json.dumps(sent))
     if outcome == SENT:
         return True

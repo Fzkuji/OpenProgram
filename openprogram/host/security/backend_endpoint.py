@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlsplit
 
+from openprogram.host.security.url_policy import ascii_hostname
+
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _PLAINTEXT_HTTP_NETWORKS = tuple(
@@ -93,7 +95,7 @@ def canonicalize_bind_host(value: str) -> str:
         if any(character in raw for character in ":/[]@?#"):
             raise OwnerAuthError("Web bind host must not include a port or URL syntax")
         try:
-            hostname = raw.encode("idna").decode("ascii").lower()
+            hostname = ascii_hostname(raw)
         except UnicodeError as exc:
             raise OwnerAuthError("invalid Web bind host") from exc
         if (
@@ -143,7 +145,7 @@ def canonicalize_origin(value: str) -> str:
         address = ipaddress.ip_address(host)
     except ValueError:
         try:
-            canonical_host = host.encode("idna").decode("ascii").lower()
+            canonical_host = ascii_hostname(host)
         except UnicodeError as exc:
             raise OwnerAuthError("invalid origin host") from exc
         labels = canonical_host.split(".")
@@ -225,16 +227,20 @@ def create_owner_challenge_proof(
     return _base64url_no_pad(hmac.digest(token_bytes, message, "sha256"))
 
 
-def create_device_challenge_proof(*, secret_hash: str, nonce: str, state: str) -> str:
+def create_device_challenge_proof(*, secret_hash: str, nonce: str, state: str, at: str = "") -> str:
     """Prove to a paired device which server this is, and the device's state there.
 
     ``secret_hash`` is the hex ``sha256`` of the device's secret: the server
-    stores nothing else of it, and the device computes it.
+    stores nothing else of it, and the device computes it. ``at`` is the
+    address the device asked at, "" when it named none: a computer that
+    passes the question on has another.
     """
     nonce_bytes = _decode_token(nonce)
     if nonce_bytes is None:
         raise OwnerAuthError("invalid device challenge input")
     message = b"openprogram-device-challenge-v1\0" + nonce_bytes + b"\0" + state.encode("ascii")
+    if at:
+        message += b"\0" + at.encode("utf-8")
     return _base64url_no_pad(hmac.digest(bytes.fromhex(secret_hash), message, "sha256"))
 
 

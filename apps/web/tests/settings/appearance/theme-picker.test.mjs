@@ -11,6 +11,7 @@ import { installDom, render } from "../../_support/dom.mjs";
 // Radix primitives need DOM classes linkedom lacks; these stubs keep the
 // roles and ARIA state the real controls expose.
 installLoader({
+  stubs: { "next/link": "export default () => null;" },
   replace: {
     "/components/ui/radio-group.tsx": [
       "import { createElement as h, createContext, useContext } from 'react';",

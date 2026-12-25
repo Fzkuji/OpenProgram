@@ -75,6 +75,12 @@ def hold_rest(agent: str, refs: dict[str, str]) -> None:
         _hold.set((agent, dict(refs)))
 
 
+def holder() -> str:
+    """The outside agent this context's requests are made for; ``""`` for OpenProgram's own."""
+    hold = _hold.get()
+    return hold[0] if hold else ""
+
+
 def held(provider: str) -> tuple[str, str]:
     """``(agent, credential id)`` this context holds ``provider``'s requests
     to; ``("", "")`` for none. Outside an agent's request it is

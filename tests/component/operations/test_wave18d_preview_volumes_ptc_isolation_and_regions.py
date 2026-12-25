@@ -6,6 +6,8 @@ import base64
 import io
 import json
 from pathlib import Path
+import shutil
+import sys
 import tarfile
 import time
 from typing import Any
@@ -15,6 +17,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from openprogram.host import sandbox
 from openprogram.host.backend.docker import DockerBackend
 from openprogram.interfaces.sdk.client import AsyncOpenProgram
 from openprogram.interfaces.sdk.sync import OpenProgram
@@ -426,6 +429,15 @@ def test_ptc_hardened_os_sandbox_isolation_and_fail_closed(
     echo = AgentTool(name="echo", label="echo", description="echo", parameters={}, execute=_echo)
     broker = PTCToolBroker({"echo": echo}, allow_unscoped=True)
     try:
+        if sandbox.code_isolation() == "host":
+            # Nothing here limits what a snippet reads and connects to: it runs as it is, and is refused where
+            # isolation is required.
+            assert sys.platform != "darwin" and not shutil.which("bwrap")
+            plain = asyncio.run(run_ptc_code("return await tools.call('echo', msg='hi-ptc')", broker=broker, cwd=str(tmp_path)))
+            assert plain.ok is True and plain.isolation_mode == "host" and plain.return_value["text"] == "hi-ptc"
+            with pytest.raises(PTCIsolationError):
+                asyncio.run(run_ptc_code("return 1", broker=broker, cwd=str(tmp_path), require_isolation=True))
+            return
         code = (
             "import json, socket\n"
             "res = await tools.call('echo', msg='hi-ptc')\n"

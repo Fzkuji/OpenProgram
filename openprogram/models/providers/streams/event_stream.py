@@ -39,6 +39,7 @@ class EventStream(Generic[T, R]):
         self._result: R | None = None
         self._result_event = asyncio.Event()
         self._error: BaseException | None = None
+        self._exhausted = False
         self._producer_task: asyncio.Task | None = None
 
     def attach_producer(self, task: asyncio.Task) -> None:
@@ -93,6 +94,12 @@ class EventStream(Generic[T, R]):
         """Signal stream failure with an exception."""
         self._finish(None, error)
 
+    def exhaust(self) -> None:
+        """The source ended without a terminal event: a reader sees the end, as it
+        would of the source itself, and ``result()`` has none to give."""
+        self._exhausted = not self._result_event.is_set()
+        self._finish(None, RuntimeError("stream ended without a final message"))
+
     def _finish(self, result: R | None, error: BaseException | None) -> None:
         """The event iterator and result() share the same first terminal outcome."""
         if self._result_event.is_set():
@@ -117,7 +124,7 @@ class EventStream(Generic[T, R]):
             raise StopAsyncIteration
         item = await self._queue.get()
         if isinstance(item, _Sentinel):
-            if self._error is not None:
+            if self._error is not None and not self._exhausted:
                 raise self._error
             raise StopAsyncIteration
         return item

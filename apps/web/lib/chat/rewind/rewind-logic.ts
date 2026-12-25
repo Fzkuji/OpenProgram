@@ -4,6 +4,7 @@
  * merges with a draft, and the wording for each cause.
  */
 
+import { besideLine, leftOutLine, noSnapshotLine, PROJECT_REASONS, type SnapshotFacts } from "../../files/project-snapshots.ts";
 import { duplicateNamePrefixes } from "../../projects/duplicate-names.ts";
 
 export type Text = (en: string, zh: string) => string;
@@ -18,6 +19,9 @@ export type RewindRow = {
   deletions?: number;
   /** The file now at this path was moved there; this is the path it goes back to. */
   restores?: string | null;
+  /** For `in_the_way`: the link, file or folder that has the place, and which of them it is. */
+  blocker?: string;
+  blocker_kind?: "link" | "file" | "folder";
 };
 
 /** A file that changed while a command ran: the command, the user or another
@@ -25,7 +29,7 @@ export type RewindRow = {
  *  an edit tool's copy of a file that a command overwrote afterwards. */
 export type ObservedRow = RewindRow & { selected?: boolean };
 
-export type RewindPlan = {
+export type RewindPlan = SnapshotFacts & {
   status?: string;
   mode?: RewindMode;
   files?: RewindRow[];
@@ -123,7 +127,7 @@ export function disabledCause(state: {
 export function disabledReason(cause: DisabledCause, text: Text): string {
   switch (cause) {
     case "responding":
-      return text("Rewind is unavailable while the agent is working", "智能体运行时无法回退");
+      return text("Rewind is unavailable while the agent is working", "Agent 运行时无法回退");
     case "offline":
       return text("Rewind is unavailable while disconnected from the server", "与服务器断开时无法回退");
     case "uploading":
@@ -190,7 +194,9 @@ export function planOutcome(plan: RewindPlan, elapsedMs: number, text: Text): Pl
       skipped,
     } };
   }
-  return elapsedMs < DIALOG_DELAY_MS ? { kind: "instant" } : { kind: "dialog", preview: { kind: "none" } };
+  const unrecorded = plan.shell_gaps?.some((gap) => UNRECORDED.includes(gap))
+    || plan.no_snapshots?.some((reason) => PROJECT_REASONS.includes(reason));
+  return elapsedMs < DIALOG_DELAY_MS && !unrecorded ? { kind: "instant" } : { kind: "dialog", preview: { kind: "none" } };
 }
 
 export function statsLine(preview: Extract<RewindPreview, { kind: "files" }>, text: Text): string {
@@ -206,8 +212,19 @@ function basename(path: string): string {
   return cut >= 0 ? path.slice(cut + 1) : path;
 }
 
-function skipCause(reason: string | null | undefined, text: Text): string {
-  switch (reason) {
+/** What has the place of a file or of its folder, and what to do about it. */
+function inTheWay(row: RewindRow, text: Text): string {
+  const what = row.blocker_kind === "link" ? text("a link", "一个链接")
+    : row.blocker_kind === "file" ? text("a file", "一个文件") : text("a folder", "一个文件夹");
+  return text(
+    `${what} is now at ${row.blocker}. Move or rename it, then rewind again`,
+    `${row.blocker} 现在是${what}。移走它或给它改名，然后重新回退`,
+  );
+}
+
+function skipCause(row: RewindRow, text: Text): string {
+  switch (row.reason) {
+    case "in_the_way": return inTheWay(row, text);
     case "other_session": return text("another conversation changed it later", "之后被另一段对话改过");
     case "unsafe_path": return text("it is not safe to write there", "该位置无法安全写入");
     case "parent_missing": return text("its folder no longer exists", "所在文件夹已不存在");
@@ -225,8 +242,10 @@ export function skippedLine(skipped: RewindRow[], text: Text): string {
   const shown = skipped.slice(0, 3).map(row => basename(row.path));
   const more = skipped.length - shown.length;
   const names = shown.join(", ") + (more > 0 ? ` +${more}` : "");
-  const reasons = new Set(skipped.map(row => row.reason));
-  const cause = reasons.size === 1 ? `: ${skipCause(skipped[0].reason, text)}` : "";
+  const causes = new Set(skipped.map(row => skipCause(row, text)));
+  // What the user can move away is said also when files are left for several reasons.
+  const said = causes.size === 1 ? skipped[0] : skipped.find(row => row.reason === "in_the_way");
+  const cause = said ? `: ${skipCause(said, text)}` : "";
   return text(`Not restored: ${names}${cause}`, `未恢复：${names}${cause}`);
 }
 
@@ -250,7 +269,7 @@ export function observedLabels(rows: readonly ObservedRow[], text: Text): Map<st
   const nameOf = (path: string) => parents.get(path) ? `${parents.get(path)}/${basename(path)}` : basename(path);
   return new Map(rows.map(row => {
     const name = nameOf(row.path);
-    if (row.action === "skip") return [row.path, `${name}: ${skipCause(row.reason, text)}`];
+    if (row.action === "skip") return [row.path, `${name}: ${skipCause(row, text)}`];
     if (row.action === "restore") return [row.path, name];
     return [row.path, row.restores
       ? text(`${name}: selecting it deletes this file and puts back ${nameOf(row.restores)}`, `${name}: 勾选后会删除这个文件，并恢复 ${nameOf(row.restores)}`)
@@ -258,11 +277,33 @@ export function observedLabels(rows: readonly ObservedRow[], text: Text): Map<st
   }));
 }
 
+/** What this point does not restore because no scan looks for it, which is said also when nothing is listed. */
+const UNRECORDED = ["third_party_agent", "other_machine"];
+
+/** What of the files changed since this point is not listed, or "". */
 export function shellGapLine(gaps: readonly string[], text: Text): string {
+  if (gaps.includes("third_party_agent")) {
+    return text(
+      "A third-party agent worked on another machine. Files it changed there are not restored.",
+      "第三方 Agent 在另一台机器上运行过。它在那里改过的文件不会恢复。",
+    );
+  }
+  if (gaps.includes("other_machine")) {
+    return text(
+      "Commands ran on another machine. Files they changed there are not restored.",
+      "有命令在另一台机器上运行过。它们在那里改过的文件不会恢复。",
+    );
+  }
   if (gaps.includes("background")) {
     return text(
       "A command kept running in the background. Files it changed later are not listed.",
       "有命令在后台继续运行，它之后改过的文件没有列出。",
+    );
+  }
+  if (gaps.includes("snapshot_failed")) {
+    return text(
+      "The project could not be recorded after a command. Files it changed may not be listed.",
+      "有命令结束后没能记录项目文件夹，它改过的文件可能没有列出。",
     );
   }
   return gaps.length
@@ -271,6 +312,11 @@ export function shellGapLine(gaps: readonly string[], text: Text): string {
       "文件夹里的文件太多，没有全部检查，命令可能还改过没有列出的文件。",
     )
     : "";
+}
+
+/** Why there were no snapshots, what they leave out, and who else worked in the folder: a line for each. */
+export function snapshotLines(plan: RewindPlan | null | undefined, text: Text): string[] {
+  return [noSnapshotLine(plan, text), leftOutLine(plan?.snapshot_left_out, text), besideLine(plan?.beside, text)].filter(Boolean);
 }
 
 export function noCodeLine(reason: string | null, text: Text): string {

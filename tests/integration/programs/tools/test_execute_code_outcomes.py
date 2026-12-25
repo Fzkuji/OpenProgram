@@ -51,6 +51,9 @@ def test_registered_execute_code_preserves_remote_backend_outcomes(monkeypatch, 
     class Backend:
         backend_id = 'ssh'
 
+        def host_folder(self, _folder):
+            return None
+
         def spawn(self, command):
             return Process()
 

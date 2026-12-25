@@ -208,6 +208,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
       <button
         ref={ringRef}
         type="button"
+        data-technical=""
         className={
           cn(buttonVariants({ variant: "elevated", size: "icon-sm" })) + " context-ring-badge"
         }

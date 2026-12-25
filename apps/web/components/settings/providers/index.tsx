@@ -19,6 +19,7 @@ import { Turning } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
+import { dropAddressParam, useAddressParam } from "@/lib/nav/address-param";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { setProvidersView, useProvidersView, type ProvidersView } from "@/lib/prefs/providers-view";
 import type { FixAction } from "@/lib/settings/provider-status.generated";
@@ -34,6 +35,7 @@ import { Detail } from "./detail";
 import { AddCredentialDialog } from "./detail/add-credential-dialog";
 import { failingCredential } from "./detail/credential-model";
 import type { CredentialFix } from "./detail/credentials-section";
+import { RequestRedactionSection } from "../sections/request-redaction-section";
 import { SchemaSettings } from "../sections/schema-settings";
 import { RoutingOverview } from "./routing-overview";
 import { Masonry } from "./status/masonry";
@@ -91,6 +93,15 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
     if (p) openAdd({ step: "connect", choice: choiceOf(p, detected) });
     else openProvider(id);
   };
+
+  // ?show=behavior opens that segment: the model picker's "Models Auto uses" links here.
+  const asksSegment = useAddressParam("show") === "behavior";
+  const [followed, setFollowed] = useState(false);
+  if (followed !== asksSegment) {
+    setFollowed(asksSegment);
+    if (asksSegment) setSegment("behavior");
+  }
+  useEffect(() => { if (asksSegment) dropAddressParam("show"); }, [asksSegment]);
 
   // ?add=1 (or ?add=<provider>) opens Add provider on arrival — the model
   // picker and the "no model" notice link here — and leaves the address clean.
@@ -232,7 +243,10 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
       ) : segment === "routing" ? (
         <RoutingOverview providers={catalogue} onSelectProvider={openProvider} />
       ) : segment === "behavior" ? (
-        <SchemaSettings group="Models" />
+        <>
+          <SchemaSettings group="Models" />
+          <RequestRedactionSection />
+        </>
       ) : payload ? (
         <div className={styles.listWrap} data-view={view}>
           {view === "rows" ? (

@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -289,7 +290,7 @@ def test_a_state_path_is_a_reference():
 # ---- the commit gate
 
 @pytest.mark.parametrize(("command", "expected"), [
-    ("git commit -m x", "/w"),
+    ("git commit -m x", "/work"),
     ('cd "/a b" && git commit -- x', "/a b"),
     ("git -C /other merge feature", "/other"),
     ("git merge --abort", None),
@@ -297,8 +298,15 @@ def test_a_state_path_is_a_reference():
     ("echo git commit", None),
 ])
 def test_the_gate_finds_commits_and_merges(command, expected):
-    found = commit_gate.gated_directory(command, "/w")
-    assert (str(found) if found else None) == expected
+    assert commit_gate.gated_directory(command, "/work") == (Path(expected) if expected else None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="how Git Bash writes a drive")
+@pytest.mark.parametrize(("command", "expected"), [
+    ("cd /d/work && git commit -m x", "D:/work"), ("git -C /c merge feature", "C:/"),
+    ("cd sub && git commit", "C:/w/sub"), ("cd 'E:/a b' && git commit", "E:/a b")])
+def test_the_gate_reads_the_folders_of_git_bash(command, expected):
+    assert commit_gate.gated_directory(command, "/c/w") == Path(expected)
 
 
 def linked(tmp_path: Path, page: str) -> Path:

@@ -97,6 +97,7 @@ More options: [all downloads](https://openprogram.io/docs/install/download.html)
 <tr><td><b>A graph, not a transcript</b></td><td>Every turn, model call and function call is a node you can inspect, branch and replay. Sub-agents work on their own branch and hand back only the result.</td></tr>
 <tr><td><b>Checked decisions</b></td><td>The model picks from a fixed menu, and code validates the pick before anything runs.</td></tr>
 <tr><td><b>One workspace</b></td><td>Chats, files, terminals and a built-in browser side by side, in the desktop App, the web UI, a terminal UI or the CLI.</td></tr>
+<tr><td><b>Your other agents, too</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose and others answer in the same chats, on this computer, over SSH or in WSL. Import brings over their setup and conversations.</td></tr>
 <tr><td><b>Operates your computer</b></td><td>Drives desktop apps, browser pages and remote VMs in the background, without taking over your screen.</td></tr>
 <tr><td><b>Always on</b></td><td>Scheduled tasks, goals that survive restarts, and chat from Telegram, Discord, Slack and WeChat.</td></tr>
 <tr><td><b>Any model</b></td><td>300+ providers and local models; several keys per provider, switched automatically at a limit.</td></tr>
@@ -124,6 +125,7 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2026-12-25 · [v1.17.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.17.0)** — One list of your own devices, sharing by link, knowledge collections and research with numbered sources, a project board, a protected form for passwords, voice conversations and dictation, and a rewind that also covers what commands changed.
 - **2026-12-24 · [v1.16.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.1)** — Memory that no longer grows while OpenProgram runs, HEIC pictures, a cloned project that can grant itself no permission, and a rewind that keeps the last copy of a file in more cases.
 - **2026-12-23 · [v1.16.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.0)** — One record per conversation for less work when opening, sending and stopping, existing conversations converted in the background, OpenProgram on ordinary Windows, project skills with trust, and a rewind that keeps the last copy of every file.
 - **2026-12-16 · [v1.15.3](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.3)** — Full-platform self-update hardening (`C:\Program Files` write probes, Windows swap retries, CDN redirect recovery, and macOS/Linux symlink safety), channel/project/pairing binding fixes, and dark-mode inline code polish.

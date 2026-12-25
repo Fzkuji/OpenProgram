@@ -171,7 +171,7 @@ def test_wave22a_mesh_uri_parsing_and_execution_backend_over_asgi(tmp_path: Path
     # 2. Full remote execution & file ops via MeshExecutionBackend against live peer ASGI app
     proj_dir = tmp_path / "peer_proj"
     proj_dir.mkdir(parents=True)
-    (proj_dir / "hello.txt").write_text("hello from peer\n", encoding="utf-8")
+    (proj_dir / "hello.txt").write_bytes(b"hello from peer\n")
 
     store_a = MeshStateStore(tmp_path / "node_a.sqlite")
     store_b = MeshStateStore(tmp_path / "node_b.sqlite")

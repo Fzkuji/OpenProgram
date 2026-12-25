@@ -1,6 +1,6 @@
 import type { AssistantBlock, TurnFileSummary } from "../../../../lib/session-store/types.ts";
 
-const FILE_WRITING_TOOLS = new Set(["write", "edit", "apply_patch"]);
+const FILE_WRITING_TOOLS = new Set(["write", "edit", "apply_patch", "translate_document"]);
 
 export type FileWriteState = "none" | "attempted" | "failed";
 

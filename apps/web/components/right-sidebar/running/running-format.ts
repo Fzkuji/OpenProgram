@@ -7,23 +7,14 @@ import { presentTool } from "@/components/chat/messages/execution/tool-presentat
 import { shortTime } from "../debugger/debugger-presentation";
 import { type ConversationWork, type Routine, type RoutineRun, type TaskRunOutcome, type TaskRunSummary } from "@/lib/chat/conversation-work";
 import { outcomeLabel } from "@/components/agents/always-on-labels";
+import { eventWords } from "@/components/scheduler/event-words";
+import { duration } from "./duration";
 import { seconds, type ProgressLook } from "./program-progress";
-import { whenChanges } from "@/lib/clock/use-now";
 import type { Text, Tone } from "./running-rows";
 
+export * from "./duration";
+
 export const LIVE = ["queued", "running", "pausing", "cancelling"];
-
-/** When `duration` of a running time next reads differently. */
-export const DURATION_CADENCE = whenChanges(elapsed => duration(elapsed / 1000, en => en));
-
-export function duration(seconds: number, text: Text): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return text(`${s} s`, `${s} 秒`);
-  const m = Math.round(s / 60);
-  if (m < 60) return text(`${m} min`, `${m} 分钟`);
-  const h = Math.floor(m / 60), rest = m % 60;
-  return rest ? text(`${h} h ${rest} min`, `${h} 小时 ${rest} 分`) : text(`${h} h`, `${h} 小时`);
-}
 
 function dayLabel(seconds: number, text: Text): string {
   const day = new Date(seconds * 1000); day.setHours(0, 0, 0, 0);
@@ -109,11 +100,26 @@ function progressLine(look: ProgressLook): string {
   return [look.stage, look.count, look.rate].filter(Boolean).join(" · ");
 }
 
+/** What a call of an MCP server waits for while its server is not connected (openprogram/extensions/mcp/background.py). */
+export function waitsForServer(item: ManagedProcess): { server: string; signIn: boolean } | null {
+  const said = item.backend_id === "mcp" && processIsActive(item) ? /^waiting for a (sign-in|connection) to (.+)$/.exec(item.last_line ?? "") : null;
+  return said && { server: said[2], signIn: said[1] === "sign-in" };
+}
+
+/** The last line of a program's output; what a call waits for, in the reader's language. */
+export function programLastLine(item: ManagedProcess, text: Text): string {
+  const waits = waitsForServer(item);
+  if (!waits) return item.last_line ?? "";
+  return waits.signIn
+    ? text(`Waiting for a sign-in to ${waits.server}`, `等待登录 ${waits.server}`)
+    : text(`Waiting for a connection to ${waits.server}`, `等待连接 ${waits.server}`);
+}
+
 /** A program's status line on its row: progress while it runs, the outcome after. */
 export function programStatus(item: ManagedProcess, look: ProgressLook | null, now: number, text: Text): string {
   if (processIsActive(item)) {
     if (item.status === "running" && look && (look.count || look.rate)) return progressLine(look);
-    return [`${programState(item, text)} · ${duration(now - item.started_at, text)}`, item.last_line].filter(Boolean).join(" · ");
+    return [`${programState(item, text)} · ${duration(now - item.started_at, text)}`, programLastLine(item, text)].filter(Boolean).join(" · ");
   }
   if (item.status === "failed" || (item.exit_code != null && item.exit_code !== 0)) {
     const at = look?.count && look.fraction != null && look.fraction < 1 ? text(` at ${look.count}`, `于 ${look.count}`) : "";
@@ -158,9 +164,9 @@ export function nextWakeOf(work: ConversationWork | null | undefined, active: bo
 
 export function routineSchedule(task: Routine, text: Text): string {
   const kind = task.reminder ? text("Reminder", "提醒") : text(...({
-    once: ["One-time", "一次性"], recurring: ["Recurring", "周期"], monitor: ["Monitor", "监控"], webhook: ["Webhook", "Webhook"],
+    once: ["One-time", "一次性"], recurring: ["Recurring", "周期"], monitor: ["Monitor", "监控"], event: ["Event", "事件"], webhook: ["Webhook", "Webhook"],
   }[task.type] as [string, string]));
-  const when = task.type === "webhook" ? text("when called", "被调用时")
+  const when = task.type === "event" ? eventWords(task.event, text) : task.type === "webhook" ? text("when called", "被调用时")
     : task.type === "once" ? (task.run_at ? new Date(task.run_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "")
       : task.cron || "";
   const watch = task.watch ? text(" · when its check changes", " · 检查结果变化时") : "";

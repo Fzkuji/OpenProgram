@@ -25,9 +25,10 @@ import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import handoff, split_ref
+from openprogram.runtime.harnesses import folder_files, handoff, split_ref, turn_files
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek import client
+from openprogram.runtime.harnesses.machine import id_of
 
 _log = logging.getLogger(__name__)
 
@@ -116,9 +117,13 @@ class DshTurn:
     acp: Any = client
     #: The ACP call that reopens a saved session.
     resume_method = "session/resume"
+    #: The machine the agent runs on, or None for this computer (``harnesses.machine``).
+    machine: Any = None
     #: The session keeps the person's message once the prompt was sent, though the turn
     #: failed. Without it only messages the agent wrote (their ``messageId``) say so.
     holds_sent_prompt = False
+    #: The agent sends a command as the title of its call, and no ``rawInput``.
+    titles_commands = False
 
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> None:
@@ -141,6 +146,8 @@ class DshTurn:
         self.message_ids: list[str] = []
         self.last_message: Optional[str] = None
         self.open_cards: dict[str, dict] = {}
+        #: The kind of each tool call, by id, from the update that named it.
+        self.kinds: dict[str, str] = {}
         self.server: Optional[AppServer] = None
         self.thread_key = handoff.thread_key(req, history)
         self.pool_key = f"{req.session_id}:{self.thread_key}"
@@ -262,13 +269,20 @@ class DshTurn:
             _log.debug("workdir not resolved for %s", self.req.session_id, exc_info=True)
         return os.path.expanduser("~")
 
+    @staticmethod
+    def _mcp_servers() -> list[dict]:
+        """OpenProgram's tools for the conversation (``host_tools``), beside the agent's own servers."""
+        from openprogram.runtime.harnesses import host_tools
+        access = host_tools.current()
+        return access.acp_servers() if access is not None else []
+
     def _session(self, server: AppServer, fresh: bool) -> tuple[Optional[str], list]:
         """Open the branch's session; returns the handoff for its prompt and its config options."""
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
         key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, self.provider)
+        records = handoff.read_records(db, self.req.session_id, self.provider, id_of(self.machine))
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         loaded: set = server.__dict__.setdefault("loaded_sessions", set())
         loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
@@ -280,7 +294,7 @@ class DshTurn:
             session_id = plan.thread_id
             record = next((r for r in records.values() if isinstance(r, dict) and r.get("thread_id") == session_id), {})
             # A session resumes only in the folder it was made in.
-            imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {}
+            imported = (db.get_session(self.req.session_id) or {}).get("imported_from") or {} if self.machine is None else {}
             cwd = str(record.get("cwd") or (imported.get("cwd") if isinstance(imported, dict) else None) or cwd)
             if session_id in loaded and not fresh and _synced_since(records, session_id, loaded_at.get(session_id, 0)):
                 # The app added turns since this process read the session.
@@ -292,10 +306,13 @@ class DshTurn:
                         raise
                     # Still open here: the turn goes on in it rather than in a new session.
                     _log.info("%s session %s not reloaded (%s)", self.label, session_id, exc)
+            if cwd != self._workdir():
+                # The conversation's folder was asked about before the turn (``execution.ExternalTurn``).
+                folder_files.require(self.provider, self.label, cwd, self.machine, resumed=True)
             if fresh or session_id not in loaded:
                 try:
-                    answer = server.request(self.resume_method, {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
-                                            timeout=120)
+                    answer = server.request(self.resume_method, {"sessionId": session_id, "cwd": cwd,
+                                                                 "mcpServers": self._mcp_servers()}, timeout=120)
                     options = self._options_of(answer)
                     self._reopened()
                 except AppServerError as exc:
@@ -308,7 +325,7 @@ class DshTurn:
         created = session_id is None
         if session_id is None:
             missed = plan.missed if plan.action != "fork" else list(self.history)
-            answer = server.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=120)
+            answer = server.request("session/new", {"cwd": cwd, "mcpServers": self._mcp_servers()}, timeout=120)
             session_id = (answer or {}).get("sessionId")
             if not session_id:
                 raise AppServerError(f"{self.label} did not start a session")
@@ -319,7 +336,7 @@ class DshTurn:
         loaded.add(session_id)
         server.__dict__["options"][session_id] = options
         self.session_id, self.cwd = session_id, cwd
-        record = {"thread_id": session_id, "cwd": cwd}
+        record: dict = {"thread_id": session_id, "cwd": cwd, **_machine_field(self.machine)}
         if (records.get(key) or {}).get("thread_id") != session_id:
             # This branch's first record of the session: a resumed one holds this branch's
             # history up to the handoff it has yet to read, a new one nothing yet.
@@ -367,14 +384,15 @@ class DshTurn:
     def _default_effort(self) -> Optional[str]:
         try:
             from openprogram.runtime.harnesses.models import harness_model
-            return (harness_model(self.provider, self.model_id or "default") or {}).get("default_effort")
+            listed = harness_model(self.provider, self.model_id or "default", self.machine)
+            return (listed or {}).get("default_effort")
         except Exception:  # noqa: BLE001 - the session keeps its effort
             return None
 
     def _prompt_text(self, note: Optional[str], *, strip_images: bool = False) -> str:
-        from openprogram.state.messages.attachment_markers import format_for_outside
+        from openprogram.runtime.harnesses.machine import message_text
         from openprogram.state.authority import render_outside_input
-        raw_text = format_for_outside(self.req.user_text or "", strip_images=strip_images)
+        raw_text = message_text(self.req, self.machine, strip_images=strip_images)
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
         text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
@@ -413,7 +431,15 @@ class DshTurn:
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls  # stopped before it started
         extra_args, env = self._launch()
-        server, fresh = self.acp.pool().acquire(self.pool_key, extra_args=extra_args, env=env)
+        there = {"machine": self.machine, "cwd": self._workdir()} if self.machine is not None else {}
+        try:
+            server, fresh = self.acp.pool().acquire(self.pool_key, extra_args=extra_args, env=env, **there)
+        except AppServerError as exc:
+            if self.machine is None:
+                raise
+            from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+            raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=self.provider,
+                           model=self.model_id) from exc
         self.server = server
         unlisten = server.listen(self._listen)
         crashed = finished = False
@@ -444,6 +470,7 @@ class DshTurn:
                 finally:
                     self.messages.put({"method": "openprogram/settled"})
 
+            turn_files.ready(self.cwd)
             threading.Thread(target=prompt, name="dsh-prompt", daemon=True).start()
             self._drain()
             if "answer" in outcome:
@@ -512,7 +539,7 @@ class DshTurn:
             key = self.thread_key
             own = list((handoff.read_records(db, self.req.session_id, self.provider).get(key) or {}).get("own_turns") or [])
             own = (own + [m for m in self.message_ids if m not in own])[-_OWN_TURNS_KEPT:]
-            update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": own}
+            update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": own, **_machine_field(self.machine)}
             if seen:
                 update.update(seen=self.assistant_msg_id, at=time.time())
             elif holds:
@@ -560,7 +587,10 @@ class DshTurn:
             if method == "session/request_permission":
                 self._answer(message)
             else:
-                self._update((message.get("params") or {}).get("update") or {})
+                update = (message.get("params") or {}).get("update") or {}
+                if update.get("toolCallId") and update.get("kind"):
+                    self.kinds[str(update["toolCallId"])] = str(update["kind"])
+                self._update(update)
 
     def _update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
@@ -594,17 +624,26 @@ class DshTurn:
         card = self.open_cards.get(str(call.get("toolCallId") or "")) or {}
         allow = {"outcome": {"outcome": "selected", "optionId": _option(params, "allow_once", "allow-once")}}
         reject = {"outcome": {"outcome": "selected", "optionId": _option(params, "reject_once", "reject-once")}}
-        # The request names its tool call; the card may not exist yet.
-        tool = str(call.get("title") or card.get("tool") or "tool")
-        arguments = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else _loads(card.get("input"))
-        kind = str(call.get("kind") or "")
         from openprogram.runtime.harnesses.permissions import (
-            allowed_now, current_request, evaluate_harness_permission,
+            allowed_now, current_request, evaluate_harness_permission, names_a_tool,
         )
+        # The request names its tool call and may leave out what the call's updates said (ACP
+        # ``ToolCallUpdate``); the card may not exist yet.
+        tool, known = str(call.get("title") or ""), str(card.get("tool") or "")
+        if not tool or names_a_tool(known) and not names_a_tool(tool):
+            tool = known or "tool"
+        said = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+        arguments = {**_loads(card.get("input") or {}), **said}
+        kind = str(call.get("kind") or self.kinds.get(str(call.get("toolCallId") or "")) or "")
+        if self.titles_commands and kind == "execute" and "command" not in arguments:
+            arguments["command"] = tool
         # The mode chosen now: one changed while the turn runs decides this request.
         verdict, _reason = evaluate_harness_permission(
             current_request(self.req), tool=tool, arguments=arguments, kind=kind,
         )
+        from openprogram.runtime.harnesses import host_tools
+        if host_tools.current() is not None and host_tools.is_own(tool, arguments):
+            verdict = "allow"  # decided when the call arrives, on the command it runs
         if verdict == "allow":
             self.server.respond(message["id"], allow)
             return
@@ -629,6 +668,11 @@ class DshTurn:
             self.server.respond(message["id"], reject)
         else:
             self.server.respond(message["id"], {"outcome": {"outcome": "cancelled"}})
+
+
+def _machine_field(machine: Any) -> dict[str, str]:
+    """What a thread record says of where its session is kept; nothing for this computer."""
+    return {"machine": machine.id} if machine is not None else {}
 
 
 def _option(params: dict, kind: str, fallback: str) -> str:

@@ -172,10 +172,10 @@ def test_the_file_scan_around_a_command_closes_when_it_goes_to_the_background(to
 
     _, call, bash, write_stdin, _ = tools
     scans = []
-    monkeypatch.setattr(helpers, "prepare_bash_checkpoint", lambda _workdir: {"files": {}})
+    monkeypatch.setattr(helpers, "prepare_bash_checkpoint", lambda _workdir, **_options: {"files": {}})
     monkeypatch.setattr(
         helpers, "record_bash_mutations",
-        lambda _workdir, _before, *, still_running=False: scans.append(still_running),
+        lambda _workdir, _before, *, still_running=False, **_named: scans.append(still_running),
     )
     _, text = call(bash, command="sleep 1", yield_time_ms=250)
     assert scans == [True]

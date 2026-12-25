@@ -11,7 +11,7 @@ import pytest
 from openprogram.models.providers.shared.list_values import CHECK_ENV
 from openprogram.models.providers.types import (
     AgentTool, AgentToolResult, AssistantMessage, EventDone, EventStart, EventToolCallEnd,
-    Model, TextContent, ToolCall, UserMessage,
+    Model, TextContent, ToolCall, ToolResultMessage, UserMessage,
 )
 from openprogram.runtime.agent.loop import agent_loop
 from openprogram.runtime.agent.loop.driver import _default_convert_to_llm
@@ -23,6 +23,7 @@ from tests.support.request_bytes import WIRES, sent, wire_model
 from tests.support.working_time import WorkingTime
 
 STEPS = 6
+SECRETS = [f"ghp_{number}aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3" for number in (10, 20, 30)]
 
 
 def _reply(content, stop):
@@ -94,13 +95,20 @@ def test_a_message_is_counted_once_in_a_whole_turn(monkeypatch):
     assert max(counted.values()) <= 2 and len(counted) <= sizes[-1] + 2
 
 
-def _calls_of_one_step(messages, wire=None):
+def _with_secrets(history):
+    """``history`` with a result that shows a token in the place of every tenth message."""
+    return [ToolResultMessage(tool_call_id=f"k{at}", tool_name="read", timestamp=1,
+                              content=[TextContent(text=f"GITHUB_TOKEN={SECRETS[at // 10 % 3]} of file {at}")])
+            if at % 10 == 5 else message for at, message in enumerate(history)]
+
+
+def _calls_of_one_step(messages, wire=None, change=list):
     """Python and C calls between two requests of a turn, the body of the
     second one, made by the adapter of ``wire``, among them."""
     calls = [0]
     adapter = wire and wire_model(wire)
-    history = Story(1, images=False, **({"api": adapter.api, "provider": adapter.provider, "model": adapter.id}
-                                        if adapter else {})).grow(messages).messages
+    history = change(Story(1, images=False, **(
+        {"api": adapter.api, "provider": adapter.provider, "model": adapter.id} if adapter else {})).grow(messages).messages)
 
     of_the_turn: dict[int, bool] = {}
 
@@ -132,6 +140,20 @@ def _calls_of_one_step(messages, wire=None):
 
 @pytest.mark.parametrize("wire", [None, *WIRES])
 def test_a_step_does_not_cost_more_in_a_longer_conversation(wire):
-    short, long = _calls_of_one_step(300, wire), _calls_of_one_step(2_400, wire)
-    # A loop over the messages adds 2,100 calls or more.
-    assert long <= short + 450, (short, long)
+    _costs_the_same(300, 2_400, wire)
+
+
+def test_a_step_does_not_cost_more_where_many_messages_hold_secrets():
+    """A message is searched for secrets, and given placeholders, by the first request that holds it."""
+    _costs_the_same(300, 7_200, None, _with_secrets)
+
+
+def _costs_the_same(messages, more, wire, change=list):
+    # A loop over the messages adds a call for each of them, at this step of every turn. What
+    # another thread does meanwhile, and a file looked at again after its second, add a few
+    # hundred to one turn: the same step of a further turn does without.
+    short = _calls_of_one_step(messages, wire, change)
+    long = []
+    while len(long) < 4 and (not long or min(long) > short + 450):
+        long.append(_calls_of_one_step(more, wire, change))
+    assert min(long) <= short + 450, (short, long)

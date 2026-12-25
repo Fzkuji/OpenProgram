@@ -37,6 +37,7 @@ _WIRE_FIELDS = frozenset({
 })
 _MESSAGES = {
     "handler_error": "Action failed",
+    "disk_full": "The disk is full, so this could not be saved. Free some space, then try again",
     "invalid_request": "Invalid request",
     "cursor_not_on_branch": "That part of the conversation is no longer on this branch",
     "unknown_action": "Unknown action",
@@ -66,6 +67,10 @@ _ACTION_SCOPES = {
     "set_machine_enabled": "settings",
     "test_machine": "settings",
     "connect_openprogram": "settings",
+    "merge_machines": "settings",
+    "my_devices": "settings",
+    "my_devices_edit": "settings",
+    "my_devices_view": "settings",
     "list_ssh_hosts": "settings",
 }
 

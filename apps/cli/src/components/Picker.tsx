@@ -4,6 +4,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
 import { fitCells, paint, paintBg, paintBold, paintStyle } from '../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
+import { tr } from '../i18n.js';
 
 /** A state before the label, in its colour. */
 export interface PickerMark {
@@ -34,7 +35,7 @@ export interface PickerProps<V> {
   labelShare?: number;
 }
 
-const FOOTER = 'type to filter · ↑↓ choose · enter pick · esc cancel';
+const FOOTER = () => tr('type to filter · ↑↓ choose · enter pick · esc cancel', '输入以筛选 · ↑↓ 选择 · enter 确定 · esc 取消');
 const RESERVE = 2;     // BottomBar + 1-row margin below the picker box
 /** From this many rows a list that does not fit keeps its rule and key hints. */
 const ROOMY_ROWS = 10;
@@ -66,12 +67,16 @@ export function Picker<V>({
   const panelWidth = usePanelWidth();
 
   const needle = filter.toLowerCase();
-  const filtered = needle
+  const named = (it: PickerItem<V>) => it.label.toLowerCase().includes(needle);
+  const found = needle
     ? items.filter((it) =>
-        it.label.toLowerCase().includes(needle) ||
+        named(it) ||
         (it.description?.toLowerCase().includes(needle) ?? false) ||
         (it.keywords?.toLowerCase().includes(needle) ?? false))
     : items;
+  // Names before descriptions; a list with sections keeps its order.
+  const filtered = needle && !found.some((it) => it.section)
+    ? [...found.filter(named), ...found.filter((it) => !named(it))] : found;
 
   // The choice is an item, not a place: while the list changes under it
   // (conversations start, end and arrive) it stays on the same one.
@@ -139,8 +144,8 @@ export function Picker<V>({
   const cSelPad = paintBg(selBg);
 
   const rawIndicator = filter
-    ? `filter: ${filter} · ${filtered.length === 0 ? '(no matches)' : `${index + 1}/${filtered.length}`}`
-    : (filtered.length === 0 ? '(no matches)' : `${index + 1}/${filtered.length}`);
+    ? `${tr('filter:', '筛选：')} ${filter} · ${filtered.length === 0 ? tr('(no matches)', '（无匹配项）') : `${index + 1}/${filtered.length}`}`
+    : (filtered.length === 0 ? tr('(no matches)', '（无匹配项）') : `${index + 1}/${filtered.length}`);
   const indText = fitCells(rawIndicator, Math.max(6, Math.floor(innerWidth * 0.55)), false);
   const titleBudget = Math.max(4, innerWidth - stringWidth(indText) - 1);
   const titleText = fitCells(title, titleBudget, false);
@@ -149,7 +154,7 @@ export function Picker<V>({
   const lines: string[] = [];
   lines.push(`${cPB(titleText)}${' '.repeat(pad)}${cM(indText)}`);
   if (layout.spacers) lines.push(cRule('─'.repeat(innerWidth)));
-  if (above > 0) lines.push(`  ${cB('↑')} ${cM(`${above} more`)}`);
+  if (above > 0) lines.push(`  ${cB('↑')} ${cM(tr(`${above} more`, `另有 ${above} 项`))}`);
   const marked = items.some((it) => it.mark);
   const lead = marked ? 4 : 2;
   const descBudget = Math.max(0, innerWidth - lead - labelWidth - 2);
@@ -172,10 +177,10 @@ export function Picker<V>({
       ? `${cSelMark('▌ ')}${glyph ? paintStyle({ color: tone, backgroundColor: selBg, bold: true })(glyph) : ''}${cSelLabel(label)}${cSelDesc(desc)}${tailPad > 0 ? cSelPad(' '.repeat(tailPad)) : ''}`
       : `  ${glyph ? paint(tone)(glyph) : ''}${label}${cM(desc)}`);
   }
-  if (below > 0) lines.push(`  ${cB('↓')} ${cM(`${below} more`)}`);
+  if (below > 0) lines.push(`  ${cB('↓')} ${cM(tr(`${below} more`, `另有 ${below} 项`))}`);
   if (layout.spacers) lines.push('');
   if (layout.footer) {
-    const footerText = innerWidth >= stringWidth(FOOTER) ? FOOTER : '↑↓ · type · enter · esc';
+    const footerText = innerWidth >= stringWidth(FOOTER()) ? FOOTER() : tr('↑↓ · type · enter · esc', '↑↓ · 输入 · enter · esc');
     lines.push(cM(fitCells(footerText, innerWidth, false)));
   }
 

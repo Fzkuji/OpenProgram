@@ -42,11 +42,29 @@ function readStored(): Locale {
 
 let current: Locale = "en";
 
+/** The Worker reads the page's language from this cookie, with every request, and answers in it
+ *  (interfaces/server/client_language.py). app/layout.tsx writes it on every load. */
+function keepCookie(locale: Locale): void {
+  document.cookie = `${STORAGE_KEY}=${locale}; path=/; max-age=31536000; samesite=lax`;
+}
+
+/** The language the page is shown in, also before its first component has drawn. */
+export function pageLocale(): Locale {
+  return readStored();
+}
+
+/** Calls back when the language is changed; returns the stop. */
+export function onLocaleChange(listener: (next: Locale) => void): () => void {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+
 export function setLocale(next: Locale): void {
   if (next === current) return;
   current = next;
   if (typeof window !== "undefined") {
     localStorage.setItem(STORAGE_KEY, next);
+    keepCookie(next);
     document.documentElement.setAttribute("lang", next === "zh" ? "zh-CN" : "en");
   }
   subscribers.forEach((s) => s(next));
@@ -103,7 +121,11 @@ const DICT = {
   "settings.tab.providers": { en: "Model Services", zh: "模型服务" },
   "settings.tab.usage": { en: "Token Usage", zh: "Token 用量" },
   "settings.tab.harnesses": { en: "Third-Party Clients", zh: "第三方客户端" },
-  "settings.tab.import": { en: "Import", zh: "导入对话" },
+  "settings.tab.hooks": { en: "Hooks", zh: "Hook" },
+  "settings.tab.import": { en: "Import", zh: "导入" },
+  "settings.tab.backup": { en: "Backup", zh: "备份" },
+  "settings.tab.shares": { en: "Shared links", zh: "分享链接" },
+  "settings.tab.storage": { en: "Storage", zh: "存储" },
   "settings.tab.search": { en: "Web Search", zh: "网页搜索" },
   "settings.tab.machines": { en: "Devices", zh: "设备" },
   "settings.tab.voice": { en: "Voice", zh: "语音" },
@@ -158,6 +180,7 @@ const DICT = {
   "nav.plugins": { en: "Plugins", zh: "插件" },
   "nav.mcp": { en: "MCP Servers", zh: "MCP 服务器" },
   "nav.mcp_short": { en: "MCP", zh: "MCP" },
+  "nav.knowledge": { en: "Knowledge", zh: "知识库" },
   "nav.ability": { en: "Abilities", zh: "能力" },
   "nav.memory": { en: "Memory", zh: "记忆" },
   "nav.tasks": { en: "Tasks", zh: "任务" },
@@ -189,8 +212,11 @@ const DICT = {
   "sidebar.copy_link": { en: "Copy link", zh: "复制链接" },
   "sidebar.link_copied": { en: "Link copied", zh: "已复制链接" },
   "sidebar.export": { en: "Export", zh: "导出" },
+  "sidebar.save_routine": { en: "Save as routine", zh: "存为 routine" },
   "sidebar.export_markdown": { en: "Markdown (.md)", zh: "Markdown (.md)" },
   "sidebar.export_html": { en: "HTML (.html)", zh: "HTML (.html)" },
+  "sidebar.export_pdf": { en: "PDF (.pdf)", zh: "PDF (.pdf)" },
+  "sidebar.share": { en: "Share by link…", zh: "用链接分享…" },
   "sidebar.archive": { en: "Archive", zh: "归档" },
   "sidebar.unarchive": { en: "Unarchive", zh: "取消归档" },
   "sidebar.pinned": { en: "Pinned", zh: "已置顶" },

@@ -1,0 +1,47 @@
+<title>The language of OpenProgram's own sentences: design</title>
+<meta name="description" content="How the Worker, the command line and the chat channels learn which language a person reads, and which texts never depend on it.">
+<meta name="covers" content="openprogram/host/_platform/language.py openprogram/state/user/language.py openprogram/interfaces/server/client_language.py openprogram/interfaces/channels/inbound/_language.py openprogram/interfaces/server/websocket_actions/files/reasons.py openprogram/interfaces/cli/language.py openprogram/interfaces/cli/help_language.py scripts/generators/cli_help_zh.py apps/cli/src/i18n.ts apps/cli/src/utils/languageSetting.ts">
+<h1>The language of OpenProgram's own sentences: design</h1>
+<p>A sentence of the Worker is written in English and Chinese where it is used: <code translate="no">tr("Stopped.", "已停止。")</code>. Which one comes out depends on who asked, not on the process.</p>
+
+<h2>Who tells it</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Reader</th><th scope="col">Told by</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web page, desktop App</th><td>The cookie <code translate="no">agentic_locale</code>, written by the head script on every load and by a change; <code translate="no">language</code> on the first WebSocket frame, and <code translate="no">client_language</code> after a change</td></tr>
+<tr><th scope="row">Terminal interface</th><td><code translate="no">Accept-Language</code> with every request and the WebSocket handshake; <code translate="no">language</code> on the first command after a change</td></tr>
+<tr><th scope="row">Phone App, any HTTP client</th><td><code translate="no">Accept-Language</code></td></tr>
+<tr><th scope="row">Command line</th><td>Decided once at the start: English unless stdout is a terminal that can show Chinese and no JSON is asked for; else <code translate="no">OPENPROGRAM_LANG</code>, the setting <code translate="no">interface.language</code>, the system</td></tr>
+<tr><th scope="row">Chat channel</th><td>The text of the message. A command or a word or two keeps the language seen last in the chat; after a restart the title of its conversation tells it; then the setting</td></tr>
+<tr><th scope="row">Another computer</th><td>The same header or field, forwarded with the request</td></tr>
+</tbody>
+</table>
+
+<h2>How it travels</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">speaking(language)</code></th><td>A context variable around the work for one request, command or message. <code translate="no">asyncio.to_thread</code> copies it to its thread; <code translate="no">run_in_executor</code> does not, so such work is translated after it returns</td></tr>
+<tr><th scope="row"><code translate="no">use_for_process</code></th><td>For the command line, which serves one person. The Worker clears it, also when it is started from a terminal</td></tr>
+<tr><th scope="row">Agent run</th><td>Answers in English inside, whoever asked: what a tool returns is read by the model</td></tr>
+<tr><th scope="row">Kept text</th><td>Is stored in English with its Chinese beside it (<code translate="no">message_zh</code>, <code translate="no">content_zh</code>, <code translate="no">error_zh</code>); the client picks. An exception carries it as <code translate="no">zh</code></td></tr>
+<tr><th scope="row">Refused file action</th><td>Is classified by its English words and kept for a repeated request, so <code translate="no">files/reasons.py</code> translates it only as the answer is sent</td></tr>
+<tr><th scope="row">Post without a request</th><td>A question or a notice in a chat asks for the language of that chat</td></tr>
+</tbody>
+</table>
+
+<h2>Help of the command line</h2>
+<p>The parser holds its texts in English. Their Chinese comes from the catalogue of the reference pages, <code translate="no">scripts/docs_site/reference_zh.json</code>; <code translate="no">python -m scripts.generators.cli_help_zh</code> writes what the help needs into the package. A test fails on a text without Chinese. Lines are broken by terminal cells, because <code translate="no">argparse</code> counts characters.</p>
+
+<h2>Choices</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">Both texts at the place of use</th><td>As in the web page and the terminal interface; a catalogue by key would separate a sentence from its values</td></tr>
+<tr><th scope="row">One setting for command line and terminal interface</th><td>They are used in the same window. A browser belongs to whoever opened it and keeps its own</td></tr>
+<tr><th scope="row">English for scripts, not a switch</th><td>A script works the same on a computer in Chinese</td></tr>
+</tbody>
+</table>
+
+<h2>Implementation status</h2>
+<p>Implemented as described. In English only: log lines, texts for models, JSON, the plain chat, <code translate="no">openprogram setup</code>, and the answers of the commands the <a href="../../../interfaces/cli.html#language">command line page</a> does not name.</p>

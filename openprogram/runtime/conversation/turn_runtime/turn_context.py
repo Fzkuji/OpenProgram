@@ -294,7 +294,7 @@ class TurnBindings:
             from openprogram.runtime.agent.runtime.factory import create_runtime as _create_rt
             from openprogram.runtime.conversation import turn_runtime as dispatcher
             from openprogram.runtime.conversation.session_settings.session_model import (
-                ensure_session_chat_model, read_session_chat_model, override_string,
+                auto_backups, ensure_session_chat_model, read_session_chat_model, override_string, settle_auto_model,
             )
 
             profile = (req.profile_snapshot if req.profile_snapshot is not None
@@ -311,6 +311,7 @@ class TurnBindings:
                 if override:
                     req.model_override = override
             from openprogram.runtime.harness_link import runs_in_harness
+            override = settle_auto_model(req, override)
             if runs_in_harness(req):
                 model = None
             else:
@@ -319,6 +320,7 @@ class TurnBindings:
                 model = dispatcher._resolve_model(profile, override)
                 req.model_override = f"{model.provider}/{model.id}"
                 _dag_runtime = _create_rt(provider=model.provider, model=model.id)
+                _dag_runtime.backup_models = auto_backups(req, model)
                 self._runtime_token = _current_runtime_var.set(_dag_runtime)
         except Exception as exc:
             # Preserve the setup error until an internal model call needs it.

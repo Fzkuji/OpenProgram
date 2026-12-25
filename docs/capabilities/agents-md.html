@@ -11,6 +11,7 @@
 <tr><th scope="row"><code translate="no">AGENTS.md</code> deeper than the working directory, or in another project</th><td>That folder and below</td><td>First read, write or edit there; attached to that tool result once per conversation</td></tr>
 </tbody>
 </table>
+<p class="note">In a folder you open for the first time, these files count once you have <a href="folder-trust.html">seen them and agreed</a>.</p>
 <p class="note">A project folder with no <code translate="no">AGENTS.md</code> but a <code translate="no">CLAUDE.md</code> gives that file instead, so a project set up for Claude Code needs no copy.</p>
 <p class="note">Later files are closer to the work and win a conflict. Folders above the root are never read. Without <code translate="no">.git</code>, only the working directory's file. The working directory is the conversation's project folder or worktree, else <code translate="no">OPENPROGRAM_WORKDIR</code> or <code translate="no">default_workdir</code> in <code translate="no">~/.openprogram/config.json</code>.</p>
 <table class="stack fixed">
@@ -21,6 +22,19 @@
 <tr><th scope="row">Text that looks like prompt injection</th><td>Still included, with a warning in front</td></tr>
 </tbody>
 </table>
+<h2 id="rule-files">Rule files of other agents</h2>
+<p>A project can use the rules its folder holds for other agents. <strong>Projects</strong> › project › <strong>Settings</strong> › <strong>Rule files of other apps</strong> lists them, each with a switch; an <a href="../reference/session-import.html#setup">import</a> offers them too. They are off until you choose, count for that project only, and are read where they are.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">App</th><th scope="col">Files</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Code</th><td><code translate="no">.claude/rules/**/*.md</code>, <code translate="no">.claude/CLAUDE.md</code>, <code translate="no">CLAUDE.local.md</code>, and <code translate="no">CLAUDE.md</code> beside an <code translate="no">AGENTS.md</code></td></tr>
+<tr><th scope="row">Cursor</th><td><code translate="no">.cursor/rules/**/*.mdc</code>, <code translate="no">.cursorrules</code></td></tr>
+<tr><th scope="row">GitHub Copilot</th><td><code translate="no" data-claim="example">.github/copilot-instructions.md</code>, <code translate="no">.github/instructions/**/*.instructions.md</code></td></tr>
+<tr><th scope="row">Windsurf, Gemini CLI</th><td><code translate="no">.windsurf/rules/**/*.md</code>, <code translate="no">.windsurfrules</code>, <code translate="no">GEMINI.md</code></td></tr>
+</tbody>
+</table>
+<p>The front matter decides when a rule reaches the model: always; with <code translate="no">paths</code>, <code translate="no">globs</code> or <code translate="no">applyTo</code>, when a tool first opens such a file; a Cursor, Copilot or Windsurf rule its own app does not always apply (only a <code translate="no">description</code>, or <code translate="no">trigger: manual</code>) is named in the prompt, and the Agent reads it when it fits the task or you name it.</p>
+<p>Rules share the 32 KB above and come after the project's <code translate="no">AGENTS.md</code>.</p>
 <h2>See which files apply</h2>
 <p><strong>Agents → Advanced → AGENTS.md</strong> lists the working directory, the global path (even before it exists) and every project file the next turn reads. <strong>Copy path</strong> to open one in your editor.</p>
 <details>

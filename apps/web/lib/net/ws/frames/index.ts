@@ -18,6 +18,7 @@ import { goalFrames } from "./goals";
 import { noticeFrames } from "./notices";
 import { providerFrames } from "./providers";
 import { questionFrames } from "./questions";
+import { researchFrames } from "./research";
 import { runFrames } from "./runs";
 import { sessionListFrames } from "./session-list";
 import { sessionSettingFrames } from "./session-settings";
@@ -30,6 +31,7 @@ const handlers = new Map(Object.entries<FrameHandlers[string]>({
   ...transcriptFrames,
   ...branchFrames,
   ...goalFrames,
+  ...researchFrames,
   ...executionFrames,
   ...runFrames,
   ...questionFrames,

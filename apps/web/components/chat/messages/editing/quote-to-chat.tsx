@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { QuoteIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "../bubbles/use-action-icon-animation";
-import { useSessionStore } from "@/lib/session-store";
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
+import { SolarIcon } from "@/components/solar-icons";
+import { canHide } from "@/lib/settings/can-hide";
 import styles from "./message-editor.module.css";
 
 export function quoteToChat(sessionId: string, content: string) {
@@ -18,9 +20,7 @@ export function quoteToChat(sessionId: string, content: string) {
 /** Add a block to the end of the session's composer draft. Review line
  *  comments pass focus=false so a run of comments stays in the diff. */
 export function appendToComposer(sessionId: string, block: string, focus = true) {
-  const store = useSessionStore.getState();
-  const draft = store.composerDrafts[sessionId] || "";
-  store.setComposerInputFor(sessionId, `${draft}${draft ? "\n\n" : ""}${block}\n\n`);
+  addToDraft(sessionId, `${block}\n\n`);
   if (!focus) return;
   requestAnimationFrame(() => {
     const host = Array.from(document.querySelectorAll<HTMLElement>("[data-composer-session]"))
@@ -142,6 +142,9 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
       <Button type="button" variant="ghost" size="sm" {...quoteIcon.handlers} onClick={() => {
         quoteToChat(sessionId, selection.content); window.getSelection()?.removeAllRanges(); setSelection(null);
       }}><QuoteIcon ref={quoteIcon.ref} size={16} />{text("Add to chat", "加入当前聊天")}</Button>
+      {canHide(selection.content) ? <Button type="button" variant="ghost" size="sm" onClick={() => {
+        void import("@/lib/settings/hide-from-providers").then((m) => m.hideFromProviders(selection.content, text)); window.getSelection()?.removeAllRanges(); setSelection(null);
+      }}><SolarIcon name="eye-closed" size={16} aria-hidden="true" />{text("Hide from providers", "对服务商隐去")}</Button> : null}
     </div>, document.body,
   )}</>;
 }

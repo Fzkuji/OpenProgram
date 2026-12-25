@@ -160,7 +160,7 @@ def two_servers(monkeypatch):
     files = _Client("files", [_tool("read_file")])
     monkeypatch.setitem(registry._clients, "counter", counter)
     monkeypatch.setitem(registry._clients, "files", files)
-    monkeypatch.setattr(apps, "_request_for", lambda session_id: SimpleNamespace(session_id=session_id))
+    monkeypatch.setattr(apps, "_request_for", lambda session_id, authority: SimpleNamespace(session_id=session_id))
     return counter, files
 
 
@@ -183,20 +183,20 @@ def _allow(monkeypatch, outcome="allow"):
 def test_a_view_reaches_only_its_own_servers_app_tools(two_servers, monkeypatch):
     counter, files = two_servers
     seen = _allow(monkeypatch)
-    result = asyncio.run(apps.call_from_app("s1", "counter", "increment", {"count": 1}))
+    result = asyncio.run(apps.call_from_app("s1", "counter", "increment", {"count": 1}, authority={}))
     assert result["structuredContent"] == {"n": 1}
     assert counter.calls == [("increment", {"count": 1})]
     assert seen == ["counter__increment"], "decided under the namespaced name the rules use"
     for name in ("read_file", "files__read_file", "../files/read_file"):
         with pytest.raises(apps.AppCallRefused) as refused:
-            asyncio.run(apps.call_from_app("s1", "counter", name, {}))
+            asyncio.run(apps.call_from_app("s1", "counter", name, {}, authority={}))
         assert refused.value.code == "tool_not_found"
     assert files.calls == []
     with pytest.raises(apps.AppCallRefused) as refused:
-        asyncio.run(apps.call_from_app("s1", "counter", "reset", {}))
+        asyncio.run(apps.call_from_app("s1", "counter", "reset", {}, authority={}))
     assert refused.value.code == "tool_not_app_visible"
     with pytest.raises(apps.AppCallRefused) as refused:
-        asyncio.run(apps.call_from_app("s1", "gone", "increment", {}))
+        asyncio.run(apps.call_from_app("s1", "gone", "increment", {}, authority={}))
     assert refused.value.code == "server_unavailable"
 
 
@@ -206,7 +206,7 @@ def test_a_denied_view_call_never_reaches_the_server(two_servers, monkeypatch):
     asked = []
     monkeypatch.setattr(apps, "_ask_approval", lambda *a: asked.append(a) or "allow")
     with pytest.raises(apps.AppCallRefused) as refused:
-        asyncio.run(apps.call_from_app("s1", "counter", "increment", {}))
+        asyncio.run(apps.call_from_app("s1", "counter", "increment", {}, authority={}))
     assert refused.value.code == "permission_denied"
     assert counter.calls == [] and asked == []
 
@@ -219,11 +219,11 @@ def test_a_view_call_that_would_ask_waits_for_the_person(two_servers, monkeypatc
     asked = []
     monkeypatch.setattr(apps, "_ask_approval", lambda *a: asked.append(a) or answer)
     if code is None:
-        asyncio.run(apps.call_from_app("s1", "counter", "increment", {"count": 2}))
+        asyncio.run(apps.call_from_app("s1", "counter", "increment", {"count": 2}, authority={}))
         assert counter.calls == [("increment", {"count": 2})]
     else:
         with pytest.raises(apps.AppCallRefused) as refused:
-            asyncio.run(apps.call_from_app("s1", "counter", "increment", {"count": 2}))
+            asyncio.run(apps.call_from_app("s1", "counter", "increment", {"count": 2}, authority={}))
         assert refused.value.code == code
         assert counter.calls == []
     assert asked == [("s1", "counter", "counter__increment", {"count": 2})]

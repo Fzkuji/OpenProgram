@@ -156,6 +156,30 @@ def _gh_config_dir() -> Path:
     return Path.home() / ".config" / "gh"
 
 
+def signed_in_users() -> list[str]:
+    """The user names ``gh`` is signed in as, on every host; none without ``gh``. No process is started."""
+    try:
+        text = (_gh_config_dir() / "hosts.yml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    found = {fields["user"]: None for fields in _parse_hosts_yml(text).values() if fields.get("user")}
+    # ``users:`` lists every account of a host, each as the key of its own block.
+    listed: int | None = None
+    names: int | None = None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if line.strip() == "users:":
+            listed, names = indent, None
+        elif listed is not None and line.strip():
+            if indent <= listed:
+                listed = None
+                continue
+            names = indent if names is None else names
+            if indent == names:
+                found.setdefault(line.strip().split(":", 1)[0].strip("'\""))
+    return list(found)
+
+
 _HOST_LINE = re.compile(r"^([^\s#][^:]*):\s*$")
 _FIELD_LINE = re.compile(r"^\s{2,}([A-Za-z_][A-Za-z0-9_]*):\s*(.+?)\s*$")
 

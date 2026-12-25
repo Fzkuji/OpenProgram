@@ -14,8 +14,8 @@ const compiled = buildSync({ entryPoints: [fileURLToPath(new URL('../../../lib/p
 const module = { exports: {} };
 vm.runInNewContext(compiled.outputFiles[0].text, { module, exports: module.exports });
 
-function bootstrap(mode = 'dark', desktopTheme = {}) {
-  const values = new Map(Object.entries({ agentic_theme_schema: '3', agentic_theme_style: 'neutral', agentic_theme_mode: mode, agentic_custom_css_enabled: '0' }));
+function bootstrap(mode = 'dark', desktopTheme = {}, stored = {}) {
+  const values = new Map(Object.entries({ agentic_theme_schema: '3', agentic_theme_style: 'neutral', agentic_theme_mode: mode, agentic_custom_css_enabled: '0', ...stored }));
   const attrs = new Map();
   const traces = [];
   const handlers = {};
@@ -37,6 +37,17 @@ test('real bootstrap reports initialization and cross-window changes without cha
   assert.equal(b.traces.at(-1).previousTheme, 'dark');
   assert.equal(b.traces.at(-1).theme, 'light');
   assert.equal(b.values.get('agentic_theme_mode'), 'light');
+});
+
+test('the simple view and the covering of personal information hold from the first frame', () => {
+  const marks = (saved) => {
+    const { attrs } = bootstrap('dark', {}, saved === undefined ? {} : { 'openprogram.interface': saved });
+    return ['data-simple-view', 'data-hide-personal'].map((name) => attrs.has(name));
+  };
+  assert.deepEqual(marks('{"simple":true,"hidePersonal":true}'), [true, true]);
+  assert.deepEqual(marks('{"simple":false,"hidePersonal":true}'), [false, true]);
+  assert.deepEqual(marks('{'), [false, false]);
+  assert.deepEqual(marks(undefined), [false, false]);
 });
 
 test('auto follows system, fixed mode ignores system, unexpected DOM changes are observed', () => {

@@ -787,7 +787,7 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
         label = harness_link.harness_label(pin_provider) or pin_provider
         msg = (
             f"Compaction is not available for {label} because no direct summarization "
-            "model is configured. Configure a direct provider in Settings → Providers "
+            "model is configured. Configure a direct provider in Settings → Model Services "
             "to compact this conversation."
         )
         on_event({"type": "chat_response", "data": {

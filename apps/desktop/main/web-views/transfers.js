@@ -1,4 +1,6 @@
 // Desktop transfers. State is owned by the main-process composition.
+const { newSmallWindowId, smallWindowOptions } = require("../windows/small-window");
+
 function createTransfers({
   COMMIT_DECISION_RETRY_LIMIT,
   COMMIT_RECONCILE_INITIAL_MS,
@@ -18,6 +20,7 @@ function createTransfers({
   requestPipZoomRestore,
   saveTransferDecisionsAtomic,
   setTimeout,
+  setUpSmallWindow,
   showWindowSmoothly,
   transferDecisionFile,
   validateTransferPayload,
@@ -935,7 +938,7 @@ function createTransfers({
       return pending;
     }
 
-    async function detach(ctx, token) {
+    async function detach(ctx, token, { small = false } = {}) {
       const transaction = activeTransfers.get(token);
       if (
         !transaction
@@ -951,7 +954,7 @@ function createTransfers({
       // guard lets both through and tears off two windows, one of which is
       // instantly orphaned.
       if (transaction.detachPromise) return transaction.detachPromise;
-      const booting = detachUnlatched(transaction, token);
+      const booting = detachUnlatched(transaction, token, small);
       transaction.detachPromise = booting;
       try {
         return await booting;
@@ -960,9 +963,11 @@ function createTransfers({
       }
     }
 
-    async function detachUnlatched(transaction, token) {
-      const windowId = `window-${makeToken()}`;
-      const destination = await createDetachedWindow({ windowId, show: false, detached: true });
+    async function detachUnlatched(transaction, token, small) {
+      const windowId = small ? newSmallWindowId() : `window-${makeToken()}`;
+      const destination = await createDetachedWindow({
+        windowId, show: false, detached: true, ...(small ? { size: smallWindowOptions() } : {}),
+      });
       if (activeTransfers.get(token) !== transaction || transaction.status !== "prepared") {
         allowedWindowCloses.add(destination.id);
         try {
@@ -975,7 +980,8 @@ function createTransfers({
       // Chrome drops the torn-off window where the tab was released, not at
       // the saved window position. Move it while it is still hidden so the
       // reposition is never visible.
-      centerHiddenWindowOnCursor(destination.win);
+      if (small) setUpSmallWindow(destination, liveContext(transaction.sourceId)?.win);
+      else centerHiddenWindowOnCursor(destination.win);
       transaction.detachedWindowId = destination.id;
       transaction.destinationId = destination.id;
       destination.pendingTransferToken = token;
@@ -1055,6 +1061,8 @@ function createTransfers({
       pendingTerminal,
       contextDestroyed,
       windowClosing,
+      /** Whether the window closes by itself: its last tab moved out, or its transfer failed. */
+      closesWindow: (id) => allowedWindowCloses.has(id),
       isLocked(id) { return lockedRecords.has(id); },
     };
   }

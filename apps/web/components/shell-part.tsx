@@ -9,7 +9,8 @@
  * cannot promise that: they show their fallback first even for code that has
  * already arrived. Opened before its turn, the part is read at once and
  * `pending` stands in its place. A part mounted out of sight says so with
- * `active={false}`, and waits for its turn.
+ * `active={false}`, a dialog that is closed with `open={false}`, and waits for
+ * its turn.
  *
  * Code that cannot be read is left to the page's own handling of a missing
  * build file (lib/net/ws/frontend-reload.ts); the next opening reads it again.
@@ -50,7 +51,7 @@ export function shellPart<P extends object>(read: () => Promise<ComponentType<P>
   const current = () => code;
   function Part(props: P) {
     const Code = useSyncExternalStore(watch, current, current);
-    const wanted = !("active" in props && props.active === false);
+    const wanted = !("active" in props && props.active === false) && !("open" in props && props.open === false);
     useEffect(() => { if (wanted) void load(); }, [wanted]);
     return Code ? <Code {...props} /> : pending;
   }

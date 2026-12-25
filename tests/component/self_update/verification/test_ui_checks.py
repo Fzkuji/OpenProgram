@@ -20,6 +20,7 @@ from tests.component.self_update.delivery import test_package_protocol as _test_
 from tests.component.self_update.verification import test_system_probe as _test_system_probe
 from tests.component.self_update.verification.test_verification_channel import consume
 from tests.component.self_update.verification import test_verification_channel as _test_verification_channel
+from tests.support.needs import macos_source_update, node
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 _isolated_owner = _test_self_update_tools._isolated_owner
@@ -379,6 +380,8 @@ def test_invalid_capture_cannot_pass(verifier, ui_install, mutation):
     assert not ui_checks._pending
 
 
+@macos_source_update
+@node
 def test_packaged_ui_capability_is_bound_to_actual_files(package_factory):
     from openprogram.operations.self_update.delivery.package_protocol import validate_ui_package
     with pytest.raises(ValueError, match="UI verification"):

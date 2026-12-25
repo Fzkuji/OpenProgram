@@ -46,10 +46,10 @@ openprogram config set ui.web_port 8101</code></pre>
 <tr><th scope="row"><code translate="no">sandbox.deny_write</code></th><td>不可写 glob，另加始终屏蔽的函数监视目录和受保护启动文件</td><td>[]</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">sandbox.network</code></th><td>网络访问</td><td>false</td><td>立即</td></tr>
 <tr><th scope="row"><code translate="no">sandbox.pass_env</code></th><td>内置白名单之外传入的环境变量名</td><td>[]</td><td>立即</td></tr>
-<tr><th scope="row"><code translate="no">sandbox.unavailable_policy</code></th><td><code translate="no">refuse</code>：后端缺失或无法隔离时命令失败；<code translate="no">warn</code>：不用沙箱运行</td><td>refuse；Windows 上为 warn</td><td>立即</td></tr>
+<tr><th scope="row"><code translate="no">sandbox.unavailable_policy</code></th><td><code translate="no">refuse</code>：后端缺失或无法隔离时命令失败；<code translate="no">warn</code>：不用沙箱运行</td><td>refuse</td><td>立即</td></tr>
 </tbody>
 </table>
-<p class="note">后端：macOS Seatbelt，Linux bubblewrap，Windows 通过默认 WSL2 发行版的 bubblewrap。Docker 不是自动回退。</p>
+<p class="note">后端：macOS Seatbelt，Linux bubblewrap，Windows 通过默认 WSL2 发行版的 bubblewrap；没有 WSL2 时使用<a href="../capabilities/permissions.zh.html#windows-write-limit">只限制写入的沙箱</a>。Docker 不是自动回退。</p>
 <h2 id="top-level-keys-in-configjson">config.json 顶层键</h2>
 <p class="note">不要手工编辑：用 <code translate="no">openprogram config set</code>、setup 向导或 Web UI。</p>
 <table class="stack">
@@ -75,6 +75,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <table class="stack">
 <thead><tr><th scope="col">变量</th><th scope="col">用途</th><th scope="col">代码</th></tr></thead>
 <tbody>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_LANG</code></th><td><code translate="no">en</code> 或 <code translate="no">zh</code>，只用于<a href="../interfaces/cli.zh.html#language">命令行</a>或终端界面的一次启动，优先于 <code translate="no">interface.language</code></td><td><code translate="no">openprogram/host/_platform/language.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_PROFILE</code></th><td>等同 <code translate="no">--profile</code>；<code translate="no">~/.openprogram-&lt;name&gt;/</code></td><td><code translate="no">openprogram/state/paths.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WORKDIR</code></th><td>agent 默认工作目录，优先于 <code translate="no">default_workdir</code></td><td><code translate="no">openprogram/state/paths.py</code></td></tr>
 </tbody>
@@ -85,6 +86,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEB_PORT</code></th><td>唯一 worker 端口（默认 18100）；低于命令行参数，高于已存偏好</td><td><code translate="no">openprogram/operations/worker/lifecycle.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_WEB</code></th><td><code translate="no">1</code>：worker 跳过前端构建检查，不提供 web UI</td><td><code translate="no">openprogram/operations/worker/runner.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_OFFICE_PROGRAMS</code></th><td><code translate="no">off</code>：转换旧版 Word、Excel、PowerPoint 文件或生成 PDF 时不启动 Microsoft Office；装有 LibreOffice 时改用它</td><td><code translate="no">openprogram/extensions/skills/builtin/office-files/scripts/convert.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_UTILITY_HOST</code></th><td><code translate="no">off</code>：<a href="design/runtime/operations/worker-processes.html#utility-host">辅助主机</a>的任务在 Worker 里运行，不另起进程，包括旧对话的转换：Worker 此时需要转换所用的内存，2.3 GB 的日志最多 1.2 GB</td><td><code translate="no">openprogram/operations/utility_host/service.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_CATALOGUE_FETCH</code></th><td><code translate="no">1</code>：不下载 models.dev 的模型目录；<code translate="no">cache/models_dev.json</code> 里已有的副本照用，没有就不用</td><td><code translate="no">openprogram/models/providers/catalog/sources/models_dev.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_DOCS_BASE</code></th><td>文档挂载路径（默认 <code translate="no">/docs/</code>；须以 <code translate="no">/</code> 开头和结尾）。发布工作流把它设成网站地址里的路径</td><td><code translate="no">scripts/docs_site/build.py</code></td></tr>

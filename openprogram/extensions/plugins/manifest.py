@@ -12,7 +12,10 @@ manifest. Any of these forms parses into the same ``PluginManifest``:
 
 The first form found wins. Claude Code writes commands / skills / agents /
 hooks / mcpServers at the top level of its manifest; they are lifted into
-``entrypoints``, so a package needs no edits to be recognised.
+``entrypoints``, so a package needs no edits to be recognised. What such a
+manifest does not name is found where Claude Code finds it
+(:func:`_standard_layout`): ``skills/``, ``commands/``, ``agents/``,
+``hooks/hooks.json``, ``.mcp.json`` and ``.lsp.json``.
 
 A manifest that names code — a Python setup or tool module, a Web module,
 a page or sidebar of its own, a Python hook mapping, or a Hermes Python
@@ -103,6 +106,33 @@ def _lift_entrypoints(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _standard_layout(root: Path, data: dict[str, Any]) -> dict[str, Any]:
+    """Add the default locations of a Claude Code or Codex plugin to its entrypoints.
+
+    As Claude Code combines them: declared ``commands`` and ``agents``
+    replace the default folder, declared ``skills`` join it, and declared
+    ``hooks``, ``mcpServers`` and ``lspServers`` join the default file.
+    """
+    eps = data["entrypoints"]
+    for key, place, joins in (("commands", "commands", False), ("agents", "agents", False),
+                              ("skills", "skills", True), ("hooks", "hooks/hooks.json", True),
+                              ("mcpServers", ".mcp.json", True), ("lspServers", ".lsp.json", True)):
+        here = root / place
+        if not (here.is_file() if place.endswith(".json") else here.is_dir()):
+            continue
+        declared = eps.get(key)
+        if declared in (None, "", [], {}):
+            eps[key] = f"./{place}"
+        elif joins:
+            others = declared if isinstance(declared, list) else [declared]
+            named = {str(item).removeprefix("./").rstrip("/") for item in others if isinstance(item, str)}
+            if place not in named:
+                eps[key] = [f"./{place}", *others]
+    if "skills" not in eps and (root / "SKILL.md").is_file():
+        eps["skills"] = "."
+    return data
+
+
 def _read_json_file(f: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(read_text(f))
@@ -126,7 +156,8 @@ def _from_plugin_json(p: Path) -> dict[str, Any] | None:
         if not (data.get("name") or "").strip():
             data["name"] = p.name
         data["__form__"] = form
-        return _lift_entrypoints(data)
+        data = _lift_entrypoints(data)
+        return _standard_layout(p, data) if form != "plugin.json" else data
     return None
 
 

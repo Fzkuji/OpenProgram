@@ -30,6 +30,9 @@ GATEWAYS = ("openprogram.host.resources.desktop_link", "openprogram.programs._ho
 WINDOW_USERS: dict[str, tuple[str, str]] = {
     "openprogram/host/resources/terminal.py":
         ("refuses", "a terminal pane lives in a window; the refusal names bash"),
+    "openprogram/host/web_preview.py":
+        ("window", "stops the previews started in the App once its last window has closed; "
+                   "one started with no window goes on"),
     "openprogram/programs/applications/browser/tabs.py":
         ("fallback", "with no window to open a page in, the driver starts a browser of its own"),
     "openprogram/programs/applications/browser/service.py":

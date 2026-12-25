@@ -53,7 +53,7 @@ def normalize_harness_name(value: str | None) -> str:
     folded = " ".join(str(value or "").split()).casefold()
     if not folded:
         return ""
-    return _HARNESS_ALIASES.get(folded, folded)
+    return _HARNESS_ALIASES.get(folded, folded.removesuffix("-harness"))
 
 
 def _session_meta(db, session_id: str | None) -> dict | None:

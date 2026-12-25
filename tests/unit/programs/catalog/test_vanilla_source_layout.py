@@ -8,19 +8,20 @@ import openprogram
 EXPECTED_SOURCES = {
     "files": {
         "apply_patch", "bash", "edit", "glob", "grep", "list",
-        "read", "terminal_use", "worktree", "write", "write_stdin",
+        "read", "terminal_use", "translate_document", "worktree", "write", "write_stdin",
     },
     "web": {
-        "dependency_docs", "image_analyze", "image_generate", "pdf",
+        "dependency_docs", "image_analyze", "image_generate", "pdf", "project_preview",
         "web_fetch", "web_search",
     },
-    "knowledge": {"memory", "read_conversation"},
+    "knowledge": {"collections", "memory", "read_conversation", "research"},
     "planning": {"goal", "open_work", "plan_mode", "todo", "work_board"},
     "agents": {"agent", "mixture_of_agents", "send_message", "speculative_solve"},
-    "jobs": {"cron", "routine"},
+    # routine_command is no tool: it answers the /routine command.
+    "jobs": {"cron", "routine", "routine_command"},
     # repo_index is no tool: it re-exports state.code_index for its old importers.
     "code": {"execute_code", "lsp", "ptc_execute", "repo_graph", "repo_index", "semble"},
-    "interaction": {"always_on_preference", "always_on_report", "always_on_schedule", "ask_user", "canvas", "chat_send", "clarify", "send_file"},
+    "interaction": {"always_on_preference", "always_on_report", "always_on_schedule", "ask_user", "canvas", "chat_send", "clarify", "secure_input", "send_file"},
     "runtime": {"framework", "help", "mcp_meta", "plugin", "program", "resource", "skill"},
     "computer_use": {"computer_use", "sandbox_visual"},
     "system": {"self_update"},

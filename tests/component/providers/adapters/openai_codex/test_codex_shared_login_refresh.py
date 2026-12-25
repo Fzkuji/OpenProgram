@@ -28,6 +28,7 @@ from openprogram.models.providers.streaming import credential_failover
 from openprogram.models.auth.types import Credential, CredentialData
 from openprogram.models.providers.adapters.openai_codex import auth_adapter
 from openprogram.models.providers.types import Context, Model, SimpleStreamOptions, UserMessage
+from tests.support.private_files import assert_owner_only
 
 ACCOUNT = "acc_shared"
 
@@ -341,7 +342,7 @@ def test_a_refreshed_login_is_written_owner_only_and_never_reaches_the_log(machi
 
     with caplog.at_level("DEBUG"):
         assert _request() == "stop"
-    assert path.stat().st_mode & 0o077 == 0
+    assert_owner_only(path)
     logged = caplog.text
     for secret in (revoked, tokens.issued[-1], "R0", "R1"):
         assert secret not in logged

@@ -6,7 +6,7 @@
 <thead><tr><th scope="col">Platform</th><th scope="col">Install</th><th scope="col">Terminal panes</th></tr></thead>
 <tbody>
 <tr><th scope="row">macOS</th><td>Architecture-matched DMG, copy <code translate="no">OpenProgram.app</code> to <code translate="no">/Applications</code>. Developer ID signed, notarized.</td><td>Login shell</td></tr>
-<tr><th scope="row">Windows</th><td>From v1.2.0: per-user <code translate="no">win-x64.exe</code> on a <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Release</a> (<a href="../install/install.html#windows">steps</a>). Before that, use a source checkout and the browser UI.</td><td>PowerShell through ConPTY</td></tr>
+<tr><th scope="row">Windows</th><td>From v1.2.0: per-user <code translate="no">win-x64.exe</code> on a <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Release</a> (<a href="../install/install.html#windows">steps</a>). Before that, use a source checkout and the browser UI.</td><td>PowerShell through ConPTY, or <a href="#terminal-tabs">another installed shell</a></td></tr>
 <tr><th scope="row">Linux</th><td><a href="../install/install.html#linux">deb or AppImage</a>, from v1.1.0.</td><td>Absolute <code translate="no">SHELL</code>, then <code translate="no">/bin/bash</code>, <code translate="no">/bin/sh</code>. Reports a missing shell before starting.</td></tr>
 </tbody>
 </table>
@@ -30,9 +30,25 @@
 <tr><th scope="row">Conversation from a session tab</th><td>Reuses that tab, even if another tab shows it. From other page kinds, an existing session tab can be selected or a new one opened.</td></tr>
 <tr><th scope="row">Drafts, background title updates</th><td>Survive navigation and reload. Deleted sessions leave every history.</td></tr>
 <tr><th scope="row">Last tab closed</th><td>Tab bar and center stay empty; use the plus button</td></tr>
-<tr><th scope="row">Quit and reopen</th><td>Torn-off windows return with their tabs at their last place. Closed windows stay closed. Off-display places use the default.</td></tr>
+<tr><th scope="row">Closed by mistake</th><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> (<kbd>Command</kbd> on a Mac) or <strong>File → Reopen Closed Tab or Window</strong> brings back what was closed last. A window returns with its tabs, unsent text and place. The last 10 closed windows are kept, also after a restart.</td></tr>
+<tr><th scope="row">Quit and reopen</th><td>Torn-off windows return with their tabs at their last place, also after the computer was shut down or the App crashed. Closed windows stay closed until you reopen them. Off-display places use the default.</td></tr>
 </tbody>
 </table>
+<h2 id="small-window">A conversation in a small window</h2>
+<p>Choose <strong>Open in a small window</strong> in the menu of a conversation or its tab, in the command palette, or <strong>File → Move Conversation to a Small Window or Back</strong>. The conversation moves with its unsent text into a window that stays above other programs, on Windows, macOS and Linux.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">In the small window</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Pin at the right end of the tab bar</th><td>Lets the window go behind other programs, and keeps it above them again</td></tr>
+<tr><th scope="row">Button beside it</th><td>Moves the conversation back to the main window</td></tr>
+<tr><th scope="row">Opened again elsewhere</th><td>A conversation that already has a small window comes to the front there, also from a notification</td></tr>
+<tr><th scope="row">Links, files and settings</th><td>Open in the main window, never over this conversation. Start the App again when only the small window is left, and the main window opens too</td></tr>
+<tr><th scope="row">Place and size</th><td>Drag it where you like. It returns there after the App restarts</td></tr>
+<tr><th scope="row">Close it</th><td>The conversation stays, and a running reply goes on. Reopen the window as above</td></tr>
+</tbody>
+</table>
+<p>Give it a key under <strong>Settings → Keyboard shortcuts</strong>. In a browser and on the phone the page cannot stay above other programs, so there is no such window.</p>
+<p class="note">On Linux with Wayland an App may not keep its own window on top. Press <kbd>Alt</kbd>+<kbd>Space</kbd> in the small window and choose <strong>Always on Top</strong> where your desktop offers it.</p>
 <h2>Move and tile panes</h2>
 <p>Drag a tab down out of the strip, or a pane's ••• handle, and the center becomes a window overview.</p>
 <figure>
@@ -149,7 +165,7 @@
 <tbody>
 <tr><th scope="row">History</th><td>HTTP and HTTPS visits up to the supported limit, merged</td></tr>
 <tr><th scope="row">Bookmarks</th><td>Bar, other, mobile and nested folders; invalid URLs and duplicates filtered</td></tr>
-<tr><th scope="row">Cookies</th><td>Decrypted by a temporary source-browser process, validated, written through Electron's API. On macOS, off until you tick it: macOS may ask for <a href="../capabilities/permissions.html#password-prompts">the password you log in to this Mac with</a>. Some sites still need a login.</td></tr>
+<tr><th scope="row">Cookies</th><td>Decrypted by a temporary source-browser process, validated, written through Electron's API. On macOS, off until you tick it: macOS may ask for <a href="../capabilities/permissions.html#password-prompts">the password you log in to this Mac with</a>. Google Chrome on Windows does not let its cookies be read, so its sign-ins are not imported: sign in again here, or let the Agent use <a href="../capabilities/computer-use.html#your-own-browser">your own browser</a>. Some sites still need a login.</td></tr>
 </tbody>
 </table>
 <p class="note">Never imported: passwords, payment or address autofill, downloads, cache, localStorage, Service Workers, extensions and their storage. The source profile is unchanged.</p>
@@ -190,6 +206,22 @@
 <li>Three consecutive failed actions or unmet assertions on one observation stop with the reason. A rejection stops without repeating. A blocker never counts as completion. Action counts measure Page mutations.</li>
 </ul>
 </details>
+<h2 id="project-preview">Preview your web project</h2>
+<p>In a conversation whose project is a web project, a <strong>Preview</strong> chip stands beside the folder above the message box. Click it and choose a command: OpenProgram starts the server and shows its page beside the chat.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Commands found</th><td>The configurations of <code translate="no">.claude/launch.json</code> (the file Claude Code reads), then the <code translate="no">dev</code>, <code translate="no">develop</code>, <code translate="no">start</code> or <code translate="no">serve</code> script of <code translate="no">package.json</code> in the project, its folders and those below <code translate="no">apps</code> and <code translate="no">packages</code>, then Django, Flask, FastAPI, Streamlit, Gradio, Rails, Laravel, Hugo, Jekyll and plain <code translate="no">index.html</code> pages</td></tr>
+<tr><th scope="row">Address</th><td>Read from what the server prints, else the port the command uses. If that port is taken, a free one is passed in <code translate="no">PORT</code>, or in the command for a server that takes its port there, such as Django, Flask, FastAPI and Jekyll. A script that sets <code translate="no">PORT</code> itself cannot move: the preview then says that the port is in use.</td></tr>
+<tr><th scope="row">Missing dependencies</th><td>The chip asks before it installs them, then starts the server; you can also start without installing. <code translate="no">package.json</code>: with the project's package manager. <code translate="no">uv.lock</code> and <code translate="no">requirements.txt</code>: into the project's own environment, <code translate="no">.venv</code>, which is created when there is none. <code translate="no">composer.json</code>: with Composer. Ruby gems and other lists are yours to install.</td></tr>
+<tr><th scope="row">While it runs</th><td>The chip shows the page again or stops the server. The server is also listed in <strong>Activity</strong> with its output, where you can show its page or stop it.</td></tr>
+<tr><th scope="row">New chat</th><td>Works before the first message once a project is chosen. The server goes on when you send; it stops when you close the chat without sending.</td></tr>
+<tr><th scope="row">If it ends</th><td>The chip shows the last line it printed, and the install command when the dependencies are missing</td></tr>
+<tr><th scope="row">Stops</th><td>When you stop it, when the conversation is deleted or archived (those its sub-agents started too), a minute after the App it was started in is closed, and when OpenProgram's background service stops</td></tr>
+<tr><th scope="row">The Agent</th><td>Starts the same preview with <code translate="no">project_preview</code> when you ask, under the permission rules of <code translate="no">bash</code>. While one runs it is told to check: the page reloads, and it reads the screenshot, the console errors and the failed requests.</td></tr>
+</tbody>
+</table>
+<p class="note">In a browser instead of the App, the page opens in a new browser tab, and only on the computer OpenProgram runs on. The terminal interface has <code translate="no">/preview</code>. A project on another machine has no preview. Claude Code, Codex and the agents that run over ACP have <code translate="no">project_preview</code> too. Cursor, Antigravity, Pi and an agent on another machine do not; the chip works in their conversations on this computer.</p>
 <h2 id="app-windows">Other applications' windows</h2>
 <p>A tab can hold a window of another application, such as Notes, Excel or a terminal. On the New tab page choose <strong>App window</strong>, then the window.</p>
 <figure>
@@ -251,6 +283,17 @@
 </table>
 <p class="note">macOS asks for Screen Recording access the first time. On Linux with Wayland the system asks which screen to share, and clicking a window takes the whole screen, since Wayland does not tell applications where other windows are.</p>
 <p class="next">Design: <a href="../reference/design/ui/desktop/screenshots.html">Screenshots</a></p>
+<h2 id="quick-entry">Quick Entry</h2>
+<p>Press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> (<kbd>Option</kbd> on a Mac) in any program for a small message box, or choose <strong>File → Quick Entry</strong>. Pick a project for a new chat or a recent conversation, type, and press <kbd>Enter</kbd>. Change the keys under <strong>Settings → Keyboard shortcuts</strong>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Sent along</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">The program you came from</th><td>Its name and window title, on macOS and Windows. <strong>×</strong> on the label leaves it out. On Linux nothing is sent along.</td></tr>
+<tr><th scope="row">The selected text</th><td>On Windows and macOS, when the program reports its selection to assistive technology; macOS asks you to allow OpenProgram under <strong>Accessibility</strong>. No key is pressed and the clipboard is not used; a password field reports nothing. At most 20,000 characters; <strong>×</strong> leaves it out.</td></tr>
+<tr><th scope="row">A picture of the window</th><td>On Windows, when you press the picture button. It is taken when you send, also of the parts other windows cover.</td></tr>
+</tbody>
+</table>
+<p>To dictate at the cursor of any program, or have selected text rewritten, see <a href="voice-input.html#any-program">Voice input</a>. To translate or explain it, see <a href="selection-toolbar.html">Toolbar for selected text</a>. To open a prepared conversation from another program, see <a href="links.html">Links</a>. To let the agent operate the screen while you speak or type, see <a href="../capabilities/live-control.html">Live Control</a>.</p>
 <h2>Session resources</h2>
 <p><strong>Resources</strong> in the right sidebar lists what the selected session owns. Clicking a chat in a split selects it for Files, Activity and Resources; clicking a webpage keeps the last chat.</p>
 <table class="stack fixed">
@@ -264,6 +307,12 @@
 <tr><th scope="row">Collapsing</th><td>Leaves resources running</td></tr>
 </tbody>
 </table>
+<h3 id="terminal-tabs">Terminal tabs</h3>
+<p>Click the shell's name at the top of a Terminal tab to open another tab with a different shell, or to choose the <strong>Default shell</strong> for new terminals. A Claude Code tab has the same menu for the shell it starts through; <strong>Automatic</strong> uses the shell of your system.</p>
+<p>On Windows the list holds PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and each WSL distribution, as far as they are installed; on macOS and Linux the installed shells.</p>
+<p>After the App restarts, or when you return to a terminal whose shell has ended or whose window was closed, a terminal you typed into shows its earlier text and a line that its program has ended, then starts a new shell in the folder the old one was last in. On Windows, scroll up to see the text.</p>
+<p>If the folder is gone or the shell did not report it, the new shell starts in the project folder. Closing the tab, <strong>Clear terminal</strong> and <strong>Restart process</strong> delete the text.</p>
+<p>The text, including any password or key that a program printed, is stored on this computer. On Windows it is encrypted for your Windows user; on macOS and Linux it is not encrypted, and only your user can read the files. To keep none, turn off <strong>Settings → General → Terminal → Keep terminal text after a restart</strong>, which also deletes what is kept. What a terminal shows before you turn it on again is not kept later.</p>
 <h3>Shared terminals</h3>
 <p>Select a Terminal resource to attach its view. Agent and user share shell, directory, environment and output; hiding the view leaves the shell running.</p>
 <table class="stack fixed">
@@ -342,6 +391,32 @@
 </tbody>
 </table>
 </details>
+<h2 id="code-editor">Code editor</h2>
+<p>The app finds the code editors installed on this computer and opens files and project folders in the one you use. Scripts and source files open as text and are never run.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Found</th><td>VS Code, Cursor, Windsurf, Antigravity, Kiro, Trae, VSCodium, Zed, JetBrains IDEs, Android Studio, Visual Studio, Sublime Text, Notepad++, Kate, gedit; Notepad and TextEdit for files where there is nothing else. An editor in an unusual folder is found through the Windows registry or its macOS bundle id</td></tr>
+<tr><th scope="row">Another editor</th><td><strong>Settings → General → Code editor → Add an editor…</strong>: a name and a command such as <code translate="no">"C:\Tools\ed.exe" --line {line} {file}</code>. <code translate="no">{file}</code>, <code translate="no">{line}</code> and <code translate="no">{column}</code> are filled in; without <code translate="no">{file}</code> the path is added at the end. On a Mac the program can be an <code translate="no">.app</code>. An editor that runs in a terminal has no window here, and a <code translate="no">.cmd</code> or <code translate="no">.bat</code> file is refused</td></tr>
+<tr><th scope="row">File</th><td><strong>Open in …</strong> in the right-click menu of a path in a reply, a file card, a changed file and the file tree; a button in the file viewer and in Review</td></tr>
+<tr><th scope="row">Line</th><td>The one the reply names (<code translate="no">app.py:12</code>), the first change in Review, or the cursor or selection in the file viewer. Kept by every editor except GNOME Text Editor, Notepad and TextEdit</td></tr>
+<tr><th scope="row">Folder</th><td>In the menu of a project in the sidebar, of a folder in the file tree, and on right-click of the project or working folder above the message box</td></tr>
+<tr><th scope="row">Choose</th><td><strong>Open in another editor</strong>, or <strong>Settings → General → Code editor</strong>. The last one chosen is used from then on</td></tr>
+<tr><th scope="row">Not offered</th><td>In a browser, and for a project on another machine</td></tr>
+</tbody>
+</table>
+<h2 id="windows-desktop">In Windows</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Place</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Taskbar button</th><td>A moving bar while a session on this computer runs, and the number of chats that need you, the same as the sidebar's bell. It flashes when a notification is due and no window is in front; turning notifications off stops the flashing.</td></tr>
+<tr><th scope="row"><strong>Open with OpenProgram</strong></th><td>In the Explorer menu of a folder, a folder's background, a drive or a file, one item at a time. Windows 11 lists it under <strong>Show more options</strong>. A folder starts a new chat in that project. A file opens beside a new chat and is named in the message box; the chat's project is the one that holds the file, and none if no project does.</td></tr>
+<tr><th scope="row">Pin at the right end of the tab bar</th><td>Keeps that window above other programs until you press it again, also after the App restarts. A chat moved to its own window has its own pin.</td></tr>
+<tr><th scope="row"><strong>Settings → General → Windows integration</strong></th><td>Shows or hides <strong>Open with OpenProgram</strong>, and opens the App when you sign in to Windows. Opening at sign-in is off by default. Its switch also shows off when Task Manager has disabled the App under <strong>Startup apps</strong>.</td></tr>
+</tbody>
+</table>
+<p class="note">The App adds the Explorer entries for your Windows user only, in its own language, also after an update that runs no installer. Uninstalling removes them together with the start at sign-in. The tray menu uses the language chosen under <strong>Settings → General → Language</strong>, on every system.</p>
+<p>On a Mac, drop a folder or file on the App's Dock icon, or choose OpenProgram under <strong>Open With</strong> in Finder. It opens as from the Explorer menu.</p>
 <h2>Notifications and keep-awake</h2>
 <p>Set in <strong>Settings → General → Notifications</strong>, per computer. The browser interface does neither.</p>
 <table class="stack fixed">

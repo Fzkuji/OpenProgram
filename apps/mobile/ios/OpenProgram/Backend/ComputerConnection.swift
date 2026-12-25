@@ -16,6 +16,10 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     /// What the Worker says it can do (`worker_capabilities`), once per
     /// connection and before it answers anything; empty when it says nothing.
     var announced: ((Set<String>) -> Void)?
+    /// The computer proved its device key over this connection, and the phone its own. It comes after `announced`.
+    var bound: ((String) -> Void)?
+    /// What the computer says of the person's devices: `my_devices` and `my_devices_view`.
+    var devices: ((String, [String: Any]) -> Void)?
     /// Who the Worker says it is, on the same frame.
     var introduced: ((Wire.ServerIdentity) -> Void)?
     /// The computer itself says that it does not accept the phone any more.
@@ -108,6 +112,8 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     private var sentBeforePing = 0
     private var arrivedBytes = 0
     private var fragments: [String: String] = [:]
+    /// The phone's question for a proof of the computer's key, until it is answered.
+    private var deviceNonce: String?
 
     init(queue: DispatchQueue) {
         self.queue = queue
@@ -305,6 +311,8 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     func end() {
         self.connected = nil
         self.announced = nil
+        self.bound = nil
+        self.devices = nil
         self.introduced = nil
         self.refused = nil
         self.proved = nil
@@ -341,6 +349,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         self.pongWatchdog?.cancel()
         self.pongWatchdog = nil
         self.fragments = [:]
+        self.deviceNonce = nil
         if self.isOpen {
             self.isOpen = false
             self.connected?(false)
@@ -418,6 +427,14 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             self.announce(Set(server.json["capabilities"] as? [String] ?? []))
             self.introduced?(server)
         }
+        if type == "my_devices" || type == "my_devices_view" {
+            let data = frame["data"] as? [String: Any] ?? [:]
+            if data["sig"] != nil {
+                self.bind(data)
+            }
+            self.devices?(type, data)
+            return
+        }
         if type == "history_fragment" {
             // A long frame comes in pieces: `text` of each, in order, is the frame.
             guard let piece = frame["data"] as? [String: Any], let id = piece["id"] as? String, let text = piece["text"] as? String else {
@@ -439,6 +456,32 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         self.hasAnnounced = true
         self.failures = 0
         self.announced?(capabilities)
+        // Through another computer it would be said in that one's name.
+        if capabilities.contains("my_devices"), self.target?.through == nil, let me = ThisPhone.introduction {
+            var frame: [String: Any] = ["action": "my_devices", "me": me]
+            if capabilities.contains("device_keys"), let key = DeviceKey.key {
+                let nonce = DeviceKey.nonce()
+                self.deviceNonce = nonce
+                frame["key"] = key
+                frame["nonce"] = nonce
+            }
+            self.send(frame)
+        }
+    }
+
+    /// The computer's answer to the phone's key: its own, proved over this pairing. The phone proves its own in turn.
+    private func bind(_ answer: [String: Any]) {
+        guard let nonce = self.deviceNonce, let key = DeviceKey.key, let target = self.target, let row = DeviceCredential(target.token)?.device,
+              let theirs = answer["key"] as? String, let asked = answer["nonce"] as? String, let signature = answer["sig"] as? String else {
+            return
+        }
+        self.deviceNonce = nil
+        guard DeviceKey.check(theirs, signature, "bind-server", [key, theirs, nonce, asked, row]),
+              let mine = DeviceKey.sign("bind-client", key, theirs, nonce, asked, row) else {
+            return
+        }
+        self.send(["action": "my_devices", "bind": mine])
+        self.bound?(theirs)
     }
 
     private func dropped(generation: Int) {
@@ -666,14 +709,47 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }.resume()
     }
 
-    /// One of the computer's HTTP calls; `body` makes it a POST.
-    func http(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
+    /// A file the computer makes for a call, with the name it gives it; nil with the reason when it makes none.
+    func file(_ path: String, timeout: TimeInterval, completion: @escaping (Data?, String) -> Void) {
+        let zh = AppLanguage.isChinese
         self.reach { [weak self] target in
-            self?.http(path, body: body, timeout: timeout, at: target, completion: completion) ?? completion(nil)
+            guard let self, let target, let url = URL(string: target.base + path) else {
+                completion(nil, zh ? "没有连接到电脑。" : "Not connected to the computer.")
+                return
+            }
+            self.file(at: url, token: target.token, timeout: timeout, zh: zh, completion: completion)
         }
     }
 
-    private func http(_ path: String, body: [String: Any]?, timeout: TimeInterval, at target: ComputerRoute?, completion: @escaping (Any?) -> Void) {
+    private func file(at url: URL, token: String, timeout: TimeInterval, zh: Bool, completion: @escaping (Data?, String) -> Void) {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let queue = self.queue
+        ComputerReach.session.dataTask(with: request) { data, response, error in
+            let http = response as? HTTPURLResponse
+            let content = http.map { (200 ..< 300).contains($0.statusCode) } == true ? data : nil
+            var said = error?.localizedDescription ?? "HTTP \(http?.statusCode ?? 0)"
+            if content != nil {
+                let named = (http?.value(forHTTPHeaderField: "Content-Disposition") ?? "").components(separatedBy: "filename*=UTF-8''")
+                said = named.count > 1 ? (named[1].components(separatedBy: ";")[0].removingPercentEncoding ?? "").replacingOccurrences(of: "/", with: " ") : ""
+            } else if let reply = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] {
+                said = (zh ? reply["message_zh"] as? String : nil) ?? reply["error"] as? String ?? reply["detail"] as? String ?? said
+            }
+            let answer = said
+            queue.async {
+                completion(content, answer)
+            }
+        }.resume()
+    }
+
+    /// One of the computer's HTTP calls; `body` makes it a POST, unless `method` says otherwise.
+    func http(_ path: String, body: [String: Any]? = nil, method: String? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
+        self.reach { [weak self] target in
+            self?.http(path, body: body, method: method, timeout: timeout, at: target, completion: completion) ?? completion(nil)
+        }
+    }
+
+    private func http(_ path: String, body: [String: Any]?, method: String?, timeout: TimeInterval, at target: ComputerRoute?, completion: @escaping (Any?) -> Void) {
         guard let target, let url = URL(string: target.base + path) else {
             completion(nil)
             return
@@ -684,6 +760,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        if let method {
+            request.httpMethod = method
         }
         let queue = self.queue
         ComputerReach.session.dataTask(with: request) { data, response, error in

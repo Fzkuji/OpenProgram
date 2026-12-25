@@ -678,6 +678,30 @@ class BranchesOperations:
         return branch_id
 
 
+    def append_on_new_branch(self, session_id: str, node: shared.Call, *, branch_id: str,
+                             parent_branch_id: shared.Optional[str], changes: dict[str, shared.Any],
+                             label: shared.Any = None) -> None:
+        """Write a message and the new branch that ends at it, both or
+        neither (``branch_config.open_side_branch``). The head stays, and so
+        does any other branch that ends at the message before it."""
+        pair = self._open(session_id)
+        if pair is None:
+            raise KeyError(session_id)
+        session_log, idx = pair
+        from ..branch_config import open_side_branch
+        with self._head_file_lock(session_log):
+            if node.id in idx.nodes_by_id:
+                return
+            shared._check_append_invariant(session_id, idx, node, node.predecessor or "", node.caller or "")
+            self.spill_large_node(session_id, node)
+            session_log.add(node)
+            meta = session_log.read_meta()
+            open_side_branch(meta, branch_id, head=node.id, parent_branch_id=parent_branch_id,
+                             changes=changes, label=label)
+            meta["updated_at"] = shared.time.time()
+            self._store_meta(session_log, idx, meta, lists=True)
+
+
     def point_branch(self, session_id: str, branch_id: str, *,
                      expected_head: shared.Optional[str], head: str) -> bool:
         """Move an unselected branch's record onto a message just written

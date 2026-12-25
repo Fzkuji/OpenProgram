@@ -149,7 +149,8 @@ test('a recorder that fails half-way is released', () => fixture(async ({ probe,
 test('a refused microphone names the settings page of this system', async () => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   try {
-    for (const [platform, page] of [['Win32', /Settings → Privacy & security → Microphone, let desktop apps/], ['MacIntel', /System Settings → Privacy → Microphone/]]) {
+    for (const [platform, page] of [['Win32', /Settings → Privacy & security → Microphone, let desktop apps/], ['MacIntel', /System Settings → Privacy & Security → Microphone/], ['Win32', /the browser's permissions for this site/]]) {
+      window.openprogramDesktop = String(page).includes('browser') ? undefined : {};
       Object.defineProperty(globalThis, 'navigator', { value: { platform }, configurable: true });
       await fixture(async ({ probe, status }) => {
         status.resolve({ resolved_engine: 'local' });
@@ -159,6 +160,7 @@ test('a refused microphone names the settings page of this system', async () => 
       });
     }
   } finally {
+    delete window.openprogramDesktop;
     if (saved) Object.defineProperty(globalThis, 'navigator', saved);
     else delete globalThis.navigator;
   }
@@ -354,8 +356,11 @@ test('transcription failure after finishAndSend shows error toast and does not a
     await act(async () => { probe.mic.resolve(); await s2; });
     probe.flushPhrase = new Blob(['tail2']);
     await act(async () => { probe.hook.finishAndSend('steer'); await Promise.resolve(); });
+    assert.equal(probe.hook.state, 'finishing', 'a Worker that does not answer is asked once more');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1700)); });
     assert.equal(probe.hook.state, 'idle');
     assert.equal(probe.toasts.length, 2);
+    assert.match(probe.toasts[1], /Worker does not answer/);
     assert.deepEqual(probe.sent, []);
   } finally {
     globalThis.fetch = originalFetch;
@@ -410,6 +415,39 @@ test('window Enter while recording sends when focus is outside, without hijackin
     delete document.activeElement;
     otherInput.remove();
   }
+}));
+
+test('an engine without a key is named before anything is recorded', () => fixture(async ({ probe, status }) => {
+  status.resolve({ resolved_engine: 'openai', engines: [{ id: 'openai', available: false }] });
+  await act(async () => { await probe.hook.start(); });
+  assert.equal(probe.recorders.length, 0);
+  assert.equal(probe.hook.state, 'idle');
+  assert.match(probe.toasts[0], /no API key for OpenAI/);
+}));
+
+test('a model that is not here yet is announced, and its progress shown while the words wait', () => fixture(async ({ probe, status }) => {
+  status.resolve({ resolved_engine: 'local', engines: [{ id: 'local', available: true, model_ready: false, download_mb: 547, progress: 0.25 }] });
+  let started;
+  await act(async () => { started = probe.hook.start(); });
+  await act(async () => { probe.mic.resolve(); await started; });
+  assert.match(probe.toasts[0], /547 MB/);
+  probe.flushPhrase = new Blob(['tail']);
+  await act(async () => { probe.hook.stop(); });
+  assert.equal(probe.hook.modelProgress, 0.25);
+  await act(async () => { probe.transcribeCalls[0].resolve(jsonReply({ text: 'late words' })); await Promise.resolve(); });
+  assert.equal(probe.input, 'late words');
+  assert.equal(probe.hook.modelProgress, null);
+}));
+
+test('a microphone that is unplugged ends the recording with the words it has', () => fixture(async ({ probe, status }) => {
+  const rec = await startRecording(probe, status);
+  probe.flushPhrase = new Blob(['tail']);
+  await act(async () => { rec.callbacks.onEnded(); });
+  assert.equal(probe.hook.state, 'finishing');
+  assert.match(probe.toasts[0], /disconnected/);
+  await act(async () => { probe.transcribeCalls[0].resolve(jsonReply({ text: '[BLANK_AUDIO]' })); await Promise.resolve(); });
+  assert.equal(probe.input, '', "whisper's word for silence is no text");
+  assert.equal(probe.hook.state, 'idle');
 }));
 
 test('focusOnStart focuses textareaRef when starting recording', () => fixture(async ({ probe, status, textareaRef }) => {

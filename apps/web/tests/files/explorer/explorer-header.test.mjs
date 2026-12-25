@@ -58,6 +58,39 @@ afterEach(async () => {
   globalThis.__copyResult = true;
 });
 
+describe("explorer header text search", () => {
+  const options = () => ({ matchCase: false, onMatchCaseChange: (value) => moves.push(`case ${value}`), regex: false, onRegexChange: (value) => moves.push(`regex ${value}`) });
+
+  test("text in files is a mode of its own, with its options in place of Fuzzy", async () => {
+    view = await render(createElement(Harness, { initial: { searchOpen: true }, textOptions: options(), onIncludeIgnoredChange: () => {} }));
+    assert.ok(byLabel(view.container, "Fuzzy") && !byLabel(view.container, "Match case"));
+    await click(view, byLabel(view.container, "Text in files"));
+    assert.equal(state(view.container).mode, "contents");
+    assert.ok(byLabel(view.container, "Search text in files"), "the field says what it searches");
+    assert.equal(byLabel(view.container, "Fuzzy"), null);
+    await click(view, byLabel(view.container, "Match case"));
+    await click(view, byLabel(view.container, "Regular expression"));
+    assert.deepEqual(moves, ["case true", "regex true"]);
+  });
+
+  test("a pane without text search does not offer it", async () => {
+    view = await render(createElement(Harness, { initial: { searchOpen: true } }));
+    assert.equal(byLabel(view.container, "Text in files"), null);
+  });
+
+  test("Enter opens the current result, and the folder of the search can be left", async () => {
+    view = await render(createElement(Harness, { initial: { searchOpen: true, query: "a" }, resultCount: 2, folder: "src/deep",
+      onFolderClear: () => moves.push("whole project"), onOpenResult: () => moves.push("open") }));
+    const key = (extra) => fire(view, view.container.querySelector("input"), "keydown", { key: "Enter", ...extra });
+    await key({});
+    await key({ isComposing: true });
+    assert.deepEqual(moves, ["open"], "Enter that ends an input method's composition opens nothing");
+    assert.match(view.container.textContent, /deep/);
+    await click(view, byLabel(view.container, "Only in src/deep. Search the whole project"));
+    assert.deepEqual(moves, ["open", "whole project"]);
+  });
+});
+
 describe("explorer header root path", () => {
   test("the root name reveals the full path on click and after a 1.5 s hover", async () => {
     view = await render(createElement(Harness));
@@ -137,6 +170,16 @@ describe("explorer header search", () => {
     assert.ok(focused.length === 1 && focused[0] === view.container.querySelector("input"), "the opened field takes focus");
   });
 
+  test("a search asked for while it is open takes focus again", async () => {
+    view = await render(createElement(Harness, { initial: { searchOpen: true }, searchRequest: 1 }));
+    const focused = [];
+    view.container.querySelector("input").focus = function focus() { focused.push(this); };
+    await view.rerender(createElement(Harness, { initial: { searchOpen: true }, searchRequest: 1 }));
+    assert.equal(focused.length, 0);
+    await view.rerender(createElement(Harness, { initial: { searchOpen: true }, searchRequest: 2 }));
+    assert.equal(focused.length, 1);
+  });
+
   test("Escape in the field closes search and clears the query; so does the close button", async () => {
     view = await render(createElement(Harness, { initial: { searchOpen: true, query: "paper" } }));
     const input = view.container.querySelector("input");
@@ -196,6 +239,19 @@ describe("explorer header search", () => {
     await click(view, byLabel(view.container, "Clear"));
     assert.equal(state(view.container).query, "");
     assert.equal(byLabel(view.container, "Clear").disabled, true);
+  });
+
+  test("the option to search ignored files shows where the pane handles it", async () => {
+    view = await render(createElement(Harness, { initial: { searchOpen: true } }));
+    assert.equal(byLabel(view.container, "Ignored files"), null);
+    const asked = [];
+    await view.rerender(createElement(Harness, {
+      initial: { searchOpen: true }, includeIgnored: false, onIncludeIgnoredChange: (value) => asked.push(value),
+    }));
+    const toggle = byLabel(view.container, "Ignored files");
+    assert.equal(toggle.getAttribute("aria-pressed"), "false");
+    await click(view, toggle);
+    assert.deepEqual(asked, [true]);
   });
 
   test("hideSearch leaves out the search toggle and panel", async () => {

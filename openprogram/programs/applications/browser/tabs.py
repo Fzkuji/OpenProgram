@@ -80,7 +80,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import page_actions as pa
-from . import video
+from . import secure_fields, video
 
 _log = logging.getLogger(__name__)
 
@@ -258,6 +258,11 @@ ELEMENT_STATE_SCRIPT = """e => ({
   disabled: !!(e.disabled || e.getAttribute("aria-disabled") === "true"),
 })"""
 CHOOSER_WAIT_MS = 3000
+# Whether the page shows a card field or a password field, for the owner's setting that asks on such pages.
+FORM_KIND_SCRIPT = """() => {
+  const shown = selector => [...document.querySelectorAll(selector)].some(e => e.getClientRects().length > 0);
+  return shown('input[autocomplete^="cc-"]') ? "payment" : shown('input[type="password"]') ? "sign-in" : "";
+}"""
 
 
 class BrowserError(Exception):
@@ -285,6 +290,10 @@ class Tab:
     target_id: str = ""
     title: str = ""
     origin: str = ""
+    # The page's full address when an agent last looked at it, and the kind of form it showed then
+    # ("sign-in", "payment"); both empty once the tab is known to be elsewhere.
+    url: str = ""
+    form: str = ""
     visible: bool = False
     focused: bool = False
     asleep: bool = False
@@ -335,6 +344,8 @@ class _Watch:
     # The document number this connection began with: refs of lower ones are of the connection before.
     first: int = 0
     focus: Any = None
+    # The document the agent's last script ran in; True when that was before this connection.
+    scripted: Any = None
 
 
 @dataclass
@@ -612,6 +623,34 @@ def _left_by_navigation(exc: Exception) -> bool:
             or "frame was detached" in text.lower())
 
 
+def _still_scripted(page, watch: _Watch) -> bool:
+    """Whether the page still is the document a script of the agent ran in."""
+    if watch.scripted is None or (watch.scripted is True and watch.documents > watch.first):
+        return False
+    if watch.scripted is True:
+        return True
+    try:
+        return bool(page.evaluate("(before) => before === document", watch.scripted))
+    except Exception:  # noqa: BLE001 - the earlier document is gone
+        watch.scripted = None
+        return False
+
+
+def _aria_tree(page, **track: str) -> str:
+    """The page's outline for an agent, which Playwright's public call does not offer. ``track``: only
+    what changed since the last call with that name, where :func:`_aria_tracks`."""
+    frame = page._impl_obj._main_frame
+    if _aria_tracks(page):
+        return str(page._sync(frame._channel.send("ariaSnapshot", frame._timeout, {"mode": "ai", **track})) or "")
+    answer = page._sync(frame._channel.ariaSnapshot("ai", None, None, None, frame._timeout(None)))
+    return str((answer or {}).get("snapshot") or "")
+
+
+def _aria_tracks(page) -> bool:
+    """Whether this Playwright tells what changed since an earlier outline; 1.66 only gives the whole."""
+    return hasattr(page._impl_obj._main_frame._channel, "send")
+
+
 # What in a script can itself take the page elsewhere or act on it: such a script is not
 # run a second time after a navigation, since its first run may be what caused it.
 _NAVIGATING = re.compile(
@@ -718,6 +757,9 @@ class Driver:
         self._app_timer: threading.Timer | None = None
         self._driver_looked = 0.0
         self._recording_until = 0.0
+        # What the person typed into pages through the protected form, and how many such forms are open.
+        self._kept = secure_fields.Kept()
+        self._forms_open = 0
 
     # -- the conversation's side: listing, choosing, opening, closing ------
 
@@ -735,10 +777,103 @@ class Driver:
             if _access_disabled():
                 from openprogram.runtime.permissions import refusal
                 return BrowserError("page_access_disabled", refusal.page_access().text).result()
-            return self._run(action, args, session)
+            return secure_fields.redacted(self._kept, self._run(action, args, session))
         finally:
             _VIEWER.reset(token)
             self._after_use()
+
+    # -- the protected form: fields the person fills in ------------------------
+
+    def open_fields(self, name: Any, fields: list[dict[str, str]], session: str,
+                    agent: str = "") -> secure_fields.SecureFields:
+        """The fields of the named tab, found as an action finds its element, for a form the person fills in.
+        Each has ``key``, ``label`` and what names the element. ``BrowserError`` when one is no text field.
+        The connection to the App stays until :meth:`close_fields`."""
+        token = _VIEWER.set(agent or session)
+        try:
+            if _access_disabled():
+                from openprogram.runtime.permissions import refusal
+                raise BrowserError("page_access_disabled", refusal.page_access().text)
+            tab = self._tab(name, session)
+            release = self._hold(tab)
+            try:
+                form = self._on_owner(self._open_fields, tab, fields)
+                self._publish(tab, {"ok": True})
+            finally:
+                if release:
+                    tab.lock.release()
+        except secure_fields.FieldRefused as exc:
+            raise BrowserError(exc.code, str(exc)) from None
+        finally:
+            _VIEWER.reset(token)
+            self._after_use()
+        with self._lock:
+            self._forms_open += 1
+        return form
+
+    def _open_fields(self, tab: Tab, fields: list[dict[str, str]]) -> secure_fields.SecureFields:
+        page = self._page(tab)
+        if tab.documents.get(_VIEWER.get()) is None and any(row.get("element") for row in fields):
+            # A ref of another process (the Worker started again) may be another element here.
+            raise BrowserError("element_gone", "read the page again before naming its fields; it now shows",
+                               **self._state(page, tab, full=True))
+        watch = self._watches[tab.target_id]
+        if _still_scripted(page, watch):
+            raise BrowserError("scripted_page", "a script you ran with evaluate is in this page and could read what is "
+                               "typed there. Reload the page, or open it again, and ask for its fields without "
+                               "running a script in it")
+        located = [(row["key"], str(row.get("label") or ""), *self._locate(page, tab, row)) for row in fields]
+        return secure_fields.open_fields(tab, page, watch.documents, located)
+
+    def fields_gone(self, form: secure_fields.SecureFields) -> str:
+        """Why the person's values can no longer go into the form's fields, or an empty string."""
+        tab = form.tab
+        if tab.asleep:
+            return "the page was unloaded to save memory"
+        try:
+            return self._on_owner(lambda: secure_fields.moved_on(form, self._page(tab),
+                                                                 self._watches[tab.target_id].documents))
+        except BrowserError:
+            return "the page was closed or loaded again"
+
+    def fill_fields(self, form: secure_fields.SecureFields, values: dict[str, str]) -> None:
+        """Put what the person typed into the form's fields; ``FieldRefused`` when they are not there any more."""
+        tab = form.tab
+        if tab.asleep:
+            raise secure_fields.FieldRefused("secure_input_moved_on", "the page was unloaded to save memory",
+                                             closes=True)
+        try:
+            release = self._hold(tab)
+        except BrowserError:
+            raise secure_fields.FieldRefused("secure_input_busy", "an agent is using this page; try again") from None
+        operation = self._report_operation(tab, "set_value", {}, "dispatched")
+        ok = False
+        try:
+            self._on_owner(self._fill_fields, form, values)
+            ok = True
+        except BrowserError:
+            raise secure_fields.FieldRefused("secure_input_moved_on", "the page was closed or loaded again",
+                                             closes=True) from None
+        finally:
+            if release:
+                tab.lock.release()
+            self._report_operation(tab, "set_value", {}, "acknowledged" if ok else "failed",
+                                   operation_id=operation, result={"ok": ok})
+            self._after_use()
+
+    def _fill_fields(self, form: secure_fields.SecureFields, values: dict[str, str]) -> None:
+        page = self._page(form.tab)
+        watch = self._watches[form.tab.target_id]
+        if _still_scripted(page, watch):
+            raise secure_fields.FieldRefused("secure_input_moved_on", "a script ran in the page since the form was "
+                                             "shown; reload the page before asking again", closes=True)
+        secure_fields.fill(form, self._kept, page, watch.documents, values)
+
+    def close_fields(self, form: secure_fields.SecureFields) -> None:
+        """The form is over: nothing waits for the page any more."""
+        with self._lock:
+            self._forms_open = max(0, self._forms_open - 1)
+        form.elements.clear()
 
     def _acquire_tab_lock(self, tab_id: str, lock: threading.Lock, deadline: float) -> None:
         while not lock.acquire(timeout=0.25):
@@ -1122,6 +1257,8 @@ class Driver:
         tab.opener_tab_id = str(surface.get("opener_tab_id") or tab.opener_tab_id)
         tab.title = str(surface.get("title") or "")
         tab.origin = str(surface.get("origin") or "")
+        if tab.origin and not tab.url.startswith(tab.origin):
+            tab.url, tab.form = "", ""
         tab.visible = bool(surface.get("visible"))
         tab.focused = bool(surface.get("focused"))
         if not tab.target_id and tab.binding_id:
@@ -1167,6 +1304,47 @@ class Driver:
     def known(self, name: Any) -> Tab | None:
         """A tab this process has listed, by its id; nothing is asked of the App."""
         return self._find(str(name or "").strip())
+
+    def seen_address(self, name: Any, session: str, agent: str = "") -> tuple[str, str]:
+        """The address the named tab (else the agent's current one) had when it was last seen, and the kind of
+        form it showed; nothing is asked of the App."""
+        tab = self._find(str(name or "").strip() or self.current_tab(session, agent))
+        return ("", "") if tab is None else (tab.url or tab.origin, tab.form)
+
+    def address(self, name: Any, session: str, agent: str = "", *, forms: bool = False) -> tuple[str, str]:
+        """The address the tab an action would use has now and, with ``forms``, the kind of form it shows.
+
+        A sleeping tab is not woken: it reloads the address it had. No tab to act on gives an empty address;
+        the action itself then answers with what is wrong."""
+        token = _VIEWER.set(agent or session)
+        try:
+            tab = self._tab(name, session)
+            if tab.asleep:
+                return tab.url or tab.origin, tab.form
+            try:
+                return self._on_owner(self._address, tab, forms)
+            except BrowserError as exc:
+                if exc.reason_code != "tab_gone":
+                    raise
+                # The tab may have moved to another window, or the App restarted.
+                self._refresh()
+                tab = self._find(tab.id)
+                return ("", "") if tab is None else self._on_owner(self._address, tab, forms)
+        except BrowserError:
+            return "", ""
+        finally:
+            _VIEWER.reset(token)
+
+    def _address(self, tab: Tab, forms: bool) -> tuple[str, str]:
+        page = self._page(tab)
+        tab.url, tab.form = page.url, ""
+        if forms:
+            try:
+                tab.form = str(page.evaluate(FORM_KIND_SCRIPT) or "")
+            except Exception:
+                # A page between two documents runs no script; its address is still judged.
+                _log.debug("form kind unavailable tab=%s", tab.id, exc_info=True)
+        return tab.url, tab.form
 
     def tab(self, name: Any, session: str) -> Tab:
         """The tab a conversation names, by the rules its actions follow; ``BrowserError`` when there is none."""
@@ -1486,10 +1664,11 @@ class Driver:
         self._app_timer.start()
 
     def _app_in_use(self) -> bool:
-        """Whether the connection must stay: a held tab, a chooser waiting for its file, a recording."""
+        """Whether the connection must stay: a held tab, a chooser waiting for its file, a recording,
+        a protected form the person is filling in."""
         with self._lock:
             tabs = list(self._tabs.values())
-        return (time.monotonic() < self._recording_until
+        return (time.monotonic() < self._recording_until or self._forms_open > 0
                 or any(tab.lock.locked() or (tab.chooser is not None and tab.window_id != OWN_WINDOW) for tab in tabs))
 
     def _app_sweep(self) -> None:
@@ -1700,7 +1879,7 @@ class Driver:
         first = past.documents + 1 if past is not None else 0
         watch = self._watches[target] = _Watch(
             console=past.console if past is not None else [], network=past.network if past is not None else [],
-            documents=first, first=first)
+            documents=first, first=first, scripted=True if past is not None and past.scripted is not None else None)
         page.set_default_timeout(ACTION_TIMEOUT_MS)
         try:
             # A background tab fires no focus events, so inputs that open on focus stay shut.
@@ -1748,7 +1927,7 @@ class Driver:
 
         Playwright 1.60 serves the AI snapshot as ``Frame.ariaSnapshot(mode="ai")``, one text that is
         incremental when ``track`` has an earlier snapshot of the same document; earlier versions
-        serve ``Page.snapshotForAI``, which returns both."""
+        serve ``Page.snapshotForAI``, which returns both. 1.66 serves the whole page only."""
         from openprogram.programs.applications.browser.privacy import password_values, redact_password_values
         impl = page._impl_obj
         viewer = _VIEWER.get()
@@ -1756,13 +1935,9 @@ class Driver:
         documents = self._watches[tab.target_id].documents if tab.target_id in self._watches else 0
         new_document = tab.documents.get(viewer) != documents
         if "mode" in inspect.signature(impl.aria_snapshot).parameters:
-            frame = impl._main_frame
-
-            def aria(params: dict[str, Any]) -> str:
-                return str(page._sync(frame._channel.send("ariaSnapshot", frame._timeout, {"mode": "ai", **params}))
-                           or "")
-            tracked = aria({"track": track})
-            whole, changes = (tracked, None) if new_document else ((aria({}) if full else None), tracked)
+            tracked = _aria_tree(page, track=track)
+            whole, changes = ((tracked, None) if new_document or not _aria_tracks(page)
+                              else ((_aria_tree(page) if full else None), tracked))
         else:
             raw = page._sync(impl._channel.send_return_as_dict(
                 "snapshotForAI", impl._timeout_settings.timeout, {"track": track}))
@@ -1788,6 +1963,8 @@ class Driver:
             title = tab.title
         out: dict[str, Any] = {"ok": True, "tab": tab.id, "url": url, "title": title}
         tab.title = out["title"] or tab.title
+        if url != tab.url:
+            tab.url, tab.form = url, ""
         viewer = _VIEWER.get()
         others = sum(1 for sequence, agent in tab.writes if agent != viewer and sequence > tab.seen.get(viewer, 0))
         if others:
@@ -1798,7 +1975,8 @@ class Driver:
             out["page"] = _cut(whole)
         else:
             out["changes"] = _cut(changes or "")
-        return out
+        # The preview shows the address and title of this result; ``run`` covers the results of every action.
+        return secure_fields.redacted(self._kept, out)
 
     def _locate(self, page, tab: Tab, args: dict[str, Any], prefix: str = ""):
         """The element named by its ref (``element``), or by role and name; its locator and how to call it."""
@@ -1856,8 +2034,7 @@ class Driver:
         from openprogram.programs.applications.browser.privacy import password_values, redact_password_values
         impl = page._impl_obj
         if "mode" in inspect.signature(impl.aria_snapshot).parameters:
-            frame = impl._main_frame
-            text = str(page._sync(frame._channel.send("ariaSnapshot", frame._timeout, {"mode": "ai"})) or "")
+            text = _aria_tree(page)
         else:
             raw = page._sync(impl._channel.send_return_as_dict(
                 "snapshotForAI", impl._timeout_settings.timeout, {"track": f"{_TRACK}:find"}))
@@ -1902,9 +2079,15 @@ class Driver:
         if action == "evaluate":
             from openprogram.programs.applications.browser.privacy import password_values, redact_password_values
             source = pa.evaluate_source(args)
+            if secure_fields.held(self._kept, tab.id):
+                raise BrowserError("protected_value", "a field of this page holds what the person typed for you "
+                                   "unseen, and a script could read it. Scripts run here again once the page has "
+                                   "taken it: press the page's own button; get_state, find, click and press_key work")
             # Naming an element hands it to a function script as its argument.
             on = self._locate(page, tab, args)[0] if args.get("element") or args.get("role") else page
             try:
+                # Marked before it runs: what it leaves in the page stays until the next document.
+                watch.scripted = page.evaluate_handle("() => document")
                 value = on.evaluate(source)
             except Exception as exc:
                 # The script may have changed the page before it failed.
@@ -1922,6 +2105,7 @@ class Driver:
                 try:
                     if again is None:
                         raise RuntimeError("not run again")
+                    watch.scripted = page.evaluate_handle("() => document")
                     value = again.evaluate(source)
                 except Exception:
                     raise BrowserError(
@@ -1959,6 +2143,11 @@ class Driver:
                       rest=rest)
 
     def _act(self, page, tab: Tab, action: str, args: dict[str, Any]) -> str:
+        if args.get("clear_logs") and action in ("navigate", "reload"):
+            # Whoever checks a page after a change reads only what the new load reports.
+            watch = self._watches[tab.target_id]
+            watch.console.clear()
+            watch.network.clear()
         if action == "navigate":
             url = _http_url(args.get("url"))
             page.goto(url, wait_until="domcontentloaded")
@@ -2459,6 +2648,12 @@ def forget(agent: str) -> None:
     current = _driver
     if current is not None and agent:
         current.forget(agent)
+
+
+def recording() -> bool:
+    """Whether a video of the App's window is being recorded for an agent of this process."""
+    held = _driver
+    return held is not None and time.monotonic() < held._recording_until
 
 
 def driver() -> Driver:

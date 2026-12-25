@@ -1,6 +1,7 @@
 """Actual authenticated ASGI reads over real self-update records."""
 from dataclasses import replace
 import json
+import os
 import time
 
 import pytest
@@ -126,6 +127,8 @@ def test_rollback_projection_requires_private_proof_without_chmod(api, mode):
     from openprogram.operations.self_update.control.recovery import SYSTEM_CHECKS
     from openprogram.operations.self_update.control.rollback_intent import begin_rollback
 
+    if mode & 0o077 and os.name == "nt":
+        pytest.skip("a file of Windows has no group and other bits")
     client, headers, store = api
     request = _request()
     store.create(request)

@@ -26,6 +26,9 @@
  * `provider_quota` frame; opening the menu reads the status route, which
  * also reads quota endpoints older than ten minutes in the background.
  *
+ * Auto comes first where OpenProgram's own loop runs the conversation: each
+ * message then goes to a model chosen for it (lib/models/auto-model.ts).
+ *
  * A conversation a harness (Codex) runs lists that harness's own models
  * first, then the providers above under "Through OpenProgram": their models
  * run in the harness through OpenProgram (`openprogram:<provider>/<model>`).
@@ -80,9 +83,11 @@ import {
   type Text,
 } from "@/lib/models/provider-state";
 import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { AUTO, autoDetail, autoLabel, isAuto, matchesAuto } from "@/lib/models/auto-model";
 import { ProviderKeys } from "./provider-keys";
 import { QuotaRing, QuotaRows, StateWord } from "./provider-quota";
 import { agentName, gatewayRef, listedModel, type Harness } from "@/lib/models/harnesses";
+import { useProjectMachine } from "../use-project-machine";
 import { cachedFetch } from "@/lib/prefs/settings-cache";
 import { PROVIDER_STATUS_URL } from "@/lib/settings/settings-urls";
 import { HarnessUpdateRows } from "./harness-update";
@@ -151,8 +156,8 @@ export function useModelPicker({
 
   // In a harness, an OpenProgram model is that harness's gateway model. Codex
   // and Claude Code reach OpenProgram's models through the gateway; DeepSeek
-  // Harness runs only its own.
-  const gateway = !harness || harness.id === "codex" || harness.id === "claude-code";
+  // Harness runs only its own. An SSH host does not reach the gateway.
+  const gateway = !harness || (harness.id === "codex" || harness.id === "claude-code") && harness.entry?.gateway !== false;
   const pick = (provider: string, model: string) => harness
     ? pickModel(harness.provider, gatewayRef(provider, model))
     : pickModel(provider, model);
@@ -230,6 +235,7 @@ export function AgentSelector({
   const [hasMoreBelow, setHasMoreBelow] = useState(false);
 
   const harnessModels = harness?.entry?.models ?? [];
+  const machine = useProjectMachine();
   const totalModelCount = (gateway ? (models?.length ?? 0) : 0) + harnessModels.length;
   const showSearch = totalModelCount > 8;
   const trimmedSearch = search.trim().toLowerCase();
@@ -259,6 +265,18 @@ export function AgentSelector({
   );
   // The provider's key row, for a saved conversation (a draft has nothing to pin).
   const keys = (id: string) => <ProviderKeys provider={id} sessionId={currentSessionId || null} onClose={onClose} />;
+
+  // A harness runs the model it is given, so it has no choice per message.
+  const autoRow = !harness && models?.length && (!trimmedSearch || matchesAuto(trimmedSearch)) ? (
+    <DropdownMenuItem
+      onSelect={() => void pickModel(AUTO.provider, AUTO.model)}
+      className={cn(itemCls(false), MENU_ITEM_STATES)}
+      data-tip={autoDetail(text)}
+      data-picker-auto
+    >
+      <MenuRow icon={<ModelMark provider={AUTO.provider} />} label={autoLabel(text)} checked={isAuto(currentProvider)} />
+    </DropdownMenuItem>
+  ) : null;
 
   const noProvider = !!status && status.providers.length === 0;
 
@@ -340,10 +358,11 @@ export function AgentSelector({
   );
 
   const listContent = trimmedSearch ? (
-    filteredHarnessModels.length === 0 && filteredProviderModels.length === 0 ? (
+    filteredHarnessModels.length === 0 && filteredProviderModels.length === 0 && !autoRow ? (
       <div className={cn(MENU_NOTE, "pt-1")}>{text("No matching models.", "没有匹配的模型。")}</div>
     ) : (
       <>
+        {autoRow}
         {harness && filteredHarnessModels.length > 0 ? (
           <>
             <div className={GROUP_LABEL}>{harness.entry?.label ?? agentName(harness.id) ?? harness.id}</div>
@@ -405,10 +424,21 @@ export function AgentSelector({
         </>
       ) : (
         /* Grammar-A header naming the dimension. */
-        <div className={GROUP_LABEL}>{text("Models", "模型")}</div>
+        <>
+          <div className={GROUP_LABEL}>{text("Models", "模型")}</div>
+          {autoRow}
+        </>
       )}
       {/* Nothing until the list arrives, or the empty-state note flashes. */}
       {gateway ? body : null}
+      {harness?.entry?.gateway === false && machine ? (
+        <div className={MENU_NOTE}>
+          {text(
+            `${harness.entry.label} on ${machine.name} runs its own models: OpenProgram's are not reached from there.`,
+            `${machine.name} 上的 ${harness.entry.label} 运行它自己的模型：从那里无法访问 OpenProgram 的模型。`,
+          )}
+        </div>
+      ) : null}
     </>
   );
 
@@ -448,6 +478,13 @@ export function AgentSelector({
       {gateway && models && !noProvider ? (
         <>
           <DropdownMenuSeparator className={MENU_SEPARATOR} />
+          {isAuto(currentProvider) && !harness ? (
+            <DropdownMenuItem asChild className={cn(itemCls(false), MENU_ITEM_STATES, "no-underline")}>
+              <a href={`${PROVIDERS_PAGE}?show=behavior`} onClick={onClose} data-picker-auto-models>
+                <MenuRow glyph="stars" label={text("Models Auto uses", "自动使用的模型")} />
+              </a>
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem asChild className={cn(itemCls(false), MENU_ITEM_STATES, "no-underline")}>
             <a href={PROVIDERS_PAGE} onClick={onClose} data-picker-manage>
               {/* A plain link to Settings, not a submenu: no chevron. */}

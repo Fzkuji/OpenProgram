@@ -153,6 +153,8 @@ def complete_turn(
     # Only the exception path lacks a completed stream to offer.
     if not cancelled:
         runtime._memory_jobs.submit(sid, runtime._memory_write)
+        from openprogram.runtime.conversation import cache_refresh  # it loads the token counter
+        cache_refresh.turn_ended(req, user_msg_id)
     emit_safe("turn.end", "system", {
         "session_id": sid, "user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
         "usage": {} if cancelled else {

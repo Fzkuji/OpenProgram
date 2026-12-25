@@ -77,11 +77,11 @@
 <p>地址里也可能有凭据，因此状态中的地址不显示可能是凭据的部分（<code translate="no">disclosure.shown_address</code>）：</p>
 <ul>
 <li>用户部分、查询参数的值、片段和像密钥的路径段各以 <code translate="no">***</code> 代替。</li>
-<li>适用于 <code translate="no">url</code>、安装来源 catalog 的地址，以及 <code translate="no">command</code> 参数里的地址。其他参数原样显示：凭据应放在 <code translate="no">env</code>。</li>
+<li>适用于 <code translate="no">url</code>、安装来源 catalog 的地址，以及 <code translate="no">command</code> 参数里的地址。其他参数原样显示，但不写入日志：凭据应放在 <code translate="no">env</code>。</li>
 <li>原样发回即表示已存的地址；改动过的地址必须完整。</li>
 <li><code translate="no">POST /api/mcp/test</code> 带 <code translate="no">"stored": name</code> 时，用该 server 保留的凭据测试这次编辑。</li>
 </ul>
-<p class="note"><code translate="no">auth.token</code> 和 <code translate="no">auth.client_secret</code> 同样规则。改 <code translate="no">auth.kind</code> 会丢弃另一种的密钥。Web UI 打开时密钥输入框为空，只列出已存名字。</p>
+<p class="note"><code translate="no">auth.token</code> 和 <code translate="no">auth.client_secret</code> 同样规则。改 <code translate="no">auth.kind</code> 会丢弃另一种的密钥。地址换到其他主机时，在每个已存的请求头值、token 和 client secret 重新填写或删除之前，请求会被拒绝（400）。Web UI 打开时密钥输入框为空，只列出已存名字。</p>
 <details>
 <summary>序列化与存储</summary>
 <table class="stack fixed">
@@ -105,7 +105,11 @@
 <tr><th scope="row"><code translate="no">adapter.py</code></th><td>MCP 类型与 <code translate="no">AgentTool</code> 的无状态转换</td></tr>
 <tr><th scope="row"><code translate="no">disclosure.py</code></th><td>server 的地址和故障可以显示哪些内容</td></tr>
 <tr><th scope="row"><code translate="no">progress.py</code></th><td>把一次调用的进度通知变成其工具行上有上限的更新</td></tr>
+<tr><th scope="row"><code translate="no">background.py</code></th><td>超过轮次等待时间后继续运行的长调用</td></tr>
+<tr><th scope="row"><code translate="no">tool_cache.py</code></th><td>每个本地服务最近一次列出的工具、prompt 和说明</td></tr>
 <tr><th scope="row"><code translate="no">registry.py</code></th><td>全局管理器</td></tr>
+<tr><th scope="row"><code translate="no">authorization_servers.py</code></th><td>Google 和 Microsoft 的授权服务器与 MCP 规范不同的地方</td></tr>
+<tr><th scope="row"><code translate="no">connectors.py</code></th><td>MCP 页面上一键连接的服务</td></tr>
 <tr><th scope="row"><code translate="no">oauth_flow.py</code></th><td>OAuth 2.1 PKCE 授权和回环回调</td></tr>
 <tr><th scope="row"><code translate="no">token_storage.py</code></th><td><code translate="no">PersistentOAuthProvider</code>：token、客户端注册、服务元数据</td></tr>
 <tr><th scope="row"><code translate="no">sampling.py</code></th><td>基于已配置宿主模型的采样回调</td></tr>
@@ -121,9 +125,12 @@
 <tr><th scope="row">App lifespan 和 <code translate="no">/healthz</code></th><td>MCP 传输、npm 下载或 OAuth 未完成时也就绪；标准执行恢复仍是就绪门槛</td></tr>
 <tr><th scope="row">状态和工具注册表</th><td>启动中和失败的客户端显示真实的就绪、错误、认证字段，密钥已掩码，不提前出现工具</td></tr>
 <tr><th scope="row">连接成功</th><td>带命名空间的工具和 prompt 变为可用</td></tr>
+<tr><th scope="row">已保存工具列表的本地服务</th><td>不启动：由 <code translate="no">tool_cache.py</code> 注册其工具和 prompt，状态为 <code translate="no">standby</code>。首个请求启动它（<code translate="no">MCPClient._wake</code>），随后它对 <code translate="no">tools/list</code> 的回答替换已保存的列表。<code translate="no">keep_running</code> 让它随 worker 启动。</td></tr>
+<tr><th scope="row">空闲的本地服务</th><td><code translate="no">stop_idle_servers</code> 在 30 分钟后，或在条目的 <code translate="no">idle_minutes</code> 之后结束进程，客户端回到 standby。进行中的请求、正在跟踪的 task 和资源更新的监听者都算作使用。</td></tr>
 <tr><th scope="row">用包运行器启动的服务</th><td>沙箱里主目录是只读的，所以 <code translate="no">npx</code>、<code translate="no">uvx</code> 等会在状态目录的 <code translate="no">mcp/cache/</code> 下得到自己可写的下载缓存。</td></tr>
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>
+<tr><th scope="row">同时对一个服务发出多个请求</th><td>以最后一个为准。它立即取得这个名称及其工具，等该名称之前的服务全部停止后再启动自己的服务（<code translate="no">registry._replace</code>），因此不会遗留进程</td></tr>
 <tr><th scope="row">自有 OAuth 回调被取消</th><td>释放 socket、线程和等待者，不伪造 code；正常的 code 和 state 校验不变</td></tr>
 </tbody>
 </table>
@@ -220,6 +227,7 @@
 <ul>
 <li><code translate="no">start()</code> 创建任务并等待 <code translate="no">_ready</code>；<code translate="no">call_tool()</code> 复用 <code translate="no">_session</code>；<code translate="no">stop()</code> 设置 <code translate="no">_shutdown</code>，子进程随之关闭。</li>
 <li>启动失败同样设置 <code translate="no">_ready</code> 并记录 <code translate="no">error</code>；管理器跳过注册，记一行日志。</li>
+<li>会话属于打开它的事件循环，即 worker 的事件循环。聊天轮次在自己的事件循环里运行，所以无论由哪个循环发起，<code translate="no">MCPClient</code> 都在会话的循环上执行请求、启动和停止；进度回到调用方的循环。</li>
 </ul>
 </details>
 <details>
@@ -227,14 +235,49 @@
 <ul>
 <li>经 <code translate="no">PersistentOAuthProvider</code> 委托给 SDK 的 <code translate="no">OAuthClientProvider</code>。</li>
 <li>跨重启持久化：带绝对 <code translate="no">expires_at</code> 的 token；动态客户端注册，复用回环端口，重新认证时提供已注册的 <code translate="no">redirect_uri</code>；发现的服务元数据，冷启动刷新能到达真实 token 端点。</li>
-<li>过期 token 后台续期。浏览器授权只在首次认证或刷新被拒时运行，表现为 <code translate="no">error_kind="needs_reauth"</code>。</li>
-<li>只有在有人从 App 或 CLI 连接该服务器时才打开浏览器授权。工作进程自行连接服务器时（启动时或自己重连，<code translate="no">oauth_flow.unattended</code>），链接留在 <code translate="no">/api/mcp/auth/pending</code>，不会有浏览器挡到用户正在做的事前面。</li>
+<li>过期 token 后台续期。MCP 客户端、网关和 worker 的定期续期共用一把锁（<code translate="no">FileTokenStorage.renewing</code>），因为一个 refresh token 可能只能使用一次。token 端点返回 429 或 5xx 算作连接失败，稍后重试；刷新被拒表现为 <code translate="no">error_kind="needs_reauth"</code>。</li>
+<li>只有在有人从 App 或 CLI 连接该服务器时才打开浏览器授权。没有人等待的连接立即以 <code translate="no">needs_reauth</code> 结束：工作进程启动时的连接、插件的或导入的服务器（<code translate="no">oauth_flow.unattended</code>）、重连，以及工具调用或定时运行在已打开的连接上发出的请求（<code translate="no">SignInNeeded</code>）。</li>
+<li>用户登录所用的时间不计入 <code translate="no">timeout_seconds</code>，另有 240 秒的时限。登录期间，该服务器的状态带有 <code translate="no">sign_in_url</code>，<code translate="no">/api/mcp/auth/pending</code> 也列出该页面，供没有浏览器的工作进程使用。</li>
+<li>被拒绝或未完成的登录以 <code translate="no">needs_reauth</code> 结束，不再重试，因为重试会再次打开浏览器。</li>
+<li>重新登录期间，token 文件保留现在的登录（<code translate="no">former</code>）；取消、被拒绝或重启后会恢复它。</li>
+<li>保存的 token 属于一个地址和一个客户端 ID（<code translate="no">FileTokenStorage.keep_only_for</code>）；换成其他地址或客户端时会被删除。</li>
+<li>配置了客户端时，登录先于第一个请求，因为服务器可能向任何人列出工具而只拒绝调用。配置的 <code translate="no">scope</code> 按原样请求，不会被服务器的列表替换。</li>
+<li>传输只能到达 MCP 服务器自己的源。登录过程中发往其他主机上授权服务器的请求以 <code translate="no">mcp.oauth.sign_in</code> 发出：只允许公网 HTTPS 地址。</li>
+<li>移除服务器时会删除保存的登录信息和保留的工具列表；禁用时两者都保留。</li>
+</ul>
+<table class="stack">
+<thead><tr><th scope="col"><code translate="no">POST /api/mcp/servers/{name}/…</code></th><th scope="col">对正在等待的登录的作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">auth/callback</code></th><td>用 <code translate="no">{"address": …}</code> 完成登录，即其他设备最终到达的重定向地址。其中的 <code translate="no">state</code> 必须属于这次登录，与回环监听器的要求相同。</td></tr>
+<tr><th scope="row"><code translate="no">auth/cancel</code></th><td>结束登录；正在等待的请求返回 409。为这次登录而添加的服务器会被移除，除非其条目含有用户注册的客户端。其他服务器在不打开浏览器的情况下回到已保存的配置。</td></tr>
+</tbody>
+</table>
+</details>
+<details>
+<summary>带“连接”按钮的服务</summary>
+<ul>
+<li><code translate="no">connectors.py</code> 列出各厂商自己运行、用户用自己的账号就能连接的远程服务器。浏览器登录要求服务器接受客户端自行注册（RFC 7591），且厂商不把它限制在指定的客户端；否则该条目使用用户创建的令牌，或用户在厂商处注册的 OAuth 客户端。</li>
+<li>条目的 <code translate="no">client</code> 说明该客户端在哪里创建：厂商页面、两种语言的步骤、重定向地址，以及是否有密钥。重定向端口是固定的（<code translate="no">OWN_CLIENT_PORT</code>），因为该地址要在首次登录前登记。<code translate="no">auth.client_of: name</code> 使用同一厂商的另一个已配置服务器的客户端，这样密钥不会发送给 API 的客户端。</li>
+<li>以下服务没有列出，因为厂商逐个批准客户端：<a href="https://help.dropbox.com/integrations/connect-dropbox-mcp-server">Dropbox</a>。用户可通过自己的 Zapier 账号使用它。</li>
+<li><code translate="no">GET /api/mcp/catalog/suggested</code> 以 <code translate="no">connectors</code> 返回该列表；连接就是普通的 <code translate="no">POST /api/mcp/servers</code>。</li>
 </ul>
 </details>
 <details>
 <summary>测试隔离</summary>
 <p><code translate="no">config.py</code> 用 <code translate="no">from openprogram.state import paths as _paths</code>，每次实时调用 <code translate="no">_paths.get_state_dir()</code>。<code translate="no">from … import get_state_dir</code> 会绑定 <code translate="no">tests/integration/store/test_attach_lazy_session.py</code> 打补丁的 lambda，因为该测试经 <code translate="no">_start_mcp_servers</code> 触发首次导入，补丁会泄漏。新增 paths 补丁时仍要走模块引用。</p>
 </details>
+
+<h2 id="background-calls">后台调用</h2>
+<p>MCP 用两种方式报告耗时长的工具调用：普通 <code translate="no">tools/call</code> 上的进度通知，或由客户端轮询的 task（工具声明 <code translate="no">execution.taskSupport</code>，服务声明 <code translate="no">tasks.requests.tools.call</code>）。<code translate="no">background.py</code> 在会话的事件循环上运行两者，轮次对普通调用等待 120 秒，对 task 等待 5 秒；之后调用脱离该轮次继续运行。</p>
+<ul>
+<li>后台调用是受管进程存储中的一条记录，带 <code translate="no">kind: "mcp"</code>，其 supervisor 是 worker。因此运行面板、<code translate="no">write_stdin</code>、停止以及结束时的通知轮次都与后台命令一致。</li>
+<li>停止会取消请求（<code translate="no">notifications/cancelled</code>）或 task（<code translate="no">tasks/cancel</code>）。</li>
+<li>远程服务上的 task 通过该服务当前的连接来跟踪：每次连接时 <code translate="no">registry</code> 都会通知 <code translate="no">background.server_connected</code>。没有连接时，记录说明正在等待什么。worker 结束时，记录保留 task 的 id、所属会话和地址的摘要；<code translate="no">resume</code> 在下次启动时继续跟踪。</li>
+<li>没有账号的服务只在创建 task 的会话中认得它。如果新会话不认得该 task，就用原来的 <code translate="no">Mcp-Session-Id</code> 查询。该连接失败时按没有回答处理：再次查询这个 task，错误信息不包含服务器地址。</li>
+<li>其他调用随连接结束，其通知说明结果未知。服务被移除、关闭或更换地址时，其调用立即结束（<code translate="no">background.end_calls</code>）。</li>
+<li>结果中的图片保存在会话的文件里。记录列出它们；通知把它们作为附件交给接受图片的模型，对其他模型则写出路径；回复中会显示它们。</li>
+<li>只有会话自己的轮次会把调用转到后台。子 agent 的运行随其轮次结束，所以它会等待；worker 之外的脚本也会等待。</li>
+</ul>
 
 <h2 id="implementation-status">实现状态</h2>
 <table class="stack fixed">
@@ -245,6 +288,7 @@
 <tr><th scope="row">MCP Apps</th><td><code translate="no">ui://</code> 资源提供的工具视图显示在网页工具卡片里：<a href="mcp-apps.zh.html">MCP Apps</a>。</td></tr>
 <tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误及其原因、认证状态、工具数、调用时限、掩码地址和掩码凭据。</td></tr>
 <tr><th scope="row">并发限制</th><td>本地 server 最多同时 2 个调用，远程 4 个（<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>）；其余等待。</td></tr>
+<tr><th scope="row">后台调用</th><td>通知携带文本；结果中的图片只写出类型，不显示。</td></tr>
 <tr><th scope="row">工具列表</th><td>每次连接时和收到 <code translate="no">notifications/tools/list_changed</code> 时读取全部分页，并同步注册表。</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>模块全局变量；测试通过 <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code> 重置。</td></tr>
 </tbody>

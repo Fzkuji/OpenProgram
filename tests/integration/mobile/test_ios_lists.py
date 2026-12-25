@@ -50,8 +50,12 @@ def call(phone: Phone, name: str, **fields) -> dict:
 
 
 def connected(phone: Phone) -> Phone:
-    """The phone, once it has the Worker's lists."""
-    assert wait_until(lambda: "gone" not in phone.shown("c") and shown(phone)["agents"])
+    """The phone, once it has the Worker's lists. After a start it has those it kept before it has the Worker."""
+    def reached() -> bool:
+        phone.do("reached")
+        return phone.until("reached")["open"]
+
+    assert wait_until(lambda: "gone" not in phone.shown("c") and shown(phone)["agents"] and reached())
     return phone
 
 
@@ -142,6 +146,12 @@ def test_a_row_scrolled_to_its_end_keeps_the_number_of_its_unread_chats(again, w
     assert "error" not in call(phone, name, chat="c", side=side)
     assert wait_until(lambda: told.number(side) == 1)
     assert phone.shown("c")["unread"] and not worker.marked
+
+    # Its newest message went after Telegram read it: a lower mark would be corrected without end.
+    told.all.clear()
+    assert "error" not in call(phone, name, chat="c", side=side, **{"with": {"max_id": 2_000_000_000}})
+    assert wait_until(lambda: told.number(side) == 1)
+    assert [mark["upTo"] for mark in told.all if mark["side"] == side and not mark["topic"]][-1] == 2_000_000_000
 
 
 def test_a_chat_unread_at_the_computer_alone_is_read_as_it_is_opened(again, worker):  # noqa: F811

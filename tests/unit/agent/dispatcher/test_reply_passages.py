@@ -315,8 +315,17 @@ def test_text_then_reasoning_then_text_in_one_response(db, probe) -> None:
     assert separators == [None, "\n\n", None]
 
 
+async def _reached_the_reader(events: list, sent: int, delta: str) -> None:
+    """Until ``delta`` is among the events after the first ``sent``: a stop keeps only what has reached the reader."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end and not any(
+            str(frame["event"].get("text") or "").endswith(delta) for frame in _frames(events[sent:], "stream_event")):
+        await asyncio.sleep(0)
+
+
 def test_a_stop_in_the_second_passage_keeps_the_blank_line_before_it(db, probe) -> None:
     stop = threading.Event()
+    events: list[dict] = []
     calls = {"n": 0}
 
     async def stream(model, context, options):
@@ -337,10 +346,10 @@ def test_a_stop_in_the_second_passage_keeps_the_blank_line_before_it(db, probe) 
         yield EventTextDelta(content_index=0, delta="Found", partial=partial)
         # Added to the partial, never read by the loop: nobody was sent it.
         partial.content[0].text += " it."
+        await _reached_the_reader(events, 0, "Found")
         set_and_fire(stop)
         await asyncio.Event().wait()
 
-    events: list[dict] = []
     result = _turn("find it", stream, cancel_event=stop, on_event=events.append)
 
     whole = "Looking.\n\nFound"
@@ -507,10 +516,12 @@ def _content(parts) -> list:
             for kind, deltas in parts]
 
 
-def _scripted(responses, *, cut: int, how: str, stop, voided: dict, shown: list):
+def _scripted(responses, *, cut: int, how: str, stop, voided: dict, shown: list, events: list):
     """A provider that streams ``responses``; after ``cut`` deltas it is
     stopped or fails. ``voided`` responses first stream text that a retry
-    then takes back. ``shown`` gets every block the reader was sent."""
+    then takes back. ``shown`` gets every block the reader was sent: a stop
+    comes once the last of them is among ``events``, for what has not reached
+    the reader at a stop is neither shown nor kept."""
     from openprogram.models.providers.types import EventRetry
     from openprogram.runtime.execution.run_control.wakeups import set_and_fire
 
@@ -544,11 +555,13 @@ def _scripted(responses, *, cut: int, how: str, stop, voided: dict, shown: list)
                 else:
                     block.thinking += delta
                 shown.append((kind, delta))
+                sent = len(events)
                 yield (EventTextDelta if text else EventThinkingDelta)(
                     content_index=index, delta=delta, partial=_message([*done, block]))
                 state["deltas"] += 1
                 if state["deltas"] == cut:
                     if how == "stop":
+                        await _reached_the_reader(events, sent, delta)
                         set_and_fire(stop)
                         await asyncio.Event().wait()
                     raise ValueError("provider broke")
@@ -614,7 +627,7 @@ def test_wherever_a_reply_ends_every_reader_has_the_same_text(db, probe, seed) -
             steers.append({"command_id": f"input-{len(steers)}", "payload": {"message": "also this"}})
             shown.append(("steering", "also this"))
         probe["ran"] = steer
-    stream = _scripted(responses, cut=cut, how=how, stop=stop, voided=voided, shown=shown)
+    stream = _scripted(responses, cut=cut, how=how, stop=stop, voided=voided, shown=shown, events=events)
     original = D._run_loop_blocking
 
     def run_loop(**arguments):

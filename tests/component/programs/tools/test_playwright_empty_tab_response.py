@@ -1,8 +1,10 @@
 """The tab-server patch answers an empty tab list instead of failing on a missing header."""
 import subprocess
 from pathlib import Path
+from tests.support.needs import node
 
 
+@node
 def test_empty_tab_response_does_not_dereference_a_missing_header():
     root = Path(__file__).resolve().parents[4]
     shim = root / "openprogram/programs/applications/browser/playwright_background_tabs.cjs"

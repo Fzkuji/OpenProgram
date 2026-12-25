@@ -15,7 +15,7 @@ import time
 from collections import Counter
 from typing import Any
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from openprogram.host._platform.filesystem import (
@@ -27,6 +27,8 @@ from .manifest import content_key, contents_after_first_write
 from .operations import HALF_WAY, UNDECIDED, FileOperations
 from .paths import (
     first_spelling,
+    is_elsewhere,
+    listed_key,
     names_one_file,
     one_file_has_many_paths,
     one_row_per_file,
@@ -68,6 +70,17 @@ class MutationJournalError(RuntimeError):
 
 _MESH_IO_LOCK = threading.Lock()
 _MESH_IO_HANDLER: dict[str, Any] | None = None
+
+
+def _io_elsewhere(path: str, operation: str) -> Callable[..., Any] | None:
+    """What reads (``inspect``) or writes (``apply``) a file that is not on this computer's disk."""
+    if str(path).startswith("machine://"):
+        from openprogram.state.facts import host as host_facts
+        return host_facts.file_there(operation)
+    with _MESH_IO_LOCK:
+        handler = _MESH_IO_HANDLER
+    found = handler.get(operation) if isinstance(handler, dict) else None
+    return found if callable(found) else None
 
 
 def register_checkpoint_mesh_io(handler: dict[str, Any] | None) -> None:
@@ -147,7 +160,7 @@ def _count_changed_lines(
     if not old or not new:
         return len(new), len(old)
     if len(old) * len(new) > _STATS_MAX_PAIRS:
-        counted = _git_line_counts(before, after)
+        counted = _git_line_counts(before, after) if before is not None and after is not None else None
         if counted is not None:
             return counted
         # Without git: lines that only moved are not counted.
@@ -191,7 +204,7 @@ def with_provenance(row: dict) -> dict:
     and are recognised by their operation.
     """
     if (row.get("recoverability", "exact") == "exact" and row.get("operation") == "bash"
-            and not str(row.get("path") or "").startswith("mesh://")):
+            and not is_elsewhere(row.get("path") or "")):
         return {**row, "recoverability": "observed"}
     return row
 
@@ -201,7 +214,9 @@ def folder_root(row: dict) -> str | None:
 
     The project's folder as it was recorded, or the folder the command ran in.
     """
-    return (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+    root = (row.get("project_locator") or {}).get("recorded_root") or row.get("workspace_root")
+    # A project folder that went with its files is made again in the folder it was in.
+    return os.path.dirname(root) if root and row.get("root_removed") else root
 
 
 def folder_modes(path: str, below: str | None, mode_of: Callable[[str], int | None]) -> dict[str, str]:
@@ -380,7 +395,7 @@ class CheckpointStore:
         entry keeps the path it was first recorded with.
         """
         name = path_basename(path)
-        if not one_file_has_many_paths() or path.startswith("mesh://"):
+        if not one_file_has_many_paths() or is_elsewhere(path):
             return name
         files = manifest.load(manifest_path).get("files", {})
         if name in files:
@@ -508,7 +523,7 @@ class CheckpointStore:
             canonical_operation = operation or "modify"
             if canonical_operation in {"write", "edit", "update", "add"}:
                 canonical_operation = "modify"
-        stats, diff_state = _line_stats(before_blob, after_blob)
+        stats, diff_state = self._count(turn_id, before, after, before_blob, after_blob)
         mutation_sequence = self._next_mutation_sequence(
             path=abs_path, session=self.session_dir.name,
         )
@@ -566,7 +581,7 @@ class CheckpointStore:
         moved_in: bool = False,
         folder_modes: dict[str, str] | None = None,
     ) -> None:
-        """Persist one pre/post-mutation pair caught from bash or ``mesh://`` tools.
+        """Persist one pre/post-mutation pair caught from bash or from a file tool that wrote elsewhere.
 
         ``observed`` marks a difference found around a shell command: the
         command, the user or another program may have written it. ``workspace_root``
@@ -623,13 +638,14 @@ class CheckpointStore:
             if after_state.get("kind") in {"regular", "mesh_file"} and after_state.get("blob_ref")
             else None
         )
-        if before_bytes is None and after_bytes is not None:
+        # Like the line counts, from the state before the turn's first change of the file.
+        if after_bytes is not None and before_state.get("kind") == absent_kind:
             canonical_op = "create"
         elif before_bytes is not None and after_bytes is None:
             canonical_op = "delete"
         else:
             canonical_op = operation or "modify"
-        stats, diff_state = _line_stats(before_blob, after_blob)
+        stats, diff_state = self._count(turn_id, before_state, after_state, before_blob, after_blob)
         mutation_sequence = self._next_mutation_sequence(path=target_path, session=self.session_dir.name)
         manifest.commit(
             manifest_path,
@@ -646,6 +662,151 @@ class CheckpointStore:
             folder_modes=folder_modes,
             found=found,
         )
+
+    def record_observed_changes(
+        self, turn_id: str, changes: list, *, since: int, workspace_root: str,
+        project_locator: dict | None = None, beside: tuple[str, ...] = (), empty_folders: list[str] | None = None,
+        root_removed: bool = False, moved_in: Collection[str] = (), mode_of: Callable[[str], int | None] = lambda _folder: None,
+    ) -> list[str]:
+        """Record what a snapshot found around a command in one write, and return the recorded paths.
+
+        ``changes`` have ``path``, ``before``, ``after``, ``added``, ``removed``,
+        ``diff_state`` and ``moved_from``; their contents stay in the snapshots.
+        ``since`` is the workspace sequence at which the snapshot before the
+        command was taken; ``project_locator`` is that of the project's folder,
+        without a ``path``. ``root_removed`` says that the project's folder went
+        with its files. ``moved_in`` and the access rights of a folder before the
+        command, which ``mode_of`` tells, are as in :meth:`record_external_mutation`.
+        What an edit of this turn accounts for is left to that edit's record,
+        as in :meth:`explains_change`.
+        """
+        if not turn_id or not changes:
+            return []
+        manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        value = manifest.load(manifest_path)
+        files = value["files"]
+        named = {listed_key(entry["path"]): name for name, entry in files.items()}
+        below = os.path.dirname(workspace_root) if root_removed else workspace_root
+        rights: dict[str, dict[str, str]] = {}
+
+        def folders_of(path: str) -> dict[str, str]:
+            folder = os.path.dirname(path)
+            if folder not in rights:
+                rights[folder] = folder_modes(path, below, mode_of)
+            return rights[folder]
+
+        started, moment = self._next_mutation_sequence(), time.time()
+        sequence = self._next_mutation_sequence()
+        recorded: list[str] = []
+        joined: list[dict] = []
+        for change in changes:
+            path = change.path
+            name = path_basename(path)
+            if name not in files and (other := named.get(listed_key(path))) and names_one_file(files[other]["path"], path):
+                name = other
+            entry = files.get(name)
+            if entry is not None and entry.get("status") != "aborted":
+                if entry.get("recoverability") == "exact" and entry.get("status") == "committed":
+                    if entry.get("pending"):
+                        continue  # An edit is being written now and its commit records the result.
+                    if self._same_recorded_state(entry.get("after") or {}, change.after):
+                        if int(entry.get("first_sequence") or 0) > since and not self._same_recorded_state(
+                                entry.get("before") or {}, change.before):
+                            entry["recoverability"] = "observed"
+                        if change.after.get("mode"):
+                            entry["after"] = {**entry["after"], "mode": change.after["mode"]}
+                        continue
+                manifest.pass_through(entry, {**change.before, "sequence": started})
+                entry.pop("pending", None)
+                joined.append(entry)
+            else:
+                entry = files[name] = {
+                    "path": path, "pre_existing": change.before["kind"] != "absent", "before": change.before,
+                    "unavailable_reason": None, "prepared_at": moment, "first_sequence": started,
+                    "read_sequence": since,
+                    **({"project_locator": {**project_locator, "path": Path(
+                        os.path.relpath(path, project_locator["recorded_root"])).as_posix()}} if project_locator else {}),
+                }
+            first = entry.get("before") or change.before
+            modes = {**folders_of(path), **(entry.get("folder_modes") or {})} if change.after["kind"] == "absent" else {}
+            entry.update({
+                "status": "committed", "recoverability": "observed", "after": change.after,
+                "operation": "delete" if change.after["kind"] == "absent"
+                else "create" if first["kind"] == "absent" else "modify",
+                "stats": {"added": change.added, "removed": change.removed, "binary": change.diff_state == "binary"},
+                "diff_state": change.diff_state, "mutation_sequence": sequence, "committed_at": moment,
+                "workspace_root": workspace_root,
+                **({"moved_from": change.moved_from} if change.moved_from else {}),
+                **({"moved_in": True} if path in moved_in else {}),
+                **({"folder_modes": modes} if modes else {}),
+                **({"beside": list(beside)} if beside else {}),
+                **({"root_removed": True} if root_removed else {}),
+            })
+            recorded.append(path)
+        self._count_joined(turn_id, joined)
+        if empty_folders:
+            value["empty_folders"] = sorted({*value.get("empty_folders", []), *empty_folders})
+            modes = {folder: mode for path in empty_folders for folder, mode in folders_of(os.path.join(path, "file")).items()}
+            if modes:
+                value["empty_folder_modes"] = {**modes, **value.get("empty_folder_modes", {})}
+        value["version"] = 2
+        value["backed_at"] = value.get("backed_at") or moment
+        manifest.save(manifest_path, value)
+        return recorded
+
+    def empty_folders(self, turn_ids: Iterable[str]) -> list[str]:
+        """The empty folders that went while commands of these turns ran."""
+        return sorted({
+            folder for turn_id in self.with_history(turn_ids)
+            for folder in manifest.load(turn_manifest_path(self.session_dir, turn_id)).get("empty_folders") or ()})
+
+    def empty_folder_modes(self, turn_ids: Iterable[str]) -> dict[str, str]:
+        """The access rights those folders, and the ones they were in, had first."""
+        modes: dict[str, str] = {}
+        for turn_id in self.with_history(turn_ids):
+            held = manifest.load(turn_manifest_path(self.session_dir, turn_id)).get("empty_folder_modes") or {}
+            modes = {**held, **modes}
+        return modes
+
+    def _count(
+        self, turn_id: str, before: dict, after: dict, before_blob: Path | None, after_blob: Path | None,
+    ) -> tuple[dict, str]:
+        """``(stats, diff_state)`` between two recorded states; the earlier one may be stored in a snapshot."""
+        if not before.get("snapshot"):
+            return _line_stats(before_blob, after_blob)
+        entry = {"before": before, "after": after}
+        self._count_joined(turn_id, [entry])
+        return entry["stats"], entry["diff_state"]
+
+    def _count_joined(self, turn_id: str, entries: list[dict]) -> None:
+        """Count the lines of files this turn had changed before: from its first state to its last."""
+        from openprogram.state.store.snapshot.project_snapshots import contents
+
+        states = [entry[side] for entry in entries for side in ("before", "after")]
+        read = contents.read(states, max_bytes=16 * _STATS_MAX_BYTES, each=_STATS_MAX_BYTES)
+        deadline = time.monotonic() + 1.0
+
+        def content(state: dict) -> bytes | None:
+            if state.get("kind") == "absent":
+                return b""
+            if state.get("digest") in read or not state.get("blob_ref") or int(state.get("size") or 0) > _STATS_MAX_BYTES:
+                return read.get(state.get("digest"))
+            try:
+                return (turn_backup_dir(self.session_dir, turn_id) / state["blob_ref"]).read_bytes()
+            except OSError:
+                return None
+
+        for entry in entries:
+            before, after = content(entry["before"]), content(entry["after"])
+            if before is None or after is None or time.monotonic() > deadline:
+                large = any(int(entry[side].get("size") or 0) > _STATS_MAX_BYTES for side in ("before", "after"))
+                entry.update(stats={"added": None, "removed": None, "binary": False},
+                             diff_state="large" if large else "timeout")
+            elif b"\0" in before or b"\0" in after:
+                entry.update(stats={"added": None, "removed": None, "binary": True}, diff_state="binary")
+            else:
+                added, removed = _count_changed_lines(text_lines(before), text_lines(after), None, None)
+                entry.update(stats={"added": added, "removed": removed, "binary": False}, diff_state="available")
 
     def explains_change(
         self, turn_id: str, path: str, before: bytes | None, after: bytes | None, since: int,
@@ -775,11 +936,9 @@ class CheckpointStore:
         return rows
 
     def _inspect_state(self, path: str) -> dict:
-        if str(path).startswith("mesh://"):
-            with _MESH_IO_LOCK:
-                handler = _MESH_IO_HANDLER
-            inspect_fn = handler.get("inspect") if isinstance(handler, dict) else None
-            if not callable(inspect_fn):
+        if is_elsewhere(path):
+            inspect_fn = _io_elsewhere(path, "inspect")
+            if inspect_fn is None:
                 return {"kind": "unsafe_parent"}
             try:
                 res = inspect_fn(str(path))
@@ -963,16 +1122,22 @@ class CheckpointStore:
         """
         made: dict[Path, dict] = {}
 
-        def made_already(folder: Path) -> dict | None:
-            """The folder this operation made, also when it did so under another spelling of the name."""
+        def make(folder: Path, whole: dict, mode: str | None) -> dict:
+            """The folder as a component of a chain, made unless this operation did so, also under another spelling."""
             if folder in made:
                 return made[folder]
             try:
                 info = os.lstat(filesystem_path(folder))
             except OSError:
-                return None
-            there = any((info.st_dev, info.st_ino) == (each["dev"], each["ino"]) for each in made.values())
-            return {"name": folder.name, "dev": info.st_dev, "ino": info.st_ino} if there else None
+                info = None
+            if info is not None and any((info.st_dev, info.st_ino) == (each["dev"], each["ino"]) for each in made.values()):
+                made[folder] = {"name": folder.name, "dev": info.st_dev, "ino": info.st_ino}
+                return made[folder]
+            above = {**whole, "components": list(whole["components"])}
+            component = made[folder] = self._make_folder(str(folder), above)
+            intent.setdefault("made_folders", []).append({"path": str(folder), "parent_chain": above, **component})
+            self._give_folder_mode(str(folder), {**above, "components": [*above["components"], component]}, mode)
+            return component
 
         for action in intent["actions"]:
             chain = action["expected_current"].get("parent_chain")
@@ -983,15 +1148,20 @@ class CheckpointStore:
             folder = Path(chain["root"], *(component["name"] for component in whole["components"]))
             for name, mode in zip(chain["missing"], chain.get("missing_modes") or [None] * len(chain["missing"])):
                 folder = folder / name
-                above = {**whole, "components": list(whole["components"])}
-                component = made_already(folder)
-                if component is None:
-                    component = made[folder] = self._make_folder(str(folder), above)
-                    intent.setdefault("made_folders", []).append({"path": str(folder), "parent_chain": above, **component})
-                    self._give_folder_mode(str(folder), {**above, "components": [*above["components"], component]}, mode)
-                whole["components"].append(component)
+                whole["components"].append(make(folder, whole, mode))
             for state in ("expected_current", "target", "rollback"):
                 action[state]["parent_chain"] = whole
+        # A folder that comes back has the empty folders in it that it had.
+        modes = {path_key(folder): mode for folder, mode in (intent.get("empty_folder_modes") or {}).items()}
+        for path in intent.get("empty_folders") or ():
+            folder = Path(path)
+            above = next((parent for parent in folder.parents if parent in made), None)
+            if above is None or folder in made:
+                continue
+            for name in folder.relative_to(above).parts:
+                above = above / name
+                if above not in made:
+                    make(above, self._capture_parent_chain(str(above)), modes.get(path_key(str(above))))
         if made:
             save()
 
@@ -1082,7 +1252,10 @@ class CheckpointStore:
 
     def _state_with_blob(self, turn_id: str, state: dict) -> dict:
         value = dict(state)
-        if value.get("kind") in {"regular", "mesh_file"}:
+        if value.get("snapshot"):
+            # A rewind copies the content there before it uses it.
+            value["blob_path"] = str(PromptCheckpoints(self.session_dir).blob_path(str(value.get("digest"))))
+        elif value.get("kind") in {"regular", "mesh_file"}:
             value["blob_path"] = str(
                 turn_backup_dir(self.session_dir, turn_id)
                 / str(value.get("blob_ref") or "")
@@ -1193,7 +1366,7 @@ class CheckpointStore:
             ):
                 unavailable.append(path)
                 continue
-            if str(path).startswith("mesh://"):
+            if is_elsewhere(path):
                 parent_chain = []
             else:
                 try:
@@ -1310,7 +1483,7 @@ class CheckpointStore:
                 continue
             before = self._state_with_blob(turn_id, before)
             after = self._state_with_blob(turn_id, after)
-            if str(path).startswith("mesh://"):
+            if is_elsewhere(path):
                 parent_chain = []
             else:
                 try:
@@ -1411,11 +1584,9 @@ class CheckpointStore:
         transaction_id: str,
         expected_current: dict | None = None,
     ) -> str | None:
-        if str(path).startswith("mesh://"):
-            with _MESH_IO_LOCK:
-                handler = _MESH_IO_HANDLER
-            apply_fn = handler.get("apply") if isinstance(handler, dict) else None
-            if not callable(apply_fn):
+        if is_elsewhere(path):
+            apply_fn = _io_elsewhere(path, "apply")
+            if apply_fn is None:
                 raise OSError(f"mesh rewind handler unavailable for {path}")
             payload: bytes | None = None
             kind = state.get("kind")
@@ -1432,7 +1603,10 @@ class CheckpointStore:
                 payload = blob.read_bytes()
             elif kind != "mesh_absent":
                 raise OSError(f"unsupported mesh target state for {path}")
-            apply_fn(str(path), payload)
+            if str(path).startswith("machine://"):
+                apply_fn(str(path), payload, mode=str(state.get("mode") or ""))
+            else:
+                apply_fn(str(path), payload)
             return None
         target = Path(path)
         tmp_name = f".{target.name}.{transaction_id}.tmp"
@@ -1738,7 +1912,7 @@ class CheckpointStore:
         A file with two names is no ordinary file, and is not judged. The copy an apply writes first, and a file
         that was linked back from where it lay aside, are ours: their names hold the id of the transaction.
         """
-        if str(action["path"]).startswith("mesh://"):
+        if is_elsewhere(action["path"]):
             return
         for each in (transaction_id, f"{transaction_id}_rollback"):
             guard = self._sibling(action, each, "guard")
@@ -1763,7 +1937,9 @@ class CheckpointStore:
         """
         actual = self._inspect_state(action["path"])
         if self._state_matches(actual, action["rollback"]):
-            return "source"
+            # An action may change only the permissions, and then the content is that of both.
+            changed = self._state_matches(actual, action["target"]) and actual.get("mode") == action["target"].get("mode")
+            return "target" if changed and actual.get("mode") != action["rollback"].get("mode") else "source"
         if self._state_matches(actual, action["target"]):
             return "target"
         if actual.get("kind") == "absent":
@@ -2483,11 +2659,9 @@ class CheckpointStore:
             if not original:
                 continue
             try:
-                if str(original).startswith("mesh://"):
-                    with _MESH_IO_LOCK:
-                        handler = _MESH_IO_HANDLER
-                    apply_fn = handler.get("apply") if isinstance(handler, dict) else None
-                    if not callable(apply_fn):
+                if is_elsewhere(original):
+                    apply_fn = _io_elsewhere(original, "apply")
+                    if apply_fn is None:
                         continue
                     if not pre_existing:
                         apply_fn(str(original), None)
@@ -2525,13 +2699,14 @@ class CheckpointStore:
                 continue
         return restored
 
-    def list_backed_paths(self, turn_id: str) -> list[str]:
+    def list_backed_paths(self, turn_id: str, *, in_snapshots: bool = True) -> list[str]:
+        """The files a turn changed; without ``in_snapshots`` those a snapshot recorded are left out."""
         return [
             entry.get("path", "")
             for _name, entry in manifest.entries(
                 turn_manifest_path(self.session_dir, turn_id),
             )
-            if entry.get("path") and entry.get("status") != "aborted"
+            if entry.get("path") and entry.get("status") != "aborted" and (in_snapshots or "read_sequence" not in entry)
         ]
 
 

@@ -238,14 +238,21 @@ def test_cli_runs_the_full_locked_suite_and_typecheck_even_for_a_deleted_file(tm
 
 def test_cli_shared_sources_also_keep_their_existing_web_checks(tmp_path):
     files = _write(tmp_path, {
-        "apps/web/lib/keybindings/core.ts": "",
+        "apps/cli/src/ui/keys.ts": "import { table } from '../../../web/lib/keybindings/core';\n"
+                                   "import type { Row } from '../../../web/lib/chat/transcript/model/rows.ts';\n"
+                                   "import { gone } from '../../../web/lib/gone.ts';",
+        "apps/cli/tests/pulls.test.ts": "import { pulls } from '../../web/lib/git/pull-requests.ts';",
+        "apps/web/lib/keybindings/core.ts": "import actions from '../../../../openprogram/state/user/keybinding_actions.json';\n"
+                                            "import { vim } from '@/lib/vim/vim';",
         "apps/web/lib/vim/vim.ts": "",
+        "apps/web/lib/page-only.ts": "",
         "apps/web/lib/chat/transcript/model/rows.ts": "",
+        "apps/web/lib/git/pull-requests.ts": "",
         "apps/web/tests/keys.test.mjs": "import '../lib/keybindings/core.ts';",
         "openprogram/state/user/keybinding_actions.json": "{}",
     })
     for change in ("apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
-                   "apps/web/lib/chat/transcript/model/rows.ts",
+                   "apps/web/lib/chat/transcript/model/rows.ts", "apps/web/lib/git/pull-requests.ts",
                    "openprogram/state/user/keybinding_actions.json"):
         selection = select([change], tmp_path, files)
         assert CLI_TEST in commands(selection, tmp_path) and not selection.uncovered
@@ -253,6 +260,11 @@ def test_cli_shared_sources_also_keep_their_existing_web_checks(tmp_path):
             assert selection.typecheck == [change]
         if change.endswith("core.ts"):
             assert "apps/web/tests/keys.test.mjs" in selection.web_tests
+
+
+    deleted = select(["apps/web/lib/gone.ts"], tmp_path, files)
+    assert CLI_TEST in commands(deleted, tmp_path)
+    assert CLI_TEST not in commands(select(["apps/web/lib/page-only.ts"], tmp_path, files), tmp_path)
 
 
 def test_cli_only_command_can_run_without_python_or_web_tests(tmp_path, monkeypatch, capsys):

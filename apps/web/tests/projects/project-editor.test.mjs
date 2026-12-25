@@ -11,7 +11,7 @@ installLoader({
     "/lib/session-store/session-scope.tsx": 'export const useOptionalScopedSessionId=()=>globalThis.projectScopedSession ?? null;',
     "/components/ui/popover.tsx": 'export const Popover=({children})=>children;export const PopoverTrigger=Popover;export const PopoverContent=()=>null;',
     "/components/ui/tooltip.tsx": 'export const HoverTip=({children})=>children; export const TipBody=()=>null;',
-    "/lib/session-store/index.ts": 'import {useSyncExternalStore} from "react"; export const useSessionStore=selector=>useSyncExternalStore(fn=>{globalThis.projectStoreListeners.add(fn);return()=>globalThis.projectStoreListeners.delete(fn);},()=>selector(globalThis.projectStore));useSessionStore.getState=()=>globalThis.projectStore;',
+    "/lib/session-store/index.ts": 'import {useSyncExternalStore} from "react"; export const COMPOSER_NEW_KEY="__new__"; export const useSessionStore=selector=>useSyncExternalStore(fn=>{globalThis.projectStoreListeners.add(fn);return()=>globalThis.projectStoreListeners.delete(fn);},()=>selector(globalThis.projectStore));useSessionStore.getState=()=>globalThis.projectStore;',
     "/lib/net/ws/ws-request.ts": 'export const wsRequest=(...args)=>globalThis.projectRequest(...args);export const wsListen=()=>()=>{};export const wsFire=()=>true;',
     "/@radix-ui/react-dropdown-menu/": `import {createElement as h,createContext,useContext,useState,cloneElement} from "react";
       const C=createContext(null);
@@ -55,13 +55,14 @@ test('project menus open, pin, edit, create and rename sections without altering
   const values=new Map();window.localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
   const {ProjectMenu,ProjectSectionHeading}=await import('../../components/sidebar/projects/project-menu.tsx');
   const {getRecentsView}=await import('../../lib/prefs/recents-view.ts');
-  const host=document.createElement('div');document.body.append(host);const root=createRoot(host);let opened=0,newChats=0;
+  const host=document.createElement('div');document.body.append(host);const root=createRoot(host);let opened=0,newChats=0,boards=0;
   const project={id:'p',name:'Project',path:'/main'};
-  await act(async()=>root.render(h(ProjectMenu,{project,onOpen:()=>opened++,onNewSession:()=>newChats++,onSaved:()=>{},children:trigger=>h('div',{'data-header':true},'Project',trigger)})));
+  await act(async()=>root.render(h(ProjectMenu,{project,onOpen:()=>opened++,onOpenBoard:()=>boards++,onNewSession:()=>newChats++,onSaved:()=>{},children:trigger=>h('div',{'data-header':true},'Project',trigger)})));
   async function context(){await act(async()=>host.querySelector('[data-header]').dispatchEvent(new Event('contextmenu',{bubbles:true,cancelable:true})));}
   async function click(label){const el=[...host.querySelectorAll('button')].find(b=>b.textContent===label);assert.ok(el,label+host.textContent);await act(async()=>el.dispatchEvent(new Event('click',{bubbles:true})));}
   await context();assert.equal(host.querySelector('[aria-haspopup="menu"]').getAttribute("data-state"),"open");assert.ok(host.querySelector('[role="menu"]'));await click('Open project');assert.equal(opened,1);assert.equal(host.querySelector('[aria-haspopup="menu"]').getAttribute('data-state'),'closed');
   await context();await click('New chat');assert.equal(newChats,1);
+  await context();await click('Open board');assert.equal(boards,1);
   await context();await click('Pin');assert.deepEqual(getRecentsView().pinnedProjects,['p']);
   await context();await click('Unpin');assert.deepEqual(getRecentsView().pinnedProjects,[]);
   await context();await click('Edit project');assert.ok(host.querySelector('form'));await click('Cancel');

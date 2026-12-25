@@ -914,7 +914,7 @@ def test_who_waits_for_the_execution_reads_an_announced_turn(
         monkeypatch.setattr(dispatch, "deliver", deliver)
         monkeypatch.setattr(h.store, "get_command", lambda cid: cmd if cid == cmd.command_id else get_command(cid))
         answer, _code = routes._cross_send_sync(
-            {"to": h.session_id, "message": "one more thing", "timeout": 10, "steer": True}
+            {"to": h.session_id, "message": "one more thing", "timeout": 10, "steer": True}, {}
         )
         assert answer["steered"] is True
     assert answer["reply"] == "the answer"

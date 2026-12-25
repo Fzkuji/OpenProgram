@@ -19,7 +19,8 @@ export class Terminal {
   onData(cb) { this.dataHandler = cb; return { dispose() {} }; }
   onSelectionChange() { return { dispose() {} }; }
   attachCustomKeyEventHandler(handler) { this.keyHandler = handler; }
-  write(data) { this.written.push(data); }
+  write(data, done) { this.written.push(data); done?.(); }
+  resize(cols, rows) { this.cols = cols; this.rows = rows; }
   writeln(line) { this.written.push(line + "\\n"); }
   clear() { this.cleared += 1; }
   focus() {}
@@ -39,14 +40,18 @@ export const ContextMenuSeparator = () => h("hr");
 `;
 
 installLoader({
-  replace: { "/components/ui/context-menu.tsx": CONTEXT_MENU },
+  replace: {
+    "/components/ui/context-menu.tsx": CONTEXT_MENU,
+    "/components/center-tabs/pages/terminal-shell-menu.tsx":
+      "export const TerminalShellMenu = ({ current, preset }) => `shell:${preset === 'claude' ? 'Claude Code' : current}`;",
+  },
   stubs: {
     "@/lib/i18n": STUBS.i18n,
     "@xterm/xterm": XTERM,
     "@xterm/addon-fit": "export class FitAddon { fit() {} }",
     "@/lib/desktop/desktop-bridge": [
       "export const desktopBridge = () => globalThis.__bridge ?? null;",
-      "export const desktopTerminalId = (bridge, preset) => `terminal:${bridge.windowId}:${preset}`;",
+      "export const desktopTerminalId = (bridge, preset, tab) => `terminal:${bridge.windowId}:${preset}${tab ? `:${tab}` : ''}`;",
     ].join("\n"),
     "@/lib/files/files-shared": "export const useCurrentProject = () => globalThis.__project;",
     "@/components/solar-icons": "export const SolarIcon = () => null;",
@@ -66,6 +71,7 @@ globalThis.getComputedStyle = (element) => ({
 
 const { createElement } = await import("react");
 const { TerminalPage } = await import("@/components/center-tabs/pages/terminal-page");
+const { useMachines } = await import("@/lib/machines/store");
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -81,7 +87,7 @@ Object.defineProperty(globalThis.navigator, "clipboard", {
   },
 });
 
-function fakeApi({ startResult = { ok: true, pid: 4321 } } = {}) {
+function fakeApi({ startResult = { ok: true, pid: 4321 }, extra = {} } = {}) {
   const calls = { start: [], write: [], resize: [], stop: [] };
   let emit = () => {};
   return {
@@ -92,16 +98,17 @@ function fakeApi({ startResult = { ok: true, pid: 4321 } } = {}) {
       write: (id, data) => calls.write.push([id, data]),
       resize: (id, cols, rows) => calls.resize.push([id, cols, rows]),
       stop: (id) => calls.stop.push(id),
+      ...extra,
       onData: (cb) => { emit = cb; return () => { emit = () => {}; }; },
     },
   };
 }
 
-async function mount({ preset = "shell", project = { path: "/work/repo" }, ...options } = {}) {
+async function mount({ preset = "shell", project = { path: "/work/repo" }, props = {}, ...options } = {}) {
   const terminal = fakeApi(options);
   globalThis.__bridge = { windowId: "w1", terminal: terminal.api };
   globalThis.__project = project;
-  const view = await render(createElement(TerminalPage, { preset }));
+  const view = await render(createElement(TerminalPage, { preset, ...props }));
   await view.act(async () => { await flush(); await flush(); });
   return { view, terminal, xterm: globalThis.__terminals.at(-1) };
 }
@@ -139,6 +146,38 @@ describe("starting", () => {
     await view.unmount();
   });
 
+  test("a project in WSL starts in its distribution, once the machines are known", async () => {
+    useMachines.getState().setSnapshot({ kinds: [], items: [
+      { id: "ubuntu", name: "Ubuntu", enabled: true, connection: { kind: "wsl", label: "WSL distribution", where: "Ubuntu-24.04", known: true, distro: "Ubuntu-24.04" }, shell: { remote_files: true, instance_scope: "machine" } },
+    ] });
+    const { view, terminal } = await mount({ project: { path: "/home/me/app", is_default: false, machine_id: "ubuntu" } });
+    assert.deepEqual(terminal.calls.start, [{ id: "terminal:w1:shell", cwd: "/home/me/app", wsl: "Ubuntu-24.04", preset: "shell", cols: 80, rows: 24 }]);
+    assert.match(view.container.textContent, /Ubuntu-24\.04:\/home\/me\/app/);
+    await view.unmount();
+    const chosen = await mount({ project: { path: "/home/me/app", is_default: false, machine_id: "ubuntu" }, props: { tab: "a1", shell: "git-bash" } });
+    const [start] = chosen.terminal.calls.start;
+    assert.deepEqual([start.shell, start.wsl, start.cwd], ["git-bash", undefined, undefined], "a shell of this computer starts in its home folder");
+    assert.match(chosen.view.container.textContent, /Home directory/);
+    await chosen.view.unmount();
+    const own = await mount({ project: { path: "/home/me/app", is_default: false, machine_id: "ubuntu" }, props: { tab: "a2", shell: "wsl:Ubuntu-24.04" } });
+    assert.deepEqual([own.terminal.calls.start[0].wsl, own.terminal.calls.start[0].cwd], ["Ubuntu-24.04", "/home/me/app"],
+      "the distribution's own shell starts in the project's folder");
+    await own.view.unmount();
+  });
+
+  test("a project on an SSH host or another computer starts in the home directory here", async () => {
+    useMachines.getState().setSnapshot({ kinds: [], items: [
+      { id: "devbox", name: "Dev box", enabled: true, connection: { kind: "ssh", label: "SSH host", where: "me@devbox", known: true }, shell: { remote_files: true, instance_scope: "machine" } },
+      { id: "studio", name: "Studio", enabled: true, connection: { kind: "openprogram", label: "OpenProgram", where: "studio", known: true } },
+      { id: "box", name: "Box", enabled: true, connection: { kind: "docker", label: "Docker", where: "ubuntu", known: true }, shell: { remote_files: false, instance_scope: "conversation" } },
+    ] });
+    for (const [machine_id, cwd] of [["devbox", undefined], ["studio", undefined], ["gone", undefined], ["box", "/home/me/app"]]) {
+      const { view, terminal } = await mount({ project: { path: "/home/me/app", is_default: false, machine_id } });
+      assert.equal(terminal.calls.start[0].cwd, cwd, machine_id);
+      await view.unmount();
+    }
+  });
+
   test("with no project the process starts in the home directory", async () => {
     const { view, terminal } = await mount({ project: null });
     assert.equal(terminal.calls.start[0].cwd, undefined);
@@ -150,7 +189,7 @@ describe("starting", () => {
     const { view, xterm } = await mount({ startResult: { ok: false, error: "spawn_failed" } });
     assert.equal(statusText(view.container), "Error");
     assert.equal(xterm.options.disableStdin, true);
-    assert.ok(xterm.written.includes("Terminal unavailable: spawn_failed\n"));
+    assert.ok(xterm.written.includes("The terminal is not available (spawn_failed).\n"));
     await view.unmount();
   });
 
@@ -262,6 +301,63 @@ describe("process lifetime", () => {
     await view.unmount();
     assert.equal(xterm.disposed, true);
     assert.deepEqual(terminal.calls.stop, []);
+  });
+});
+
+describe("text from before a restart", () => {
+  const history = async () => ({ ok: true, platform: "linux", runs: [{ text: "$ ls\r\n", cols: 100, rows: 30, ended_at: 1 }] });
+
+  test("it is written before the new program starts, with a line that the old one has ended", async () => {
+    const { view, terminal, xterm } = await mount({ extra: { history } });
+    assert.equal(xterm.written[0], "$ ls\r\n");
+    assert.match(xterm.written[1], /The program above has ended/);
+    assert.equal(terminal.calls.start.length, 1);
+    assert.equal(statusText(view.container), "Running");
+    await view.unmount();
+  });
+
+  test("Clear and Restart drop it", async () => {
+    const forgotten = [];
+    const { view } = await mount({ extra: { history, forget: (id) => forgotten.push(id) } });
+    await view.act(() => button(view.container, "Clear terminal").click());
+    await view.act(async () => { button(view.container, "Restart process").click(); await flush(); await flush(); });
+    assert.deepEqual(forgotten, ["terminal:w1:shell", "terminal:w1:shell"]);
+    await view.unmount();
+  });
+});
+
+describe("the shell of a tab", () => {
+  test("a further tab starts its own shell and shows the one that runs", async () => {
+    const { view, terminal } = await mount({
+      props: { tab: "a1", shell: "git-bash" },
+      startResult: { ok: true, pid: 5, shell: { id: "git-bash", label: "Git Bash" } },
+      extra: { shells: async () => ({ ok: true, shells: [], default_shell: null }) },
+    });
+    assert.deepEqual(terminal.calls.start, [
+      { id: "terminal:w1:shell:a1", cwd: "/work/repo", preset: "shell", shell: "git-bash", cols: 80, rows: 24 },
+    ]);
+    assert.match(view.container.textContent, /shell:Git Bash/);
+    await view.unmount();
+  });
+
+  test("the header names the folder the shell started in, also one from before a restart", async () => {
+    const extra = { shells: async () => ({ ok: true, shells: [], default_shell: null }) };
+    const { view } = await mount({ extra, startResult: { ok: true, start_cwd: "/work/repo/src", shell: { id: "/bin/zsh", label: "zsh" } } });
+    assert.match(view.container.textContent, /\/work\/repo\/src/);
+    await view.unmount();
+    const wsl = await mount({ extra, startResult: { ok: true, start_cwd: "/srv", shell: { id: "wsl:Debian", label: "WSL: Debian" } } });
+    assert.match(wsl.view.container.textContent, /Debian:\/srv/);
+    await wsl.view.unmount();
+  });
+
+  test("the Claude Code tab offers its shell where the App can keep the choice", async () => {
+    const shells = async () => ({ ok: true, shells: [], default_shell: null });
+    const { view } = await mount({ preset: "claude", extra: { shells, setClaudeShell: async () => ({ ok: true }) } });
+    assert.match(view.container.textContent, /shell:Claude Code/);
+    await view.unmount();
+    const older = await mount({ preset: "claude", extra: { shells } });
+    assert.doesNotMatch(older.view.container.textContent, /shell:/);
+    await older.view.unmount();
   });
 });
 

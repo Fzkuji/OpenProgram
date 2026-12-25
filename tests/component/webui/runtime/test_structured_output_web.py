@@ -4,7 +4,7 @@ import asyncio
 import json
 
 from fastapi import FastAPI
-from tests.support.owner_client import owner_client
+from tests.support.owner_client import OWNER_SCOPE, owner_client
 
 from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 from tests.support.thread_scope import fake_threads_started_by
@@ -19,6 +19,8 @@ SCHEMA = {
 
 
 class FakeWebSocket:
+    scope = OWNER_SCOPE
+
     def __init__(self):
         self.frames = []
 
@@ -138,7 +140,7 @@ def test_function_http_preflights_schema_and_keeps_async_ack(monkeypatch):
     routes_chat.register(app)
     seen = {}
 
-    def run(name, kwargs, session_id, anchor_msg_id=None, response_format=None):
+    def run(name, kwargs, session_id, anchor_msg_id=None, response_format=None, authority=None):
         seen.update(name=name, kwargs=kwargs, response_format=response_format)
         return {"session_id": "s1", "msg_id": "m1"}
 
@@ -190,6 +192,7 @@ def test_function_http_forwards_pending_project_before_dispatch(monkeypatch):
         anchor_msg_id=None,
         response_format=None,
         project_id=None,
+        authority=None,
     ):
         seen.update(project_id=project_id)
         return {"session_id": "s1", "msg_id": "m1"}

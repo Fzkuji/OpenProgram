@@ -567,6 +567,25 @@ def _ps_text_names(text: str, seconds: int) -> bool:
     return (offset + 1) % 900 <= 2
 
 
+def process_identity(pid: int | None) -> str | None:
+    """Read birth identity only; recorded PIDs are never used to send signals.
+
+    Compare it with :func:`same_start`: records written
+    by earlier versions hold the text ``ps`` printed instead.
+    """
+    if not pid:
+        return None
+    token = process_start_token(pid)
+    if token and _sys.platform.startswith("linux"):
+        # Linux counts from the computer's start, and a record outlives that.
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as boot:
+                return f"{token}:{boot.read().strip()}"
+        except OSError:
+            pass
+    return token
+
+
 def same_start(recorded: str | None, current: str | None) -> bool:
     """Whether a recorded start token and one read now name the same start.
 

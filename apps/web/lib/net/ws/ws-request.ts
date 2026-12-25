@@ -575,7 +575,7 @@ function requestId(): string {
 }
 
 const CORRELATED_ACTIONS = new Set([
-  "project_file_tree", "project_file_search", "project_file_read",
+  "project_file_tree", "project_file_search", "project_text_search", "project_file_read",
     "project_file_info", "project_folder_size",
   "project_file_operation_status",
   "turn_operation_status",
@@ -584,6 +584,10 @@ const CORRELATED_ACTIONS = new Set([
   "review_scope", "review_file_diff",
   "turn_history_state", "revert_turn", "reapply_turn",
   "git_folder_status", "git_folder_pull_request",
+  "git_pull_requests", "git_pull_request", "git_pull_request_comment",
+  "git_pull_request_thread", "git_pull_request_merge", "git_pull_request_repair",
+  "git_pull_request_prepare", "git_pull_request_review", "git_pull_request_ready", "git_pull_request_update",
+  "git_pull_request_changes", "git_pull_request_edit", "git_pull_request_state",
 ]);
 
 type FrameHandler = (frame: WsFrame) => void;

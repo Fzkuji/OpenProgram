@@ -1,8 +1,8 @@
 """The file tools take the paths a command prints in Git Bash, and no walk enters a directory link."""
 from __future__ import annotations
 
+import importlib
 import os
-import shutil
 from pathlib import Path
 
 import pytest
@@ -38,7 +38,8 @@ def project(tmp_path) -> Path:
 
 @pytest.fixture
 def without_rg(monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None)
+    for name in ("grep", "glob"):
+        monkeypatch.setattr(importlib.import_module(f"openprogram.programs.tools.files.{name}"), "ripgrep", lambda: None)
 
 
 @windows
@@ -54,7 +55,7 @@ def test_a_file_named_as_git_bash_prints_it_is_written_read_and_edited(project):
 
 
 @windows
-def test_the_file_tools_and_a_command_mean_the_same_tmp(tmp_path):
+def test_the_file_tools_and_a_command_mean_the_same_tmp(allow_writes_below):
     from openprogram.host._platform import command_shell
     from openprogram.host._platform.process_ownership import run_with_deadline
     from openprogram.runtime.permissions.modes import PermissionRules
@@ -70,11 +71,12 @@ def test_the_file_tools_and_a_command_mean_the_same_tmp(tmp_path):
     folder = bash("mktemp -d /tmp/openprogram-test-XXXXXX")
     try:
         assert folder.startswith("/tmp/")
+        native = bash(f"cygpath -w {folder}")
+        allow_writes_below(native)
         bash(f"printf 'from bash' > {folder}/a.txt")
         assert "from bash" in read_file(f"{folder}/a.txt")
         assert write_file(f"{folder}/b.txt", "from write").startswith("Wrote")
         assert bash(f"cat {folder}/b.txt") == "from write"
-        native = bash(f"cygpath -w {folder}")
         for rule in ("read(/tmp/**)", f"read({native}\\**)"):
             for called in (f"{folder}/a.txt", f"{native}\\a.txt"):
                 for behavior in ("deny", "ask", "allow"):

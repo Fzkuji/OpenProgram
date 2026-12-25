@@ -96,7 +96,7 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tr><th scope="row">When</th><td>What lies outside one window: the desktop, the menu bar, system dialogs, drags across windows, and windows that ignore background input. For one application, <code translate="no">type="window"</code> works without taking your pointer.</td></tr>
 <tr><th scope="row">Pixels only</th><td><code translate="no">get_state</code> is a screenshot of one display, the main one without <code translate="no">display</code>. <code translate="no">x</code>,<code translate="no">y</code> are pixels of the last screenshot of that display; every acting call returns a new one.</td></tr>
 <tr><th scope="row">Actions</th><td><code translate="no">click</code>, <code translate="no">type_text</code>, <code translate="no">press_key</code>, <code translate="no">scroll</code>, <code translate="no">drag</code>, <code translate="no">hover</code>, <code translate="no">wait</code>, plus <code translate="no">list_displays</code>, <code translate="no">zoom</code> and <code translate="no">paste</code></td></tr>
-<tr><th scope="row">Real input</th><td>The pointer moves where you see it, and keys and text go to the front application. A call holds this computer: other calls on it wait.</td></tr>
+<tr><th scope="row">Real input</th><td>The pointer moves where you see it, and keys and text go to the front application. A call holds this computer: other calls on it wait. If OpenProgram ends unexpectedly in the middle of a step, the keys and buttons it holds down are released.</td></tr>
 <tr><th scope="row">Left out</th><td>Applications you refused and OpenProgram's windows are not in the screenshots, and a step on them is refused (OpenProgram's are allowed in Bypass permissions)</td></tr>
 </tbody>
 </table>
@@ -239,7 +239,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">On the other computer</th><td>Turn on <strong>Settings → Devices → This computer → Let paired devices operate this computer</strong>. It is off by default; until then each call fails and says where to turn it on.</td></tr>
+<tr><th scope="row">On the other computer</th><td>Turn on <strong>Settings → Permissions → Let paired devices operate this computer</strong>. It is off by default; until then each call fails and says where to turn it on.</td></tr>
 <tr><th scope="row">Its rules apply</th><td>Its whole screen stays off unless turned on there, its system permissions apply, and its own computer use rules apply: a rule that denies or asks refuses the call, since nobody there is asked.</td></tr>
 <tr><th scope="row">Here</th><td>You are asked once per application, screen or browser, with a key that names the computer: <code translate="no">studio window safari</code>, <code translate="no">studio screen</code>, <code translate="no">studio browser chrome</code>.</td></tr>
 <tr><th scope="row">When it fails</th><td>Offline: answered at once, nothing sent. Revoked there: pair again. An older OpenProgram there: update it.</td></tr>
@@ -254,6 +254,7 @@ computer_use(device="lab", type="screen", action="click", args={"x": 640, "y": 4
 <tr><th scope="row"><code translate="no">type="screen"</code></th><td>For the whole screen of this computer: <code translate="no">screen</code>. <code translate="no">list_displays</code> never asks.</td></tr>
 <tr><th scope="row"><code translate="no">type="browser", app="chrome"</code></th><td>Per browser: <code translate="no">browser chrome</code>, <code translate="no">browser safari</code>, <code translate="no">browser firefox</code>, …</td></tr>
 <tr><th scope="row"><code translate="no">type="browser"</code></th><td>Nothing, except <code translate="no">upload_file</code>, which asks each time, or in Auto is reviewed each time</td></tr>
+<tr><th scope="row">A website, in any browser</th><td>Nothing until you set it to Ask or Block, or turn on the question for sign-in and payment pages: <a href="permissions.html#websites">Websites</a></td></tr>
 <tr><th scope="row"><code translate="no">device="lab", type="screen"</code></th><td>Nothing. Its key, <code translate="no">lab screen</code>, lets your own rules deny it.</td></tr>
 <tr><th scope="row"><code translate="no">device="studio"</code>, a paired computer</th><td>As on this computer, with the device in the key: <code translate="no">studio window safari</code>, <code translate="no">studio screen</code>, <code translate="no">studio browser chrome</code>. Listing never asks.</td></tr>
 </tbody>
@@ -286,7 +287,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 </details>
 <p>An interrupted step does not hold up the next. The model is told its outcome is unknown, looks at the screen and goes on; the step stays in Activity.</p>
 <h2 id="system-access">System access</h2>
-<p>Settings → Devices → This computer shows live desktop access on the execution computer; <code translate="no">openprogram doctor</code>, TUI <code translate="no">/doctor</code> and <code translate="no">GET /api/system/access</code> expose the same checks. Viewing them requests nothing. Missing access does not stop ordinary chat or upgrades.</p>
+<p>Settings → Permissions shows live desktop access on the execution computer; <code translate="no">openprogram doctor</code>, TUI <code translate="no">/doctor</code> and <code translate="no">GET /api/system/access</code> expose the same checks. Viewing them requests nothing. Missing access does not stop ordinary chat or upgrades.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Platform</th><th scope="col">Rule</th></tr></thead>
 <tbody>
@@ -369,6 +370,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <tr><th scope="row"><code translate="no">computer_use.refused_apps</code></th><td>Your list of names or bundle ids; on Windows, the program (<code translate="no">chrome</code>), its Start menu name (<code translate="no">Google Chrome</code>) or its application id</td></tr>
 <tr><th scope="row">System sign-in and credential windows</th><td>Refused in every mode and left out of screenshots: on macOS Keychain Access, Passwords, the login window and system password prompts; on Windows the Windows Security prompt, User Account Control, the sign-in and lock screens, and the stored credentials windows</td></tr>
 <tr><th scope="row"><code translate="no">computer_use.refuse_password_fields</code></th><td>Stops typing into password fields</td></tr>
+<tr><th scope="row">A sign-in page in the built-in browser</th><td>You fill it in on a <a href="protected-input.html">protected form</a>; the agent sees only that it was done</td></tr>
 <tr><th scope="row">WeChat and Telegram channels, plan mode</th><td>Tool not offered</td></tr>
 </tbody>
 </table>

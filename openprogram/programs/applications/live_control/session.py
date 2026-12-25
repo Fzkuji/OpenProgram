@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,14 +16,16 @@ import uuid
 
 _log = logging.getLogger(__name__)
 
+from . import host
 from .commands import Command
 from .decider import Decider, is_for_me as is_for_me_question, resolve_decider
 from .elements import ElementTracker
-from .executor import InputMode, LiveExecutor
+from .executor import InputMode
 from .frames import Frame, FrameRing
 from .killswitch import KillSwitch, PhysicalInputMonitor, SYNTHETIC_EVENT_TAGS
 from .macos_capture import ScreenStream
 from .planner import LivePlanner, PlanResult, PlannerConfig
+from .programs import Program, ProgramApprovals
 from .gemini_live import GeminiLiveBackend, is_gemini_realtime_model
 from .realtime import GatewayRealtimeBackend, RealtimeBackend, RealtimeLiveSession
 from .safety import SafetyGate, Verdict
@@ -32,8 +35,18 @@ TOPIC = "live_control"
 SessionState = Literal["idle", "connecting", "listening", "thinking", "working", "confirming", "paused", "stopped", "error"]
 TransportMode = Literal["cascaded", "realtime"]
 DEFAULT_CONFIRM_TIMEOUT_S = 15.0
+# The question about a program is read and thought about; a single step's confirmation is expected.
+PROGRAM_CONFIRM_TIMEOUT_S = 60.0
+# How long a session goes on without the window that shows it. A page that reloads is back within a few seconds.
+UNWATCHED_SECONDS = 20.0
+# The hand that has just pressed Allow, Resume or Send is still on the mouse: its last movement takes nothing over.
+HAND_LEAVES_SECONDS = 1.0
 ANNOTATION_TTL_S = 8.0
 MAX_RETAINED_STOPPED_SESSIONS = 5
+
+
+_NO_INPUT_MONITOR = ("OpenProgram cannot hear the mouse and the keyboard on this computer, so it could not give way "
+                     "when you take over. Restart OpenProgram, or continue without the real pointer.")
 
 
 class LiveControlError(RuntimeError):
@@ -96,6 +109,7 @@ class LiveControlSession:
         drive_consent: bool = False,
         realtime_model: str | None = None,
         ambient_filter: bool = False,
+        conversation: str = "",
         confirm_timeout_s: float = DEFAULT_CONFIRM_TIMEOUT_S,
         capture_fn=None,
         stream_fn=None,
@@ -160,9 +174,20 @@ class LiveControlSession:
         self._executing_cmd = False
         self._pending_mode_switch: tuple[InputMode, bool | None] | None = None
         self._needs_drive: dict[str, Any] | None = None
+        self._notice: dict[str, Any] | None = None
+        self._control: dict[str, Any] | None = None
+        self._unwatched_timer: asyncio.TimerHandle | None = None
+        # Cleared while no window shows the session; the next step waits for one.
+        self._watched = asyncio.Event()
+        self._watched.set()
+        # On Windows a border marks the display for as long as the session is on.
+        self._border = host.windows()
+        self._first_frame: list[float] | None = None
+        self._takeover_from = 0.0
+        self._ending: asyncio.Task[None] | None = None
 
         self.elements = elements if elements is not None else ElementTracker(target_app=self.target_app)
-        self.executor = LiveExecutor(
+        self.executor = host.executor(
             mode=mode,
             target_app=self.target_app,
             drive_consent=drive_consent,
@@ -171,11 +196,18 @@ class LiveControlSession:
             should_stop=lambda: self.killswitch.tripped or self.state in ("paused", "stopped"),
             elements=self.elements,
         )
+        self.programs = ProgramApprovals(conversation)
+        self.executor.programs = self.programs
+        self.executor.ask_program = self._ask_program
+        self.executor.on_notice = self._on_notice
+        self.executor.watched = self._watched.wait
         self.gate = SafetyGate(
             self.decider,
             confirm=self._request_confirmation,
             live=(mode != "dry-run"),
         )
+        self.gate.elements = self.elements
+        self.executor.on_holds_ended = self.gate.held.clear
         self.planner = LivePlanner(
             model_ref=self.planner_model,
             ring=self.ring,
@@ -205,9 +237,12 @@ class LiveControlSession:
         self.input_monitor = PhysicalInputMonitor(
             self.killswitch,
             on_takeover=self._on_takeover,
-            watch_takeover=lambda: self.mode == "drive" and self.state in ("thinking", "working", "confirming"),
+            # Not while a question is open: nothing is sent then, and the mouse is needed to answer it.
+            watch_takeover=lambda: (self.mode == "drive" and self.state in ("thinking", "working")
+                                    and time.monotonic() >= self._takeover_from),
             is_synthetic=lambda tag: tag in SYNTHETIC_EVENT_TAGS,
         )
+        self.executor.quiet_seconds = self.input_monitor.quiet_seconds
         self._start_input_tap = start_input_tap
         self._realtime_backend = realtime_backend
 
@@ -279,11 +314,22 @@ class LiveControlSession:
             ]
             return list(self._annotations)
 
+    def _display_frame(self) -> list[float] | None:
+        """The display in use before the first picture of it."""
+        if not self._border:
+            return None
+        found = host.display_frame(self.display_id, self.target_app)
+        return [float(part) for part in found] if found is not None else None
+
     def _broadcast_overlay(self, *, active: bool | None = None) -> None:
         anns = self._prune_annotations()
         is_active = self._overlay_active if active is None else active
+        is_active = is_active or self._border and self.state != "stopped"
+        first_frame = self._first_frame
         if not is_active and not anns:
             frame = None
+        elif self.ring.newest() is None and first_frame is not None:
+            frame = first_frame
         else:
             newest = self.ring.newest()
             if newest is not None and newest.logical_size is not None:
@@ -306,10 +352,12 @@ class LiveControlSession:
             "buttons": None,
             "occluders": [],
             "glow": self.mode == "drive",
+            **({"border": True} if self._border else {}),
             "annotations": anns,
             "companionState": self.state,
             "at": time.time(),
         }
+        self._control = control_data if control_data["active"] else None
         try:
             from openprogram.host import runtime_facts
             runtime_facts.broadcast({"type": "native.control", "data": control_data})
@@ -357,8 +405,13 @@ class LiveControlSession:
         return self.state in ("thinking", "working", "confirming")
 
     def _on_captured_frame(self, frame: Frame) -> None:
-        if self.state != "stopped":
-            self.elements.request_refresh(frame)
+        if self.state == "stopped":
+            return
+        self.elements.request_refresh(frame)
+        shown = (self._control or {}).get("frame")
+        if self._border and (shown is None or tuple(shown[:2]) != tuple(frame.origin)):
+            # The first picture, or the work moved to another display: the border goes with it.
+            self._broadcast_overlay()
 
     def _format_overlay_context(self, frame: Frame) -> str | None:
         items = self._prune_annotations()
@@ -683,6 +736,27 @@ class LiveControlSession:
             if loop is not None and not loop.is_closed():
                 loop.create_task(self.stop(reason="voice_command"))
 
+    def _hand_leaves(self) -> None:
+        self._takeover_from = time.monotonic() + HAND_LEAVES_SECONDS
+
+    def _on_notice(self, code: str, app: str) -> None:
+        """A step the user has to know about: what was not done, and why."""
+        notice = {"code": code, "app": app, "at": time.time()}
+        with self._lock:
+            self._notice = notice
+        self._signal("notice", **notice)
+
+    async def _ask_program(self, program: Program) -> bool:
+        """Ask the user before the first step in a program."""
+        allowed = await self._request_confirmation(
+            Command("open", {}, program.name),
+            Verdict("confirm", f"Let Live Control operate {program.name}?"),
+            program=program,
+        )
+        if not allowed and self._can_confirm():
+            self.programs.answer(program, False)
+        return allowed
+
     def _confirm_target_app(self) -> str:
         if self.target_app:
             return self.target_app
@@ -693,20 +767,14 @@ class LiveControlSession:
 
     def _is_own_window_at(self, point: tuple[float, float]) -> bool:
         try:
-            from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
-
-            owner = MacScreen().owner_at(point)
-            return bool(owner is not None and owner.own)
+            return host.own_window_at(point)
         except Exception:
             _log.debug("owner_at check failed during confirmation", exc_info=True)
             return False
 
     def _is_hud_focused(self) -> bool:
         try:
-            from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
-
-            owner = MacScreen().front()
-            return bool(owner is not None and owner.own)
+            return host.own_window_in_front()
         except Exception:
             _log.debug("front app check failed during confirmation", exc_info=True)
             return False
@@ -721,16 +789,21 @@ class LiveControlSession:
         if not ok:
             raise LiveControlError(message, code=code, status_code=403)
 
-    async def _request_confirmation(self, cmd: Command, verdict: Verdict) -> bool:
+    async def _request_confirmation(self, cmd: Command, verdict: Verdict, *, program: Program | None = None) -> bool:
         confirm_id = "cfm_" + uuid.uuid4().hex[:10]
         loop = asyncio.get_running_loop()
         owner = asyncio.current_task()
         if owner is None:
             return False
-        decision = _ConfirmationDecision(owner, loop.time() + self.confirm_timeout_s)
-        deadline = time.time() + self.confirm_timeout_s
+        timeout_s = self.confirm_timeout_s if program is None else PROGRAM_CONFIRM_TIMEOUT_S
+        decision = _ConfirmationDecision(owner, loop.time() + timeout_s)
+        deadline = time.time() + timeout_s
         shown_at = self.input_monitor._clock()
-        app_name = self._confirm_target_app()
+        app_name = self._confirm_target_app() if program is None else program.name
+        about = {"code": verdict.code, "detail": verdict.detail[:120]} if program is None else {
+            "kind": "program",
+            "can_always": bool(await asyncio.to_thread(self.programs.rule, program)),
+        }
         entry = {
             "id": confirm_id,
             "command": cmd.raw,
@@ -739,8 +812,10 @@ class LiveControlSession:
             "risk": verdict.risk,
             "shown_at": shown_at,
             "deadline_at": deadline,
-            "timeout_s": self.confirm_timeout_s,
+            "timeout_s": timeout_s,
             "decision": decision,
+            "about": about,
+            "program": program,
         }
         with self._lock:
             if not self._can_confirm() or not decision.active():
@@ -758,8 +833,9 @@ class LiveControlSession:
                 app=app_name,
                 reason=verdict.reason,
                 risk=verdict.risk,
-                timeout_s=self.confirm_timeout_s,
+                timeout_s=timeout_s,
                 deadline_at=deadline,
+                **about,
             )
             self._broadcast_overlay()
             try:
@@ -771,6 +847,13 @@ class LiveControlSession:
                 pass
             with self._lock:
                 approved = decision.approved and epoch == self._confirmation_epoch and self._can_confirm()
+            if approved:
+                self._hand_leaves()
+            if approved and program is not None:
+                if entry.get("always"):
+                    await asyncio.to_thread(self.programs.always_allow, program)
+                else:
+                    self.programs.answer(program, True)
         finally:
             with self._lock:
                 if self._pending_confirms.get(confirm_id) is entry:
@@ -794,8 +877,16 @@ class LiveControlSession:
             pass
         if self.capture is not None and self._start_capture_loop:
             self.capture.start()
-        if self._start_input_tap:
-            self.input_monitor.start()
+        # A Worker that ends in the middle of a step leaves no key or button pressed.
+        atexit.register(self.executor.release_all)
+        if self._border:
+            self._first_frame = await asyncio.to_thread(self._display_frame)
+        if self._start_input_tap and not self.input_monitor.start() and host.windows():
+            if self.mode == "drive":
+                await self.stop("input_monitor_unavailable")
+                raise LiveControlError(_NO_INPUT_MONITOR, code="input_monitor_unavailable")
+            # Esc twice is not heard either; the bar still stops it.
+            self._on_notice("no_input_monitor", "")
         if self.transport == "realtime" or self._realtime_backend is not None or self.realtime_model:
             rt_model = self.realtime_model or self.planner_model
             if self._realtime_backend is not None:
@@ -822,6 +913,8 @@ class LiveControlSession:
             self.state = "idle"
         self._signal("session.started", mode=self.mode, transport=self.transport)
         self._broadcast_overlay(active=False)
+        # The window that asked for the session can have closed before it could follow it.
+        self._watch_for_return()
 
     @property
     def _start_capture_loop(self) -> bool:
@@ -868,11 +961,27 @@ class LiveControlSession:
         if not for_me:
             return {"accepted": False, "reason": "not_for_me", "probability": prob}
 
+        held = await asyncio.to_thread(host.screen_held)
+        if held:
+            raise LiveControlError(held, code="screen_held", status_code=409)
         if self.capture is not None:
             self.capture.mark_active()
             latest = self.ring.newest()
             if latest is None or (time.monotonic() - latest.ts) > 1.5:
-                await asyncio.to_thread(self.capture.step_once)
+                try:
+                    await asyncio.to_thread(self.capture.step_once)
+                except Exception as exc:
+                    _log.debug("the picture for an instruction could not be taken", exc_info=True)
+                    raise LiveControlError(
+                        f"The screen could not be read: {exc}", code="screen_unreadable", status_code=409,
+                    ) from exc
+        self._hand_leaves()
+        self.programs.forget_declined()
+        with self._lock:
+            self._notice = None
+            self._error = None
+        # The offer was about a step of the instruction before.
+        self.dismiss_needs_drive()
 
         async with self._utterance_lock:
             with self._lock:
@@ -898,6 +1007,11 @@ class LiveControlSession:
             async def _run_plan() -> PlanResult:
                 try:
                     res = await self.planner.run(cleaned, partial=not final)
+                    if self.mode == "drive" and self.executor.held:
+                        # A key of the real keyboard that the task left down would change what the user types next.
+                        self.executor.release_all()
+                        self.gate.held.clear()
+                    self.executor.let_go = ""  # the next task has not held anything
                     with self._lock:
                         self._overlay_active = False
                         if self.state != "stopped":
@@ -961,13 +1075,14 @@ class LiveControlSession:
                 with self._lock:
                     decision.checking = False
 
-    def _commit_confirmation(self, confirm_id: str, *, verified: dict[str, Any] | None) -> bool:
+    def _commit_confirmation(self, confirm_id: str, *, verified: dict[str, Any] | None, always: bool = False) -> bool:
         """Only a verified, still-current entry can grant approval. None means decline."""
         with self._lock:
             entry = self._live_confirmation_locked(confirm_id)
             if entry is None or (verified is not None and entry is not verified):
                 return False
             del self._pending_confirms[confirm_id]
+            entry["always"] = always
             return entry["decision"].finish(verified is not None)
 
     def resolve_confirmation(self, confirm_id: str, approved: bool) -> bool:
@@ -979,8 +1094,11 @@ class LiveControlSession:
             self.verify_physical_approval(shown_at=entry["shown_at"])
             return self._commit_confirmation(confirm_id, verified=entry)
 
-    async def resolve_confirmation_async(self, confirm_id: str, approved: bool) -> bool:
-        """Keep physical window checks off the request loop and the decision on it."""
+    async def resolve_confirmation_async(self, confirm_id: str, approved: bool, *, always: bool = False) -> bool:
+        """Keep physical window checks off the request loop and the decision on it.
+
+        ``always`` keeps the answer about a program for later sessions too.
+        """
         if not approved:
             return self._commit_confirmation(confirm_id, verified=None)
         with self._checking_approval(confirm_id) as entry:
@@ -989,7 +1107,7 @@ class LiveControlSession:
             # A cancelled request can leave the native lookup running, but
             # the lookup has no authority to approve the command on its own.
             await asyncio.to_thread(self.verify_physical_approval, shown_at=entry["shown_at"])
-            return self._commit_confirmation(confirm_id, verified=entry)
+            return self._commit_confirmation(confirm_id, verified=entry, always=always)
 
     def _apply_mode_switch(self, mode: InputMode, *, drive_consent: bool | None = None) -> None:
         try:
@@ -1006,6 +1124,7 @@ class LiveControlSession:
             remember_mode(mode)
         self.gate.reset(clear_held=True)
         self.gate.live = (mode != "dry-run")
+        self._hand_leaves()
         self._signal("mode.changed", mode=mode, drive_consent=self.drive_consent)
         self._broadcast_overlay()
 
@@ -1021,6 +1140,9 @@ class LiveControlSession:
                 code="drive_consent_required",
                 status_code=400,
             )
+        if mode == "drive" and host.windows() and self._start_input_tap and not self.input_monitor.is_active:
+            # Without it nothing would notice the user taking the mouse.
+            raise LiveControlError(_NO_INPUT_MONITOR, code="input_monitor_unavailable")
         with self._lock:
             if self._executing_cmd:
                 self._pending_mode_switch = (mode, drive_consent)
@@ -1105,6 +1227,7 @@ class LiveControlSession:
         with self._lock:
             task_running = self._task is not None and not self._task.done()
             self.state = "working" if task_running else ("listening" if self._realtime else "idle")
+        self._hand_leaves()
         self.planner.resume()
         if self._realtime is not None:
             self._realtime.resume()
@@ -1121,6 +1244,8 @@ class LiveControlSession:
                 self.gate.reset(clear_held=True)
                 self.planner.stop()
                 self._cancel_annotation_timer()
+                self._cancel_unwatched_timer()
+                self._watched.set()
                 self._cancel_pending_confirmations()
                 task = self._task
                 if task is not None and not task.done():
@@ -1134,6 +1259,7 @@ class LiveControlSession:
                 if self.capture is not None:
                     self.capture.stop()
                 self.input_monitor.stop()
+                atexit.unregister(self.executor.release_all)
                 self.elements.close()
                 self.ring.clear()
                 with self._lock:
@@ -1183,11 +1309,46 @@ class LiveControlSession:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
         with self._lock:
             self._subscribers.add((loop, q))
+        self._cancel_unwatched_timer()
+        self._watched.set()
         return loop, q
 
     def unsubscribe(self, entry: tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]) -> None:
         with self._lock:
             self._subscribers.discard(entry)
+            watched = bool(self._subscribers)
+        if watched or self.state == "stopped" or self._loop is None or self._loop.is_closed():
+            return
+        # The bar that shows the session and stops it is gone. No step is sent until something takes its place, and
+        # when nothing does, the session ends.
+        self._loop.call_soon_threadsafe(self._hold_unwatched)
+
+    def _hold_unwatched(self) -> None:
+        if not self._subscribers and self.state != "stopped":
+            self._watched.clear()
+        self._watch_for_return()
+
+    def _watch_for_return(self) -> None:
+        self._cancel_unwatched_timer()
+        if not self._subscribers and self._loop is not None:
+            self._unwatched_timer = self._loop.call_later(UNWATCHED_SECONDS, self._end_unwatched)
+
+    def _cancel_unwatched_timer(self) -> None:
+        timer, self._unwatched_timer = self._unwatched_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _end_unwatched(self) -> None:
+        self._unwatched_timer = None
+        with self._lock:
+            watched = bool(self._subscribers)
+        if not watched and self.state != "stopped" and self._loop is not None:
+            self._ending = self._loop.create_task(self.stop(reason="unwatched"))
+
+    @property
+    def control(self) -> dict[str, Any] | None:
+        """What the overlay shows now, for a window that has just connected; None while it shows nothing."""
+        return self._control
 
     def snapshot(self) -> dict[str, Any]:
         anns = self._prune_annotations()
@@ -1201,6 +1362,7 @@ class LiveControlSession:
                     "risk": c["risk"],
                     "deadline_at": c["deadline_at"],
                     "timeout_s": c["timeout_s"],
+                    **c.get("about", {}),
                 }
                 for c in self._pending_confirms.values()
             ]
@@ -1226,6 +1388,7 @@ class LiveControlSession:
                 "annotations": anns,
                 "pending_confirmations": confirms,
                 "needs_drive": dict(self._needs_drive) if self._needs_drive is not None else None,
+                "notice": dict(self._notice) if self._notice is not None else None,
                 "last_timing": last_timing,
                 "frames_captured": self.ring.seq,
                 "created_at": self.created_at,

@@ -388,6 +388,39 @@ def test_realtime_vendor_dropping_closes_the_client_1011(vendor, realtime_vendor
     assert ended.value.code == 1011 and "ended the session" in ended.value.reason
 
 
+KEY = "ghp_" + "q7Wm2Zx9Lr4Tn8Kd5Vb1" * 2
+
+
+def test_realtime_text_leaves_with_placeholders_and_audio_as_it_is(vendor, realtime_vendor) -> None:
+    client = _app()
+    with client.websocket_connect("/gateway/openai/v1/realtime?model=openai/gpt-realtime") as ws:
+        audio = '{"type":"input_audio_buffer.append","audio":"QUJD"}'
+        ws.send_text(audio)
+        assert json.loads(ws.receive_text()) == {"got": audio}
+        ws.send_text(json.dumps({"type": "conversation.item.create", "item": {
+            "type": "function_call_output", "call_id": "c", "output": f"token={KEY}"}}))
+        got = json.loads(ws.receive_text())["got"]
+        # The echo is the vendor's own frame, so the client reads the real value in it again;
+        # what the vendor read is told by the note that came with it.
+        assert "placeholders of the form" in got and KEY in got
+        ws.send_text(json.dumps({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": KEY}]}}))
+        assert "placeholders of the form" not in json.loads(ws.receive_text())["got"], "it is told once"
+        ws.close(1000)
+
+
+def test_realtime_mask_hides_and_restores() -> None:
+    from openprogram.models.gateway.realtime import Mask
+    mask = Mask("codex")
+    sent = mask.sent(json.dumps({"type": "session.update", "session": {"instructions": f"key {KEY}"}}))
+    assert KEY not in sent and "[[SECRET_" in sent
+    shown = json.loads(sent)["session"]["instructions"].split()[1]
+    pieces = [shown[:7], shown[7:]]
+    out = [json.loads(frame) for piece in pieces
+           for frame in mask.heard(json.dumps({"type": "response.audio_transcript.delta", "item_id": "i", "delta": piece}))]
+    assert "".join(event["delta"] for event in out) == KEY
+
+
 def test_realtime_pieces() -> None:
     from openprogram.models.gateway import realtime
     assert realtime.trim_reason("x" * 200).endswith("…") and len(realtime.trim_reason("x" * 200).encode()) <= 123
@@ -461,6 +494,35 @@ def test_native_forwards_at_the_host(vendor, native_vendor) -> None:
     assert reply.status_code == 201 and last.url.path == "/v1/messages/count_tokens"
     assert last.headers["x-api-key"] == "ak" and last.headers["anthropic-version"] == "2023-06-01"
     assert "authorization" not in last.headers
+
+
+def test_native_bodies_leave_with_placeholders(vendor, native_vendor) -> None:
+    client = _app()
+    reply = client.post(NATIVE + "vendor/v1/chat/completions",
+                        json={"model": "m", "messages": [{"role": "user", "content": f"use {KEY}"}]})
+    sent = native_vendor.bodies[-1].decode()
+    assert KEY not in sent and "[[SECRET_" in sent and json.loads(sent)["messages"][0]["role"] == "system"
+    assert KEY in json.loads(reply.json()["echo"])["messages"][1]["content"], "the answer has the real value"
+    # a file of the caller's is passed on as it is
+    client.post(NATIVE + "vendor/v1/files", content=f"token={KEY}".encode(), headers={"Content-Type": "text/plain"})
+    assert KEY in native_vendor.bodies[-1].decode()
+
+
+def test_embeddings_images_speech_and_decisions_leave_with_placeholders(monkeypatch) -> None:
+    """They share one sender, ``media._send``."""
+    from openprogram.host.security import safe_http
+    from openprogram.models.gateway import media
+    bodies: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content.decode())
+        return httpx.Response(200, json={"documents": [json.loads(request.content)["input"]]})
+    monkeypatch.setattr(safe_http, "configured_safe_async_client",
+                        lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    status, body, _ = asyncio.run(media._send("POST", "https://api.vendor.example/v1/embeddings", headers={},
+                                              json_body={"model": "m", "input": f"token={KEY}"}))
+    assert KEY not in bodies[0] and "[[SECRET_" in bodies[0] and "placeholders" not in bodies[0]
+    assert status == 200 and json.loads(body) == {"documents": [f"token={KEY}"]}
 
 
 def test_native_records_usage(vendor, native_vendor) -> None:

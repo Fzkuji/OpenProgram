@@ -104,6 +104,30 @@ def test_transcribe_without_any_engine_explains_the_fix(monkeypatch, no_local):
             voice.transcribe(b"RIFF")
 
 
+@pytest.mark.parametrize("status, code", [(401, "key_refused"), (429, "limit"), (500, "")])
+def test_a_refused_phrase_carries_its_reason(monkeypatch, no_local, status, code):
+    import contextlib
+    import types
+
+    answer = types.SimpleNamespace(status_code=status, text="no", json=lambda: {"error": {"message": "no"}})
+    monkeypatch.setattr(voice, "_provider_key", lambda pid: "sk" if pid == "groq" else None)
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client",
+                        lambda *_, **__: contextlib.nullcontext(types.SimpleNamespace(post=lambda *a, **k: answer)))
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="groq")):
+        with pytest.raises(voice.VoiceError) as failed:
+            voice.transcribe(b"RIFF")
+    assert (failed.value.code, failed.value.service) == (code, "Groq")
+
+
+def test_the_status_tells_how_far_the_local_model_is(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "local_model_path", lambda name: tmp_path / name)
+    settings = voice.VoiceSettings()
+    row = voice.engine_status(settings)[-1]
+    assert (row["model_ready"], row["download_mb"], row["progress"]) == (False, 547, None)
+    monkeypatch.setitem(voice._FRACTIONS, voice.DEFAULT_MODELS["local"], 0.5)
+    assert voice.engine_status(settings)[-1]["progress"] == 0.5
+
+
 def test_empty_audio_is_empty_text():
     assert voice.transcribe(b"")["text"] == ""
 
@@ -122,6 +146,7 @@ def test_routes_report_status_and_errors(monkeypatch, no_local):
         failed = client.post("/api/voice/transcribe", content=b"RIFF", headers={"Content-Type": "audio/wav"})
     assert failed.status_code == 422
     assert "Settings" in failed.json()["error"]
+    assert (failed.json()["code"], failed.json()["service"]) == ("no_engine", "")
 
     monkeypatch.setattr(voice, "transcribe", lambda audio: {"text": "hi", "engine": "openai", "model": "m"})
     ok = client.post("/api/voice/transcribe", content=b"RIFF", headers={"Content-Type": "audio/wav"})
@@ -301,6 +326,7 @@ def test_the_runner_prints_what_whisper_cli_prints():
 
 
 def test_the_runner_reads_any_wav_as_16_khz_mono(tmp_path):
+    pytest.importorskip("numpy")  # comes with the speech recognition, which is installed apart
     import struct
     import wave
 
@@ -378,3 +404,96 @@ def test_local_engine_auto_passes_auto_without_prompt(monkeypatch, tmp_path):
         assert voice.transcribe(b"RIFF", language="auto")["text"] == "hello"
     assert seen["argv"][seen["argv"].index("-l") + 1] == "auto"
     assert "--prompt" not in seen["argv"]
+
+
+def test_reading_aloud_names_its_engine_and_returns_audio(monkeypatch, no_local):
+    from openprogram.interfaces.server.routes.settings import voice as routes
+    from openprogram.interfaces.speech import text_to_speech
+
+    app = FastAPI()
+    routes.register(app)
+    client = TestClient(app)
+    monkeypatch.setattr(voice, "_provider_key", lambda _: None)
+    monkeypatch.setattr(text_to_speech, "_read_tts_cfg", lambda: {"provider": "elevenlabs", "api_key_env": "OPENAI_API_KEY"})
+    asked = []
+    monkeypatch.setattr(text_to_speech, "_api_key", lambda name: asked.append(name) or None)
+    with patch("openprogram.state.user.config.read_config", return_value={}):
+        speech = client.get("/api/voice/status").json()["speech"]
+    assert speech["provider"] == "elevenlabs"
+    assert [row["id"] for row in speech["engines"]] == ["openai", "elevenlabs"]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(text_to_speech, "audio", lambda text: b"ID3")
+        said = client.post("/api/voice/speak", json={"text": "hi"})
+    assert said.content == b"ID3" and said.headers["content-type"] == "audio/mpeg"
+    refused = client.post("/api/voice/speak", json={"text": "no"})
+    assert refused.status_code == 422
+    assert refused.json() == {"error": "There is no API key for ElevenLabs. Add one in Settings → Voice.",
+                              "code": "no_key", "service": "ElevenLabs"}
+    assert client.post("/api/voice/speak", json={"text": "x" * 4001}).status_code == 422
+
+    # The key saved for one service is never sent to another.
+    asked.clear()
+    with pytest.raises(text_to_speech.SpeechError):
+        text_to_speech._elevenlabs_tts("hi", {"api_key_env": "OPENAI_API_KEY"})
+    assert asked == ["ELEVENLABS_API_KEY"]
+    assert text_to_speech._key_name("openai", {"api_key_env": "MY_KEY"}) == "MY_KEY"
+
+
+@pytest.mark.parametrize("status, code", [(401, "key_refused"), (429, "limit"), (402, "limit"), (500, "http")])
+def test_a_refusal_of_the_voice_service_is_told_by_its_reason(monkeypatch, status, code):
+    import types
+    from openprogram.host.security import safe_http
+    from openprogram.interfaces.speech import text_to_speech
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def post(self, _url, **_options):
+            return types.SimpleNamespace(status_code=status)
+
+    monkeypatch.setattr(safe_http, "safe_client", lambda _consumer: Client())
+    monkeypatch.setattr(text_to_speech, "_api_key", lambda _name: "key")
+    monkeypatch.setattr(text_to_speech, "_read_tts_cfg", lambda: {"provider": "elevenlabs"})
+    with pytest.raises(text_to_speech.SpeechError) as raised:
+        text_to_speech.audio("hi")
+    assert (raised.value.code, raised.value.service) == (code, "ElevenLabs")
+    assert text_to_speech.synthesize("hi") is None
+
+
+def test_a_voice_service_that_is_not_offered_gives_a_reason(monkeypatch):
+    from openprogram.interfaces.speech import text_to_speech
+    monkeypatch.setattr(text_to_speech, "_read_tts_cfg", lambda: {"provider": "edge-tts"})
+    with pytest.raises(text_to_speech.SpeechError, match="edge-tts"):
+        text_to_speech.audio("hi")
+
+
+def test_the_elevenlabs_key_of_the_settings_page_reaches_the_reader(monkeypatch, tmp_path):
+    """Saved and removed through the routes Settings → Voice uses, into the credential store."""
+    from openprogram.interfaces.server.routes.identity import providers
+    from openprogram.interfaces.server.routes.settings import config, voice
+
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setattr(providers, "_require_owner", lambda request: None)
+    monkeypatch.setattr(config, "require_owner_route", lambda request, permission="", **_: ("owner", None))
+    app = FastAPI()
+    for module in (config, voice, providers):
+        module.register(app)
+    client = TestClient(app)
+
+    def available():
+        rows = client.get("/api/voice/status").json()["speech"]["engines"]
+        return {row["id"]: row["available"] for row in rows}["elevenlabs"]
+
+    assert available() is False
+    assert client.post("/api/config", json={"api_keys": {"ELEVENLABS_API_KEY": "voice-key-000001"}}).status_code == 200
+    assert available() is True
+    shown = client.get("/api/config/key/ELEVENLABS_API_KEY").json()
+    assert shown["has_value"] and "voice-key" not in shown["masked"]
+    assert client.delete("/api/config/key/ELEVENLABS_API_KEY").status_code < 300
+    assert available() is False

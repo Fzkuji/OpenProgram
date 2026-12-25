@@ -97,6 +97,7 @@ Plus d’options : [tous les téléchargements](https://openprogram.io/docs/inst
 <tr><td><b>Un graphe, pas une transcription</b></td><td>Chaque tour, appel au modèle et appel de fonction est un nœud que vous pouvez inspecter, ramifier et rejouer. Les sous-agents travaillent sur leur propre branche et ne renvoient que le résultat.</td></tr>
 <tr><td><b>Des décisions vérifiées</b></td><td>Le modèle choisit dans un menu fixe, et le code valide ce choix avant toute exécution.</td></tr>
 <tr><td><b>Un seul espace de travail</b></td><td>Chats, fichiers, terminaux et un navigateur intégré côte à côte, dans l’App de bureau, l’interface web, une interface terminal ou la CLI.</td></tr>
+<tr><td><b>Vos autres agents aussi</b></td><td>Claude Code, Codex, Gemini CLI, OpenCode, Goose et d’autres répondent dans les mêmes conversations, sur cet ordinateur, par SSH ou dans WSL. L’importation reprend leur configuration et leurs conversations.</td></tr>
 <tr><td><b>Utilise votre ordinateur</b></td><td>Pilote les applications de bureau, les pages du navigateur et les VM distantes en arrière-plan, sans prendre le contrôle de votre écran.</td></tr>
 <tr><td><b>Toujours actif</b></td><td>Tâches planifiées, objectifs qui survivent aux redémarrages, et chat depuis Telegram, Discord, Slack et WeChat.</td></tr>
 <tr><td><b>N’importe quel modèle</b></td><td>Plus de 300 fournisseurs et des modèles locaux ; plusieurs clés par fournisseur, avec bascule automatique quand une limite est atteinte.</td></tr>

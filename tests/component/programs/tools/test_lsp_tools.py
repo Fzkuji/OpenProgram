@@ -530,7 +530,7 @@ def test_server_cache_reuses_one_process_per_workspace(tmp_path, monkeypatch):
         return stub
 
     monkeypatch.setattr(lsp_client, "_start", fake_start)
-    monkeypatch.setattr(lsp_client.shutil, "which", lambda _: "/usr/bin/fake")
+    monkeypatch.setattr(lsp_client, "_find_program", lambda _: "/usr/bin/fake")
     monkeypatch.setattr(lsp_client, "_servers", {})
 
     lsp_client.get_server(str(first))

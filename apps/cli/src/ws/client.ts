@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { createHistoryFragmentDecoder } from '../../../web/lib/chat/transcript/model/history-fragments.ts';
 import type { WireTurn } from '../../../web/lib/chat/transcript/model/history-window.ts';
 import type { Since, TranscriptUpdate, Window } from '../../../web/lib/chat/transcript/model/wire-types.generated.ts';
+import { language } from '../i18n.js';
 import { backendAuthHeaders, isBackendUrl, renewBackendToken } from '../utils/backend.js';
 import type {
   CancelRequestCommand,
@@ -60,7 +61,9 @@ type Command =
   // With `since` its answer names the rows that are as this client holds them.
   | ({ action: 'load_session'; session_id: string; request_id: string; history_before?: string; history_latest?: true; since?: Since } & ReadsTurns)
   | { action: 'close_view'; session_id: string; view: string }
-  | { action: 'delete_session'; session_id: string }
+  // With `unless_open` a private chat stays while another window or terminal shows it.
+  | { action: 'delete_session'; session_id: string; unless_open?: true }
+  | { action: 'private_chats_open'; session_ids: string[] }
   | { action: 'search_messages'; query: string; limit?: number; agent_id?: string }
   | { action: 'list_channel_accounts' }
   | { action: 'add_channel_account'; channel: string; account_id: string; token: string }
@@ -97,6 +100,24 @@ type Command =
   | { action: 'keep_worktree'; worktree_id: string }
   | { action: 'sandbox'; session_id?: string }
   | { action: 'compact'; session_id: string }
+  // Answered beside the conversation's turn and not kept (`side_question_answer`).
+  | { action: 'side_question'; session_id: string; question: string; earlier: Array<{ question: string; answer: string }>; question_id?: string }
+  | { action: 'side_question'; session_id: string; stop: string }
+  // One message answered by several models (websocket_actions/compare.py). Without `message_id`: the newest comparison.
+  | { action: 'compare_options'; session_id?: string }
+  | { action: 'compare_state'; session_id: string; message_id?: string; texts?: boolean }
+  | { action: 'compare_stop'; session_id: string; message_id: string; column?: number }
+  | { action: 'compare_retry' | 'compare_take'; session_id: string; message_id: string; column: number }
+  // Each is answered by a frame of its own name (websocket_actions/pull_requests.py).
+  | { action: 'git_pull_requests'; path: string; machine_id?: string; which?: string; after?: string }
+  | { action: 'git_pull_request'; path: string; machine_id?: string; number: number }
+  | { action: 'git_pull_request_repair'; path: string; machine_id?: string; number: number; on: boolean; session_id?: string }
+  | { action: 'git_pull_request_merge'; path: string; machine_id?: string; number: number; method: string; head: string; when_ready?: boolean; cancel?: boolean; queue?: boolean }
+  | { action: 'git_pull_request_review'; path: string; machine_id?: string; number: number; verdict: 'approve' | 'unapprove'; head: string; body: string }
+  | { action: 'git_pull_request_ready'; path: string; machine_id?: string; number: number; draft: boolean }
+  | { action: 'git_pull_request_update'; path: string; machine_id?: string; number: number; head: string }
+  | { action: 'git_pull_request_changes'; path: string; machine_id?: string; number: number; page?: number }
+  | { action: 'git_pull_request_state'; path: string; machine_id?: string; number: number; open: boolean }
   | { action: 'get_run_state'; session_id: string; request_id?: string }
   | { action: 'operation.cancel'; session_id: string; op_id: string }
   // An omitted head_msg_id refers to the checked-out branch.
@@ -200,6 +221,8 @@ export interface StreamStep extends TurnFrame {
   event?: {
     type?: string;
     text?: string;
+    /** tool_progress: the same words in Chinese, where the tool has them. */
+    text_zh?: string;
     /** text: the blank line the reply's flat text takes before this delta,
      *  on the frame that opens a passage after a tool call. */
     separator?: string;
@@ -226,6 +249,8 @@ interface LocalCommandReply extends TurnFrame {
   type: 'local_command';
   command?: string;
   content?: string;
+  /** Beside `content` in a notice that goes to every client; a reply is in this client's language. */
+  content_zh?: string;
 }
 
 export interface ContextStats extends TurnFrame {
@@ -517,11 +542,12 @@ type WorktreeReply = { worktree_id?: string; status?: string };
 
 export interface ControlReplies {
   session_rename_result: { session_id: string; title?: string; status: string };
-  session_delete_result: { session_id: string; status: 'deleted' | 'failed' };
+  session_delete_result: { session_id: string; status: 'deleted' | 'failed'; error_code?: string };
   session_moved: { session_id: string; project_id: string; ok: boolean };
   sandbox_changed: {
     session_id: string; branch_id?: string; sandbox?: boolean; sandbox_source?: string;
     sandbox_available?: boolean; sandbox_unavailable_reason?: string;
+    sandbox_limits_writing_only?: boolean;
   };
   branches_list: { session_id: string; branches?: unknown[]; active?: string };
   branch_renamed: BranchReply & { name?: string };
@@ -629,6 +655,14 @@ export type WsEnvelope =
   | { type: 'session_deleted'; session_id?: string }
   | { type: 'running_sessions'; data: { sessions?: Array<{ session_id?: string }> } }
   | { type: 'app_activity'; data: { session_id?: string; activity?: unknown } }
+  | { type: 'side_question_answer'; data: { session_id?: string; request_id?: string; text?: string; model?: string; error_code?: string; error_reason?: string } }
+  // A model of a comparison started, was stopped or asked again, or its reply was taken over.
+  | { type: 'comparison_changed'; data: { session_id?: string; id?: string } }
+  | { type: 'compare_options' | 'compare_state' | 'compare_stopped' | 'compare_retried' | 'compare_taken'; data: { request_id?: string; ok?: boolean } }
+  // The continuation of a reply a usage limit ended was set, cancelled or started.
+  | { type: 'limit_continuation'; data: { session_id?: string; reply_id?: string } }
+  // Something a panel shows changed (openprogram/host/_platform/changes.py).
+  | { type: 'changed'; topic: string; keys?: string[] | null }
   | { type: 'pong' };
 
 export type WsListener = (ev: WsEnvelope) => void;
@@ -665,6 +699,8 @@ export class BackendClient {
   // When the current connection was last heard, and last asked to answer.
   private heardAt = 0;
   private pingedAt = 0;
+  /** The language this connection's Worker answers in: the one of the handshake, or named by a later command. */
+  private told = language();
 
   constructor(url: string) {
     this.url = url;
@@ -692,6 +728,7 @@ export class BackendClient {
       isBackendUrl(this.url) ? { headers: backendAuthHeaders() } : undefined,
     );
     this.ws = socket;
+    this.told = language();
     const fragments = createHistoryFragmentDecoder();
     const heard = () => { this.heardAt = Date.now(); };
     socket.on('ping', heard);
@@ -756,11 +793,20 @@ export class BackendClient {
     for (const l of this.listeners) l(parsed as WsEnvelope);
   }
 
+  /** A command as it is sent. One that follows a change of the interface's language names it for this connection. */
+  private frame(req: WsRequest): string {
+    const now = language();
+    // An execution command takes no other fields; the next command tells it.
+    if (now === this.told || String((req as { action?: unknown }).action ?? '').startsWith('execution.')) return JSON.stringify(req);
+    this.told = now;
+    return JSON.stringify({ ...req, language: now });
+  }
+
   /** Chat admission and session controls never enter the transport reconnect queue. */
   sendNow(req: WsRequest): boolean {
     if (this.state !== 'connected' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
-      this.ws.send(JSON.stringify(req));
+      this.ws.send(this.frame(req));
       return true;
     } catch {
       return false;
@@ -793,7 +839,7 @@ export class BackendClient {
       return;
     }
     if (req.action === 'load_session') this.load = 'awaited';
-    this.ws.send(JSON.stringify(req));
+    this.ws.send(this.frame(req));
   }
 
   private trackExecutionCursor(frame: Record<string, unknown>): void {

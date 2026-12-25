@@ -59,6 +59,7 @@ def _embedding(root: Path, query: str) -> list[str]:
 
 
 def test_a_footnote_citing_a_web_page_spoils_neither_index(tmp_path):
+    pytest.importorskip("numpy")  # comes with the embedding model, which is installed apart
     _write(tmp_path, "home.md", "# Home\n\n" + _cited("The owner lives in Kyoto.", "abc11111"))
     _write(
         tmp_path, "links.md",

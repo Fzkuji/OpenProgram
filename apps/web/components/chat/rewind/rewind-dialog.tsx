@@ -25,6 +25,7 @@ import {
   requiredPaths,
   shellGapLine,
   skippedLine,
+  snapshotLines,
   statsLine,
   type RewindMode,
 } from "@/lib/chat/rewind/rewind-logic";
@@ -66,6 +67,7 @@ export function RewindDialog() {
   const labels = observedLabels(observed, text);
   const required = requiredPaths(flow.plan);
   const gap = checking || noCode ? "" : shellGapLine(flow.plan?.shell_gaps ?? [], text);
+  const facts = checking || noCode ? [] : snapshotLines(flow.plan, text);
   // The block keeps its height when hidden, so changing the option does not
   // resize the dialog under the pointer.
   const statsHidden = mode === "conversation" && !noCode;
@@ -119,8 +121,8 @@ export function RewindDialog() {
               <fieldset className="grid gap-1" disabled={running || slow || flow.replanning}>
                 <legend className="pb-1 text-fs-xs text-text-muted">
                   {text(
-                    "These files changed while a command ran, maybe by you or another program. They stay as they are unless selected.",
-                    "这些文件在命令运行期间发生了变化，可能是你或其他程序改的。不勾选就保持原样。",
+                    "These files changed while a command or an outside agent ran, maybe by you or another program. They stay as they are unless selected.",
+                    "这些文件在命令或外部 Agent 运行期间发生了变化，可能是你或其他程序改的。不勾选就保持原样。",
                   )}
                 </legend>
                 <div className="grid max-h-40 gap-1 overflow-y-auto">
@@ -137,7 +139,7 @@ export function RewindDialog() {
                 </div>
               </fieldset>
             ) : null}
-            {gap ? <p className="text-fs-xs text-text-muted">{gap}</p> : null}
+            {[...(gap ? [gap] : []), ...facts].map(line => <p key={line} className="text-fs-xs text-text-muted">{line}</p>)}
             <p className={noCode ? "hidden" : checking ? "invisible text-fs-xs text-text-muted" : "text-fs-xs text-text-muted"}>
               {text(
                 "Only changes made by edit tools are put back by themselves. Commits stay.",
@@ -146,6 +148,9 @@ export function RewindDialog() {
             </p>
           </div>
         ) : null}
+        {showSelect ? null : [...(gap ? [gap] : []), ...facts].map(line => (
+          <p key={line} className="text-fs-xs text-text-muted">{line}</p>
+        ))}
         {slow ? (
           <p className="text-fs-sm text-text-muted" role="status">
             {text(

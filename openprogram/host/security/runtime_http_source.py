@@ -81,7 +81,6 @@ _SDK_CONSTRUCTORS = frozenset(
         "anthropic.AsyncAnthropic",
         "genai.Client",
         "google.genai.Client",
-        "edge_tts.Communicate",
         "slack_sdk.web.WebClient",
         "slack_sdk.socket_mode.SocketModeClient",
         "discord.Client",
@@ -691,7 +690,7 @@ class _HTTPVisitor(ast.NodeVisitor):
         ):
             return "provider.anthropic.sdk"
         if self.path == "extensions/mcp/client.py" and name == "self._managed_http_client_factory":
-            if "_run_http" in self.scope:
+            if "_run_http" in self.scope or "_in_former_session" in self.scope:
                 return "mcp.configured.http"
             if "_run_sse" in self.scope:
                 return "mcp.configured.sse"

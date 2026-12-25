@@ -23,7 +23,7 @@ from typing import Any
 _behaviours: dict[str, Callable[..., Any]] = {}
 
 BEHAVIOURS = frozenset({"servers", "token_storage", "oauth_over_http", "bearer_token", "hub_servers",
-                        "call_tool"})
+                        "call_tool", "tool_name"})
 
 
 def register(**behaviours: Callable[..., Any]) -> None:
@@ -42,8 +42,8 @@ def servers() -> list[Any]:
 
 
 def token_storage(name: str) -> Any:
-    """The token file of the server called ``name`` (``path()``,
-    ``set_tokens``)."""
+    """The token file of the server called ``name`` (``stored()``,
+    ``set_tokens``, ``renewing()``)."""
     found = _behaviours.get("token_storage")
     if found is None:
         raise LookupError("OpenProgram's MCP client isn't loaded")
@@ -77,6 +77,12 @@ def hub_servers() -> list[dict[str, Any]]:
     return list(found()) if found else []
 
 
+def tool_name(server: str, tool: str) -> str:
+    """The name agents call ``tool`` of ``server`` by, which permission rules name it with."""
+    found = _behaviours.get("tool_name")
+    return found(server, tool) if found else f"{server}__{tool}"
+
+
 async def call_tool(server: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Runs ``tool`` of the connected server called ``server`` and is its
     result as the server gave it (an MCP ``CallToolResult`` as JSON)."""
@@ -87,4 +93,4 @@ async def call_tool(server: str, tool: str, arguments: dict[str, Any]) -> dict[s
 
 
 __all__ = ["BEHAVIOURS", "bearer_token", "call_tool", "hub_servers", "loaded", "oauth_over_http", "register",
-           "servers", "token_storage"]
+           "servers", "token_storage", "tool_name"]

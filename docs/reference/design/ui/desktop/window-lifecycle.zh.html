@@ -2,7 +2,7 @@
 <meta name="description" content="桌面壳为什么只有一个主窗口，以及启动、点 Dock、第二个副本如何到达它。">
 <h1>桌面窗口生命周期</h1>
 
-<p>一个进程，一个主窗口。拖出的窗口是额外且短命的。</p>
+<p>一个进程，一个主窗口。拖出的窗口和小窗口是额外的。</p>
 
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 186" role="img" aria-label="app ready、macOS activate 和 second-instance 三个事件都经过 ensureMainWindow，它最多持有一个进行中的创建，得到一个主窗口。">
@@ -39,17 +39,39 @@
 <tr><th scope="row">主窗口已销毁</th><td>创建一个</td></tr>
 <tr><th scope="row">第二个系统进程</th><td>退出；第一个进程处理点击</td></tr>
 <tr><th scope="row">只剩隐藏的辅助窗口</th><td>视为没有窗口：创建主窗口。在 macOS 以外，最后一个 App 窗口关闭时销毁它们，App 随之退出</td></tr>
-<tr><th scope="row">拖出的窗口</th><td>不是主窗口：自己的 id，不保存位置大小</td></tr>
+<tr><th scope="row">拖出的窗口</th><td>不是主窗口：自己的 id；退出时仍打开的，下次启动时重新打开。Windows 关机和崩溃会在没有 <code translate="no">before-quit</code> 的情况下结束 App，因此这类窗口打开、移动或关闭五秒后也会写入 <code translate="no">session-windows.json</code></td></tr>
+<tr><th scope="row">只剩小窗口</th><td>再次启动 App 或点击 Dock 图标时，另外创建主窗口</td></tr>
+<tr><th scope="row">用户关闭的窗口</th><td>保留它的标签页、页面存储和位置，由<strong>重新打开关闭的标签页或窗口</strong>恢复</td></tr>
 </tbody>
 </table>
+
+<h2 id="small-window">小窗口</h2>
+<p>小窗口是 id 以 <code translate="no">window-small-</code> 开头的拖出窗口：420 × 640，位于屏幕右上方，保持在其他窗口上方；因为窄，使用手机布局。</p>
+<p>对话通过<a href="window-tab-transfer.zh.html">标签页转移</a>来回移动，草稿和附件一起移动。一个对话最多有一个小窗口，再次打开时把它显示到前面。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">从系统、通知或链接打开的页面进入其他窗口</th><td>否则会盖住该窗口所显示的对话</td></tr>
+<tr><th scope="row">关闭时把最近 10 个窗口保存在 <code translate="no">closed-windows.json</code></th><td>因移走最后一个标签页而变空的窗口不算被关闭，不保存</td></tr>
+<tr><th scope="row">启动时删除既未打开也未保留的窗口的页面存储</th><td>每个窗口有自己的存储键，否则会不断累积</td></tr>
+<tr><th scope="row">Wayland 下没有图钉</th><td>协议没有这种请求；图钉按钮会说明</td></tr>
+</tbody>
+</table>
+
+<h2 id="selection-toolbar">选中文字工具栏</h2>
+<p>App 向 Worker 请求下一次选中的文字，最多等待 15 秒，然后再次请求。只有这样的请求在等待时，Worker 才读取鼠标按键和指针，因此工具栏关闭或 App 退出后不运行任何内容。</p>
+<p>拖动或双击后，它用与听写相同的函数读取前台程序的选区：Windows 上是 UI Automation，macOS 上是辅助功能接口，X11 下是 AT-SPI。用户列表中的程序在读取之前就被排除。</p>
+<p>拖动滚动条或窗口不会改变选区。文字和窗口与上一次回答相同时，鼠标必须在选区各行旁边开始或结束，否则不算；这些行的位置由同样的接口报告。在工具栏自己的窗口上进行的操作也不算。</p>
+<p>由鼠标打开时，窗口从不获取键盘焦点，否则程序会失去选区。其中两个按钮由页面向模型发出请求；其余按钮转到听写输入框和快捷悬浮输入，并把已读取的文字交给它们。</p>
 
 <h2>代码</h2>
 <dl class="pairs">
 <dt><code translate="no">windows.get("main")</code></dt><dd>存活的主窗口</dd>
 <dt><code translate="no">createMainWindowGate({ windows, createWindow })</code></dt><dd>返回 <code translate="no">ensureMainWindow</code>，创建或复用它的唯一入口</dd>
-<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, appWindows, onReady })</code></dt><dd>获取单实例锁（<code translate="no">singleInstance: false</code> 时不取，用于更新试运行的独立实例）并绑定事件。<code translate="no">onReady</code>（IPC、菜单、主题）只运行一次，在第一次 <code translate="no">ensureMainWindow()</code> 之前。<code translate="no">appWindows</code> 列出主窗口和拖出的窗口；<code translate="no">getAllWindows()</code> 还包含快捷悬浮输入和截图覆盖层，它们用完只隐藏，页面保持加载。</dd>
+<dt><code translate="no">registerSingleMainWindow({ app, BrowserWindow, ensureMainWindow, recoverErroredWindows, appWindows, onReady })</code></dt><dd>获取单实例锁（<code translate="no">singleInstance: false</code> 时不取，用于更新试运行的独立实例）并绑定事件。<code translate="no">onReady</code>（IPC、菜单、主题）只运行一次，在第一次 <code translate="no">ensureMainWindow()</code> 之前。<code translate="no">appWindows</code> 列出主窗口和拖出的窗口；<code translate="no">getAllWindows()</code> 还包含快捷悬浮输入和截图覆盖层，它们用完只隐藏，页面保持加载。<code translate="no">fullWindows</code> 不包含小窗口。</dd>
 <dt><code translate="no">closeHiddenWindows(BrowserWindow, appWindows)</code></dt><dd>在 Windows 和 Linux 上，没有 App 窗口打开时销毁这些隐藏窗口；钉住的截图是可见的，App 继续运行</dd>
 <dt><code translate="no">createWindow({ detached: true })</code></dt><dd>拖出路径</dd>
+<dt><code translate="no">small-window.js</code>、<code translate="no">closed-windows.js</code>、<code translate="no">selection-toolbar.js</code></dt><dd>在同一文件夹中；各自的检查位于 <code translate="no">apps/desktop/tests/windows/</code></dd>
 </dl>
 <p class="note"><code translate="no">apps/desktop/main/windows/window-lifecycle.js</code>、<code translate="no">apps/desktop/main.js</code>。测试：<code translate="no">apps/desktop/tests/windows/check-window-lifecycle.js</code>。</p>
 

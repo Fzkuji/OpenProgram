@@ -20,11 +20,13 @@ import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { memo, useEffect, useState } from "react";
 import { ArrowUpRight, Check, ChevronRight, Copy, Square } from "lucide-react";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
-import { presentProviderSearch, presentTool, summarizeResult, type ToolTone } from "./tool-presentation";
+import { parseToolArgs, presentProviderSearch, presentTool, summarizeResult, type ToolTone } from "./tool-presentation";
 import { parseSearchSources, searchQuery } from "@/lib/chat/transcript/web-sources";
 import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
-import { summarizeToolGroup, type ToolGroupSummary } from "./tool-group-summary";
+import { basename, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
+import { useSimpleView } from "@/lib/interface-view/store";
+import { ShowAllDetails } from "@/components/interface-view/show-all-details";
 import { useChosenOpen, useOpenText } from "./step-expansion";
 import { McpAppView } from "./mcp-app-view";
 import { useToolProgress } from "@/lib/chat/tool-progress";
@@ -131,6 +133,7 @@ export function ExecutionStrip({
   // The reader's own click wins over the conversation's view.
   const view = useTranscriptViewHere();
   const codeRain = useCodeRainStyle();
+  const simple = useSimpleView();
   const [chosen, setOpen] = useChosenOpen(expansionId);
   const open = chosen ?? view !== "normal";
   const { text } = useTranslation();
@@ -178,6 +181,7 @@ export function ExecutionStrip({
       <Collapse open={open}>
         <div className="tl-body">{children}</div>
         {after}
+        {simple ? <ShowAllDetails /> : null}
       </Collapse>
     </div>
   );
@@ -237,7 +241,7 @@ export function StepRow({
   glyph,
   tone,
   title,
-  target,
+  target: givenTarget,
   note,
   noteClassName,
   error,
@@ -248,7 +252,7 @@ export function StepRow({
   underHead,
   actions,
   copyText,
-  detail,
+  detail: givenDetail,
   onOpenDetail,
   syncDetail,
   inlineBody,
@@ -303,6 +307,10 @@ export function StepRow({
   dataHeadId?: string;
 }) {
   const view = useTranscriptViewHere();
+  // The simple view: no argument chip, no parameters and output behind the title.
+  const simple = useSimpleView();
+  const target = simple ? undefined : givenTarget;
+  const detail = simple ? undefined : givenDetail;
   const [chosen, setOpen] = useChosenOpen(expansionId);
   const open = chosen ?? stepOpenByDefault(view, icon);
   const kidsOpen = chosen ?? !!defaultKidsOpen;
@@ -435,6 +443,7 @@ export function StepRow({
         <span className="tl-step-act">
           {meta}
           <Button
+            data-technical=""
             type="button"
             variant="ghost"
             size="xs"
@@ -544,6 +553,15 @@ export function toolOutcome(
   return undefined;
 }
 
+/** Why a call did not start, in ordinary words. A refusal says so in its first
+ *  words (runtime/permissions/refusal.py); any other result means the call could
+ *  not be used: its arguments could not be read, or it repeated a failed one. */
+export function notStartedNote(result: unknown, text: (en: string, zh: string) => string): string {
+  return String(result ?? "").startsWith("[blocked by ")
+    ? text("Not allowed, so not done", "未获允许，没有执行")
+    : text("The call was not usable, so nothing was done", "调用无法使用，没有执行");
+}
+
 /** Whole tool outputs already read, so a remounted row (a conversation
  *  opened again) shows them at once. Bounded: oldest go first. */
 const fullOutputs = new Map<string, string>();
@@ -556,6 +574,17 @@ function rememberFullOutput(key: string, output: string): void {
     if (oldest === undefined) break;
     fullOutputs.delete(oldest);
   }
+}
+
+/** One call as a sentence in ordinary words, for the simple view. */
+function plainCall(block: AssistantBlock, text: (en: string, zh: string) => string, running: boolean, sessionId?: string): string {
+  const path = block.tool === "write" && !running ? parseToolArgs(block.input).file_path ?? parseToolArgs(block.input).path : undefined;
+  // By itself a write does not say whether its file was there before.
+  if (typeof path === "string" && path) return text(`Wrote ${basename(path)}`, `写入了 ${basename(path)}`);
+  return summarizeToolGroup([block], {
+    text, plain: true, active: running, sessionId,
+    runningIds: new Set(running && block.tool_call_id ? [block.tool_call_id] : []),
+  }).label;
 }
 
 /** 普通函数调用步骤：点行 → 右栏详情；有子调用时图标外圈表示可展开。
@@ -585,6 +614,7 @@ export const FunctionStep = memo(function FunctionStep({
   const [heldResult, setHeldResult] = useState<AssistantBlock["result"]>();
   if (!block.truncated && block.result !== heldResult) setHeldResult(block.result);
   const { text } = useTranslation();
+  const simple = useSimpleView();
   useMachineNames();
   const progress = useToolProgress(sessionId, block.tool_call_id, !!running && block.result == null);
   const isError = !!block.is_error;
@@ -620,7 +650,7 @@ export const FunctionStep = memo(function FunctionStep({
     session_id: sessionId,
     tree_root: tree,
     name: outcome === "not_started"
-      ? `${name} (${text("denied before execution", "未开始执行")})`
+      ? `${name} (${text("not started", "未开始执行")})`
       : unknown
         ? `${name} (${text("result unknown", "结果未知")})`
         : name,
@@ -658,6 +688,31 @@ export const FunctionStep = memo(function FunctionStep({
     } finally {
       setLoadingFull(false);
     }
+  }
+  if (simple) {
+    // One sentence says what was done; an MCP tool's own view is content and stays.
+    const ran = !!running && block.result == null;
+    return (
+      <StepRow
+        icon="function"
+        expansionId={expansionId}
+        glyph={view.icon}
+        tone={view.tone}
+        title={plainCall(block, text, ran, sessionId)}
+        note={cancelled ? text("Interrupted", "已中断")
+          : unknown ? text("It is not known whether this finished", "不清楚这一步是否完成")
+          : outcome === "not_started" ? notStartedNote(result, text)
+          : isError ? text("This step did not work", "这一步没有成功") : undefined}
+        error={isError || cancelled || unknown}
+        running={running}
+        inlineBody={app
+          ? <McpAppView app={app} input={block.input} sessionId={sessionId}
+              viewId={block.tool_call_id} ended={block.result != null || cancelled || unknown} />
+          : undefined}
+        open={app ? appChosen ?? true : undefined}
+        onOpenChange={app ? setAppOpen : undefined}
+      />
+    );
   }
   return (
     <StepRow
@@ -766,6 +821,7 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId, ended }: {
   ended?: boolean;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   // Subscribe so nested llm() block_delta updates re-render this row.
   useExecutionStreamStore((s) =>
     node.path ? s.byNodeId[node.path] : undefined,
@@ -844,6 +900,29 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId, ended }: {
     noteParts.push(text("No text output", "无文本输出"));
   }
   const treeView = isLlm || !node.name ? undefined : presentTool(node.name, params ? JSON.stringify(params) : undefined, text);
+  if (simple) {
+    // A step of a program: a tool of ours by what it did, a function of the program by its name.
+    const ofOurs = !!treeView && treeView.title !== node.name;
+    return (
+      <StepRow
+        expansionId={node.path ? `node:${node.path}` : undefined}
+        icon={isLlm ? "llm" : "function"}
+        glyph={isLlm ? undefined : treeView?.icon}
+        tone={isLlm ? undefined : treeView?.tone}
+        title={isLlm ? text("Asked the model", "询问了模型")
+          : ofOurs ? plainCall({ type: "tool", tool: node.name, input: params ? JSON.stringify(params) : undefined }, text, false, sessionId)
+          : text(`Ran ${toolWords(node.name || "").replace(/_/g, " ")}`, `运行了 ${toolWords(node.name || "").replace(/_/g, " ")}`)}
+        note={cancelled ? text("Interrupted", "已中断") : isError ? text("This step did not work", "这一步没有成功") : undefined}
+        error={isError}
+        running={running}
+        actions={actions}
+        subSteps={!isLlm && kids.length > 0
+          ? kids.map((c, i) => <TreeStep key={c.path || i} node={c} sessionId={sessionId} ended={ended} />)
+          : undefined}
+        defaultKidsOpen={defaultKidsOpen}
+      />
+    );
+  }
   const contentBody = isLlm ? (
     <LlmNodeContent
       nodeId={node.path}
@@ -905,6 +984,7 @@ function oneLineSummary(raw: string, maxChars: number): string {
  *  的回复；运行中可取消。 */
 export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId?: string }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const currentSessionId = useRowSessionId();
   const view = useTranscriptViewHere();
   const [chosen, setOpen] = useChosenOpen(expansionId ?? `card:${card.id}`);
@@ -1003,7 +1083,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
     <StepRow
       icon="subagent"
       expansionId={expansionId ?? `card:${card.id}`}
-      title={`${text("Sub-agent", "子代理")}: ${name}`}
+      title={`${simple ? text("Another Agent", "另一个 Agent") : text("Sub-agent", "子代理")}: ${name}`}
       note={statusNote}
       noteClassName={isCompleted && conclusion ? "is-done" : undefined}
       running={running}
@@ -1046,6 +1126,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
           ) : null}
           {targetSessionId ? (
             <Button
+              data-technical=""
               type="button"
               variant="ghost"
               size="xs"
@@ -1072,6 +1153,7 @@ export function SubAgentStrip({ cards, streaming, sessionId, expansionId }: {
   expansionId?: string;
 }) {
   const { text } = useTranslation();
+  const plain = useSimpleView();
   const facts = spawnFacts(cards, text);
   return (
     <ExecutionStrip
@@ -1079,7 +1161,7 @@ export function SubAgentStrip({ cards, streaming, sessionId, expansionId }: {
       streaming={streaming}
       parallel={cards.length > 1}
       subagentHeads={facts.spawnHeads}
-      label={summarizeToolGroup([], { text, ...facts, sessionId })}
+      label={summarizeToolGroup([], { text, plain, ...facts, sessionId })}
     >
       {cards.map((card) => <SubAgentStep key={card.id} card={card} />)}
     </ExecutionStrip>

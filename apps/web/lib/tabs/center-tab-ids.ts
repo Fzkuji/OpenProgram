@@ -25,6 +25,12 @@ export function nextBrowserHomeId(): string {
   return `browser:${Date.now().toString(36)}:${(browserHomeSeq++).toString(36)}`;
 }
 
+let shellTabSeq = 0;
+/** Names a further terminal tab; the first one is the built-in page itself. */
+export function nextShellTabName(): string {
+  return `${Date.now().toString(36)}-${(shellTabSeq++).toString(36)}`;
+}
+
 let windowTabSeq = 0;
 /** A tab holding another application's window; the window it shows can change. */
 export function nextWindowTabId(): string {

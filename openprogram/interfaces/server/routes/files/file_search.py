@@ -1,17 +1,20 @@
 """Project file search + read endpoints — backs the composer's @file mention.
 
-Two endpoints:
+The endpoints:
 
-* ``GET /api/file-search?q=...&root=...&limit=...`` — BFS walk under
-  ``root`` (defaults to the running worker's cwd) returning files whose
-  basename or relpath matches the needle, case-insensitively. Mirrors
-  the TUI's ``apps/cli/src/utils/fileCompletions.ts`` algorithm so both
-  frontends present the same ranking. With ``session_id`` (and, for a
+* ``GET /api/file-search?q=...&root=...&limit=...`` — the files and
+  folders under ``root`` (defaults to the running worker's cwd) whose name
+  or path holds the needle, case-insensitively. The files are those the
+  ``glob`` tool lists (``state.files.search_scope``). The web composer and
+  the terminal interface both ask here. With ``session_id`` (and, for a
   chat not created yet, ``project_id``) instead of ``root`` it searches
   the chat's working directory, the folder its agent runs in. A
   ``q`` of ``name/partial`` searches the directory reference ``name``
   instead, and the references whose name matches a plain ``q`` lead
-  the results as folders (``state.directory_references``).
+  the results as folders (``state.directory_references``); both are marked
+  ``reference``, since their paths do not lead on from ``root``.
+  ``incomplete`` names what kept files out of the answer (``_Listing``), and
+  ``detail`` says more where a machine did.
 
 * ``GET /api/file-read?path=...&root=...`` — read a single file as text.
   Used by the web composer to expand ``@path`` tokens into the outgoing
@@ -36,7 +39,10 @@ Two endpoints:
   is a second route with its own contract — an absolute path checked
   against ``attachments.readable_roots()``.
 
-All are read-only and scoped. An explicit ``root`` is only accepted when
+* ``POST /api/files/opened`` — the user opened a file outside every
+  project from the Explorer menu: that one file becomes readable.
+
+All others are read-only and scoped. An explicit ``root`` is only accepted when
 it falls under an allowed root (the project root or a session workdir) —
 see ``_resolve_root`` — so the containment check isn't defeated by simply
 asking for ``root=/etc``.
@@ -44,32 +50,37 @@ asking for ``root=/etc``.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import logging
 import mimetypes
 import os
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from fastapi import HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host._platform.filesystem import drive_path, filesystem_path, renamed_by_windows
 from openprogram.state import attachments as _attach
 
+from .limited_callers import folders_within, refuse_outside_projects
+
 _log = logging.getLogger(__name__)
 
-
-# Same skiplist as apps/cli/src/utils/fileCompletions.ts so web + tui rank
-# identically. Hidden dotfolders are pruned separately (any name starting
-# with ".").
-_SKIP_DIRS: set[str] = {
-    "node_modules", ".git", "dist", ".next", "__pycache__",
-    ".venv", "venv", ".cache", "target", "build",
-}
 
 # Hard upper bound on a single file-read so a paste of a giant generated
 # file doesn't blow the LLM context (and the WS frame).
 _READ_MAX_BYTES = 256_000
+
+# A listing serves the letters typed meanwhile; one that took too long longer.
+_LISTING_KEPT_SECONDS = 3.0
+_SLOW_LISTING_KEPT_SECONDS = 60.0
+_LISTINGS_KEPT = 4
+# How long an @-mention waits for the names of a folder.
+_LIST_SECONDS = 15.0
 
 # Paths one ``/api/file-paths`` request may ask about: a reply's links and
 # code spans, deduplicated by the client.
@@ -79,39 +90,39 @@ _PATHS_MAX = 64
 def register(app) -> None:
     @app.get("/api/file-search")
     async def file_search(
+        request: Request,
         q: str = "",
         root: str | None = None,
         limit: int = 12,
-        max_scan: int = 5000,
+        max_scan: int = 200_000,
         session_id: str = "",
         project_id: str = "",
     ):
         """Return up to ``limit`` paths matching ``q`` under ``root``, or
-        under the chat's working directory."""
+        under the chat's working directory. A limited caller searches the
+        folder of a project or of the chat, and no reference."""
+        within = await asyncio.to_thread(folders_within, request, session_id)
         # A chat whose project folder is on another machine searches there.
         if not root:
             remote = await asyncio.to_thread(_remote_project, session_id, project_id)
             if remote is not None:
-                matches = await asyncio.to_thread(_remote_matches, remote, q, int(limit), int(max_scan))
-                return JSONResponse(content={"root": remote.root, "matches": matches})
+                return JSONResponse(content=await asyncio.to_thread(
+                    _remote_matches, remote, q, int(limit), int(max_scan)))
         # Only finding the folder needs the conversation's lane; the walk
         # itself runs outside it, so typing an @-mention never queues a
         # Send or Stop of this chat behind a slow folder.
         # ``name/partial`` searches inside the reference ``name``.
-        inside = None if root else await asyncio.to_thread(_reference_matches, q, int(limit), int(max_scan))
+        inside = None if root or within is not None else await asyncio.to_thread(_reference_matches, q, int(limit), int(max_scan))
         if inside is not None:
             return JSONResponse(content=inside)
-        cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id))
-        matches = await asyncio.to_thread(_walk, cwd, q, int(limit), int(max_scan))
-        if not root:
+        cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id, within))
+        found = await asyncio.to_thread(_matches, cwd, q, int(limit), int(max_scan))
+        if not root and within is None:
             # The references whose name matches come first, as folders.
-            matches = (_reference_names(q) + matches)[:int(limit)]
-        return JSONResponse(content={
-            "root": str(cwd),
-            "matches": matches,
-        })
+            found["matches"] = (_reference_names(q) + found["matches"])[:int(limit)]
+        return JSONResponse(content=found)
 
-    @app.get("/api/file-read")
+    @app.get("/api/file-read", dependencies=[Depends(refuse_outside_projects)])
     def file_read(path: str, root: str | None = None,
                         session_id: str = ""):
         """Read a single file as text.
@@ -174,7 +185,7 @@ def register(app) -> None:
             "content": text,
         })
 
-    @app.get("/api/file-raw")
+    @app.get("/api/file-raw", dependencies=[Depends(refuse_outside_projects)])
     def file_raw(path: str, session_id: str = ""):
         """Raw bytes of an absolute path inside the attachment roots.
 
@@ -208,7 +219,7 @@ def register(app) -> None:
         return FileResponse(target, media_type="application/octet-stream",
                             filename=target.name, headers=headers)
 
-    @app.get("/api/file-page")
+    @app.get("/api/file-page", dependencies=[Depends(refuse_outside_projects)])
     def file_page(path: str, session_id: str = "", project_id: str = ""):
         """An HTML file as a page for the chat card's thumbnail frame or web preview.
 
@@ -220,6 +231,19 @@ def register(app) -> None:
         storage, and the owner check refuses its ``Origin: null``
         requests. Only .html / .htm files are served this way.
         """
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox allow-scripts",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        }
+        remote = _remote_project("", project_id) if project_id else None
+        if remote is not None and path.lower().endswith((".html", ".htm")):
+            from openprogram.interfaces.server.websocket_actions.files.remote import content
+            try:
+                return Response(content(remote, path)[0], media_type="text/html", headers=headers)
+            except (OSError, ConnectionError) as e:
+                raise HTTPException(status_code=404, detail=str(e) or "not a file")
         if project_id:
             from openprogram.interfaces.server.websocket_actions.files import _resolve
             resolved, error = _resolve(project_id, path)
@@ -241,14 +265,9 @@ def register(app) -> None:
             raise HTTPException(status_code=404, detail="not a file")
         if target.suffix.lower() not in {".html", ".htm"}:
             raise HTTPException(status_code=415, detail="not an HTML file")
-        return FileResponse(target, media_type="text/html", headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox allow-scripts",
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
-        })
+        return FileResponse(target, media_type="text/html", headers=headers)
 
-    @app.post("/api/file-reveal")
+    @app.post("/api/file-reveal", dependencies=[Depends(refuse_outside_projects)])
     def file_reveal(path: str, session_id: str = ""):
         """Select an absolute path inside the attachment roots in the
         worker machine's file manager — the chat file card's "Reveal in
@@ -270,7 +289,7 @@ def register(app) -> None:
         return JSONResponse(content={"ok": True})
 
     @app.get("/api/file-paths")
-    async def file_paths(path: list[str] = Query(default=[]), session_id: str = ""):
+    async def file_paths(request: Request, path: list[str] = Query(default=[]), session_id: str = ""):
         """Which of these paths name a file the chat can open, and where.
 
         Backs the clickable file paths in a reply: the client sends every
@@ -279,15 +298,39 @@ def register(app) -> None:
         the same roots as ``/api/file-raw``; a relative one is first joined
         to the chat's working directory. Stat only, never reads bytes;
         answers ``null`` for a path that is missing, a folder or outside
-        every root, so the response never says which of those it was.
+        every root, so the response never says which of those it was. For a
+        limited caller that is also so for one outside the projects and the
+        chat it names.
         """
         asked = list(dict.fromkeys(p for p in path if p))[:_PATHS_MAX]
-        found = await _off_loop(session_id, lambda: _existing_files(asked, session_id))
+        found = await _off_loop(session_id, lambda: _existing_files(
+            asked, session_id, folders_within(request, session_id)))
         return JSONResponse(content={"files": found},
                             headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/files/opened")
+    def file_opened(request: Request, body: dict):
+        """Let the App show a file the user opened from outside every project.
+
+        Only that file becomes readable (``state.opened_files``); its folder
+        does not become a project.
+        """
+        from openprogram.interfaces.server.routes.execution.lifecycle import _actor_and_session
+        from openprogram.state import opened_files
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+        actor, bound = _actor_and_session(request)
+        # It widens what this computer shows, which only its owner decides.
+        if bound is not None or (actor or {}).get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+            raise HTTPException(status_code=403, detail="forbidden")
+        path = body.get("path")
+        kept = opened_files.remember(path) if isinstance(path, str) else None
+        if kept is None:
+            raise HTTPException(status_code=404, detail="not a file")
+        return JSONResponse(content={"path": str(kept)})
+
     @app.get("/api/file-resolve")
-    async def file_resolve(path: str, root: str | None = None,
+    async def file_resolve(request: Request, path: str, root: str | None = None,
                            session_id: str = "", project_id: str = ""):
         """Resolve a (possibly root-relative) path to an ABSOLUTE path +
         size, WITHOUT reading the content.
@@ -299,17 +342,26 @@ def register(app) -> None:
         absolute path. Escape-checked exactly like ``/api/file-read`` so
         a webui port can't be used to stat arbitrary files outside root.
         A ``session_id`` / ``project_id`` resolves the path in that chat's
-        working directory, as ``/api/file-search`` found it.
+        working directory, as ``/api/file-search`` found it. A limited
+        caller gets 403 for a path outside the projects and that chat,
+        whether something is there or not.
         """
         def resolve() -> dict:
+            from openprogram.state import opened_files
+
             _refuse_changed_name(path)
-            referenced = None if root else _reference_file(path)
+            within = folders_within(request, session_id)
+            referenced = None if root or within is not None else _reference_file(path)
             if referenced is not None:
                 return referenced
-            cwd = _resolve_root(root, session_id, project_id)
+            remote = None if root else _remote_project(session_id, project_id)
+            if remote is not None:
+                return _remote_file(remote, path)
+            cwd = _resolve_root(root, session_id, project_id, within)
             target = (cwd / drive_path(path)).resolve()
+            _refuse_beyond(target, within)
             try:
-                if not target.is_relative_to(cwd):
+                if not target.is_relative_to(cwd) and target not in opened_files.readable():
                     raise HTTPException(status_code=400,
                                         detail="path escapes root")
             except ValueError:
@@ -344,7 +396,7 @@ def _reference_names(needle: str) -> list[dict[str, Any]]:
         return []
     from openprogram.state.directory_references import list_references
     lowered = needle.lower()
-    return [{"path": item.name, "is_dir": True} for item in list_references()
+    return [{"path": item.name, "is_dir": True, "reference": True} for item in list_references()
             if lowered in item.name.lower()]
 
 
@@ -360,11 +412,12 @@ def _reference_matches(needle: str, limit: int, max_scan: int) -> dict[str, Any]
         return None
     root = Path(found.path)
     if not root.is_dir():
-        return {"root": str(root), "matches": []}
+        return {"root": str(root), "matches": [], "incomplete": "NOT_FOUND"}
     rest = needle.replace("\\", "/").split("/", 1)[1]
-    matches = _walk(root, rest, limit, max_scan)
-    return {"root": str(root), "matches": [
-        {"path": f"{found.name}/{match['path']}", "is_dir": match["is_dir"]} for match in matches]}
+    answer = _matches(root, rest, limit, max_scan)
+    return {**answer, "matches": [
+        {"path": f"{found.name}/{match['path']}", "is_dir": match["is_dir"], "reference": True}
+        for match in answer["matches"]]}
 
 
 def _reference_file(path: str) -> dict | None:
@@ -397,7 +450,17 @@ async def _off_loop(session_id: str, fn):
     return await asyncio.to_thread(fn)
 
 
-def _existing_files(paths: list[str], session_id: str) -> dict[str, str | None]:
+def _is_within(target: Path, within: list[Path] | None) -> bool:
+    return within is None or any(target.is_relative_to(folder) for folder in within)
+
+
+def _refuse_beyond(target: Path, within: list[Path] | None) -> None:
+    """Refuse a path outside the folders of a limited caller (``folders_within``)."""
+    if not _is_within(target, within):
+        raise HTTPException(status_code=403, detail="path not allowed")
+
+
+def _existing_files(paths: list[str], session_id: str, within: list[Path] | None = None) -> dict[str, str | None]:
     """``/api/file-paths``: each asked path mapped to the absolute file it
     names inside the readable roots, or ``None``."""
     session = session_id or None
@@ -416,7 +479,7 @@ def _existing_files(paths: list[str], session_id: str) -> dict[str, str | None]:
             continue
         try:
             target = _attach.resolve_session_attachment(candidate, session, roots, allow_missing=True)
-            if target is not None and target.is_file():
+            if target is not None and _is_within(target, within) and target.is_file():
                 found[asked] = str(target)
         except (OSError, ValueError):
             continue
@@ -437,35 +500,45 @@ def _remote_project(session_id: str, project_id: str):
         return None
 
 
-def _remote_matches(remote, needle: str, limit: int, max_scan: int) -> list[dict[str, Any]]:
-    """``_walk`` on the project's machine: one listing there, hidden entries left out, matched here."""
-    try:
-        found, _basis = remote_search(remote, "", max(limit, max_scan))
-    except Exception:  # noqa: BLE001 - an unreachable machine has no matches
-        return []
-    needle_l = needle.lower()
-    out: list[dict[str, Any]] = []
-    for kind, _size, _mtime, rel in sorted(found, key=lambda row: (row[3].count("/"), row[3])):
-        if any(part.startswith(".") or part in _SKIP_DIRS for part in rel.split("/")):
-            continue
-        if not needle_l or needle_l in rel.rsplit("/", 1)[-1].lower() or needle_l in rel.lower():
-            out.append({"path": rel, "is_dir": kind == "dir"})
-            if len(out) >= limit:
-                break
-    return out
-
-
-def remote_search(remote, path: str, limit: int):
+def _remote_matches(remote, needle: str, limit: int, max_scan: int) -> dict[str, Any]:
+    """``_matches`` on the project's machine: one listing there, matched here."""
     from openprogram.interfaces.server.websocket_actions.files import remote as _remote
     from openprogram.interfaces.server.websocket_actions.files.query import _QueryLimitError
+
+    def read() -> _Listing:
+        try:
+            found, _basis = _remote.search(remote, "", max(limit, max_scan))
+        except _QueryLimitError:
+            return _Listing([], "LIMIT_EXCEEDED")
+        except ConnectionError as exc:
+            return _Listing([], "UNREACHABLE", str(exc))
+        except OSError as exc:
+            return _Listing([], "IO_ERROR", str(exc))
+        return _Listing([(rel, kind == "dir") for kind, _size, _mtime, rel in found])
+
+    machine = getattr(getattr(remote.fs, "machine", None), "id", "")
+    listing = _kept_listing((machine, remote.root, max(limit, max_scan)), read)
+    return _answer(remote.root, listing, needle, limit)
+
+
+def _remote_file(remote, path: str) -> dict:
+    """``/api/file-resolve`` in a project folder on another machine: the file's path there."""
+    from openprogram.interfaces.server.websocket_actions.files.remote import relative
+    rel, error = relative(path)
+    if error or not rel:
+        raise HTTPException(status_code=400, detail="path escapes root")
+    target = remote.full(rel)
     try:
-        return _remote.search(remote, path, limit)
-    except _QueryLimitError:
-        return [], ()
+        info = remote.fs.stat(target)
+    except ConnectionError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    if not info.exists or info.is_dir:
+        raise HTTPException(status_code=404, detail="not a file")
+    return {"path": target, "size": info.size}
 
 
 def _resolve_root(root: str | None, session_id: str = "",
-                  project_id: str = "") -> Path:
+                  project_id: str = "", within: list[Path] | None = None) -> Path:
     """Return an absolute, existing directory.
 
     Empty / None ``root`` → the chat's working directory
@@ -475,10 +548,12 @@ def _resolve_root(root: str | None, session_id: str = "",
     inside) one of the allowed roots from :func:`_allowed_roots`.
     Otherwise the containment check in the routes below would be
     vacuous: an attacker passing ``?root=/etc&path=passwd`` would get a
-    root they fully control, and every path is "inside" it.
+    root they fully control, and every path is "inside" it. For a limited
+    caller it also has to lie in one of the folders ``within``.
     """
     if root:
         p = Path(os.path.expanduser(root)).resolve()
+        _refuse_beyond(p, within)
         allowed = _allowed_roots()
         if not any(p == a or p.is_relative_to(a) for a in allowed):
             raise HTTPException(status_code=400,
@@ -487,7 +562,9 @@ def _resolve_root(root: str | None, session_id: str = "",
             raise HTTPException(status_code=400,
                                 detail=f"root not a directory: {root}")
         return p
-    return _chat_root(session_id, project_id) or _default_root()
+    folder = _chat_root(session_id, project_id) or _default_root()
+    _refuse_beyond(folder, within)
+    return folder
 
 
 def _chat_root(session_id: str, project_id: str) -> Path | None:
@@ -499,9 +576,9 @@ def _chat_root(session_id: str, project_id: str) -> Path | None:
     candidates: list[Path] = []
     if project_id:
         try:
-            from openprogram.state.store.project.project_store import get_project
+            from openprogram.state.store.project.project_store import folder_is_here, get_project
             proj = get_project(project_id)
-            if proj is not None and proj.path:
+            if proj is not None and proj.path and folder_is_here(proj):
                 candidates.append(Path(proj.path).expanduser())
         except Exception:  # noqa: BLE001
             # Unresolvable project: fall through to the session's own roots.
@@ -509,10 +586,11 @@ def _chat_root(session_id: str, project_id: str) -> Path | None:
     if session_id and "/" not in session_id and "\\" not in session_id:
         try:
             from openprogram.runtime.conversation.session_settings.workdir import (
-                runtime_location_for, session_workdir_for,
+                remote_project_folder, runtime_location_for, session_workdir_for,
             )
             workdir = runtime_location_for(session_id, use_context=False).get("workdir")
-            if isinstance(workdir, str) and workdir:
+            # A folder on another machine is not looked for here.
+            if isinstance(workdir, str) and workdir and not remote_project_folder(session_id):
                 candidates.append(Path(workdir).expanduser())
             own = session_workdir_for(session_id)
             if own is not None:
@@ -552,46 +630,107 @@ def _default_root() -> Path:
     return _attach.project_root()
 
 
-def _walk(cwd: Path, needle: str, limit: int, max_scan: int) -> list[dict[str, Any]]:
-    """BFS file walk. Mirrors fileCompletions.ts behaviour, lightly
-    tuned: also accept exact substring match against the slash-joined
-    relpath so deep matches like ``api/chat`` surface.
-    """
-    needle_l = needle.lower()
-    out: list[dict[str, Any]] = []
-    scanned = 0
-    queue: list[Path] = [cwd]
+class _Listing(NamedTuple):
+    """The files and folders of one folder, and what kept others out of it: ``TIMEOUT``,
+    ``LIMIT_EXCEEDED``, ``UNREACHABLE`` or ``IO_ERROR``, with the ``detail`` a machine gave.
+    A reference whose folder is gone answers ``NOT_FOUND``."""
 
-    while queue and len(out) < limit and scanned < max_scan:
-        directory = queue.pop(0)
-        try:
-            entries = sorted(os.listdir(directory))
-        except OSError:
+    entries: list[tuple[str, bool]]  # The path and whether it is a folder.
+    incomplete: str = ""
+    detail: str = ""
+
+
+_listings: dict[tuple, tuple[float, _Listing]] = {}  # With the time each is kept until, oldest first.
+_listing_locks: dict[tuple, threading.Lock] = {}
+_listings_lock = threading.Lock()
+
+
+def _kept_listing(key: tuple, read: Callable[[], _Listing]) -> _Listing:
+    """The listing of one folder. The letters typed while it is read wait for it instead of reading again."""
+    with _listings_lock:
+        reading = _listing_locks.setdefault(key, threading.Lock())
+    with reading:
+        with _listings_lock:
+            until, listing = _listings.get(key, (0.0, None))
+        if listing is not None and time.monotonic() < until:
+            return listing
+        listing = read()
+        kept = _SLOW_LISTING_KEPT_SECONDS if listing.incomplete == "TIMEOUT" else _LISTING_KEPT_SECONDS
+        with _listings_lock:
+            _listings.pop(key, None)
+            _listings[key] = (time.monotonic() + kept, listing)
+            while len(_listings) > _LISTINGS_KEPT:
+                del _listings[next(iter(_listings))]
+        # A listing of a large project takes tens of MB: it goes when it is no longer used, not with the next one.
+        forget = threading.Timer(kept + 0.1, _forget_listings)
+        forget.daemon = True
+        forget.start()
+        return listing
+
+
+def _forget_listings() -> None:
+    """Drop the listings whose time is over, and the locks of folders that are neither listed nor read."""
+    with _listings_lock:
+        now = time.monotonic()
+        for key in [key for key, (until, _listing) in _listings.items() if until <= now]:
+            del _listings[key]
+        for key in [key for key, reading in _listing_locks.items() if key not in _listings and not reading.locked()]:
+            del _listing_locks[key]
+
+
+def _list_folder(folder: Path, max_scan: int) -> _Listing:
+    """The files that ``state.files.search_scope`` covers in ``folder``, at most ``max_scan``, and their folders."""
+    from openprogram.host._platform.ripgrep import ripgrep
+    from openprogram.state.files.search_scope import SearchScope, SearchTimeout
+
+    scope = SearchScope(str(folder))
+    files: list[str] = []
+    incomplete = ""
+    try:
+        listed = scope.rg_files(ripgrep(), _LIST_SECONDS)
+        for path in scope.walk(_LIST_SECONDS) if listed is None else listed:
+            if len(files) >= max_scan:
+                incomplete = "LIMIT_EXCEEDED"
+                break
+            files.append(path)
+    except SearchTimeout as late:
+        incomplete = "TIMEOUT"
+        files = (late.found or files)[:max_scan]
+    folders: set[str] = set()
+    for path in files:
+        while (path := path.rpartition("/")[0]) and path not in folders:
+            folders.add(path)
+    return _Listing([*((path, True) for path in folders), *((path, False) for path in files)], incomplete)
+
+
+def _matches(cwd: Path, needle: str, limit: int, max_scan: int) -> dict[str, Any]:
+    """The answer of ``/api/file-search`` for the folder ``cwd``."""
+    listing = _kept_listing(("", str(cwd), max_scan), lambda: _list_folder(cwd, max_scan))
+    return _answer(str(cwd), listing, needle, limit)
+
+
+def _answer(root: str, listing: _Listing, needle: str, limit: int) -> dict[str, Any]:
+    # ``.\src\ma`` names ``src/main.py`` too.
+    needle = needle.replace("\\", "/")
+    while needle.startswith("./"):
+        needle = needle[2:]
+    return {"root": root, "matches": _best(listing.entries, needle, limit),
+            **({"incomplete": listing.incomplete} if listing.incomplete else {}),
+            **({"detail": listing.detail} if listing.detail else {})}
+
+
+def _best(entries: list[tuple[str, bool]], needle: str, limit: int) -> list[dict[str, Any]]:
+    """The ``(path, is folder)`` entries that hold ``needle``: in the name before in
+    the path, at its start before inside it, and of equal ones the one nearest to the top."""
+    lowered = needle.lower()
+    found: list[tuple[int, int, str, bool]] = []
+    for path, is_dir in entries:
+        name = path.rpartition("/")[2].lower()
+        if lowered in name:
+            rank = 0 if name.startswith(lowered) else 1
+        elif lowered in path.lower():
+            rank = 2
+        else:
             continue
-        for name in entries:
-            if name.startswith("."):
-                continue
-            if name in _SKIP_DIRS:
-                continue
-            full = directory / name
-            try:
-                is_dir = full.is_dir()
-            except OSError:
-                continue
-            scanned += 1
-            try:
-                rel = full.relative_to(cwd)
-            except ValueError:
-                continue
-            rel_str = rel.as_posix()
-            base_l = name.lower()
-            rel_l = rel_str.lower()
-            if (not needle_l
-                    or needle_l in base_l
-                    or needle_l in rel_l):
-                out.append({"path": rel_str, "is_dir": is_dir})
-                if len(out) >= limit:
-                    break
-            if is_dir:
-                queue.append(full)
-    return out
+        found.append((rank, path.count("/"), path, is_dir))
+    return [{"path": path, "is_dir": is_dir} for _rank, _depth, path, is_dir in heapq.nsmallest(limit, found)]

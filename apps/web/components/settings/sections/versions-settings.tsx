@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useTranslation } from "@/lib/i18n";
 import { settingsSend } from "@/lib/settings/settings-request";
+import { openReportProblem } from "@/lib/support/report-problem";
 import { openSession } from "@/lib/tabs/navigation/open-session";
 import {
   listedVersions,
@@ -134,6 +135,17 @@ export function VersionsSettings() {
           ) : null}
         </>
       ) : null}
+      <SettingsSection title={text("Help", "帮助")}>
+        <SettingsRow
+          label={text("Report a problem", "报告问题")}
+          description={text(
+            "Saves a diagnostic file without keys and opens a filled-in GitHub form. You submit it yourself.",
+            "保存一份不含密钥的诊断文件，并打开已填好的 GitHub 表单，由你自己提交。",
+          )}
+        >
+          <Button variant="elevated" onClick={openReportProblem}>{text("Report…", "报告…")}</Button>
+        </SettingsRow>
+      </SettingsSection>
     </SettingsPage>
   );
 }

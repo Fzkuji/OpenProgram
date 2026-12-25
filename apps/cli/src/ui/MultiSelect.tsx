@@ -19,6 +19,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
 import { fitCells, paint, paintBold, paintSelectionRow } from '../theme/paint.js';
 import { useTerminalSize } from './hooks.js';
+import { tr } from '../i18n.js';
 
 export interface MultiSelectOption<V = string> {
   label: string;
@@ -33,13 +34,15 @@ export interface MultiSelectProps<V = string> {
   options: MultiSelectOption<V>[];
   onSubmit: (values: V[]) => void;
   onCancel?: () => void;
+  /** → on a row: show what is behind it. The selection stays open. */
+  onShow?: (value: V) => void;
   maxVisible?: number;
 }
 
-const FOOTER = 'space toggle · ↑↓ move · enter confirm · esc cancel';
+const FOOTER = () => tr('space toggle · ↑↓ move · enter confirm · esc cancel', 'space 勾选 · ↑↓ 移动 · enter 确认 · esc 取消');
 
 export function MultiSelect<V = string>({
-  title, options, onSubmit, onCancel, maxVisible = 12,
+  title, options, onSubmit, onCancel, onShow, maxVisible = 12,
 }: MultiSelectProps<V>): React.ReactElement {
   const colors = useColors();
   const { columns: cols, rows: termRows } = useTerminalSize();
@@ -76,6 +79,11 @@ export function MultiSelect<V = string>({
     const n = Math.max(1, filteredPairs.length);
     if (key.upArrow) return setIndex((i) => (i - 1 + n) % n);
     if (key.downArrow) return setIndex((i) => (i + 1) % n);
+    if (key.rightArrow && onShow) {
+      const row = filteredPairs[index]?.o;
+      if (row) onShow(row.value);
+      return;
+    }
     if (input === ' ') {
       const orig = filteredPairs[index]?.i;
       if (orig === undefined) return;
@@ -88,7 +96,7 @@ export function MultiSelect<V = string>({
       return;
     }
     if (key.backspace || key.delete) return setFilter((f) => f.slice(0, -1));
-    if (input && !key.ctrl && !key.meta && input.length === 1 && input >= '!') {
+    if (input && !key.ctrl && !key.meta && input >= '!') {
       setFilter((f) => f + input);
     }
   });
@@ -115,14 +123,14 @@ export function MultiSelect<V = string>({
 
   const lines: string[] = [];
   const rawIndicator = filter
-    ? `filter: ${filter} · ${filteredPairs.length}/${options.length} · ${checked.size} checked`
-    : `${checked.size}/${options.length} checked`;
+    ? tr(`filter: ${filter} · ${filteredPairs.length}/${options.length} · ${checked.size} checked`, `筛选：${filter} · ${filteredPairs.length}/${options.length} · 已勾选 ${checked.size} 项`)
+    : tr(`${checked.size}/${options.length} checked`, `已勾选 ${checked.size}/${options.length} 项`);
   const indText = fitCells(rawIndicator, Math.max(6, Math.floor(innerWidth * 0.55)), false);
   const titleText = fitCells(title, Math.max(4, innerWidth - stringWidth(indText) - 1), false);
   const pad = Math.max(1, innerWidth - stringWidth(titleText) - stringWidth(indText));
   lines.push(`${cPB(titleText)}${' '.repeat(pad)}${cM(indText)}`);
   lines.push(cRule('─'.repeat(innerWidth)));
-  if (above > 0) lines.push(`  ${cB('↑')} ${cM(`${above} more`)}`);
+  if (above > 0) lines.push(`  ${cB('↑')} ${cM(tr(`${above} more`, `另有 ${above} 项`))}`);
 
   const slice = filteredPairs.slice(off, off + visible);
   const rowBudget = Math.max(1, innerWidth - 2);
@@ -141,10 +149,11 @@ export function MultiSelect<V = string>({
       lines.push(`  ${clippedLabel}${cM(clippedDesc)}`);
     }
   }
-  if (below > 0) lines.push(`  ${cB('↓')} ${cM(`${below} more`)}`);
+  if (below > 0) lines.push(`  ${cB('↓')} ${cM(tr(`${below} more`, `另有 ${below} 项`))}`);
 
   lines.push('');
-  const footerText = innerWidth >= stringWidth(FOOTER) ? FOOTER : 'space · ↑↓ · enter · esc';
+  const footer = onShow ? FOOTER().replace(' · enter', tr(' · → show · enter', ' · → 显示 · enter')) : FOOTER();
+  const footerText = innerWidth >= stringWidth(footer) ? footer : tr(`space · ↑↓${onShow ? tr(' · → show', ' · → 显示') : ''} · enter · esc`, `space · ↑↓${onShow ? tr(' · → show', ' · → 显示') : ''} · enter · esc`);
   lines.push(cM(fitCells(footerText, innerWidth, false)));
 
   return (

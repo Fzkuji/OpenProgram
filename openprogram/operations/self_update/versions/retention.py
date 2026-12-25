@@ -251,6 +251,26 @@ def _under_root(layout: Layout, paths: list[str]) -> list[str]:
     return named
 
 
+def clear_downloads(layout: Layout, state_dir: Path) -> tuple[int, int]:
+    """Delete all of ``toolchain`` and what an earlier pass left in ``trash``; the bytes freed and how many
+    entries stay. While an update holds the slot all of them stay: its build may be using them."""
+    from openprogram.host._platform.disk_space import bytes_below
+
+    entries = [path for folder in (layout.toolchain, layout.trash) if folder.is_dir() for path in folder.iterdir()]
+    if not entries:
+        return 0, 0
+    if _read_updates(Path(state_dir)).slot_held:
+        return 0, len(entries)
+    freed = left = 0
+    for path in entries:
+        size = bytes_below(path)
+        remove_tree(path)
+        remains = os.path.lexists(path)
+        freed += max(0, size - (bytes_below(path) if remains else 0))
+        left += remains
+    return freed, left
+
+
 def _remove_work(layout: Layout, path: Path) -> bool:
     try:
         result = run_with_deadline(

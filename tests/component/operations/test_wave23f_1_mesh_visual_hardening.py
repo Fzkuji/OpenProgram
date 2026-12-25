@@ -459,9 +459,9 @@ def test_wave23f1_p0_6_p1_12_16_cdp_allowlist_ssrf_xdotool_and_remote_tools(tmp_
             del rel_path, max_bytes
             return {"content": "hello", "truncated": True}
 
-        def grep_files(self, pattern: str, rel_path: str = "", **options: Any) -> list[dict[str, Any]]:
+        def grep_result(self, pattern: str, rel_path: str = "", **options: Any) -> dict[str, Any]:
             del pattern, rel_path, options
-            return [{"path": "../../etc/passwd", "line": 1, "text": "root"}, {"path": "ok.py", "line": 2, "text": "hit"}]
+            return {"matches": [{"path": "../../etc/passwd", "line": 1, "text": "root"}, {"path": "ok.py", "line": 2, "text": "hit"}]}
 
     set_mesh_backend_factory(lambda _tgt: _TruncBackend())  # type: ignore[arg-type]
     assert "refusing to edit truncated remote file" in mesh_edit("mesh://peer_b/proj/big.py", "hello", "bye")

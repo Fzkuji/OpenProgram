@@ -25,7 +25,7 @@ def project_files(folder: str | os.PathLike) -> list[ProjectFile]:
     folder is no project: what lies there is the person's own."""
     from openprogram.runtime.agent_registry import markdown_imports
     from openprogram.runtime.commands import loader
-    from openprogram.state.user import output_style
+    from openprogram.state import output_style
 
     folder = Path(folder).resolve()
     if folder == Path.home().resolve():

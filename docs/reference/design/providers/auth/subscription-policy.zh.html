@@ -41,8 +41,8 @@
 </table>
 
 <h2 id="codex-quota">Codex Harness 的额度</h2>
-<p>Codex Harness 自己报告限额：进程启动时读 app-server 的 <code translate="no">account/rateLimits/read</code>，之后同一个 <code translate="no">CODEX_HOME</code> 的每条 <code translate="no">account/rateLimits/updated</code> 合并进来（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/harnesses/codex/rate_limits.py"><code translate="no">rate_limits.py</code></a>），以及它自己 rollout 文件里 <code translate="no">token_count</code> 事件的 <code translate="no">rate_limits</code>。</p>
-<p>只算套餐的 <code translate="no">codex</code> 限额族，较新的读数为准。存在 <code translate="no">harnesses.db</code>，显示在<a href="../../integrations/third-party-harnesses.zh.html">第三方 Harness</a> 的用量页。</p>
+<p>Codex Harness 自己报告限额：为对话或检查 Codex 启动进程时读 app-server 的 <code translate="no">account/rateLimits/read</code>，之后同一个 <code translate="no">CODEX_HOME</code> 的每条 <code translate="no">account/rateLimits/updated</code> 合并进来（<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/harnesses/codex/rate_limits.py"><code translate="no">rate_limits.py</code></a>），以及它自己 rollout 文件里 <code translate="no">token_count</code> 事件的 <code translate="no">rate_limits</code>。</p>
+<p>只算套餐的 <code translate="no">codex</code> 限额族，较新的读数为准。存在 <code translate="no">harnesses.db</code>，显示在<a href="../../integrations/third-party-harnesses.zh.html">第三方 Harness</a> 的用量页。同一读数还用来说明一轮对话达到了哪个限额、何时重置。另一台机器上的 Codex 只用于这一点，其限额不存储。</p>
 
 <h2 id="peers">同类项目</h2>
 <table class="stack fixed">

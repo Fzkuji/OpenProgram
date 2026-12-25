@@ -51,8 +51,9 @@ def test_mcp_exposed_tools_validates_before_persistence(monkeypatch):
 
 
 def test_every_setting_is_named_and_explained_in_both_languages():
-    """The phone lists them all, and the web some of them."""
+    """The terminal interface and the phone list them all, and the web some of them."""
     from openprogram.state import settings
+
     for spec in settings.SETTINGS:
         assert spec.help and spec.label_zh and spec.help_zh, spec.key
         # Providers and output styles the person added have only their own name.

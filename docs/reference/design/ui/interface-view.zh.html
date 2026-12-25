@@ -1,0 +1,75 @@
+<title>简洁视图与隐藏个人信息：设计</title>
+<meta name="description" content="所有客户端共同遵循的两个设置：界面显示多少内容，以及遮住所画内容里的个人信息。">
+<meta name="covers" content="apps/web/lib/interface-view/ apps/web/components/interface-view/ apps/web/app/styles/base/simple-view.css apps/web/app/styles/base/personal.css apps/desktop/main/app-interface.js apps/cli/src/utils/interfaceView.ts apps/cli/src/runtime/ink/coverText.ts openprogram/interfaces/server/routes/settings/interface_view.py">
+<h1>简洁视图与隐藏个人信息：设计</h1>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="命令、设置页、菜单和首次提问写入 config.json 的两个设置，Worker 发出 settings 主题的通知。网页（其状态也传给桌面 App 的菜单）和终端界面读取它们。两者各有一份供第一帧使用的副本，并共用措辞模块和查找个人信息的模块。">
+<rect class="tile" x="0" y="10" width="190" height="56" rx="8"/><text class="mid" x="95" y="32">设置页、菜单、首次提问</text><text class="t-cmd mid" x="95" y="54">/simple-view</text>
+<line class="ln head" x1="190" y1="38" x2="236" y2="38"/>
+<rect class="tile" x="236" y="10" width="220" height="56" rx="8"/><text class="t-cmd mid" x="346" y="32">interface.view</text><text class="t-cmd mid" x="346" y="54">interface.hide_personal</text>
+<line class="ln head" x1="300" y1="66" x2="180" y2="100"/>
+<line class="ln head" x1="392" y1="66" x2="510" y2="100"/>
+<rect class="tile" x="60" y="100" width="240" height="44" rx="8"/><text class="mid" x="180" y="127">网页 → App 菜单和托盘</text>
+<rect class="tile" x="400" y="100" width="220" height="44" rx="8"/><text class="mid" x="510" y="127">终端界面</text>
+<line class="ln head" x1="180" y1="144" x2="280" y2="168"/>
+<line class="ln head" x1="510" y1="144" x2="410" y2="168"/>
+<rect class="tile" x="180" y="168" width="330" height="36" rx="8"/><text class="t-cmd mid" x="345" y="191">plain-words.ts · personal-text.ts</text>
+</svg>
+
+<h2>状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">设置</th><td><code translate="no">interface.view</code> 是 <code translate="no">full</code> 或 <code translate="no">simple</code>；没有保存表示没人选过，按完整视图显示。<code translate="no">interface.hide_personal</code> 是开关。整个安装只有一个值：客户端收到 <code translate="no">settings</code> 的 <code translate="no">changed</code> 帧后重新读取 <code translate="no">/api/settings?scope=interface</code></td></tr>
+<tr><th scope="row">第一帧</th><td>网页把两者存在 localStorage，主题引导脚本在绘制之前把它们写到 <code translate="no">&lt;html&gt;</code> 上；终端读取 <code translate="no">config.json</code>；App 把它们存在 <code translate="no">app-interface.json</code>，供菜单使用</td></tr>
+<tr><th scope="row">更改</th><td>在当前窗口立即生效，然后保存。没有保存成功时，它在该窗口里继续有效，不受之后读到的值影响：在共享屏幕前遮住姓名的人，不能因为读到旧值而又露出姓名。更改依次发送，所以最后一次更改生效</td></tr>
+<tr><th scope="row">首次提问</th><td>返回内容带有 <code translate="no">offer</code>：视图没有保存过、并且没有在这里开始过对话时，对所有者为 true。导入的对话不算。任何回答，包括关闭对话框，都会保存视图</td></tr>
+<tr><th scope="row">App 菜单</th><td>网页报告自己的状态（<code translate="no">interface:state</code>）；菜单请求最前面的窗口切换（<code translate="no">interface:toggle</code>）。没有窗口或页面仍在加载时保留这个请求，由下一个页面执行</td></tr>
+</tbody>
+</table>
+
+<h2>简洁视图</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">运行时</th><td>不知道视图的存在。两种视图里执行、记录和询问的内容都相同</td></tr>
+<tr><th scope="row">技术性控件</th><td>加上 <code translate="no">data-technical</code>，由 <code translate="no">simple-view.css</code> 隐藏。需要换成其他内容的组件使用 <code translate="no">useSimpleView()</code></td></tr>
+<tr><th scope="row">已经打开的功能</th><td>从不隐藏。只有选项关闭时，对应的控件才算技术性控件，所以在沙箱、工作树或另一台电脑上运行的对话会显示这一点</td></tr>
+<tr><th scope="row">步骤</th><td>带 <code translate="no">plain</code> 的 <code translate="no">summarizeToolGroup</code> 为网页和终端生成同一句话。它不认识的工具写作<em>使用了 1 个工具</em>；命令后面加上 Agent 自己的说明</td></tr>
+<tr><th scope="row">许可请求</th><td>在请求之外增加说明，不省略任何内容：允许意味着什么（<code translate="no">plainRequest</code>）、每个回答的有效范围、每个参数的完整内容和标签。没有专门说明的工具会列出名称和参数</td></tr>
+<tr><th scope="row">切换回去</th><td>放在会缺少细节的地方：展开的步骤列表末尾、设置页列表，以及对话和账户的菜单</td></tr>
+</tbody>
+</table>
+
+<h2>个人信息</h2>
+<table class="stack">
+<thead><tr><th scope="col">内容</th><th scope="col">网页</th><th scope="col">终端</th></tr></thead>
+<tbody>
+<tr><th scope="row">文字</th><td>用 CSS Custom Highlight 覆盖找到的字符。文档本身不变，所以复制、草稿、搜索和 React 得到的都是完整文字。观察器只检查新增或改变的文字，并且在绘制之前完成</td><td>在与上一帧比较之前替换这一帧里找到的单元格（<code translate="no">coverText.ts</code>），所以它们不会进入终端，也不会进入回滚缓冲区</td></tr>
+<tr><th scope="row">分段的文字</th><td>在高亮代码、编辑器和终端行里，会连同同一行里相邻的分段一起查找名字。文件树的 shadow root 也在观察范围内，缩短显示的文件名的两半会合在一起检查。SVG 图形里的标签整体不显示（<code translate="no">data-personal-label</code>），因为高亮不能改变它的颜色</td><td>跨两行换行的名字也能找到</td></tr>
+<tr><th scope="row">自己的姓名和头像</th><td><code translate="no">useUserProfile</code> 返回中性资料；<code translate="no">data-personal</code> 遮住整个区域</td><td>与其他文字相同</td></tr>
+<tr><th scope="row">输入框</th><td>没有在其中输入时遮住</td><td>遮住</td></tr>
+<tr><th scope="row">离开页面的文字</th><td>App 的通知经过 <code translate="no">withoutPersonal</code></td><td>没有</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">查找什么</th><td>按形式查找邮箱地址，以及 <code translate="no">Users</code> 或 <code translate="no">home</code> 后面的文件夹名；名字来自 <code translate="no">GET /api/personal-info</code>：电脑、已配对设备、系统用户、Git 用户、GitHub 账号（<code translate="no">gh</code> 的文件）和 GitLab 账号、模型和频道账号。名字必须独立出现，所以 <em>Will</em> 不会遮住 <em>Willow</em></td></tr>
+<tr><th scope="row">名字</th><td>打开隐藏时才读取，只提供给所有者，并带 <code translate="no">no-store</code>。浏览器只在隐藏期间保留它们，供下一次第一帧使用。读取失败的来源只缺少自己的名字。隐藏期间新增的账号会在账号变化时读取，十秒内最多一次</td></tr>
+<tr><th scope="row">开销</th><td>关闭时没有观察器。打开时，每段新文字或每个绘制的行执行一次正则表达式，不会重新检查整个对话</td></tr>
+<tr><th scope="row">新组件</th><td>文字不需要处理。显示名字的图片、画布或属性加上 <code translate="no">data-personal</code>；发送到页面之外的文字经过 <code translate="no">withoutPersonal</code></td></tr>
+</tbody>
+</table>
+
+<h2>选择</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">同一个界面，省略一部分</th><td>另写一套组件会逐渐落后于原来的组件</td></tr>
+<tr><th scope="row">保存在 Worker</th><td>共享的屏幕上可能有多个窗口；一个开关必须全部遮住</td></tr>
+<tr><th scope="row">遮住画出的内容</th><td>替换数据里的文字会让复制、导出和发给模型的消息带上圆点</td></tr>
+</tbody>
+</table>
+
+<h2>实现状态</h2>
+<p>已按上述设计实现。不包括：遮住浏览器标签页里的网页、图片、PDF 页面和其他程序的嵌入窗口，它们的内容不由页面绘制；iPhone App，它的界面是 Telegram 自己的代码；以及别人的名字，它们与普通文字无法区分。</p>

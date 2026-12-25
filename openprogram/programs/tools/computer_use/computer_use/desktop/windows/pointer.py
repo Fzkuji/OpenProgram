@@ -5,7 +5,7 @@ import ctypes
 import time
 
 from ..cross_platform.base import HOVER_SECONDS, BadArgument, click_args, click_words, scroll_args, seconds_arg
-from .delivery import post
+from .delivery import check_stopped, post
 from .send_input import _Forward, _send_key, _send_mouse
 from .win32 import (EXPAND_COLLAPSE, FOREGROUND_CLASSES, INVOKE, LEGACY, MK_CONTROL, MK_LBUTTON, MK_SHIFT,
     NOTCHES_PER_PAGE, PIXELS_PER_NOTCH, SELECTION_ITEM, TOGGLE, VK_MODIFIERS, WHEEL_DELTA, WM_LBUTTONDBLCLK,
@@ -88,6 +88,20 @@ class Pointer:
     def _forward(self, state: WindowState):
         return _Forward(state.window_id)
 
+    def _press(self, el) -> bool:
+        """Press an element through the pattern it offers, without the pointer; False when none took it."""
+        for pattern_id, call in ((INVOKE, "Invoke"), (TOGGLE, "Toggle"), (SELECTION_ITEM, "Select"),
+                                 (EXPAND_COLLAPSE, None), (LEGACY, "DoDefaultAction")):
+            pattern = self._pattern(el, pattern_id)
+            if pattern is None:
+                continue
+            if call is None:
+                state_now = self._safe(lambda: int(pattern.CurrentExpandCollapseState), 0)  # noqa: B023 - _safe calls it at once
+                call = "Collapse" if state_now == 1 else "Expand"
+            if self._safe(lambda: getattr(pattern, call)() or True, False):  # noqa: B023 - _safe calls it at once
+                return True
+        return False
+
     def _do_click(self, app, state, args) -> str:
         button, count = click_args(args)
         held = str(args.get("modifiers") or "").replace(",", "+").split("+")
@@ -101,16 +115,8 @@ class Pointer:
             el = self._element(state, index)
             node = self._node_at(state, index)
             if count == 1 and not mods and not hold and button == "left":
-                for pattern_id, call in ((INVOKE, "Invoke"), (TOGGLE, "Toggle"), (SELECTION_ITEM, "Select"),
-                                         (EXPAND_COLLAPSE, None), (LEGACY, "DoDefaultAction")):
-                    pattern = self._pattern(el, pattern_id)
-                    if pattern is None:
-                        continue
-                    if call is None:
-                        state_now = self._safe(lambda: int(pattern.CurrentExpandCollapseState), 0)  # noqa: B023 - _safe calls it at once
-                        call = "Collapse" if state_now == 1 else "Expand"
-                    if self._safe(lambda: getattr(pattern, call)() or True, False):  # noqa: B023 - _safe calls it at once
-                        return f"pressed {node.body()}"
+                if self._press(el):
+                    return f"pressed {node.body()}"
                 if node.role == "edit" and self._safe(lambda: el.SetFocus() or True, False):
                     return f"focused {node.body()}"
             point, what = self._center(el), node.body()
@@ -155,25 +161,33 @@ class Pointer:
                 user32 = win32._user32()
                 user32.SetCursorPos(int(start[0]), int(start[1]))
                 _send_mouse(0x2)
-                for step in range(1, 13):
-                    t = step / 12
-                    user32.SetCursorPos(int(start[0] + (end[0] - start[0]) * t), int(start[1] + (end[1] - start[1]) * t))
-                    time.sleep(pause)
-                _send_mouse(0x4)
+                try:
+                    for step in range(1, 13):
+                        check_stopped()
+                        t = step / 12
+                        user32.SetCursorPos(int(start[0] + (end[0] - start[0]) * t),
+                                            int(start[1] + (end[1] - start[1]) * t))
+                        time.sleep(pause)
+                finally:
+                    _send_mouse(0x4)
         else:
             user32 = win32._user32()
             child, sx, sy = self._target_child(state.window_id, *start)
             post(child, WM_LBUTTONDOWN, MK_LBUTTON, self._lparam(sx, sy))
-            for step in range(1, 13):
-                t = step / 12
-                px, py = start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t
-                # Mouse messages after a press go to the window that took the press.
-                from ctypes import wintypes
-                pt = wintypes.POINT(int(px), int(py))
-                user32.ScreenToClient(child, ctypes.byref(pt))
-                post(child, WM_MOUSEMOVE, MK_LBUTTON, self._lparam(pt.x, pt.y))
-                time.sleep(pause)
-            post(child, WM_LBUTTONUP, 0, self._lparam(pt.x, pt.y), release=True)
+            x, y = sx, sy
+            try:
+                for step in range(1, 13):
+                    t = step / 12
+                    px, py = start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t
+                    # Mouse messages after a press go to the window that took the press.
+                    from ctypes import wintypes
+                    pt = wintypes.POINT(int(px), int(py))
+                    user32.ScreenToClient(child, ctypes.byref(pt))
+                    post(child, WM_MOUSEMOVE, MK_LBUTTON, self._lparam(pt.x, pt.y))
+                    x, y = pt.x, pt.y
+                    time.sleep(pause)
+            finally:
+                post(child, WM_LBUTTONUP, 0, self._lparam(x, y), release=True)
         return f"dragged from {source} to {target}" + (f" over {took:g}s" if took else "")
 
     def _do_scroll(self, app, state, args) -> str:

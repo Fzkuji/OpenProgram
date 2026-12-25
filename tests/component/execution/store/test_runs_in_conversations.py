@@ -54,6 +54,23 @@ def _started_anew(records: RunRecords) -> RunTables:
     return RunTables(RunRecords(records.root))
 
 
+def test_the_session_store_is_compared_with_the_profile_once(tmp_path, monkeypatch):
+    from openprogram.state.store import session
+
+    mine, other = (type("Store", (), {"root_path": folder / "projects"})() for folder in (tmp_path / "mine", tmp_path / "other"))
+    now = [mine]
+    monkeypatch.setattr(session, "default_store", lambda: now[0])
+    resolved, resolve = [], Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, *args, **named: resolved.append(self) or resolve(self, *args, **named))
+    records = RunRecords(tmp_path / "mine", of_profile=True)
+    assert all(records.sessions is mine for _ in range(5)) and len(resolved) == 2
+    now[0] = other      # a store of another profile is not taken for this one's
+    own = records.sessions
+    assert own is not other and own.root_path == tmp_path / "mine" / "projects"
+    now[0] = mine
+    assert records.sessions is mine
+
+
 def _runs(records: RunRecords, session_id: str, status: str = "completed", number: int = 1) -> str:
     """One run of a conversation, written the way another process writes it."""
     if records.sessions.get_session(session_id) is None:

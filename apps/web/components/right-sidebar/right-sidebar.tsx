@@ -27,6 +27,7 @@ import { BrowserResourceProjection } from "@/lib/browser/browser-resource-projec
 import { usePathname } from "next/navigation";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { ContextCommitTimeline } from "./context-commit-timeline";
 import {
   sidebarNavIconClass,
@@ -47,11 +48,11 @@ import {
 } from "../animated-icons";
 import { FileTree } from "../files/tree/file-tree";
 import { shellPart } from "../shell-part";
-import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/agent-chart-model";
+import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/panel-widths";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { resourceSessionId } from "@/lib/chat/resources/session-resources";
 import { useCurrentProject } from "@/lib/files/files-shared";
-import { projectFolderHere, useMachines } from "@/lib/machines/store";
+import { projectFilesReadable, useMachines } from "@/lib/machines/store";
 import { activateOnKey } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/shortcut-keys";
 import { useResizableRail } from "../layout/use-resizable-rail";
@@ -99,7 +100,9 @@ export const RightSidebar = memo(function RightSidebar() {
   const storedView = viewOf(useSessionStore((s) => s.rightDock.view));
   const nodeSelected = useSessionStore((s) => s.nodeSelected);
   const isNodeView = storedView === VIEW_DETAIL || storedView === VIEW_CONTEXT;
-  const view = isNodeView && !nodeSelected ? VIEW_FILES : storedView;
+  // The simple view has no Activity; the stored view holds again in the full one.
+  const simple = useSimpleView();
+  const view = (isNodeView && !nodeSelected) || (simple && storedView === VIEW_RUNNING) ? VIEW_FILES : storedView;
   const setRightDockOpen = useSessionStore((s) => s.setRightDockOpen);
   const setRightDockView = useSessionStore((s) => s.setRightDockView);
   const pathname = usePathname();
@@ -263,8 +266,8 @@ export const RightSidebar = memo(function RightSidebar() {
   // switch whose route commits before the project resolves).
   const resolvingFrom = onProjectChatRoute && activeTab?.kind !== "file" && currentProject === undefined && !treeProjectId
     ? shownProject.current.projectId : null;
-  const folderHere = useMachines((s) =>
-    !currentProject || currentProject.id !== treeProjectId || projectFolderHere(currentProject, s.items),
+  const filesReadable = useMachines((s) =>
+    !currentProject || currentProject.id !== treeProjectId || projectFilesReadable(currentProject, s.items),
   );
 
   function onToggleRail() {
@@ -375,6 +378,7 @@ export const RightSidebar = memo(function RightSidebar() {
           <span className={sidebarNavLabelClass}>{text("Files", "文件")}</span>
         </div>
         <div
+          data-technical=""
           className={
             sidebarNavItemClass +
             " right-nav-item rail-row relative" +
@@ -430,7 +434,7 @@ export const RightSidebar = memo(function RightSidebar() {
       <div className="right-view-host rail-open-only rail-open-width">
         {/* Files view — the default: a plain project file tree. */}
         <div className="right-view" data-view={VIEW_FILES} style={resolvingFrom ? { contentVisibility: "hidden" } : undefined}>
-          {treeProjectId && !folderHere ? (
+          {treeProjectId && !filesReadable ? (
             <div
               style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}
             >

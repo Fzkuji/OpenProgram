@@ -512,7 +512,7 @@ describe('selected session controls', () => {
     const calls: unknown[] = [];
     let respond!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
-      if (String(url).endsWith('/api/harnesses')) return new Promise<Response>(resolve => { respond = resolve; });
+      if (String(url).split('?')[0]!.endsWith('/api/harnesses')) return new Promise<Response>(resolve => { respond = resolve; });
       if (String(url).endsWith('/harness')) calls.push(init?.body);
       return Response.json({});
     }));
@@ -596,7 +596,7 @@ describe('selected session controls', () => {
   it('submits the native harness from the actual picker when no external engine is installed', async () => {
     const posts: unknown[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
-      if (String(url).endsWith('/api/harnesses')) return Response.json({ harnesses: [] });
+      if (String(url).split('?')[0]!.endsWith('/api/harnesses')) return Response.json({ harnesses: [] });
       if (String(url).endsWith('/api/sessions/selected/harness')) {
         posts.push(JSON.parse(String(init?.body)));
         return Response.json({ session_id: 'selected', switched: true, branch_id: 'a', chat: { harness: null } });

@@ -86,6 +86,9 @@
    "dom_nodes": "the center tab strip draws every tab (it scrolls)",
    "components.CenterTabStrip": "the tab strip mounts every tab (cold start); after that a tab renders only when its own props change"
   },
+  "cold_start": {
+   "renders.Composer": "a longer chat and list take longer to read, so the answers the composer shows arrive one by one instead of together; as many answers whatever the length"
+  },
   "expand_file_tree": {
    "renders.FileTree": "the 10N tree is ten times deeper and the scenario expands one level per step",
    "components.FileTree": "the 10N tree is ten times deeper and the scenario expands one level per step",
@@ -129,7 +132,7 @@
    "chat": 1715000,
    "chat_on_phone": 1690000,
    "history": 1740000,
-   "settings": 2525000
+   "settings": 1795000
   }
  },
  "scenarios": {
@@ -143,7 +146,7 @@
     "components.MessageList": 3668,
     "components.RightSidebar": 67,
     "components.Sidebar": 149,
-    "dom_nodes": 2594,
+    "dom_nodes": 2650,
     "external": 0,
     "forced_layouts": 7,
     "forced_styles": 17,
@@ -191,7 +194,7 @@
     "components.MessageList": 3175,
     "components.RightSidebar": 94,
     "components.Sidebar": 4745,
-    "dom_nodes": 2618,
+    "dom_nodes": 2650,
     "external": 0,
     "forced_layouts": 32,
     "forced_styles": 48,
@@ -219,7 +222,7 @@
     "forced_layouts": 33,
     "forced_styles": 50,
     "renders.CenterTabStrip": 4,
-    "renders.Composer": 16,
+    "renders.Composer": 19,
     "renders.FileTree": 3,
     "renders.MessageList": 11,
     "renders.RightSidebar": 12,
@@ -277,6 +280,114 @@
     "ws": 123
    }
   },
+  "finish_long_reply": {
+   "N": {
+    "api": 4,
+    "commits": 8,
+    "components.CenterTabStrip": 0,
+    "components.Composer": 33,
+    "components.FileTree": 0,
+    "components.MessageList": 165,
+    "components.RightSidebar": 5,
+    "components.Sidebar": 0,
+    "dom_nodes": 3202,
+    "external": 0,
+    "forced_layouts": 1,
+    "forced_styles": 2,
+    "renders.CenterTabStrip": 0,
+    "renders.Composer": 1,
+    "renders.FileTree": 0,
+    "renders.MessageList": 5,
+    "renders.RightSidebar": 3,
+    "renders.Sidebar": 0,
+    "restyled": 172,
+    "storage_bytes": 0,
+    "storage_writes": 0,
+    "transcript_added": 18,
+    "transcript_nodes": 1420,
+    "ws": 1
+   },
+   "10N": {
+    "api": 4,
+    "commits": 8,
+    "components.CenterTabStrip": 0,
+    "components.Composer": 33,
+    "components.FileTree": 0,
+    "components.MessageList": 165,
+    "components.RightSidebar": 5,
+    "components.Sidebar": 0,
+    "dom_nodes": 10612,
+    "external": 0,
+    "forced_layouts": 1,
+    "forced_styles": 2,
+    "renders.CenterTabStrip": 0,
+    "renders.Composer": 1,
+    "renders.FileTree": 0,
+    "renders.MessageList": 5,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 0,
+    "restyled": 213,
+    "storage_bytes": 0,
+    "storage_writes": 0,
+    "transcript_added": 18,
+    "transcript_nodes": 4803,
+    "ws": 1
+   }
+  },
+  "new_steps_in_long_reply": {
+   "N": {
+    "api": 0,
+    "commits": 20,
+    "components.CenterTabStrip": 0,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 474,
+    "components.RightSidebar": 0,
+    "components.Sidebar": 0,
+    "dom_nodes": 3113,
+    "external": 0,
+    "forced_layouts": 12,
+    "forced_styles": 20,
+    "renders.CenterTabStrip": 0,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 20,
+    "renders.RightSidebar": 0,
+    "renders.Sidebar": 0,
+    "restyled": 6195,
+    "storage_bytes": 0,
+    "storage_writes": 0,
+    "transcript_added": 30,
+    "transcript_nodes": 1331,
+    "ws": 0
+   },
+   "10N": {
+    "api": 0,
+    "commits": 20,
+    "components.CenterTabStrip": 0,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 474,
+    "components.RightSidebar": 0,
+    "components.Sidebar": 0,
+    "dom_nodes": 10463,
+    "external": 0,
+    "forced_layouts": 10,
+    "forced_styles": 21,
+    "renders.CenterTabStrip": 0,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 20,
+    "renders.RightSidebar": 0,
+    "renders.Sidebar": 0,
+    "restyled": 5775,
+    "storage_bytes": 0,
+    "storage_writes": 0,
+    "transcript_added": 30,
+    "transcript_nodes": 4654,
+    "ws": 0
+   }
+  },
   "new_turns_in_grown_chat": {
    "N": {
     "api": 20,
@@ -287,7 +398,7 @@
     "components.MessageList": 7156,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2928,
+    "dom_nodes": 2984,
     "external": 0,
     "forced_layouts": 21,
     "forced_styles": 64,
@@ -299,10 +410,10 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1051,
+    "transcript_nodes": 1202,
     "ws": 0,
     "restyled": 1145,
-    "transcript_added": 1395
+    "transcript_added": 1695
    },
    "10N": {
     "api": 20,
@@ -325,10 +436,10 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1051,
+    "transcript_nodes": 1202,
     "ws": 0,
     "restyled": 1093,
-    "transcript_added": 1395
+    "transcript_added": 1695
    }
   },
   "open_file_tree": {
@@ -437,7 +548,7 @@
     "components.MessageList": 16586,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 3338,
+    "dom_nodes": 3462,
     "external": 0,
     "forced_layouts": 27,
     "forced_styles": 48,
@@ -449,10 +560,10 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1434,
+    "transcript_nodes": 1675,
     "ws": 0,
     "restyled": 7341,
-    "transcript_added": 3559
+    "transcript_added": 4354
    },
    "10N": {
     "api": 0,
@@ -475,10 +586,10 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1434,
+    "transcript_nodes": 1675,
     "ws": 0,
     "restyled": 7431,
-    "transcript_added": 3559
+    "transcript_added": 4354
    }
   },
   "route_agents": {
@@ -717,6 +828,54 @@
     "renders.RightSidebar": 2,
     "renders.Sidebar": 1,
     "storage_bytes": 48148,
+    "storage_writes": 1,
+    "ws": 0
+   }
+  },
+  "route_knowledge": {
+   "N": {
+    "api": 2,
+    "commits": 6,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 15,
+    "dom_nodes": 1867,
+    "external": 0,
+    "forced_layouts": 6,
+    "forced_styles": 5,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 6407,
+    "storage_writes": 1,
+    "ws": 0
+   },
+   "10N": {
+    "api": 2,
+    "commits": 6,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 15,
+    "dom_nodes": 5084,
+    "external": 0,
+    "forced_layouts": 5,
+    "forced_styles": 5,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 48347,
     "storage_writes": 1,
     "ws": 0
    }
@@ -1009,6 +1168,54 @@
     "ws": 0
    }
   },
+  "route_research": {
+   "N": {
+    "api": 0,
+    "commits": 4,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 10,
+    "dom_nodes": 1765,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 7963,
+    "storage_writes": 1,
+    "ws": 0
+   },
+   "10N": {
+    "api": 0,
+    "commits": 4,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 10,
+    "dom_nodes": 4982,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 49903,
+    "storage_writes": 1,
+    "ws": 0
+   }
+  },
   "route_scheduler": {
    "N": {
     "api": 2,
@@ -1213,7 +1420,7 @@
     "components.MessageList": 9602,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2655,
+    "dom_nodes": 2682,
     "external": 0,
     "forced_layouts": 21,
     "forced_styles": 40,
@@ -1243,7 +1450,7 @@
     "renders.CenterTabStrip": 0,
     "renders.Composer": 9,
     "renders.FileTree": 0,
-    "renders.MessageList": 54,
+    "renders.MessageList": 63,
     "renders.RightSidebar": 0,
     "renders.Sidebar": 0,
     "storage_bytes": 0,
@@ -1254,25 +1461,25 @@
   "session_updates_by_date": {
    "N": {
     "api": 0,
-    "commits": 39,
+    "commits": 58,
     "components.CenterTabStrip": 0,
     "components.Composer": 0,
     "components.FileTree": 0,
     "components.MessageList": 0,
     "components.RightSidebar": 0,
-    "components.Sidebar": 2691,
-    "dom_nodes": 2594,
+    "components.Sidebar": 1465,
+    "dom_nodes": 2650,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 0,
-    "js_calls": 981641,
-    "list_nodes": 937,
+    "js_calls": 1131561,
+    "list_nodes": 758,
     "renders.CenterTabStrip": 0,
     "renders.Composer": 0,
     "renders.FileTree": 0,
     "renders.MessageList": 0,
     "renders.RightSidebar": 0,
-    "renders.Sidebar": 39,
+    "renders.Sidebar": 58,
     "storage_bytes": 0,
     "storage_writes": 0,
     "ws": 1
@@ -1285,19 +1492,19 @@
     "components.FileTree": 0,
     "components.MessageList": 0,
     "components.RightSidebar": 0,
-    "components.Sidebar": 2301,
-    "dom_nodes": 5990,
+    "components.Sidebar": 1311,
+    "dom_nodes": 5867,
     "external": 0,
-    "forced_layouts": 37,
-    "forced_styles": 39,
-    "js_calls": 1177869,
-    "list_nodes": 945,
+    "forced_layouts": 0,
+    "forced_styles": 0,
+    "js_calls": 1065123,
+    "list_nodes": 555,
     "renders.CenterTabStrip": 0,
     "renders.Composer": 0,
     "renders.FileTree": 0,
     "renders.MessageList": 0,
     "renders.RightSidebar": 0,
-    "renders.Sidebar": 57,
+    "renders.Sidebar": 40,
     "storage_bytes": 0,
     "storage_writes": 0,
     "ws": 1
@@ -1306,50 +1513,50 @@
   "session_updates_by_project": {
    "N": {
     "api": 0,
-    "commits": 39,
+    "commits": 58,
     "components.CenterTabStrip": 0,
     "components.Composer": 0,
     "components.FileTree": 0,
     "components.MessageList": 0,
     "components.RightSidebar": 0,
-    "components.Sidebar": 5074,
+    "components.Sidebar": 2225,
     "dom_nodes": 2775,
     "external": 0,
-    "forced_layouts": 19,
-    "forced_styles": 20,
-    "js_calls": 2422737,
-    "list_nodes": 1071,
+    "forced_layouts": 0,
+    "forced_styles": 0,
+    "js_calls": 1109036,
+    "list_nodes": 891,
     "renders.CenterTabStrip": 0,
     "renders.Composer": 0,
     "renders.FileTree": 0,
     "renders.MessageList": 0,
     "renders.RightSidebar": 0,
-    "renders.Sidebar": 39,
+    "renders.Sidebar": 58,
     "storage_bytes": 0,
     "storage_writes": 0,
     "ws": 1
    },
    "10N": {
     "api": 1,
-    "commits": 41,
+    "commits": 58,
     "components.CenterTabStrip": 0,
     "components.Composer": 0,
     "components.FileTree": 0,
     "components.MessageList": 0,
     "components.RightSidebar": 0,
-    "components.Sidebar": 5380,
-    "dom_nodes": 5842,
+    "components.Sidebar": 2464,
+    "dom_nodes": 5967,
     "external": 0,
-    "forced_layouts": 39,
-    "forced_styles": 43,
-    "js_calls": 3075660,
-    "list_nodes": 733,
+    "forced_layouts": 6,
+    "forced_styles": 6,
+    "js_calls": 1317261,
+    "list_nodes": 655,
     "renders.CenterTabStrip": 0,
     "renders.Composer": 0,
     "renders.FileTree": 0,
     "renders.MessageList": 0,
     "renders.RightSidebar": 0,
-    "renders.Sidebar": 41,
+    "renders.Sidebar": 52,
     "storage_bytes": 0,
     "storage_writes": 0,
     "ws": 1
@@ -1400,6 +1607,54 @@
     "renders.Sidebar": 1,
     "storage_bytes": 47854,
     "storage_writes": 3,
+    "ws": 0
+   }
+  },
+  "settings_backup": {
+   "N": {
+    "api": 2,
+    "commits": 15,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 2,
+    "dom_nodes": 2100,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 4,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 8518,
+    "storage_writes": 1,
+    "ws": 0
+   },
+   "10N": {
+    "api": 2,
+    "commits": 15,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 2,
+    "dom_nodes": 5317,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 4,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 50458,
+    "storage_writes": 1,
     "ws": 0
    }
   },
@@ -1598,7 +1853,7 @@
   "settings_harnesses": {
    "N": {
     "api": 2,
-    "commits": 9,
+    "commits": 13,
     "components.CenterTabStrip": 42,
     "components.Composer": 1,
     "components.FileTree": 0,
@@ -1621,7 +1876,7 @@
    },
    "10N": {
     "api": 2,
-    "commits": 9,
+    "commits": 13,
     "components.CenterTabStrip": 42,
     "components.Composer": 1,
     "components.FileTree": 0,
@@ -1643,10 +1898,58 @@
     "ws": 0
    }
   },
+  "settings_hooks": {
+   "N": {
+    "api": 0,
+    "commits": 4,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 2,
+    "dom_nodes": 2052,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 8719,
+    "storage_writes": 1,
+    "ws": 0
+   },
+   "10N": {
+    "api": 0,
+    "commits": 4,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 2,
+    "dom_nodes": 5269,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 50659,
+    "storage_writes": 1,
+    "ws": 0
+   }
+  },
   "settings_import": {
    "N": {
     "api": 1,
-    "commits": 5,
+    "commits": 8,
     "components.CenterTabStrip": 42,
     "components.Composer": 1,
     "components.FileTree": 0,
@@ -1669,7 +1972,7 @@
    },
    "10N": {
     "api": 1,
-    "commits": 5,
+    "commits": 8,
     "components.CenterTabStrip": 42,
     "components.Composer": 1,
     "components.FileTree": 0,
@@ -1845,7 +2148,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 30,
     "components.Sidebar": 2,
-    "dom_nodes": 2133,
+    "dom_nodes": 2156,
     "external": 0,
     "forced_layouts": 2,
     "forced_styles": 5,
@@ -1975,6 +2278,102 @@
     "renders.RightSidebar": 2,
     "renders.Sidebar": 1,
     "storage_bytes": 50053,
+    "storage_writes": 1,
+    "ws": 0
+   }
+  },
+  "settings_shares": {
+   "N": {
+    "api": 2,
+    "commits": 7,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 3,
+    "dom_nodes": 2088,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 2,
+    "storage_bytes": 9127,
+    "storage_writes": 1,
+    "ws": 0
+   },
+   "10N": {
+    "api": 2,
+    "commits": 7,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 3,
+    "dom_nodes": 5305,
+    "external": 0,
+    "forced_layouts": 2,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 2,
+    "storage_bytes": 51067,
+    "storage_writes": 1,
+    "ws": 0
+   }
+  },
+  "settings_storage": {
+   "N": {
+    "api": 3,
+    "commits": 6,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 2,
+    "dom_nodes": 2430,
+    "external": 0,
+    "forced_layouts": 1,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 8925,
+    "storage_writes": 1,
+    "ws": 0
+   },
+   "10N": {
+    "api": 3,
+    "commits": 6,
+    "components.CenterTabStrip": 51,
+    "components.Composer": 0,
+    "components.FileTree": 0,
+    "components.MessageList": 0,
+    "components.RightSidebar": 40,
+    "components.Sidebar": 2,
+    "dom_nodes": 5647,
+    "external": 0,
+    "forced_layouts": 1,
+    "forced_styles": 3,
+    "renders.CenterTabStrip": 2,
+    "renders.Composer": 0,
+    "renders.FileTree": 0,
+    "renders.MessageList": 0,
+    "renders.RightSidebar": 2,
+    "renders.Sidebar": 1,
+    "storage_bytes": 50865,
     "storage_writes": 1,
     "ws": 0
    }
@@ -2133,7 +2532,7 @@
     "components.MessageList": 321,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2879,
+    "dom_nodes": 2920,
     "external": 0,
     "forced_layouts": 15,
     "forced_styles": 115,
@@ -2145,7 +2544,7 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1002,
+    "transcript_nodes": 1138,
     "ws": 0,
     "restyled": 1039,
     "transcript_added": 185
@@ -2171,7 +2570,7 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1002,
+    "transcript_nodes": 1138,
     "ws": 0,
     "restyled": 993,
     "transcript_added": 185
@@ -2187,7 +2586,7 @@
     "components.MessageList": 300,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 3026,
+    "dom_nodes": 3083,
     "external": 0,
     "forced_layouts": 31,
     "forced_styles": 131,
@@ -2199,7 +2598,7 @@
     "renders.Sidebar": 0,
     "storage_bytes": 0,
     "storage_writes": 0,
-    "transcript_nodes": 1150,
+    "transcript_nodes": 1301,
     "ws": 0,
     "restyled": 940,
     "transcript_added": 102
@@ -2241,7 +2640,7 @@
     "components.MessageList": 642,
     "components.RightSidebar": 5,
     "components.Sidebar": 0,
-    "dom_nodes": 2654,
+    "dom_nodes": 2686,
     "external": 0,
     "forced_layouts": 82,
     "forced_styles": 145,
@@ -2385,7 +2784,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2590,
+    "dom_nodes": 2640,
     "external": 0,
     "forced_layouts": 51,
     "forced_styles": 87,
@@ -2423,114 +2822,6 @@
     "ws": 0
    }
   },
-  "finish_long_reply": {
-   "N": {
-    "api": 4,
-    "commits": 8,
-    "components.CenterTabStrip": 0,
-    "components.Composer": 33,
-    "components.FileTree": 0,
-    "components.MessageList": 165,
-    "components.RightSidebar": 5,
-    "components.Sidebar": 0,
-    "dom_nodes": 3116,
-    "external": 0,
-    "forced_layouts": 1,
-    "forced_styles": 2,
-    "renders.CenterTabStrip": 0,
-    "renders.Composer": 1,
-    "renders.FileTree": 0,
-    "renders.MessageList": 5,
-    "renders.RightSidebar": 3,
-    "renders.Sidebar": 0,
-    "restyled": 172,
-    "storage_bytes": 0,
-    "storage_writes": 0,
-    "transcript_added": 18,
-    "transcript_nodes": 1239,
-    "ws": 1
-   },
-   "10N": {
-    "api": 4,
-    "commits": 8,
-    "components.CenterTabStrip": 0,
-    "components.Composer": 33,
-    "components.FileTree": 0,
-    "components.MessageList": 165,
-    "components.RightSidebar": 5,
-    "components.Sidebar": 0,
-    "dom_nodes": 10612,
-    "external": 0,
-    "forced_layouts": 1,
-    "forced_styles": 2,
-    "renders.CenterTabStrip": 0,
-    "renders.Composer": 1,
-    "renders.FileTree": 0,
-    "renders.MessageList": 5,
-    "renders.RightSidebar": 2,
-    "renders.Sidebar": 0,
-    "restyled": 213,
-    "storage_bytes": 0,
-    "storage_writes": 0,
-    "transcript_added": 18,
-    "transcript_nodes": 4803,
-    "ws": 1
-   }
-  },
-  "new_steps_in_long_reply": {
-   "N": {
-    "api": 0,
-    "commits": 20,
-    "components.CenterTabStrip": 0,
-    "components.Composer": 0,
-    "components.FileTree": 0,
-    "components.MessageList": 474,
-    "components.RightSidebar": 0,
-    "components.Sidebar": 0,
-    "dom_nodes": 3057,
-    "external": 0,
-    "forced_layouts": 12,
-    "forced_styles": 20,
-    "renders.CenterTabStrip": 0,
-    "renders.Composer": 0,
-    "renders.FileTree": 0,
-    "renders.MessageList": 20,
-    "renders.RightSidebar": 0,
-    "renders.Sidebar": 0,
-    "restyled": 6195,
-    "storage_bytes": 0,
-    "storage_writes": 0,
-    "transcript_added": 30,
-    "transcript_nodes": 1180,
-    "ws": 0
-   },
-   "10N": {
-    "api": 0,
-    "commits": 20,
-    "components.CenterTabStrip": 0,
-    "components.Composer": 0,
-    "components.FileTree": 0,
-    "components.MessageList": 474,
-    "components.RightSidebar": 0,
-    "components.Sidebar": 0,
-    "dom_nodes": 10463,
-    "external": 0,
-    "forced_layouts": 10,
-    "forced_styles": 21,
-    "renders.CenterTabStrip": 0,
-    "renders.Composer": 0,
-    "renders.FileTree": 0,
-    "renders.MessageList": 20,
-    "renders.RightSidebar": 0,
-    "renders.Sidebar": 0,
-    "restyled": 5775,
-    "storage_bytes": 0,
-    "storage_writes": 0,
-    "transcript_added": 30,
-    "transcript_nodes": 4654,
-    "ws": 0
-   }
-  },
   "wait_in_grown_chat": {
    "N": {
     "api": 0,
@@ -2541,7 +2832,7 @@
     "components.MessageList": 0,
     "components.RightSidebar": 0,
     "components.Sidebar": 0,
-    "dom_nodes": 2902,
+    "dom_nodes": 2943,
     "external": 0,
     "forced_layouts": 0,
     "forced_styles": 0,
@@ -2556,7 +2847,7 @@
     "storage_bytes": 0,
     "storage_writes": 0,
     "transcript_added": 0,
-    "transcript_nodes": 1025,
+    "transcript_nodes": 1161,
     "ws": 0
    },
    "10N": {
@@ -2583,7 +2874,7 @@
     "storage_bytes": 0,
     "storage_writes": 0,
     "transcript_added": 0,
-    "transcript_nodes": 1025,
+    "transcript_nodes": 1161,
     "ws": 0
    }
   }
@@ -4454,14 +4745,14 @@
    },
    "page_code_root": {
     "script_bytes": {
-     "most": 237246,
-     "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
+     "most": 250523,
+     "reason": "every icon any part draws is counted here, since the icon library is one file: the new controls draw 34 more; the 12 new shortcuts have their names in both languages",
      "from": {
-      "lucide-react": 53910,
+      "lucide-react": 63265,
       "@tanstack/query-core": 30867,
       "tailwind-merge": 28306,
-      "../../openprogram/state/user/keybinding_actions.json": 16305,
-      "lib/i18n/index.ts": 15224,
+      "../../openprogram/state/user/keybinding_actions.json": 18895,
+      "lib/i18n/index.ts": 15866,
       "react": 8266
      }
     }
@@ -4480,22 +4771,22 @@
      }
     },
     "style_bytes": {
-     "most": 774133,
+     "most": 129950,
      "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
      "from": {
-      "components/center-tabs/strip/tab-strip.module.css": 141039,
-      "components/files/files-panel.module.css": 133653,
-      "components/center-tabs/browser/browser.module.css": 73734,
-      "components/chat/composer/composer.module.css": 52000,
-      "components/files/file-type-icon.module.css": 44424,
-      "components/settings/providers/provider-pane.module.css": 42600
+      "components/center-tabs/strip/tab-strip.module.css": 15702,
+      "components/sidebar/sidebar.module.css": 15095,
+      "components/center-tabs/browser/browser.module.css": 12289,
+      "components/files/files-panel.module.css": 11220,
+      "components/chat/composer/composer.module.css": 10400,
+      "components/center-tabs/canvas/canvas-controls.module.css": 8478
      }
     }
    },
    "page_code_on_demand": {
     "script_bytes": {
-     "most": 11925914,
-     "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
+     "most": 12682799,
+     "reason": "what is loaded once it is opened: knowledge, research, comparing, shares, storage, own computers, voice conversations, and a folder's commands and previews",
      "from": {
       "@sparkjsdev/spark": 2797789,
       "mermaid": 1670389,
@@ -4506,15 +4797,15 @@
      }
     },
     "style_bytes": {
-     "most": 523620,
+     "most": 201852,
      "reason": "the sheets of the pages and panes opened later",
      "from": {
-      "components/workbench/workbench.module.css": 61754,
-      "components/files/preview/markdown-preview.module.css": 51103,
-      "components/ui/manage-page.module.css": 46338,
-      "components/files/preview/preview.module.css": 43447,
-      "components/files/preview/toolbar/preview-toolbar.module.css": 34826,
-      "components/center-tabs/pages/pages.module.css": 31040
+      "components/agents/agents-page.module.css": 72588,
+      "components/memory/memory-page.module.css": 9504,
+      "components/programs/programs-page.module.css": 9321,
+      "components/center-tabs/pages/launchpad/launchpad.module.css": 8304,
+      "components/ui/manage-page.module.css": 7723,
+      "components/right-sidebar/running/pages/activity-page.module.css": 7340
      }
     }
    },
@@ -4532,39 +4823,39 @@
      }
     },
     "components": {
-     "most": 4952,
-     "reason": "ten turns with their buttons and 60 rows with their menus; a menu is several components, a button's hint one",
+     "most": 5202,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
       "Sidebar: MenuProvider": 134,
       "Sidebar: (unnamed)": 132,
-      "MessageList: ActionButton": 70,
-      "MessageList: HoverTip": 70,
-      "MessageList: Slot.Slot": 70,
-      "Sidebar: Popper": 69
+      "MessageList: ActionButton": 100,
+      "MessageList: HoverTip": 100,
+      "MessageList: Slot.Slot": 100,
+      "MessageList: (unnamed)": 74
      }
     },
     "dom_nodes": {
-     "most": 2561,
-     "reason": "60 rows, 30 tabs and the ten newest turns",
+     "most": 2740,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2561
+      "the document": 2740
      }
     },
     "requests": {
-     "most": 15,
-     "reason": "one for each part of the start; projects, context, settings and resources are read once",
+     "most": 16,
+     "reason": "one for each part of the start, and one for all that the chat's folder brings: its commands, a review, previews and hidden secrets",
      "from": {
       "/api/agents": 1,
       "/api/always-on/pending": 1,
       "/api/auth/session": 1,
+      "/api/chat-folder": 1,
       "/api/chat/rewind_marks": 1,
-      "/api/commands": 1,
-      "/api/keybindings": 1
+      "/api/commands": 1
      }
     },
     "socket_messages": {
-     "most": 12,
-     "reason": "one for each part of the start; projects and branches are asked for twice",
+     "most": 13,
+     "reason": "one for each part of the start, the list of my devices too, whose news every window tells once; projects and branches are asked for twice",
      "from": {
       "changes_since": 1,
       "framework_interface_register": 1,
@@ -4596,8 +4887,8 @@
      }
     },
     "components": {
-     "most": 7019,
-     "reason": "300 tabs are drawn instead of 30; rows and turns stay as many",
+     "most": 7269,
+     "reason": "300 tabs are drawn instead of 30, and each reply has Share, Read aloud and Note; rows and turns stay as many",
      "from": {
       "CenterTabStrip: (unnamed)": 313,
       "CenterTabStrip: TabIcon": 300,
@@ -4608,27 +4899,27 @@
      }
     },
     "dom_nodes": {
-     "most": 5982,
-     "reason": "300 tabs, and the first 100 rows of 600",
+     "most": 6161,
+     "reason": "300 tabs, the first 100 rows of 600, and Share, Read aloud and Note beside each reply",
      "from": {
-      "the document": 5982
+      "the document": 6161
      }
     },
     "requests": {
-     "most": 15,
-     "reason": "as with a tenth of the data",
+     "most": 16,
+     "reason": "as with a tenth of the data, and the chat's folder is asked once here too",
      "from": {
       "/api/agents": 1,
       "/api/always-on/pending": 1,
       "/api/auth/session": 1,
+      "/api/chat-folder": 1,
       "/api/chat/rewind_marks": 1,
-      "/api/commands": 1,
-      "/api/keybindings": 1
+      "/api/commands": 1
      }
     },
     "socket_messages": {
-     "most": 12,
-     "reason": "as with a tenth of the data",
+     "most": 13,
+     "reason": "as with a tenth of the data, the list of my devices too",
      "from": {
       "changes_since": 1,
       "framework_interface_register": 1,
@@ -4656,31 +4947,30 @@
      }
     },
     "components": {
-     "most": 359,
-     "reason": "a piece draws three components; the question and the finished answer the rest",
+     "most": 378,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
       "MessageList: BlockText": 41,
       "MessageList: MarkdownText": 41,
       "MessageList: WrittenMarkdown": 40,
       "MessageList: MenuProvider": 14,
-      "MessageList: (unnamed)": 9,
-      "MessageList: Popper": 9
+      "MessageList: (unnamed)": 12,
+      "MessageList: ActionButton": 10
      }
     },
     "dom_nodes": {
-     "most": 2620,
-     "reason": "one more turn than before",
+     "most": 2814,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2620
+      "the document": 2814
      }
     },
     "requests": {
-     "most": 4,
+     "most": 3,
      "reason": "the marks twice, the context, the settings and the branches' tokens; the resources only when the branches changed",
      "from": {
       "/api/chat/rewind_marks": 2,
-      "/api/agent_settings": 1,
-      "/api/sessions/local_00000000-0000-4000-8000-000000000000/context": 1
+      "/api/agent_settings": 1
      }
     },
     "socket_messages": {
@@ -4719,10 +5009,10 @@
      }
     },
     "dom_nodes": {
-     "most": 2886,
-     "reason": "50 steps are drawn as strips",
+     "most": 3080,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2886
+      "the document": 3080
      }
     }
    },
@@ -4735,7 +5025,7 @@
      }
     },
     "components": {
-     "most": 320,
+     "most": 280,
      "reason": "17 components of the composer for each letter, and nothing else on the page",
      "from": {
       "Composer: TuckRow": 40,
@@ -4747,10 +5037,10 @@
      }
     },
     "dom_nodes": {
-     "most": 2875,
-     "reason": "nothing is added by typing",
+     "most": 3076,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2875
+      "the document": 3076
      }
     }
    },
@@ -4775,10 +5065,10 @@
      }
     },
     "dom_nodes": {
-     "most": 2875,
-     "reason": "the rows change places",
+     "most": 3076,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2875
+      "the document": 3076
      }
     },
     "storage_bytes": {
@@ -4803,34 +5093,34 @@
      }
     },
     "components": {
-     "most": 1506,
-     "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
+     "most": 1642,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
+      "MessageList: ActionButton": 60,
+      "MessageList: HoverTip": 60,
+      "MessageList: Slot.Slot": 60,
       "Sidebar: SessionRow": 60,
-      "MessageList: ActionButton": 42,
-      "MessageList: HoverTip": 42,
-      "MessageList: Slot.Slot": 42,
-      "MessageList: MenuProvider": 36,
-      "MessageList: motion.path": 36
+      "MessageList: (unnamed)": 51,
+      "MessageList: MenuProvider": 36
      }
     },
     "dom_nodes": {
-     "most": 2252,
-     "reason": "the replayed Worker sends a conversation's branches with it, as the real one does, so its messages are drawn with their branch controls",
+     "most": 2371,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2252
+      "the document": 2371
      }
     },
     "requests": {
-     "most": 6,
-     "reason": "marks, waits, questions, context, resources and the native window of the conversation, once each",
+     "most": 7,
+     "reason": "marks, waits, questions, context, resources, the native window and what the folder brings, once each",
      "from": {
+      "/api/chat-folder": 1,
       "/api/chat/rewind_marks": 1,
       "/api/questions": 1,
       "/api/session/local_00000000-0000-4000-8000-000000000002/native-window": 1,
       "/api/session/local_00000000-0000-4000-8000-000000000002/resources": 1,
-      "/api/sessions/local_00000000-0000-4000-8000-000000000002/context": 1,
-      "/api/system/access/waits": 1
+      "/api/sessions/local_00000000-0000-4000-8000-000000000002/context": 1
      }
     },
     "socket_messages": {
@@ -4867,22 +5157,22 @@
      }
     },
     "components": {
-     "most": 2119,
-     "reason": "the ten newest turns are drawn again with their buttons",
+     "most": 2342,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "MessageList: ActionButton": 98,
-      "MessageList: HoverTip": 98,
-      "MessageList: Slot.Slot": 98,
+      "MessageList: ActionButton": 138,
+      "MessageList: HoverTip": 138,
+      "MessageList: Slot.Slot": 138,
+      "MessageList: (unnamed)": 112,
       "MessageList: MenuProvider": 82,
-      "MessageList: (unnamed)": 76,
       "MessageList: motion.path": 72
      }
     },
     "dom_nodes": {
-     "most": 2684,
-     "reason": "the ten newest turns",
+     "most": 2885,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2684
+      "the document": 2885
      }
     },
     "requests": {
@@ -4926,10 +5216,10 @@
      }
     },
     "dom_nodes": {
-     "most": 2684,
-     "reason": "nothing is added by waiting",
+     "most": 2885,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 2684
+      "the document": 2885
      }
     }
    },
@@ -4954,10 +5244,10 @@
      }
     },
     "dom_nodes": {
-     "most": 4823,
-     "reason": "Activity with the chart of the newest 50 runs",
+     "most": 5024,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 4823
+      "the document": 5024
      }
     },
     "requests": {
@@ -4989,10 +5279,10 @@
      }
     },
     "dom_nodes": {
-     "most": 4823,
-     "reason": "Activity with the chart of the newest 50 runs",
+     "most": 5024,
+     "reason": "Share, Read aloud and Note stand beside the other buttons of each reply, for the pointer and the keyboard",
      "from": {
-      "the document": 4823
+      "the document": 5024
      }
     }
    },
@@ -5010,15 +5300,15 @@
      }
     },
     "style_bytes": {
-     "most": 225452,
+     "most": 91243,
      "reason": "each device's window is loaded without the other's, what waits for the first screen draws alone, and the composer reads no skill list the commands already hold",
      "from": {
-      "components/center-tabs/strip/tab-strip.module.css": 31326,
-      "components/files/file-type-icon.module.css": 25914,
-      "components/settings/providers/provider-pane.module.css": 21300,
-      "components/chat/composer/composer.module.css": 20754,
-      "components/right-sidebar/running/running-panel.module.css": 12933,
-      "components/center-tabs/browser/browser.module.css": 12274
+      "components/center-tabs/strip/tab-strip.module.css": 15686,
+      "components/center-tabs/browser/browser.module.css": 12281,
+      "components/chat/composer/composer.module.css": 10384,
+      "components/settings/providers/provider-pane.module.css": 5325,
+      "components/right-sidebar/running/running-panel.module.css": 4318,
+      "components/chat/messages/attachments/assistant-file-cards.module.css": 4249
      }
     }
    }

@@ -28,8 +28,12 @@ struct Computer: Codable, Identifiable, Equatable {
     /// It has proved to the phone that it is the one that gave the credential
     /// (`ComputerRoute.proves`).
     var proves = false
+    /// Its device key, once it proved it over this pairing (`DeviceKey`); nil: not yet, or an older OpenProgram.
+    var key: String?
+    /// Whether it is one of the person's own devices; nil: nobody has said.
+    var mine: Bool?
 
-    init(id: String, name: String, addresses: [String], host: String? = nil, system: String? = nil, version: String? = nil, passages: [Passage] = []) {
+    init(id: String, name: String, addresses: [String], host: String? = nil, system: String? = nil, version: String? = nil, passages: [Passage] = [], key: String? = nil, mine: Bool? = nil) {
         self.id = id
         self.name = name
         self.addresses = addresses
@@ -37,6 +41,8 @@ struct Computer: Codable, Identifiable, Equatable {
         self.system = system
         self.version = version
         self.passages = passages
+        self.key = key
+        self.mine = mine
     }
 
     init(from decoder: Decoder) throws {
@@ -50,6 +56,8 @@ struct Computer: Codable, Identifiable, Equatable {
         // An app from before had one computer at a time and no passages.
         self.passages = try values.decodeIfPresent([Passage].self, forKey: .passages) ?? []
         self.proves = try values.decodeIfPresent(Bool.self, forKey: .proves) ?? false
+        self.key = try values.decodeIfPresent(String.self, forKey: .key)
+        self.mine = try values.decodeIfPresent(Bool.self, forKey: .mine)
     }
 
     /// The demo shows one computer; its pictures for a review show several.
@@ -133,7 +141,7 @@ struct Computer: Codable, Identifiable, Equatable {
 
 /// The phone's computers, and what changes which of them there are. A computer
 /// is one entry however often it was paired and however many ways lead to it:
-/// it is known by its permanent id.
+/// it is known by its device key, and before it proved one by its permanent id.
 struct ComputerList: Equatable {
     /// A computer linked to one of the phone's, as that one lists it.
     struct Machine: Equatable {
@@ -148,9 +156,11 @@ struct ComputerList: Equatable {
     struct Change: Equatable {
         var gone: [String] = []
         var moved: (from: String, to: String)?
+        /// The entry two became.
+        var stays: String?
 
         static func == (a: Change, b: Change) -> Bool {
-            return a.gone == b.gone && a.moved?.from == b.moved?.from && a.moved?.to == b.moved?.to
+            return a.gone == b.gone && a.moved?.from == b.moved?.from && a.moved?.to == b.moved?.to && a.stays == b.stays
         }
     }
 
@@ -168,6 +178,14 @@ struct ComputerList: Equatable {
         return Set([machine.host, machine.id].compactMap { $0 }.map { computer + "/" + $0 })
     }
 
+    /// Whether two entries are one computer. Of two that proved a key, only the key says so.
+    private static func isSame(_ a: Computer, _ b: Computer) -> Bool {
+        if let key = a.key, let other = b.key {
+            return key == other
+        }
+        return a.host != nil && a.host == b.host
+    }
+
     /// The phone was paired with a computer: the entry of one it knows gets
     /// the new addresses. Returns the id its credential belongs under.
     mutating func pair(_ computer: Computer) -> String {
@@ -175,13 +193,16 @@ struct ComputerList: Equatable {
         if let host = computer.host {
             self.dismissed = self.dismissed.filter { !$0.hasSuffix("/" + host) }
         }
-        if let known = self.computers.firstIndex(where: { $0.id == computer.id || ($0.host != nil && $0.host == computer.host) }) {
+        if let known = self.computers.firstIndex(where: { $0.id == computer.id }) ?? self.computers.firstIndex(where: { Self.isSame($0, computer) }) {
             self.computers[known].name = computer.name
             self.computers[known].addresses = computer.addresses
             self.computers[known].host = computer.host ?? self.computers[known].host
             self.computers[known].system = computer.system ?? self.computers[known].system
             // A new credential, perhaps of an older OpenProgram than before.
             self.computers[known].proves = false
+            // Whose key it has now it proves on the new pairing.
+            self.computers[known].key = computer.key
+            self.computers[known].mine = computer.mine
             return self.computers[known].id
         }
         self.computers.append(computer)
@@ -190,22 +211,23 @@ struct ComputerList: Equatable {
 
     /// A connected computer said who it is. Two entries that turn out to be
     /// one computer become the older of them, with the credential that has
-    /// just worked.
-    mutating func learn(_ id: String, host: String?, name: String?, system: String?, version: String?) -> Change {
+    /// just worked. `key`: the device key it proved.
+    mutating func learn(_ id: String, host: String? = nil, name: String? = nil, system: String? = nil, version: String? = nil, key: String? = nil) -> Change {
         guard let at = self.index(id) else {
             return Change()
         }
         self.computers[at].host = host ?? self.computers[at].host
         self.computers[at].system = system ?? self.computers[at].system
         self.computers[at].version = version ?? self.computers[at].version
+        self.computers[at].key = key ?? self.computers[at].key
         if let name, !name.isEmpty {
             self.computers[at].name = name
         }
-        guard let host, let other = self.computers.indices.first(where: { $0 != at && self.computers[$0].host == host }) else {
+        guard let other = self.computers.indices.first(where: { $0 != at && Self.isSame(self.computers[$0], self.computers[at]) }) else {
             return Change()
         }
         let (stays, goes) = (min(at, other), max(at, other))
-        var change = Change(gone: [self.computers[goes].id])
+        var change = Change(gone: [self.computers[goes].id], stays: self.computers[stays].id)
         if !self.computers[at].isLinked && at != stays {
             change.moved = (self.computers[at].id, self.computers[stays].id)
         } else if self.computers[at].isLinked && !self.computers[other].isLinked && other != stays {
@@ -216,6 +238,9 @@ struct ComputerList: Equatable {
         self.computers[stays].system = self.computers[at].system
         self.computers[stays].version = self.computers[at].version
         self.computers[stays].proves = self.computers[stays].proves || left.proves
+        self.computers[stays].host = self.computers[at].host ?? left.host
+        self.computers[stays].key = self.computers[at].key ?? left.key ?? self.computers[stays].key
+        self.computers[stays].mine = self.computers[stays].mine ?? left.mine
         for address in left.addresses where !self.computers[stays].addresses.contains(address) {
             self.computers[stays].addresses.append(address)
         }
@@ -232,6 +257,24 @@ struct ComputerList: Equatable {
         if let at = self.index(id) {
             self.computers[at].proves = true
         }
+    }
+
+    /// The person said whether the computer is one of their own; nil: they are to be asked.
+    mutating func own(_ id: String, _ mine: Bool?) {
+        if let at = self.index(id) {
+            self.computers[at].mine = mine
+        }
+    }
+
+    /// The newest card of a computer the phone is paired with names these ways to it. A new one is tried as well. One
+    /// it does not name any more goes once the computer has proved itself at another, `answering`.
+    mutating func move(_ key: String, to ways: [String], answering: String?) {
+        guard !ways.isEmpty, let at = self.computers.firstIndex(where: { $0.key == key && !$0.isLinked }) else {
+            return
+        }
+        let held = self.computers[at].addresses
+        let kept = held.filter { answering == nil || $0 == answering || ways.contains($0) }
+        self.computers[at].addresses = kept + ways.filter { !kept.contains($0) }
     }
 
     /// The computers linked to one of the phone's, from its own list: each is
@@ -331,12 +374,12 @@ struct ComputerList: Equatable {
     func routes(of computer: Computer, credential: (String) -> String?) -> [ComputerRoute] {
         var routes: [ComputerRoute] = []
         if !computer.addresses.isEmpty, let token = credential(computer.id) {
-            routes = ComputerReach.ordered(computer.addresses).map { ComputerRoute(base: $0, token: token, through: nil, proves: computer.proves) }
+            routes = ComputerReach.ordered(computer.addresses).map { ComputerRoute(base: $0, token: token, through: nil, proves: computer.proves, isBound: computer.key != nil) }
         }
         for passage in computer.passages {
             if let through = self.computers.first(where: { $0.id == passage.computer }), !through.isLinked, let token = credential(through.id),
                let machine = passage.machine.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) {
-                routes += ComputerReach.ordered(through.addresses).map { ComputerRoute(base: $0 + "/via/" + machine, token: token, through: through.id, origin: $0, proves: through.proves) }
+                routes += ComputerReach.ordered(through.addresses).map { ComputerRoute(base: $0 + "/via/" + machine, token: token, through: through.id, origin: $0, proves: through.proves, isBound: through.key != nil) }
             }
         }
         return routes

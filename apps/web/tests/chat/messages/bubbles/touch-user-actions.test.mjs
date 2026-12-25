@@ -16,7 +16,7 @@ installLoader({
     "@/lib/i18n": STUBS.i18n,
     "@/lib/mobile/native-menu": "export const armNativePress = () => {}; export const nativeMenus = () => false;",
     "@/lib/mobile/bridge": "export const haptic = () => {};",
-    "framework7-react": "export const Actions = () => null; export const ActionsButton = () => null; export const ActionsGroup = () => null;",
+    "framework7-react": "export const Actions = () => null; export const ActionsButton = () => null; export const ActionsGroup = () => null; export const ActionsLabel = () => null;",
   },
 });
 installDom({ pathname: "/chat" });

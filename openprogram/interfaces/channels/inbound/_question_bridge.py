@@ -28,6 +28,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from openprogram.host._platform.language import speaking, tr
+
 _log = logging.getLogger(__name__)
 
 _installed = False
@@ -67,7 +69,9 @@ def _on_question_asked(event) -> None:
             channel, account_id = turn.channel, turn.account_id
             peer_id, thread_id = turn.peer_id, turn.thread_id
         from openprogram.runtime.conversation.bound_reply import run_for_recipient
-        text = _render_question(data)
+        from openprogram.interfaces.channels.inbound import _language
+        with speaking(_language.of_chat(channel, account_id, peer_id, session_id=session_id)):
+            text = _render_question(data)
         run_for_recipient(channel, account_id, peer_id,
                           lambda: _send_question(channel, account_id, peer_id, text, thread_id))
     except Exception:
@@ -117,7 +121,10 @@ def _render_question(data: dict[str, Any]) -> str:
     schema = data.get("schema") or {}
 
     lines: list[str] = []
-    head = {"confirm": "需要确认", "approval": "⚠ 需要批准", "form": "需要填写"}.get(kind, "需要你的回答")
+    head = {"confirm": tr("Please confirm", "需要确认"), "approval": tr("⚠ Approval needed", "⚠ 需要批准"),
+            "form": tr("Please fill in", "需要填写"),
+            "secure_input": tr("To be entered in OpenProgram", "需要在 OpenProgram 中输入")}.get(
+                kind, tr("Your answer is needed", "需要你的回答"))
     # A foreground sub-agent's request names it (approval._asker_metadata).
     asked_by = str(data.get("asked_by") or "").strip()
     lines.append(f"🤔 {head}" + (f" · {asked_by}" if asked_by else ""))
@@ -129,7 +136,7 @@ def _render_question(data: dict[str, Any]) -> str:
     if kind == "form" and isinstance(schema, dict) and schema:
         # Multi-field form: list the fields, ask for a JSON reply.
         lines.append("")
-        lines.append("字段：")
+        lines.append(tr("Fields:", "字段："))
         for name, f in schema.items():
             f = f or {}
             label = f.get("title") or name
@@ -139,7 +146,16 @@ def _render_question(data: dict[str, Any]) -> str:
             lines.append(f"  • {label}{extra}")
         lines.append("")
         lines.append(answer_usage(qid, kind))
-        lines.append(f"拒绝：/decline {qid}")
+        lines.append(tr(f"Decline: /decline {qid}", f"拒绝：/decline {qid}"))
+        return "\n".join(lines)
+
+    if kind == "secure_input":
+        # A chat keeps what is written in it, so nothing is typed here.
+        form = data.get("secure_form") or {}
+        lines.append(str(form.get("address") or form.get("command") or ""))
+        lines.append("")
+        lines.append(answer_usage(qid, kind))
+        lines.append(tr(f"Decline: /decline {qid}", f"拒绝：/decline {qid}"))
         return "\n".join(lines)
 
     questions = [q for q in data.get("questions") or [] if isinstance(q, dict)]
@@ -147,11 +163,11 @@ def _render_question(data: dict[str, Any]) -> str:
         for number, question in enumerate(questions, start=1):
             lines.append("")
             lines.append(f"{number}. {str(question.get('prompt') or '').strip()}"
-                         + ("（可多选）" if question.get("multi") else ""))
+                         + (tr(" (several possible)", "（可多选）") if question.get("multi") else ""))
             lines.extend(f"  {i}) {opt}" for i, opt in enumerate(question.get("options") or [], start=1))
         lines.append("")
         lines.append(answer_usage(qid, kind, questions=questions))
-        lines.append(f"拒绝：/decline {qid}")
+        lines.append(tr(f"Decline: /decline {qid}", f"拒绝：/decline {qid}"))
         return "\n".join(lines)
 
     lines.append("")
@@ -160,24 +176,30 @@ def _render_question(data: dict[str, Any]) -> str:
         lines.append("")
     lines.append(answer_usage(qid, kind, options=options, multi=multi,
                               allow_custom=bool(data.get("allow_custom", True))))
-    lines.append(f"拒绝：/decline {qid}")
+    lines.append(tr(f"Decline: /decline {qid}", f"拒绝：/decline {qid}"))
     return "\n".join(lines)
 
 
 def answer_usage(qid: str, kind: str, *, options=(), multi: bool = False,
                  allow_custom: bool = True, questions=()) -> str:
     """The line that says how to answer; also sent when an answer is not understood."""
+    if kind == "secure_input":
+        return tr("Open this conversation in OpenProgram (the App or the web page) and enter it in the protected form. "
+                  "Do not send passwords or codes in this chat.",
+                  "请打开 OpenProgram（App 或网页）里的这个对话，在受保护的表单中输入。不要把密码或验证码发到聊天里。")
     if kind == "form":
-        return f'回复：/answer {qid} {{"字段名":"值", …}}'
+        return tr(f'Reply: /answer {qid} {{"field":"value", …}}', f'回复：/answer {qid} {{"字段名":"值", …}}')
     if kind == "ask_many" and len(questions) > 1:
-        example = "；".join(["1"] * len(questions))
-        return f"回复（按顺序，用分号隔开）：/answer {qid} {example}"
+        ones = ["1"] * len(questions)
+        return tr(f"Reply (in order, separated by semicolons): /answer {qid} {'; '.join(ones)}",
+                  f"回复（按顺序，用分号隔开）：/answer {qid} {'；'.join(ones)}")
     if kind == "ask_many" and questions:
         first = questions[0]
         options, multi = first.get("options") or (), bool(first.get("multi"))
         allow_custom = bool(first.get("allow_custom", True))
     if not options:
-        return f"回复：/answer {qid} 你的回答"
+        return tr(f"Reply: /answer {qid} your answer", f"回复：/answer {qid} 你的回答")
     if multi:
-        return f"回复（可多选，逗号分隔）：/answer {qid} 1,2"
-    return f"回复：/answer {qid} 1" + ("   （或直接输入答案）" if allow_custom else "")
+        return tr(f"Reply (several possible, separated by commas): /answer {qid} 1,2", f"回复（可多选，逗号分隔）：/answer {qid} 1,2")
+    return tr(f"Reply: /answer {qid} 1", f"回复：/answer {qid} 1") + (
+        tr("   (or type an answer)", "   （或直接输入答案）") if allow_custom else "")

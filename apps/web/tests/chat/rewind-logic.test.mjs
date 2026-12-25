@@ -32,6 +32,45 @@ test("files changed while a command ran open the dialog and say why one cannot b
   assert.equal(logic.shellGapLine([], text), "");
   assert.match(logic.shellGapLine(["scan_limit"], text), /too many files/);
   assert.match(logic.shellGapLine(["background", "scan_limit"], text), /background/);
+  assert.match(logic.shellGapLine(["snapshot_failed"], text), /could not be recorded/);
+});
+
+test("what no scan looks for is said before the rewind, also with no file listed", () => {
+  for (const [gap, says] of [["other_machine", /another machine/], ["third_party_agent", /third-party agent/i]]) {
+    const plan = { status: "ready", has_changes: false, skipped: [], shell_gaps: [gap] };
+    assert.deepEqual(logic.planOutcome(plan, 10, text), { kind: "dialog", preview: { kind: "none" } });
+    assert.match(logic.shellGapLine([gap], text), says);
+    assert.notEqual(logic.shellGapLine([gap], (_en, zh) => zh), "");
+  }
+});
+
+test("a project without snapshots opens the dialog and says why; a choice of the user's does not", () => {
+  const plan = {
+    status: "ready", has_changes: false, skipped: [], no_snapshots: ["too_large"],
+    snapshot_limits: { files: 50_000, bytes: 2 * 2 ** 30, scanned_bytes: 512 * 1024 },
+  };
+  assert.deepEqual(logic.planOutcome(plan, 10, text), { kind: "dialog", preview: { kind: "none" } });
+  const zh = (_en, chinese) => chinese;
+  assert.match(logic.snapshotLines(plan, text)[0], /more than 50,000 files or 2 GB.*up to 512 KB/);
+  assert.match(logic.snapshotLines(plan, zh)[0], /50,000 个文件或 2 GB.*512 KB/);
+  for (const reason of ["off", "home", "first_copy"]) {
+    assert.deepEqual(logic.planOutcome({ ...plan, no_snapshots: [reason] }, 10, text), { kind: "instant" }, reason);
+  }
+  const beside = [{ session_id: "s2", title: "Tidy up" }, { session_id: null, title: null }];
+  const [line] = logic.snapshotLines({ ...plan, no_snapshots: [], beside }, text);
+  assert.match(line, /“Tidy up”, one that is private or deleted\. Some of these changes can be theirs/);
+  assert.deepEqual(logic.snapshotLines({ status: "ready" }, text), []);
+  const leftOut = { status: "ready", no_snapshots: [], snapshot_left_out: ["references", "data"] };
+  assert.match(logic.snapshotLines(leftOut, text)[0], /^Changes in references, data are not listed/);
+  assert.match(logic.snapshotLines(leftOut, zh)[0], /^references、data 里的改动没有列出/);
+});
+
+test("what has the place of a file is named, with what to do", () => {
+  const row = (kind) => ({ path: "/w/src/a.py", action: "skip", reason: "in_the_way", blocker: "/w/src", blocker_kind: kind });
+  assert.equal(logic.skippedLine([row("link")], text), "Not restored: a.py: a link is now at /w/src. Move or rename it, then rewind again");
+  assert.match(logic.observedLabels([row("file")], text).get("/w/src/a.py"), /a file is now at \/w\/src/);
+  // Said also beside a file that is left for another reason.
+  assert.match(logic.skippedLine([{ path: "/w/b", action: "skip", reason: "no_backup" }, row("folder")], text), /b, a\.py: a folder is now at/);
 });
 
 test("a row that deletes a file says so, and names the file that comes back with it", () => {

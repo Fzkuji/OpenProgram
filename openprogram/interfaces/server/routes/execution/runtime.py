@@ -22,6 +22,7 @@ import asyncio
 from fastapi.responses import JSONResponse
 
 from openprogram.interfaces.server import runtime_management as _rt_mgmt_mod
+from openprogram.models.auto_ref import AUTO, AUTO_REF, is_auto_provider
 from openprogram.runtime.events import emit_ws_frame
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -178,6 +179,7 @@ def build_agent_settings_payload(
 
     # Gate on the user-enabled set — the same source the model picker
     # reads — so a model disabled in Settings is never advertised.
+    from openprogram.models.auto_ref import is_auto_provider
     from openprogram.runtime.harnesses import is_harness_provider
     _rm = _s.runtime_management
     exec_provider = _rm._exec_provider
@@ -198,6 +200,8 @@ def build_agent_settings_payload(
                 return True
             if not enabled_keys:
                 return False
+            if is_auto_provider(provider):
+                return True
             if model:
                 bare = model.split(":", 1)[1] if ":" in model else model
                 return (provider, model) in enabled_keys or (provider, bare) in enabled_keys
@@ -341,6 +345,8 @@ def register(app):
             if head in known:
                 inferred_provider = head
                 bare_model = tail
+        if explicit_provider is None and model == AUTO_REF:
+            inferred_provider = bare_model = AUTO
         target_provider = explicit_provider or inferred_provider
 
         async def _build_rt(provider: str):
@@ -366,9 +372,10 @@ def register(app):
                 need_new_rt = not elsewhere and ((target_provider and target_provider != cur_prov) or (old_rt is None))
                 runtime_ready = old_rt is not None
                 from openprogram.runtime.harnesses import is_harness_provider
-                if is_harness_provider(prov):
-                    # An outside agent (Codex) runs the turns: no provider
-                    # runtime to build, and none of another provider kept.
+                if is_harness_provider(prov) or is_auto_provider(prov):
+                    # An outside agent (Codex) runs the turns, or Auto names
+                    # the model at each turn: no provider runtime to build,
+                    # and none of another provider kept.
                     need_new_rt, new_rt, runtime_ready = not elsewhere, None, True
                 elif need_new_rt:
                     try:
@@ -412,7 +419,10 @@ def register(app):
                 return JSONResponse(content={**reply, "runtime_ready": runtime_ready,
                                              "active_branch_id": active_branch_id})
 
-        if target_provider and target_provider != _s.runtime_management._default_provider:
+        if is_auto_provider(target_provider):
+            # Nothing to build: the next conversation starts on Auto.
+            pass
+        elif target_provider and target_provider != _s.runtime_management._default_provider:
             try:
                 new_rt = await _build_rt(target_provider)
             except Exception as e:

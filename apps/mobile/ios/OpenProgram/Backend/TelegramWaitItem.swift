@@ -40,7 +40,6 @@ final class TelegramWaitItem {
     }
 
     let id: String
-    let orderIndex: Int
     let sessionId: String
     var kind: String
     var executionId: String
@@ -58,6 +57,8 @@ final class TelegramWaitItem {
     var writeRoot: String?
     var askedBy: String?
     let steps: [Step]
+    /// The page or command that asks for a password, a PIN or a code, and its fields.
+    let secureForm: Wire.SecureForm?
     /// The answers given, by step. All of them went out with the last one, whose
     /// question is asked again when the computer does not accept them.
     private(set) var given: [Given] = []
@@ -76,13 +77,12 @@ final class TelegramWaitItem {
     var closed = false
     var resolvedSummary: String?
 
-    init?(from dict: [String: Any], orderIndex: Int) {
+    init?(from dict: [String: Any]) {
         guard let id = dict["id"] as? String, !id.isEmpty,
               let sessionId = dict["session_id"] as? String, !sessionId.isEmpty else {
             return nil
         }
         self.id = id
-        self.orderIndex = orderIndex
         self.sessionId = sessionId
         self.kind = (dict["kind"] as? String) ?? "question"
         self.executionId = (dict["execution_id"] as? String) ?? ""
@@ -100,6 +100,7 @@ final class TelegramWaitItem {
         self.writeRoot = dict["write_root"] as? String
         self.askedBy = dict["asked_by"] as? String
         self.steps = Self.steps(of: dict, kind: (dict["kind"] as? String) ?? "question")
+        self.secureForm = (dict["secure_form"] as? [String: Any]).map { Wire.SecureForm(json: $0) }
         if let reqCaps = dict["required_capabilities"] as? [String], !reqCaps.isEmpty {
             self.requiredCapabilities = reqCaps
         } else if let caps = dict["capabilities"] as? [[String: Any]] {
@@ -119,6 +120,9 @@ final class TelegramWaitItem {
     private static func steps(of dict: [String: Any], kind: String) -> [Step] {
         switch kind {
         case "approval", "system_access", "human_takeover":
+            return []
+        case "secure_input":
+            // What is typed into the chat goes to the agent, so no step of it answers a protected form.
             return []
         case "ask_many":
             return ((dict["questions"] as? [[String: Any]]) ?? []).map { self.step(of: $0) }
@@ -292,6 +296,11 @@ final class TelegramWaitItem {
         self.waitGeneration = max(self.waitGeneration, (dict["wait_generation"] as? Int) ?? 0)
     }
 
+    /// The button that opens a protected form.
+    static var fillTitle: String {
+        return Self.isChinese ? "填写" : "Fill In"
+    }
+
     /// Says that `summary` was not accepted and why. `code` is the computer's
     /// rejection code; nil when no result came.
     static func refusal(of summary: String, code: String?) -> String {
@@ -311,6 +320,20 @@ final class TelegramWaitItem {
             reason = zh ? "任务状态已变化" : "the task has changed since"
         case "invalid_wait_answer":
             reason = zh ? "电脑不接受这个答案" : "the computer does not take this answer"
+        case "secure_input_incomplete":
+            reason = zh ? "请填写每一项" : "every field needs a value"
+        case "secure_input_too_long":
+            reason = zh ? "有一项超过了允许的长度" : "one entry is longer than its field takes"
+        case "secure_input_not_text":
+            reason = zh ? "每一项只能是一行文字" : "an entry is one line of text"
+        case "secure_input_busy":
+            reason = zh ? "智能体正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
+        case "secure_input_moved_on":
+            reason = zh ? "提问之后页面或命令已经变化，没有填入任何内容" : "the page or the command has changed since the question, so nothing was filled in"
+        case "secure_input_failed":
+            reason = zh ? "页面或命令没有接受输入" : "the page or the command did not take it"
+        case "secure_input_unavailable":
+            reason = zh ? "发出请求的运行已经结束" : "the run that asked has ended"
         case "unauthorized", "forbidden":
             reason = zh ? "这台手机没有权限" : "this phone is not authorized"
         default:
@@ -532,8 +555,21 @@ final class TelegramWaitItem {
         content.rows.append([Content.Button(title: zh ? "拒绝" : "Decline", payload: "opw:\(self.id):decline")])
     }
 
+    private func questionTitle(zh: Bool) -> String {
+        if self.kind == "human_takeover" {
+            return zh ? "需要你接手" : "Your Turn on the Computer"
+        }
+        guard let form = self.secureForm else {
+            return zh ? "智能体提问" : "Agent Question"
+        }
+        guard let site = form.site, !site.isEmpty else {
+            return zh ? "命令需要受保护的输入" : "A Command Asks for Protected Input"
+        }
+        return zh ? "\(site) 需要受保护的输入" : "\(site) Asks for Protected Input"
+    }
+
     private func describeQuestion(in content: inout Content, zh: Bool) {
-        content.parts.append(.title(self.kind == "human_takeover" ? (zh ? "需要你接手" : "Your Turn on the Computer") : (zh ? "智能体提问" : "Agent Question")))
+        content.parts.append(.title(self.questionTitle(zh: zh)))
         if let askedBy = self.askedBy, !askedBy.isEmpty {
             content.parts.append(.text(zh ? "来自：\(askedBy)" : "From: \(askedBy)"))
         }
@@ -543,6 +579,9 @@ final class TelegramWaitItem {
         }
         if !self.detail.isEmpty {
             content.parts.append(.markdown(self.detail))
+        }
+        if let place = self.secureForm?.address ?? self.secureForm?.command, !place.isEmpty {
+            content.parts.append(.code(place))
         }
         // Several are asked one after another; those before keep their answers in sight.
         if self.steps.count > 1 {
@@ -567,6 +606,14 @@ final class TelegramWaitItem {
     }
 
     private func offerAnswers(in content: inout Content, zh: Bool) {
+        let name = "opw:\(self.id)"
+        let decline = Content.Button(title: zh ? "拒绝回答" : "Decline", payload: "\(name):decline")
+        if self.secureForm != nil {
+            content.parts.append(.hint(zh ? "请用下面的按钮填写。发到聊天里的文字会交给智能体。" : "Use the button below. Text sent to the chat goes to the agent."))
+            content.rows.append([Content.Button(title: Self.fillTitle, payload: "\(name):form")])
+            content.rows.append([decline])
+            return
+        }
         guard let step = self.step else {
             // Nothing was asked that can be answered here.
             content.parts.append(.hint(zh ? "请在电脑上回答。" : "Answer it on your computer."))
@@ -575,7 +622,6 @@ final class TelegramWaitItem {
         if step.allowCustom {
             content.parts.append(.hint(step.choices.isEmpty ? (zh ? "发送一条消息作为回答" : "Send a message to answer") : (zh ? "可直接回复自定义内容" : "Send a message to type a custom reply")))
         }
-        let name = "opw:\(self.id)"
         for (index, choice) in step.choices.enumerated() {
             let isPicked = self.selectedOptions.contains(index)
             content.rows.append([step.multi
@@ -595,6 +641,6 @@ final class TelegramWaitItem {
         if !last.isEmpty {
             content.rows.append(last)
         }
-        content.rows.append([Content.Button(title: zh ? "拒绝回答" : "Decline", payload: "\(name):decline")])
+        content.rows.append([decline])
     }
 }

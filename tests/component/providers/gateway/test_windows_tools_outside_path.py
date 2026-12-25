@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,27 @@ def test_programs_are_found_where_installers_put_them(user, tmp_path, monkeypatc
     # a folder an installer put on the PATH while OpenProgram runs
     monkeypatch.setattr(tool_folders, "registry_path", lambda: [str(tmp_path / "New Tool")])
     assert _same(_find_after("goose", tmp_path / "New Tool" / "goose.exe"), tmp_path / "New Tool" / "goose.exe")
+
+
+def test_a_search_asks_each_folder_once_and_finds_what_which_finds(tmp_path, monkeypatch) -> None:
+    folders = [str(tmp_path / f"f {n}") for n in range(8)]
+    for place in ("f 1/tool", "f 2/tool.txt", "f 3/tool.cmd", "f 4/tool.EXE", "f 5/toolbox.exe", "f 6/other.v2.bat", "f 7/x.py"):
+        _file(tmp_path / place)
+    path = os.pathsep.join([*folders, "", folders[3].upper()])
+    monkeypatch.chdir(tmp_path)
+    for name in ("tool", "tool.exe", "toolbox", "other.v2", "missing", "x", "t*"):
+        assert tool_folders.which_windows(name, path.split(os.pathsep)) == shutil.which(name, path=path), name
+    asked = []
+    exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda path: asked.append(path) or exists(path))
+    assert tool_folders.which_windows("missing", folders) is None and asked == []
+    monkeypatch.undo()
+    monkeypatch.chdir(tmp_path)
+    ahead = iter(folders)       # a program in an early folder is found without a look at the later ones
+    assert tool_folders.which_windows("tool", ahead) == shutil.which("tool", path=path) and next(ahead) == folders[4]
+    # Whether the current folder counts is up to Windows (``NoDefaultCurrentDirectoryInExePath``).
+    _file(tmp_path / "here.cmd")
+    assert tool_folders.which_windows("here", folders) == shutil.which("here", path=os.pathsep.join(folders))
 
 
 def _find_after(name: str, path: Path) -> str:

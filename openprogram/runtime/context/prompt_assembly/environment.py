@@ -27,8 +27,8 @@ def _command_shell_note(env: Any) -> str:
 
     Not ``$SHELL`` or ``COMSPEC``: those name the user's terminal shell
     (zsh, cmd.exe), and a command never runs in cmd.exe. With the sandbox
-    on it is the sandbox's bash, which on Windows is a Linux one in WSL;
-    the host shell then runs only a command approved to leave the sandbox.
+    on it is the sandbox's shell, which on Windows is a Linux bash in WSL,
+    or PowerShell without WSL; the host shell then runs only a command approved to leave the sandbox.
     A remote environment has its own line and its own shell.
     """
     try:
@@ -40,6 +40,10 @@ def _command_shell_note(env: Any) -> str:
         return ""
     if not profile.sandboxed:
         return f" · Shell: {_shell_line(profile)}"
+    if profile.is_powershell:  # the sandbox of Windows without WSL2, host.sandbox.windows_write_limit
+        return (f" · Shell: {_shell_line(profile)}. The sandbox lets a command write only in the project folder, "
+                "the folders in sandbox.writable_roots and $env:TEMP. "
+                f"A command approved to run outside the sandbox runs in {_shell_line(profile.host)}")
     note = f" · Shell: {profile.name} ({profile.path})"
     if profile.kind != "wsl-bash":
         return note
@@ -66,7 +70,16 @@ def worktree_notice(cwd: str) -> str:
     return (f"Isolated worktree: this work runs in a git worktree of {wt.source_repo} on branch "
             f"{wt.branch_name}. The checkout at {wt.source_repo} stays as it is until the person "
             "merges this work. Paths into that checkout from earlier messages name the same files "
-            "here by their relative path; re-read a file here before editing it.")
+            "here by their relative path; re-read a file here before editing it." + _prepared(cwd))
+
+
+def _prepared(cwd: str) -> str:
+    try:
+        from openprogram.host.project_commands import standing_note
+        note = standing_note(cwd)
+    except Exception:
+        return ""
+    return f" {note}" if note else ""
 
 
 def _remote_environment_lines(env: Any, tools: Optional[list]) -> list[str]:

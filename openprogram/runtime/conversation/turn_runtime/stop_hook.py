@@ -84,6 +84,7 @@ def continue_stop_hook_turns(
                     "assistant_msg_id": getattr(result, "assistant_msg_id", None),
                     "last_text": (getattr(result, "final_text", "") or "")[:LAST_TEXT_MAX_CHARS],
                     "stop_hook_active": used > 0,
+                    "continuations": used,
                 },
                 metadata={"session": prev_req.session_id},
             ),

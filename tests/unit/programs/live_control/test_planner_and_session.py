@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 
+from PIL import Image
 import pytest
 
 from openprogram.programs.applications.live_control.decider import LocalDecider
@@ -15,19 +17,11 @@ from openprogram.programs.applications.live_control.safety import SafetyGate
 from openprogram.programs.applications.live_control.service import LiveControlService
 from openprogram.programs.applications.live_control.session import LiveControlError, LiveControlSession, clear_active
 
-AppKit = pytest.importorskip("AppKit")
-Quartz = pytest.importorskip("Quartz")
-
 
 def _dummy_jpeg() -> bytes:
-    w, h = 640, 400
-    cs = Quartz.CGColorSpaceCreateDeviceRGB()
-    ctx = Quartz.CGBitmapContextCreate(None, w, h, 8, w * 4, cs, Quartz.kCGImageAlphaPremultipliedLast)
-    Quartz.CGContextSetRGBFillColor(ctx, 0.12, 0.16, 0.2, 1.0)
-    Quartz.CGContextFillRect(ctx, Quartz.CGRectMake(0, 0, w, h))
-    cg_img = Quartz.CGBitmapContextCreateImage(ctx)
-    rep = AppKit.NSBitmapImageRep.alloc().initWithCGImage_(cg_img)
-    return bytes(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypeJPEG, {}))
+    out = io.BytesIO()
+    Image.new("RGB", (640, 400), (26, 30, 40)).save(out, "JPEG")
+    return out.getvalue()
 
 
 def test_streaming_planner_dispatches_line1_before_line2_completes():

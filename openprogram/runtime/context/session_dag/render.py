@@ -51,6 +51,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
+from openprogram.state.authority import refused_text, render_model_input_from
 from openprogram.state.store.session.reading.summaries import is_summary
 from openprogram.state.store.session.nodes import MODEL_CALL, Call, Graph, call_as_read, read_texts
 from openprogram.state.store.session.reading.parts import Part, arguments_of, attach_of, responses_of
@@ -258,6 +259,8 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             # not become empty user messages (or authority-only messages).
             # A message of pictures alone is a turn too.
             user_media = (node.metadata or {}).get("media")
+            if user_media and refused_text(node.metadata):
+                user_media = None
             model_input = (node.metadata or {}).get("model_input")
             if node.id == "ROOT" or (
                 not _text(node.output).strip()
@@ -266,7 +269,6 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             ):
                 continue
             _flush_reply()
-            from openprogram.state.authority import render_model_input_from
             # ``model_input`` is what the model read for this turn when it
             # differs from the visible message (a ``/skill`` expansion).
             raw_text = _text(model_input or node.output)

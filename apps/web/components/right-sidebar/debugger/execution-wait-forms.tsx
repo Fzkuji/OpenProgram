@@ -72,7 +72,9 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
       <div className={styles.waitRow} key={wait.wait_id}>
         <div><strong>{wait.kind === "approval" ? text("Approval needed", "需要授权") : text("Answer needed", "需要回答")}</strong><p>{wait.request?.prompt || text("This execution is waiting for your response.", "此执行正在等待你的回复。")}</p></div>
         <div className={styles.waitControls}>
-          {wait.kind === "approval" ? (
+          {wait.kind === "secure_input" ? (
+            <p>{text("Fill in the protected form in the conversation.", "请在对话中填写受保护的表单。")}</p>
+          ) : wait.kind === "approval" ? (
             <SimpleSelect aria-label={text("Approval scope", "授权范围")} placeholder={text("Choose approval scope", "选择授权范围")} value={approvalScopes[waitKey(wait)] || ""} onValueChange={(value) => setApprovalScopes((current) => ({ ...current, [waitKey(wait)]: value }))} disabled={!onRespond || pendingWaits.has(waitKey(wait))} options={(wait.policy_snapshot?.allowed_scopes ?? ["once"]).map((scope) => ({ value: scope, label: scope }))} />
           ) : wait.kind === "form" ? (
             <Textarea aria-label={text("Form answer", "表单答复")} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={JSON.stringify(Object.fromEntries(Object.entries(wait.request?.schema || {}).map(([name, field]) => [name, field.default ?? ""])), null, 2)} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
@@ -85,7 +87,7 @@ export function ExecutionWaitForms({ waits, onRespond }: { waits: DurableWait[];
           ) : (
             <Input aria-label={text("Answer", "答复")} value={waitValues[waitKey(wait)] || ""} onChange={(event) => setWaitValues((current) => ({ ...current, [waitKey(wait)]: event.target.value }))} placeholder={text("Answer", "输入答复")} disabled={!onRespond || pendingWaits.has(waitKey(wait))} />
           )}
-          <Button variant="default" type="button" onClick={() => void respondWait(wait, "answer")} disabled={!onRespond || pendingWaits.has(waitKey(wait)) || (wait.kind === "approval" && !approvalScopes[waitKey(wait)])}>{text("Answer", "答复")}</Button>
+          {wait.kind !== "secure_input" && <Button variant="default" type="button" onClick={() => void respondWait(wait, "answer")} disabled={!onRespond || pendingWaits.has(waitKey(wait)) || (wait.kind === "approval" && !approvalScopes[waitKey(wait)])}>{text("Answer", "答复")}</Button>}
           <Button variant="elevated" type="button" onClick={() => void respondWait(wait, "decline")} disabled={!onRespond || pendingWaits.has(waitKey(wait))}>{text("Decline", "拒绝")}</Button>
         </div>
       </div>

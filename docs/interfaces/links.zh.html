@@ -1,0 +1,42 @@
+<title>准备对话的链接</title>
+<meta name="description" content="制作一个链接，打开时新建对话并填好消息、项目和模型，由打开它的人阅读后发送。">
+<h1>准备对话的链接</h1>
+<p>把链接放进笔记、Wiki 页面或其他程序的按钮里。打开后，OpenProgram 会新建对话，并把消息写进输入框。在本人按下<strong>发送</strong>之前，什么都不会发出。</p>
+<pre><code>openprogram://new?message=Summarise%20this%20week&amp;project=My%20site&amp;model=openai/gpt-5</code></pre>
+<table class="stack">
+<thead><tr><th scope="col">部分</th><th scope="col">值</th><th scope="col">不符合时</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">message</code></th><td>输入框中的文字，最多 10,000 个字符</td><td>更长的消息会被拒绝，不会截断</td></tr>
+<tr><th scope="row"><code translate="no">project</code></th><td>你已有项目的名称、文件夹或 id</td><td>不选择项目，输入框上方会说明。两个项目同名时也是如此</td></tr>
+<tr><th scope="row"><code translate="no">model</code></th><td>你已启用的模型，写作 <code translate="no">provider/model</code></td><td>保留你自己的模型，并在上方说明</td></tr>
+</tbody>
+</table>
+<p>每个部分都可以省略；<code translate="no">openprogram://new</code> 打开一个空对话。</p>
+
+<h2>制作链接</h2>
+<pre><code class="language-bash">openprogram chat-link "Summarise this week" --project "My site" --model openai/gpt-5
+git log --oneline -20 | openprogram chat-link -     # 从标准输入读取消息
+openprogram chat-link "Summarise this week" --web   # 供这台电脑上的浏览器使用</code></pre>
+
+<h2>链接在哪里可用</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">效果</th></tr></thead>
+<tbody>
+<tr><th scope="row">桌面 App</th><td>在 Windows、macOS 和 Linux 上，<code translate="no">openprogram://</code> 链接由 App 打开，App 未运行时也可以。浏览器或系统可能会先询问。Windows 上的浏览器只能打开约 2,000 个字符以内的此类链接，一个汉字占 9 个字符</td></tr>
+<tr><th scope="row">浏览器、手机</th><td>使用你打开 OpenProgram 的地址：<code translate="no">/chat?new=1&amp;message=…</code>，<code translate="no">project</code> 和 <code translate="no">model</code> 写法相同。需要已在该处登录。较长的消息在这里也可用</td></tr>
+<tr><th scope="row">终端</th><td>终端不打开链接。在终端中可用 <code translate="no">openprogram -p "message"</code> 直接发送消息</td></tr>
+</tbody>
+</table>
+
+<h2>链接不能做什么</h2>
+<p>你不一定知道链接是谁写的，因此它只准备文字。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">链接中的内容</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">发送消息</th><td>不会。输入框上方会说明文字来自链接</td></tr>
+<tr><th scope="row">文件或附件</th><td>不会附加。<code translate="no">@文件</code> 保持为普通文字</td></tr>
+<tr><th scope="row"><code translate="no">/命令</code>或函数调用</th><td>变为普通文字，发送后自身不会执行任何操作</td></tr>
+<tr><th scope="row">你看不见的字符</th><td>去除</td></tr>
+<tr><th scope="row">新项目或权限</th><td>无法设置</td></tr>
+</tbody>
+</table>

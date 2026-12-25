@@ -1716,7 +1716,7 @@ wheels = [
 
 [[package]]
 name = "openprogram"
-version = "1.16.1"
+version = "1.17.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -1744,6 +1744,7 @@ dependencies = [
     { name = "questionary" },
     { name = "requests" },
     { name = "rich" },
+    { name = "ripgrep-bin" },
     { name = "tiktoken" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "websockets" },
@@ -1885,6 +1886,7 @@ requires-dist = [
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5.0.0" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "rich", specifier = ">=13.0" },
+    { name = "ripgrep-bin", specifier = ">=16.0.0,<17" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16" },
     { name = "semble", marker = "extra == 'search'", specifier = ">=0.5.3" },
     { name = "setuptools", marker = "extra == 'dev'", specifier = ">=83,<85" },
@@ -3160,6 +3162,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/c0/8f/0722ca900cc807c13a6a0c696dacf35430f72e0ec571c4275d2371fca3e9/rich-15.0.0.tar.gz", hash = "sha256:edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36", size = 230680, upload-time = "2026-04-12T08:24:00.75Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl", hash = "sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb", size = 310654, upload-time = "2026-04-12T08:24:02.83Z" },
+]
+
+[[package]]
+name = "ripgrep-bin"
+version = "16.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/45/5c556d8b37ee74ca194bada87cab49be9dd8a26387b89eacf794518759c3/ripgrep_bin-16.0.0.tar.gz", hash = "sha256:2a47ec13da98b7a37970ff160867f0cb8e76945bdb0eecfc96a402a84b698f82", size = 535950, upload-time = "2026-11-23T05:40:19.248Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b3/63/3f8b2f30bbcc80b163c432cd57668a7f99a8e412915d612ffaecb958d381/ripgrep_bin-16.0.0-py3-none-android_24_arm64_v8a.whl", hash = "sha256:7bd747b9e17b686c7c810205abe56c8e557bf35c53d6132939ad5da120c286fb", size = 2089435, upload-time = "2026-11-23T05:40:07.131Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/bb/74c3dd3fe30804584e692061ee45ac550632489564848616651a6a5ce43b/ripgrep_bin-16.0.0-py3-none-android_24_x86_64.whl", hash = "sha256:34474b8382eef309316dda639d3d849bfdcf81f1020f84e4a9de64e7340ea647", size = 2323030, upload-time = "2026-11-23T05:40:08.547Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/31/02a2a9c2b7a3981517dddccb2a07ed96c91a841a6364edb003357403ee05/ripgrep_bin-16.0.0-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:59c2b398173c4a6fe15d3ac223d43761a827d79b4f15d1c79e5d3cd22cf0dcc3", size = 2177766, upload-time = "2026-11-23T05:40:10.027Z" },
+    { url = "https://files.pythonhosted.org/packages/47/5a/508c50cca128b007a3e2c22d1a87dd315c5238bcdc835eaa3e8c00541416/ripgrep_bin-16.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:78496266494f43257973bcece7648def991e44b701b8e2115a5ec90a8c3bc249", size = 2135004, upload-time = "2026-11-23T05:40:11.359Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/26/6943968cd5c8f9587d6d21dea6154df6834e1c099906075f91a0fbf1a8d2/ripgrep_bin-16.0.0-py3-none-manylinux_2_28_aarch64.musllinux_1_2_aarch64.whl", hash = "sha256:0563eb0eeb9bec9022e51b17cad442420495adfbf22f283bc7c8f0b90ffc7963", size = 2118013, upload-time = "2026-11-23T05:40:12.564Z" },
+    { url = "https://files.pythonhosted.org/packages/58/7a/40df066421a015b78d10ba8516ed4c696b3e54daac38377612829336e3ac/ripgrep_bin-16.0.0-py3-none-manylinux_2_28_x86_64.musllinux_1_2_x86_64.whl", hash = "sha256:bc0b4d9bf008af7454a19b006b32a56fcd6e754e1e255d85afdc6340a63f8329", size = 2348549, upload-time = "2026-11-23T05:40:13.852Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/e3/995af3aa72db1c981e24cd541aee12148cf6c553b17f25620639c341ae37/ripgrep_bin-16.0.0-py3-none-manylinux_2_31_riscv64.musllinux_1_2_riscv64.whl", hash = "sha256:bd175e92b2d3cb456e887b7d35664faedbc09954e464d032dec5ddbda31bbca1", size = 2353714, upload-time = "2026-11-23T05:40:15.248Z" },
+    { url = "https://files.pythonhosted.org/packages/35/c9/fcab443124923218c37f947c3c06eb2871f706137947531891b7b22ba20d/ripgrep_bin-16.0.0-py3-none-win_amd64.whl", hash = "sha256:26b75d9cc21e627312ec4eeeabe9f3007f35887b09c4aa3ec2bdf3fd338714e4", size = 2149645, upload-time = "2026-11-23T05:40:16.743Z" },
+    { url = "https://files.pythonhosted.org/packages/59/13/231a2449ea113e3c1d12b4fb3fbe2e4aa2595bb7caa48f48133ca4b05f4a/ripgrep_bin-16.0.0-py3-none-win_arm64.whl", hash = "sha256:2ca231b3c9549b57634f9442944fb442e3676e5b31d126b5631695b035bc92aa", size = 2036730, upload-time = "2026-11-23T05:40:18.003Z" },
 ]
 
 [[package]]

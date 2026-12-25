@@ -15,6 +15,7 @@ from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import CapabilitySet, ExecutionStatus
 from openprogram.state.store import SessionNodeWriter
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.needs import node
 
 
 class FakeWS:
@@ -572,6 +573,9 @@ def test_session_reload_replays_system_access_with_native_wait_frame(
     from openprogram.interfaces.server.websocket_actions.session import handle_load_session
 
     session_id = "reload-system-access-frame"
+    sessions = SessionStore(tmp_path / "system-access-replay-sessions")
+    sessions.create_session(session_id, "main")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     executions = ExecutionStore(tmp_path / "system-access-replay.sqlite3")
     revision = executions.create_revision(manifest={"entrypoint": "agent"})
     execution = executions.create_execution(
@@ -617,9 +621,6 @@ def test_session_reload_replays_system_access_with_native_wait_frame(
         wait_id="wait-system-access-replay",
     )
 
-    sessions = SessionStore(tmp_path / "system-access-replay-sessions")
-    sessions.create_session(session_id, "main")
-    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: sessions)
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", sessions
     )
@@ -688,6 +689,7 @@ def test_session_reload_replays_system_access_with_native_wait_frame(
     }
 
 
+@node
 def test_real_web_stop_envelope_is_applied_by_runtime_handler(tmp_path, monkeypatch):
     import os
     import subprocess

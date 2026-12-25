@@ -17,6 +17,7 @@ export { loadOlderSessionHistory } from "./session-history-loader";
  */
 
 import { conversationSummary } from "@/lib/session-store/conversation-summary";
+import { setPrivateChat } from "@/lib/chat/private-chats";
 import { conversationDetails, setConversationDetails, type ConversationDetails } from "@/lib/chat/conversation-details";
 import {
   type ChannelRollbackSnapshot,
@@ -34,6 +35,7 @@ import {
 import { getSocket } from "@/lib/net/ws/socket";
 import { rowToShow } from "@/lib/chat/history/row-to-show";
 import { updateSessionGoal, type GoalState } from "@/lib/chat/goal-state";
+import { updateSessionResearch, type Research } from "@/lib/research/session-research";
 import { useTaskStore } from "@/lib/chat/transcript/task-blocks";
 import { setWelcomeVisible } from "../helpers";
 import { followShownChannel } from "@/lib/channels/channel-health";
@@ -427,6 +429,7 @@ export function newSession(draftId?: string): void {
 
 export function loadSessionData(data: LegacyConv): void {
   const id = data.id as string;
+  if ((data.summary as { private?: boolean } | null | undefined)?.private) setPrivateChat(id, true);
   if (Array.isArray(data.running_branches)) {
     const running = data.running_branches;
     const runSeq = data.run_seq;
@@ -453,6 +456,7 @@ export function loadSessionData(data: LegacyConv): void {
         sandbox: loadedSettings.sandbox,
         sandbox_available: loadedSettings.sandbox_available as boolean | undefined,
         sandbox_unavailable_reason: (loadedSettings.sandbox_unavailable_reason as string | null | undefined) ?? null,
+        sandbox_limits_writing_only: loadedSettings.sandbox_limits_writing_only === true,
       });
     }
     if (!isDraftSession(id)) {
@@ -493,8 +497,9 @@ export function loadSessionData(data: LegacyConv): void {
   }
   // A slow session load must not overwrite a newer HTTP or live Goal update.
   try {
-    const loaded = data as { goal?: GoalState | null };
+    const loaded = data as { goal?: GoalState | null; research?: Research | null };
     if (loaded.goal !== undefined) updateSessionGoal(id, loaded.goal);
+    if (loaded.research !== undefined) updateSessionResearch(id, loaded.research);
   } catch { /* defensive */ }
   const loadedPlans = (data as { todo_plans?: unknown }).todo_plans;
   if (Array.isArray(loadedPlans)) useTaskStore.getState().setAll(id, loadedPlans);

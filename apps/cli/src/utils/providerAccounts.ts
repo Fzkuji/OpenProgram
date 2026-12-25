@@ -11,6 +11,7 @@
  * method asks for the key.
  */
 import { backendBase, backendFetch } from './backend.js';
+import { tr } from '../i18n.js';
 
 export interface LoginMethod {
   id: string;
@@ -60,7 +61,7 @@ export const isKey = (row: Pick<CredentialRow, 'kind'>): boolean =>
 export function addMethods(list: CredentialList): LoginMethod[] {
   const takesKeys = list.auth.env_vars.length > 0 || !!list.auth.check;
   const methods = list.auth.methods.filter((m) => m.id !== 'api_key');
-  return takesKeys || !methods.length ? [...methods, { id: 'api_key', label: 'Paste an API key' }] : methods;
+  return takesKeys || !methods.length ? [...methods, { id: 'api_key', label: tr('Paste an API key', '粘贴 API 密钥') }] : methods;
 }
 
 /** The word after a row: "ready", "back 14:32", "out of quota", "invalid
@@ -69,13 +70,13 @@ export function statusWord(row: CredentialRow, now = Date.now() / 1000): string 
   if (!row.enabled) return 'off';
   switch (row.status) {
     case 'cooling': {
-      if (!row.cooldown_until || row.cooldown_until <= now) return 'rate limited';
+      if (!row.cooldown_until || row.cooldown_until <= now) return tr('rate limited', '已达速率限制');
       const d = new Date(row.cooldown_until * 1000);
-      return `back ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return tr(`back ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 恢复`);
     }
-    case 'quota': return 'out of quota';
-    case 'invalid_key': return 'invalid key';
-    case 'needs_login': return 'sign in again';
+    case 'quota': return tr('out of quota', '额度已用尽');
+    case 'invalid_key': return tr('invalid key', '密钥无效');
+    case 'needs_login': return tr('sign in again', '需要重新登录');
     default: return 'ready';
   }
 }

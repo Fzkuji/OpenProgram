@@ -34,14 +34,21 @@ fallback for anything the Worker does not name:
   (``state/store/session/read_marks.py``); a Worker that does not name it
   takes every mark as reading everything;
 * ``machine_passage``: a computer paired with this one is reached through it
-  at ``/via/<machine>`` (``remote_machines/passage.py``).
+  at ``/via/<machine>`` (``remote_machines/passage.py``);
+* ``my_devices``: a paired computer or phone says which device it is
+  (``websocket_actions/my_devices.py``);
+* ``device_keys``: it proves its own key there too, and the owner's devices
+  share one list (``host/my_devices``). This Worker answers ``/api/auth/hello``
+  and ``/api/auth/join`` (``device_doors.py``), and a device's challenge that
+  names the address it was asked at. The development version, which is in nobody's list, does not name it.
 
 ``host`` is the OpenProgram the Worker serves: its ``name`` (the computer's,
 as its owner set it, with the profile when it is not the usual one), its
 ``system`` (``windows``, ``macos``, ``linux``), and two permanent ids. ``id``
 is this OpenProgram's: a client knows it again by this after a restart, an
 update, another address or a new pairing. ``machine`` is the computer's, the
-same for every profile on it. ``id`` holds both the profile's identity
+same for every profile on it; ``profile`` is this one's name, "" the usual one.
+``id`` holds both the profile's identity
 (``owner.json``) and the computer, so a data folder copied to another
 computer is another OpenProgram there.
 
@@ -69,14 +76,14 @@ CHAT_CAPABILITIES = ("structured_output", "error_kind", "turn_overrides", "wire_
 REMOTE_CAPABILITY = "remote_machine"
 
 #: What a client that shows several computers relies on.
-COMPUTER_CAPABILITIES = ("read_up_to", "machine_passage")
+COMPUTER_CAPABILITIES = ("read_up_to", "machine_passage", "my_devices", "device_keys")
 
 # The longest name or version a client may give; anything else is dropped.
 _FIELD_LIMIT = 64
 
 
 def host_identity() -> dict[str, str]:
-    """The ``host`` of this Worker: ``id``, ``machine``, ``name`` and ``system``."""
+    """The ``host`` of this Worker: ``id``, ``machine``, ``name``, ``system`` and ``profile``."""
     from openprogram.host.machines import here
     from openprogram.runtime.permissions.authority import owner_principal_id
     from openprogram.state.paths import get_active_profile
@@ -90,7 +97,25 @@ def host_identity() -> dict[str, str]:
         "machine": machine,
         "name": name,
         "system": here.own_system(),
+        "profile": profile or "",
     }
+
+
+def device_identity() -> dict[str, str]:
+    """This OpenProgram as it says who it is to one it is paired with: the ``me`` of ``my_devices``."""
+    host = host_identity()
+    return {**host, "kind": "computer", "name": host["name"][:_FIELD_LIMIT]}
+
+
+def is_development(profile: object) -> bool:
+    return str(profile or "").lower() == "dev"
+
+
+def apart() -> bool:
+    """The development version has a key of its own and is in nobody's list of devices (``my_devices_exchange.py``)."""
+    from openprogram.state.paths import get_active_profile
+
+    return is_development(get_active_profile())
 
 
 def server_identity() -> dict[str, Any]:
@@ -98,12 +123,13 @@ def server_identity() -> dict[str, Any]:
     ``capabilities`` a client may rely on, sorted, and its ``host``."""
     from openprogram.runtime.execution.control.submission import CONTROL_CAPABILITIES
 
+    apart_from = {"device_keys"} if apart() else set()
     return {
         "name": SERVER_NAME,
         "version": package_version(),
         "protocol": HISTORY_PROTOCOL,
         "capabilities": sorted({*CONTROL_CAPABILITIES, *CHAT_CAPABILITIES, *COMPUTER_CAPABILITIES,
-                                REMOTE_CAPABILITY}),
+                                REMOTE_CAPABILITY} - apart_from),
         "host": host_identity(),
     }
 
@@ -120,4 +146,4 @@ def client_identity(cmd: Any) -> dict[str, str] | None:
 
 
 __all__ = ["CHAT_CAPABILITIES", "COMPUTER_CAPABILITIES", "HISTORY_PROTOCOL", "REMOTE_CAPABILITY", "SERVER_NAME",
-           "client_identity", "host_identity", "server_identity"]
+           "apart", "client_identity", "device_identity", "host_identity", "is_development", "server_identity"]

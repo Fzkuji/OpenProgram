@@ -13,6 +13,8 @@ export type TerminalShellIntegration = {
 };
 export type TerminalResource = {
   terminal_id: string; generation: string; preset: string; status: string;
+  /** The shell it runs; none for Claude Code. */
+  shell?: { id: string; label: string } | null;
   start_cwd: string; pid: number | null; exit_code: number | null;
   shell_integration?: TerminalShellIntegration;
   output_end: number; shared: boolean; session_ids: string[];

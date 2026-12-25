@@ -81,6 +81,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">local</code></th><td>这台电脑；内置，不用添加</td><td><code translate="no">host/machines/kinds.py</code></td></tr>
 <tr><th scope="row"><code translate="no">ssh</code></th><td>经 SSH 的主机：<code translate="no">target</code>、<code translate="no">workdir</code></td><td><code translate="no">host/backend</code></td></tr>
+<tr><th scope="row"><code translate="no">wsl</code></th><td>这台电脑上的 WSL 发行版，仅限 Windows：<code translate="no">distro</code>、<code translate="no">workdir</code></td><td><code translate="no">host/backend</code></td></tr>
 <tr><th scope="row"><code translate="no">docker</code></th><td>一个镜像，每个对话一个容器</td><td><code translate="no">host/backend</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>另一台电脑自己的 OpenProgram，配对添加（<a href="../remote-openprogram.zh.html">远程 OpenProgram</a>）</td><td><code translate="no">host/machines/peer.py</code></td></tr>
 <tr><th scope="row"><code translate="no">osworld</code></th><td>OSWorld 服务器后面的虚拟机：<code translate="no">url</code></td><td><code translate="no">computer_use</code> 的提供方 <code translate="no">providers/screen/osworld.py</code></td></tr>
@@ -91,6 +92,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">local</code></th><td>在这里跑命令、读写文件</td><td><code translate="no">window</code>；打开整屏（<code translate="no">computer_use.whole_screen</code>，默认关闭）时有 <code translate="no">screen</code>；<code translate="no">browser</code>，OpenProgram 的和用户自己的</td></tr>
 <tr><th scope="row"><code translate="no">ssh</code></th><td>在主机上跑命令，文件在主机上</td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">wsl</code></th><td>在发行版里运行命令，文件在发行版里</td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">docker</code></th><td>在对话的容器里跑命令</td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">openprogram</code></th><td>这里不跑；那台电脑的对话列在这里、在那边运行</td><td>那台电脑的 <code translate="no">window</code>、<code translate="no">screen</code>、<code translate="no">browser</code>，在那边运行（<a href="#另一台电脑">另一台电脑的 OpenProgram</a>）</td></tr>
 <tr><th scope="row"><code translate="no">osworld</code></th><td>无</td><td>虚拟机的 <code translate="no">screen</code></td></tr>
@@ -122,7 +124,7 @@
 <tr><th scope="row">项目的机器不在了</th><td>被停用、连接方式不能跑命令或被删除：它的对话的命令和文件调用被拒绝，绝不换成这台电脑。选择器把它的项目置灰。</td></tr>
 <tr><th scope="row">连接状态</th><td><code translate="no">host/machines/status.py</code>：已连接、连接中（还没有回应）、已断开（已停用）或出错。列出机器时，上次结果超过 60 秒就在回答之后检查一次；它上面每次 shell 文件调用也报告所见。<code translate="no">machines</code> 帧里每台机器带 <code translate="no">status</code>，变化时广播。App 把它显示为机器图标上的点：绿、转圈、灰、红。</td></tr>
 <tr><th scope="row">App 在哪显示机器</th><td>项目选择器按机器分组，这台电脑在前。侧栏的项目标题对另一台机器上的项目显示那台机器的图标（另一台电脑上的机器用 Solar 的 <code translate="no">server-2</code>，和文件夹图标一样大）、点和名称；对话行从不显示机器。输入框的机器胶囊显示项目的机器，不能切换；菜单说明由项目决定。</td></tr>
-<tr><th scope="row">SSH 主机上的项目文件夹</th><td>在主机上读写：文件面板、它的搜索、<code translate="no">@</code> 文件搜索和文件工具都走它的 shell；删除的条目移到主机上的 <code translate="no">~/.openprogram/trash</code>。快照、自动提交、工作树和分支标签需要文件夹在这台电脑上，所以不为它提供。</td></tr>
+<tr><th scope="row">SSH 主机上的项目文件夹</th><td>在主机上读写：文件面板、它的搜索、<code translate="no">@</code> 文件搜索和文件工具都走它的 shell；删除的条目移到主机上的 <code translate="no">~/.openprogram/trash</code>。git 标签由主机上的 git 读取。快照、自动提交和工作树需要文件夹在这台电脑上，所以不为它提供。</td></tr>
 <tr><th scope="row">不能是这台电脑</th><td>以下会被拒绝：解析到这台电脑 22 端口的 SSH 目标（回环地址上的其他端口是转发过来的虚拟机或容器，可以添加）；报告自己就是这台电脑的屏幕服务或 cua-driver；回环地址，且添加机器时取到的截图就是这台电脑自己的画面。这台电脑靠不写 <code translate="no">device</code> 来指明。</td></tr>
 <tr><th scope="row">一个地址一台机器</th><td>两台机器不能共用它们连接方式够到的同一个地址，比如同一个 OSWorld 服务器的 URL。</td></tr>
 <tr><th scope="row">用词</th><td>设置 → 设备用的是模型在 <code translate="no">device</code> 里写的那个词。<code translate="no">openprogram machines</code>（<code translate="no">list</code>、<code translate="no">add</code>、<code translate="no">remove</code>、<code translate="no">enable</code>、<code translate="no">disable</code>、<code translate="no">test</code>）和配置键 <code translate="no">machines</code> 保留原名。<code translate="no">add ID [--name NAME] METHOD [KEY=VALUE ...]</code>；<code translate="no">list --kinds</code> 列出连接方式和它们的设置。设置 → 设备里每台设备只有一个“连接”：先选方式，再填它的字段。项目选择器写<strong>在…上打开文件夹</strong>。</td></tr>
@@ -333,6 +335,7 @@ Changed devices, as they are now:
 <tr><th scope="row"><code translate="no">list(kind, args, call)</code></th><td>应用、窗口、标签页、显示器</td></tr>
 <tr><th scope="row"><code translate="no">get_state(subject, options, call)</code></th><td>状态文本和可选的截图</td></tr>
 <tr><th scope="row"><code translate="no">act(subject, steps, call)</code></th><td>按顺序执行步骤，第一次失败就停，已发出的步骤不重发</td></tr>
+<tr><th scope="row"><code translate="no">page_address(tab, conversation, agent)</code></th><td>浏览器的页面最近一次看到时的地址，供 owner 的<a href="../../runtime/security/permission-decision.zh.html#the-decision-path">网站规则</a>使用；步骤运行时再核对它找到的页面（<code translate="no">site_access.py</code>）</td></tr>
 <tr><th scope="row"><code translate="no">approval(subject, steps)</code></th><td>给用户看的对象和规则键，或者不需要</td></tr>
 <tr><th scope="row"><code translate="no">authority(steps, code)</code>, <code translate="no">system_access(subject, steps)</code>, <code translate="no">runs_page_script(steps)</code></th><td>权限类别、需要的操作系统授权、是否运行页面代码</td></tr>
 <tr><th scope="row"><code translate="no">lock(subject, steps)</code></th><td>共享锁和独占锁的键</td></tr>

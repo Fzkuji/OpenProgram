@@ -165,6 +165,10 @@ export function InstalledList({ externalFilter }: { externalFilter?: string } = 
           onUninstall={async () => {
             if (!(await confirmAction({
               title: text("Uninstall this plugin?", "卸载这个插件？"),
+              description: text(
+                "Its trust level and settings are deleted. Its data is moved to plugin-data/.removed.",
+                "它的信任等级和设置会被删除，数据会移到 plugin-data/.removed。",
+              ),
               confirmLabel: text("Uninstall", "卸载"),
               destructive: true,
             }))) return;

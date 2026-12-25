@@ -1,5 +1,5 @@
 <title>Run conversations on another machine</title>
-<meta name="description" content="A project is a folder on one machine: this computer, an SSH host or a Docker container. Its conversations run there, in that folder. Machines are added in Settings → Devices.">
+<meta name="description" content="A project is a folder on one machine: this computer, a WSL distribution, an SSH host or a Docker container. Its conversations run there, in that folder. Machines are added in Settings → Devices.">
 <h1>Run conversations on another machine</h1>
 <p>A machine is any computer OpenProgram reaches. A project is a folder on one machine with a shell, and every conversation in the project runs on that machine, in that folder.</p>
 <table class="stack">
@@ -7,6 +7,7 @@
 <tbody>
 <tr><th scope="row">This computer (always exists)</th><td>This computer</td><td>This computer</td></tr>
 <tr><th scope="row">SSH host</th><td>Remote host, in the project's folder there</td><td>Remote host</td></tr>
+<tr><th scope="row">WSL distribution (Windows)</th><td>The Linux distribution, in the project's folder there</td><td>The distribution; paths are its Linux paths</td></tr>
 <tr><th scope="row">Docker container</th><td>A container for this conversation</td><td>This computer; the project's folder is mounted at the same path</td></tr>
 </tbody>
 </table>
@@ -15,8 +16,14 @@
 <ol class="flow fig-narrow">
 <li>In a new chat, open the project menu in the top bar and choose <strong>Open folder on…</strong>, or <strong>Add project folder…</strong> on the Projects page.</li>
 <li>Pick the machine. One that is not connected is greyed; <strong>Add device…</strong> opens Settings → Devices.</li>
-<li>Pick the folder. This computer and a Docker machine use the usual folder picker. An SSH host opens a browser of its folders, starting in its remote folder; type a path or step into a subfolder.</li>
+<li>Pick the folder. This computer and a Docker machine use the usual folder picker. An SSH host or a WSL distribution opens a browser of its folders, starting in its remote folder or the home folder; type a path or step into a subfolder.</li>
 </ol>
+<p id="wsl">On Windows the list of machines also names each installed WSL distribution, such as <strong>Ubuntu (WSL)</strong>. Pick one and its folders open; it is added to your devices under its own name.</p>
+<ul>
+<li>The agent's commands, file tools, search and Git work inside it, and so do the Files panel and the git pill.</li>
+<li>The <strong>Terminal</strong> page opens a shell in the project's Linux folder; its <strong>Claude Code</strong> terminal starts the <code translate="no">claude</code> installed there.</li>
+<li>The folder browser also takes a Windows spelling, such as <code translate="no">\\wsl.localhost\Ubuntu\home\me</code> or <code translate="no">C:\work</code>. The latter opens as <code translate="no">/mnt/c/work</code>, where Linux tools are slower than in a Linux folder.</li>
+</ul>
 <p>The project menu lists projects under their machine, this computer first. The home project is always on this computer. The machine chip above the message box shows the project's machine; it cannot be switched there, because the project decides. To run on another machine, open a project there.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Dot beside a machine's icon</th><th scope="col">Means</th></tr></thead>
@@ -34,6 +41,7 @@
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">openprogram machines add devbox --name "Dev box" ssh target=me@devbox workdir=~/work</code></th><td><code translate="no">target</code> is <code translate="no">user@host</code> or a host from <code translate="no">~/.ssh/config</code>. <code translate="no">workdir</code> is an absolute or <code translate="no">~</code> path; blank is the remote home. This computer on port 22 is refused; on another port, as in <code translate="no">ssh://me@127.0.0.1:2222</code>, it reaches a virtual machine or container whose port is forwarded.</td></tr>
+<tr><th scope="row"><code translate="no">openprogram machines add ubuntu wsl distro=Ubuntu workdir=~/work</code></th><td>Windows only. <code translate="no">distro</code> is a name that <code translate="no">wsl --list</code> shows; <code translate="no">workdir</code> is where browsing for a folder starts, blank is the home folder. Open a project there with <code translate="no">openprogram projects add /home/me/app --machine ubuntu</code>.</td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines add sandbox docker image=python:3.12</code></th><td>Default image <code translate="no">ubuntu:24.04</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines list --kinds</code></th><td>All machines, on or off; <code translate="no">--kinds</code> adds each connection method and its settings</td></tr>
 <tr><th scope="row"><code translate="no">openprogram machines test devbox</code></th><td>Checks that the machine answers</td></tr>
@@ -42,7 +50,7 @@
 </tbody>
 </table>
 <p class="note">IDs are lowercase letters, digits, <code translate="no">-</code> or <code translate="no">_</code>, and never change; only the name is edited. The <code translate="no" data-claim="example">environments</code> section of an older configuration is not read: add those places again as machines.</p>
-<p>Each machine is reached one way, and that decides what it is for. SSH hosts and Docker containers run commands. An OSWorld virtual machine (<code translate="no">openprogram machines add lab osworld url=http://192.168.64.2:5000</code>) gives <a href="computer-use.html">computer use</a> its screen.</p>
+<p>Each machine is reached one way, and that decides what it is for. SSH hosts, WSL distributions and Docker containers run commands. An OSWorld virtual machine (<code translate="no">openprogram machines add lab osworld url=http://192.168.64.2:5000</code>) gives <a href="computer-use.html">computer use</a> its screen.</p>
 <p>Another computer's OpenProgram, added by pairing, shows its conversations here and runs them there. When <strong>Let paired devices operate this computer</strong> is on over there, computer use can also operate its windows, screen and browsers.</p>
 <h2 id="ssh-requirements">Requirements</h2>
 <span id="docker-requirements"></span>
@@ -50,16 +58,39 @@
 <thead><tr><th scope="col"></th><th scope="col">Needs and behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">SSH sign-in</th><td>System <code translate="no">ssh</code> with <code translate="no">BatchMode=yes</code>: nothing may prompt. Use a key your SSH agent or <code translate="no">~/.ssh/config</code> provides. New host keys are accepted once, then checked. Connections are shared for five minutes; on Windows each call opens its own.</td></tr>
-<tr><th scope="row">SSH host</th><td>A POSIX shell, <code translate="no">find</code> and <code translate="no">grep</code>; <code translate="no">rg</code> when installed</td></tr>
+<tr><th scope="row">SSH host</th><td>A POSIX shell, <code translate="no">find</code> and <code translate="no">grep</code>. Searches use <code translate="no">rg</code> when it is installed, else Git inside a repository; both follow <code translate="no">.gitignore</code></td></tr>
+<tr><th scope="row">WSL distribution</th><td>Installed with <code translate="no">wsl --install</code> and set up with a user; commands run as its default user, in a login shell, so programs its profile puts on the PATH are found. <code translate="no">find</code> and <code translate="no">grep</code>; <code translate="no">git</code> for the git pill; <code translate="no">rg</code> when installed. Checking the connection never starts a stopped distribution; the first command does.</td></tr>
 <tr><th scope="row">Docker</th><td><code translate="no">docker</code> on the PATH and the daemon running</td></tr>
 <tr><th scope="row">Docker container</th><td>One per conversation, <code translate="no">openprogram-&lt;machine&gt;-&lt;conversation&gt;</code>. The first command starts it, later ones reuse it, so installed packages persist. Started again by the next command after a Docker restart, <code translate="no">docker stop</code> or removal by hand. Recreated if the conversation's folders change. Removed with its files when the conversation is deleted, alone or by Clear all, and when its machine is removed or switched off. Another OpenProgram installation using the same Docker keeps its own containers.</td></tr>
 </tbody>
 </table>
+<h2 id="agents">Third-party agents on the machine</h2>
+<p>In a project in a WSL distribution or on an SSH host, the <strong>Harness</strong> menu lists the agents installed there. The agent you pick runs there, in the project's folder, with the sign-in it has there.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Situation</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Not installed or not signed in there</th><td>Its row reads <strong>Install…</strong> or <strong>Set up…</strong> and shows the commands: open a terminal there, install, sign in. OpenProgram runs none of them. Then <strong>Check Again</strong>. In the terminal interface <code translate="no">/harness &lt;id&gt;</code> prints the same commands; on the command line <code translate="no">openprogram harnesses show &lt;id&gt; --machine &lt;machine&gt;</code> does.</td></tr>
+<tr><th scope="row">OpenProgram's models</th><td>In WSL, Codex and Claude Code can run any enabled model, as on this computer. An SSH host does not reach OpenProgram's models: the agent uses its own there.</td></tr>
+<tr><th scope="row">Stop</th><td>Ends the agent there and what it started. The next message continues the same session.</td></tr>
+<tr><th scope="row">Attached files</th><td>Copied to <code translate="no">~/.cache/openprogram/attachments</code> on an SSH host; read from this computer's drive in WSL</td></tr>
+<tr><th scope="row">Private chat</th><td>What the agent kept of it there is deleted when the chat ends, as on this computer. While the machine does not answer, OpenProgram tries again, also after a restart.</td></tr>
+<tr><th scope="row">Updates</th><td>Update the agent in a terminal there</td></tr>
+<tr><th scope="row">iPhone app</th><td>Its Harness list shows the agents installed there. The commands for a missing one are in the web page, the desktop app, the terminal interface and the command line.</td></tr>
+</tbody>
+</table>
 <h2 id="limits">Limits</h2>
-<ul>
-<li>A turn's undo does not cover files changed on an SSH host; files on this computer are still restored.</li>
-<li>A project on an SSH host has no git pill, worktrees, automatic commits or <strong>Reveal in file manager</strong>; the Files panel and <code translate="no">@</code> file search read the folder on the host.</li>
-<li>On an SSH host a file must be read before it is edited, and an edit is refused if it changed since that read.</li>
-<li>The local sandbox applies only to this computer. SSH and Docker have the permissions of the remote account or container.</li>
-<li>If the machine is removed or switched off, even during a turn, the conversation's next command or file call stops with an error, never falling back to this computer. Add it back with the same ID, switch it on, or open the project's folder on another machine.</li>
-</ul>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Limit</th></tr></thead>
+<tbody>
+<tr><th scope="row">Undo</th><td>A turn's undo restores the files the OpenProgram agent's file tools changed on an SSH host or in a WSL distribution too. Files changed there by a shell command or by a third-party agent are not in its record: the rewind dialog says so, and Git there can restore them.</td></tr>
+<tr><th scope="row">Git</th><td>A project on an SSH host or in a WSL distribution has no automatic commits and no <strong>Reveal in file manager</strong>. Its git pill, Review, worktrees and pull requests use the <code translate="no">git</code>, the <code translate="no">gh</code> and the GitHub sign-in there.</td></tr>
+<tr><th scope="row">Files panel</th><td>The Files panel and <code translate="no">@</code> file search read the folder on the machine; its files can be edited, without version history, and files added to it are copied to the machine. A save compares the file on the machine in the same step that writes it: when somebody changed it there meanwhile, it is a conflict and nothing is overwritten.</td></tr>
+<tr><th scope="row">Large files</th><td>Videos, images and downloads of any size are sent on as they are read. A document opens up to 64 MiB, as on this computer.</td></tr>
+<tr><th scope="row">Third-party agents</th><td>Claude Code, Codex, Gemini CLI, Hermes and the ACP agents run <a href="#agents">on the project's machine</a>. DeepSeek Harness, Antigravity and Cursor run on this computer only. In a Docker project every third-party agent runs on this computer, in the project's folder.</td></tr>
+<tr><th scope="row">Stop</th><td>Stopping a command on an SSH host or in a WSL distribution ends it there with everything it started. If the machine does not answer at that moment, what it started can go on running there.</td></tr>
+<tr><th scope="row">Edits by the agent</th><td>On an SSH host or in a WSL distribution a file must be read before it is edited, and an edit is refused if it changed since that read.</td></tr>
+<tr><th scope="row">Attached files</th><td>A file or folder attached to the conversation stays on this computer, where <code translate="no">read</code>, <code translate="no">list</code>, <code translate="no">glob</code> and <code translate="no">grep</code> reach it; the agent copies a file to the host when a command needs it.</td></tr>
+<tr><th scope="row">Sandbox</th><td>The local sandbox applies only to this computer. SSH, WSL and Docker have the permissions of the remote account, the distribution's user or the container.</td></tr>
+<tr><th scope="row">Machine removed or off</th><td>If the machine is removed or switched off, even during a turn, the conversation's next command or file call stops with an error, never falling back to this computer. Add it back with the same ID, switch it on, or open the project's folder on another machine.</td></tr>
+</tbody>
+</table>

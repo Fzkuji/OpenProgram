@@ -33,7 +33,7 @@
   },
   "capabilities/agentic-programming/self-programming-ai-agents.html": {
     "en": "Self-programming agents",
-    "zh": "自编程智能体"
+    "zh": "自编程 Agent"
   },
   "capabilities/agentic-programming/software-as-tools.html": {
     "en": "Software as tools",
@@ -41,7 +41,7 @@
   },
   "capabilities/agentic-programming/writing-functions/agent.html": {
     "en": "Agentic functions",
-    "zh": "智能体函数"
+    "zh": "Agent 函数"
   },
   "capabilities/agentic-programming/writing-functions/function-metadata.html": {
     "en": "Function metadata",
@@ -98,6 +98,30 @@
   "capabilities/skills.html": {
     "en": "Skills",
     "zh": "技能"
+  },
+  "capabilities/project-commands.html": {
+    "en": "Project commands",
+    "zh": "项目命令"
+  },
+  "capabilities/folder-trust.html": {
+    "en": "Files a folder brings",
+    "zh": "文件夹带有的文件"
+  },
+  "capabilities/routines.html": {
+    "en": "Routines",
+    "zh": "Routine"
+  },
+  "capabilities/documents.html": {
+    "en": "Documents",
+    "zh": "文档"
+  },
+  "capabilities/project-board.html": {
+    "en": "Project board",
+    "zh": "项目看板"
+  },
+  "capabilities/protected-input.html": {
+    "en": "Sign-ins and passwords",
+    "zh": "登录与密码"
   },
   "capabilities/references.html": {
     "en": "References",
@@ -787,9 +811,13 @@
     "en": "Collaboration comparison",
     "zh": "协作对比"
   },
+  "reference/design/runtime/collaboration/project-board.html": {
+    "en": "Project board",
+    "zh": "项目看板"
+  },
   "reference/design/runtime/collaboration/agent-collaboration.html": {
     "en": "Agent communication",
-    "zh": "智能体通信"
+    "zh": "Agent 通信"
   },
   "reference/design/runtime/agent-configuration/agent-configuration-plan.html": {
     "en": "Agent implementation plan",
@@ -797,7 +825,7 @@
   },
   "reference/design/runtime/agent-configuration/agent-configuration-ui.html": {
     "en": "Agent settings",
-    "zh": "智能体设置"
+    "zh": "Agent 设置"
   },
   "reference/design/runtime/agent-configuration/agent-core-configuration-ui.html": {
     "en": "Core settings",
@@ -1003,6 +1031,10 @@
     "en": "Title generation",
     "zh": "标题生成"
   },
+  "reference/design/runtime/session/private-chat.html": {
+    "en": "Private chat",
+    "zh": "私密对话"
+  },
   "reference/design/runtime/session/operations.html": {
     "en": "Operations",
     "zh": "操作流程"
@@ -1149,7 +1181,7 @@
   },
   "reference/design/ui/gui-agent.html": {
     "en": "GUI Agent",
-    "zh": "界面智能体"
+    "zh": "界面 Agent"
   },
   "reference/design/ui/visual-system/indicator-dots.html": {
     "en": "Status indicators",
@@ -1326,6 +1358,10 @@
   "server/opentelemetry.html": {
     "en": "OpenTelemetry export",
     "zh": "OTel 导出"
+  },
+  "server/storage.html": {
+    "en": "Storage",
+    "zh": "存储"
   },
   "server/troubleshooting.html": {
     "en": "Troubleshooting",

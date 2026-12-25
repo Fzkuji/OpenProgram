@@ -504,7 +504,8 @@ def test_pi_desktop_folder_per_system(home, monkeypatch) -> None:
         user_data.mkdir(parents=True)
         (user_data / "storage-location.json").write_text(
             json.dumps({"version": 1, "roots": {"data": str(moved), "browser": str(moved) + "-b"}}))
-        if goos != "windows" or os.name == "nt":
+        # the folder is read as goos has it, and only this system's own form is absolute there
+        if (goos == "windows") == (os.name == "nt"):
             assert pd.data_dir() == moved
         (user_data / "storage-location.json").unlink()
     monkeypatch.setattr(pd, "OS", "windows")

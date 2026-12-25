@@ -1,10 +1,12 @@
 """Route and application-enablement tests for Live Control."""
 from __future__ import annotations
 
+import io
 import json
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
 import pytest
 
 from openprogram.interfaces.server.routes import self_updates
@@ -14,19 +16,11 @@ from openprogram.programs._host.ui import catalog
 from openprogram.programs.applications.live_control import session as sess_mod
 from openprogram.programs.applications.live_control.service import SERVICE, LiveControlService
 
-AppKit = pytest.importorskip("AppKit")
-Quartz = pytest.importorskip("Quartz")
-
 
 def _dummy_jpeg() -> bytes:
-    w, h = 320, 200
-    cs = Quartz.CGColorSpaceCreateDeviceRGB()
-    ctx = Quartz.CGBitmapContextCreate(None, w, h, 8, w * 4, cs, Quartz.kCGImageAlphaPremultipliedLast)
-    Quartz.CGContextSetRGBFillColor(ctx, 0.1, 0.1, 0.1, 1.0)
-    Quartz.CGContextFillRect(ctx, Quartz.CGRectMake(0, 0, w, h))
-    cg_img = Quartz.CGBitmapContextCreateImage(ctx)
-    rep = AppKit.NSBitmapImageRep.alloc().initWithCGImage_(cg_img)
-    return bytes(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypeJPEG, {}))
+    out = io.BytesIO()
+    Image.new("RGB", (320, 200), (26, 30, 40)).save(out, "JPEG")
+    return out.getvalue()
 
 
 @pytest.fixture

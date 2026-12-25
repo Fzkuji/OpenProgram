@@ -27,6 +27,7 @@ from openprogram.models.providers.shared.request_body import prebuilt
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
 from openprogram.models.providers.streams.event_stream import EventStream
+from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
 
 if TYPE_CHECKING:
     from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
@@ -136,7 +137,6 @@ def stream_openai_responses(
             if params.get("stream") is False and (
                 params.get("background") or not hasattr(openai_stream, "__aiter__")
             ):
-                import json as _json
                 from openprogram.models.providers.catalog.models import calculate_cost
                 from openprogram.models.providers.shared.responses_ws import poll_background_response
                 from openprogram.models.providers.types import (
@@ -183,23 +183,12 @@ def stream_openai_responses(
                         call_id = str(item.get("call_id") or "").strip()
                         item_id = str(item.get("id") or "").strip()
                         tc_id = f"{call_id}|{item_id}" if (call_id and item_id) else (call_id or item_id)
-                        raw_args = item.get("arguments")
-                        parsed_args: dict[str, Any] = {}
-                        if isinstance(raw_args, dict):
-                            parsed_args = raw_args
-                        elif isinstance(raw_args, str) and raw_args.strip():
-                            try:
-                                maybe_dict = _json.loads(raw_args)
-                                if isinstance(maybe_dict, dict):
-                                    parsed_args = maybe_dict
-                            except ValueError:
-                                parsed_args = {}
                         output.content.append(
                             ToolCall(
                                 type="toolCall",
                                 id=tc_id or "call_0",
                                 name=str(item.get("name") or ""),
-                                arguments=parsed_args,
+                                **read_tool_arguments(item.get("arguments")).fields(),
                             )
                         )
                         saw_tool_call = True

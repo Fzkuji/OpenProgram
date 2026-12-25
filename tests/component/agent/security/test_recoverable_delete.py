@@ -549,7 +549,10 @@ def test_execute_code_routes_interpreter_script_and_cwd_through_local_backend(
     # An explicit cwd must lie in the conversation's workspace (the sandbox is on
     # by default); the sandbox starts there and the command changes into the cwd.
     monkeypatch.setattr(wt_ctx, "current_worktree_path", lambda: str(tmp_path))
-    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: sandbox.SandboxPolicy())
+    # On Windows the sandbox is a WSL distribution, whose paths this computer may not have:
+    # the command runs without one, in the cwd itself.
+    policy = None if sys.platform == "win32" else sandbox.SandboxPolicy()
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: policy)
     monkeypatch.setattr(sandbox, "unavailable_reason", lambda: None)
     result = execute(
         code="print('ok')", cwd=str(tmp_path), python="/opt/custom python",
@@ -557,8 +560,8 @@ def test_execute_code_routes_interpreter_script_and_cwd_through_local_backend(
     )
     assert seen["cwd"] == str(tmp_path)
     assert seen["timeout"] == 7
-    change_dir, run_line = seen["command"].splitlines()
-    assert change_dir == f"cd {shlex.quote(str(tmp_path))} || exit"
+    *change_dir, run_line = seen["command"].splitlines()
+    assert change_dir == ([f"cd {shlex.quote(str(tmp_path))} || exit"] if policy else [])
     assert run_line.startswith("'/opt/custom python' ")
     assert run_line.rstrip("'").endswith(".py")
     assert "exit=0" in result

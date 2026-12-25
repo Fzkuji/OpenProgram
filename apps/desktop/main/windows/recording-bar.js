@@ -2,9 +2,12 @@
 //
 // A window asks for the bar when the worker has started a recording. The
 // bar is a small frameless window above every other window; the window
-// that asked is minimized so the user can work in other apps. When the
-// bar reports the result (stopped or discarded) it closes, the asking
-// window comes back and hears the result on "recording:finished".
+// that asked is minimized so the user can work in other apps. A recording
+// of the App's browser (`browser`) leaves that window where it is, since the
+// work is done in its web tabs, and records those (webtab-recorder.js) for
+// as long as the bar is open. When the bar reports the result (stopped or
+// discarded) it closes, the asking window comes back and hears the result on
+// "recording:finished".
 const { systemDarkArgument } = require("./system-appearance");
 
 // The bar's own size, and the transparent room around it for the popover
@@ -15,22 +18,29 @@ const GUTTER = 24;
 const WIN_WIDTH = BAR_WIDTH + GUTTER * 2;
 const WIN_HEIGHT = BAR_HEIGHT + GUTTER * 2;
 
-function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ownsPage = () => true }) {
+function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ownsPage = () => true, pages = null }) {
   let bar = null;
   let owner = null;      // the webContents that opened the bar
   let ownerWindow = null;
 
+  /** The window that asked, or another one of the App when it was closed meanwhile. */
+  function receiver() {
+    if (owner && !owner.isDestroyed()) return [owner, ownerWindow];
+    const other = BrowserWindow.getAllWindows?.().find((win) => win !== bar && !win.isDestroyed() && ownsPage({ sender: win.webContents }));
+    return other ? [other.webContents, other] : [null, null];
+  }
+
   function deliver(result) {
-    const target = owner;
-    const win = ownerWindow;
+    const [target, win] = receiver();
     owner = null;
     ownerWindow = null;
+    pages?.stop();
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
     }
-    if (target && !target.isDestroyed()) target.send("recording:finished", result);
+    target?.send("recording:finished", result);
   }
 
   function close() {
@@ -43,6 +53,8 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ow
     const id = String(options?.id || "");
     if (!/^[0-9a-f]{6,32}$/.test(id)) return false;
     if (bar && !bar.isDestroyed()) return false;
+    const browser = options?.browser === true;
+    if (browser && !pages) return false;
     owner = event.sender;
     ownerWindow = BrowserWindow.fromWebContents(event.sender);
     const near = ownerWindow && !ownerWindow.isDestroyed() ? ownerWindow.getBounds() : null;
@@ -57,12 +69,17 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ow
       max: String(Math.max(1, Number(options?.maxSeconds) || 600)),
       mic: options?.mic ? "1" : "0",
       device: String(options?.deviceId || ""),
+      ...(browser ? { browser: "1" } : {}),
     });
+    // At the top of the screen; over the App it is at the window's lower edge, clear of the tabs and the toolbar.
+    const x = browser && near ? near.x + (near.width - winWidth) / 2 : area.x + (area.width - winWidth) / 2;
+    const y = browser && near
+      ? Math.min(near.y + near.height, area.y + area.height) - winHeight + 8 : area.y + 12 - GUTTER * zoom;
     const win = new BrowserWindow({
       width: winWidth,
       height: winHeight,
-      x: Math.round(area.x + (area.width - winWidth) / 2),
-      y: Math.round(area.y + 12 - GUTTER * zoom),
+      x: Math.round(x),
+      y: Math.round(y),
       frame: false,
       transparent: true,
       resizable: false,
@@ -89,13 +106,14 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ow
     bar = win;
     win.once("ready-to-show", () => {
       if (!win.isDestroyed()) win.showInactive();
-      if (ownerWindow && !ownerWindow.isDestroyed()) ownerWindow.minimize();
+      if (!browser && ownerWindow && !ownerWindow.isDestroyed()) ownerWindow.minimize();
     });
     win.on("closed", () => {
       if (bar === win) bar = null;
       // Closed without a result (crash, quit): bring the window back anyway.
       if (owner) deliver({ id, summary: null, error: "The recording bar closed." });
     });
+    if (browser) pages.start(id);
     win.loadURL(`${uiOrigin()}/menu-overlay/recording-bar?${query}`).catch(() => {});
     return true;
   }
@@ -103,6 +121,19 @@ function createRecordingBar({ BrowserWindow, ipcMain, path, screen, uiOrigin, ow
   ipcMain.handle("recording:open-bar", (event, options) => {
     if (!ownsPage(event)) return false;
     return open(event, options);
+  });
+  // Whether a bar is open anywhere in the App: a recording without one was left behind by an App that ended.
+  ipcMain.handle("recording:bar-open", (event) => ownsPage(event) && Boolean(bar && !bar.isDestroyed()));
+  // Stop from the App itself, by the command palette or the Routines tab: the bar ends the recording as its own button does.
+  ipcMain.handle("recording:ask-stop", (event) => {
+    if (!ownsPage(event) || !bar || bar.isDestroyed()) return false;
+    bar.webContents.send("recording:stop-asked");
+    return true;
+  });
+  // The bar asks for this before it stops the recording: the last steps are still on their way.
+  ipcMain.handle("recording:flush", async (event) => {
+    if (bar && !bar.isDestroyed() && event.sender === bar.webContents) await pages?.flush();
+    return true;
   });
   ipcMain.on("recording:finish", (event, result) => {
     if (!bar || bar.isDestroyed() || event.sender !== bar.webContents) return;

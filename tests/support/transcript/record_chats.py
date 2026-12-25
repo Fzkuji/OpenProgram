@@ -46,7 +46,8 @@ def main() -> None:  # pragma: no cover - a command for people
     parser.add_argument("--out", type=Path, default=RECORDINGS)
     parser.add_argument("--only", nargs="*")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="openprogram-recording-") as home:
+    # Windows does not remove a file the server of a recording still has open.
+    with tempfile.TemporaryDirectory(prefix="openprogram-recording-", ignore_cleanup_errors=True) as home:
         os.environ["HOME"] = home
         from tests.support.transcript.chat_scenarios import SCENARIOS
 
@@ -56,7 +57,7 @@ def main() -> None:  # pragma: no cover - a command for people
             root.mkdir()
             data = record(name, root)
             path = args.out / f"{name}.json"
-            path.write_text(dump(data), encoding="utf-8")
+            path.write_text(dump(data), encoding="utf-8", newline="\n")
             print(f"{name}: {path.stat().st_size} bytes")  # noqa: T201 - command output
 
 

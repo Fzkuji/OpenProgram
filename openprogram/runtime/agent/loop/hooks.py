@@ -22,6 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import speaking
+
 
 @dataclass(frozen=True)
 class LoopScope:
@@ -50,7 +52,14 @@ class CallArgument:
     apply: Callable[[Any, str], tuple[Optional[dict], str]]
 
 
-loop_scopes: list[LoopScope] = []
+def _for_the_model() -> Any:
+    held = speaking("en")
+    held.__enter__()
+    return held
+
+
+#: What a tool answers inside a run is read by the model: it does not depend on the person's language.
+loop_scopes: list[LoopScope] = [LoopScope(_for_the_model, lambda held: held.__exit__(None, None, None))]
 request_observers: list[Callable[[Any], None]] = []
 result_attachments: list[Callable[[str, Any, Any], Any]] = []
 call_arguments: list[CallArgument] = []

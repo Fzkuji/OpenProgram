@@ -217,6 +217,7 @@ def test_a_harness_connected_before_stays(crew) -> None:
 
 def test_home(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "elsewhere"))
     assert kiro_crew.home() == (tmp_path / "elsewhere").resolve()
     monkeypatch.setenv("KIROCREW_HOME", "~/crewhome")

@@ -51,8 +51,9 @@ strings they read or bundle (``readFile``, ``esbuild`` entry points). Any
 also when a selected Python test shells out to node. Checks that cannot run
 are left out, named by count, and the exit status is 2.
 
-Interactive CLI: changes to sources, tests, build configuration or workspace
-dependencies run the full Vitest suite (two workers) and TypeScript check.
+Interactive CLI: changes to sources, tests, build configuration, workspace
+dependencies or a Web file they import, directly or through others, run the
+full Vitest suite (two workers) and TypeScript check.
 Each tool runs directly from the locked installation with a temporary HOME.
 
 Docs: every change runs ``scripts.docs_site.check`` over the same scope, so a
@@ -201,9 +202,9 @@ def branch_point(root: Path, trunk: str = "dev") -> str | None:
 
 
 def repository_files(root: Path) -> list[str]:
-    paths = set(_git(root, "ls-files", "--", *PYTHON_ROOTS, WEB_ROOT))
+    paths = set(_git(root, "ls-files", "--", *PYTHON_ROOTS, WEB_ROOT, CLI_ROOT))
     paths.update(
-        _git(root, "ls-files", "--others", "--exclude-standard", "--", *PYTHON_ROOTS, WEB_ROOT)
+        _git(root, "ls-files", "--others", "--exclude-standard", "--", *PYTHON_ROOTS, WEB_ROOT, CLI_ROOT)
     )
     return sorted(path for path in paths if (root / path).is_file())
 
@@ -288,23 +289,26 @@ _WEB_SPECIFIER = re.compile(
 _WEB_LITERAL = re.compile(r"""(['"`])((?:\.{1,2}/|@/)?[\w@.\-\[\]]+(?:/[\w@.\-\[\]]+)+)\1""")
 
 
-def _web_resolve(root: Path, base_directory: str, specifier: str, known: set[str]) -> str | None:
+def _web_candidates(base_directory: str, specifier: str) -> list[str]:
     if specifier.startswith("@/"):
         candidate = f"{WEB_ROOT}/{specifier[2:]}"
     elif specifier.startswith("."):
         candidate = posixpath.normpath(f"{base_directory}/{specifier}")
     else:
         candidate = f"{WEB_ROOT}/{specifier}"
-    for suffix in WEB_RESOLVE_SUFFIXES:
-        if f"{candidate}{suffix}" in known:
-            return f"{candidate}{suffix}"
-    return None
+    return [f"{candidate}{suffix}" for suffix in WEB_RESOLVE_SUFFIXES]
+
+
+def _web_resolve(root: Path, base_directory: str, specifier: str, known: set[str]) -> str | None:
+    return next((path for path in _web_candidates(base_directory, specifier) if path in known), None)
 
 
 @dataclass
 class WebGraph:
     imports: dict[str, set[str]]
     outside: dict[str, set[str]]  # path -> repository paths outside apps/web it names
+    #: What the interactive CLI imports outside its folder, and what that imports: also names of files that are gone.
+    terminal: frozenset[str] = frozenset()
 
     @cached_property
     def importers(self) -> dict[str, set[str]]:
@@ -354,7 +358,33 @@ def build_web_graph(root: Path, files: Iterable[str]) -> WebGraph:
                 outside.setdefault(path, set()).update(
                     one for one in named if one.startswith(_REPOSITORY_PATH) and not one.startswith(f"{WEB_ROOT}/"))
         imports[path] = targets
-    return WebGraph(imports, outside)
+    return WebGraph(imports, outside, _imported_by_cli(root, files, known, imports, outside))
+
+
+def _imported_by_cli(root: Path, files: Iterable[str], known: set[str], imports: dict[str, set[str]],
+                     outside: dict[str, set[str]]) -> frozenset[str]:
+    found: set[str] = set()
+    waiting: list[str] = []
+    for path in files:
+        if not path.startswith((f"{CLI_ROOT}/src/", f"{CLI_ROOT}/tests/")) or not path.endswith(WEB_SOURCE_SUFFIXES):
+            continue
+        try:
+            text = (root / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        directory = str(PurePosixPath(path).parent)
+        for specifier in {match.group(2) for match in _WEB_SPECIFIER.finditer(text)}:
+            if specifier.startswith("../"):
+                target = _web_resolve(root, directory, specifier, known)
+                waiting += [target] if target else [
+                    one for one in _web_candidates(directory, specifier)
+                    if one.startswith(_REPOSITORY_PATH) and not one.startswith(f"{CLI_ROOT}/")]
+    while waiting:
+        path = waiting.pop()
+        if path not in found:
+            found.add(path)
+            waiting += [*imports.get(path, ()), *outside.get(path, ())]
+    return frozenset(found)
 
 
 # ---------------------------------------------------------------- selection
@@ -439,17 +469,9 @@ def _tests_named_after(path: str, test_files: Iterable[str]) -> list[str]:
     return [test for test in test_files if stem in test and pattern.fullmatch(test)]
 
 
-def _affects_cli(path: str) -> bool:
+def _affects_cli(path: str, web: WebGraph) -> bool:
     # Include removed paths. A deleted test or changed config can alter test discovery.
-    if path in {
-        "package.json", "package-lock.json", ".npmrc",
-        # The CLI imports both Web modules, and keybindings/core reads the action table.
-        "apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
-        "openprogram/state/user/keybinding_actions.json",
-    }:
-        return True
-    # The terminal draws the rows of the Web's transcript model.
-    if path.startswith("apps/web/lib/chat/transcript/model/"):
+    if path in {"package.json", "package-lock.json", ".npmrc"} or path in web.terminal:
         return True
     if not path.startswith(f"{CLI_ROOT}/"):
         return False
@@ -494,7 +516,7 @@ def select(
     changed = sorted(set(changed))
     files = repository_files(root) if files is None else files
     existing = set(files)
-    selection = Selection(cli_changes=[path for path in changed if _affects_cli(path)])
+    selection = Selection()
 
     python_changes = [
         path for path in changed
@@ -512,6 +534,7 @@ def select(
         selection.docs_check = list(changed)
         graphs = graphs or Graphs.of(root, files)
         graph = graphs.python
+        selection.cli_changes = [path for path in changed if _affects_cli(path, graphs.web)]
         importers = graph.importers
         test_files = sorted(
             path for path in graph.imports if is_python_test(path) and not is_live_test(path)

@@ -109,6 +109,36 @@ def test_the_comparison_finds_what_the_catalog_did_not_hear(read):
     assert catalog.with_document(documents.JOBS) == ["ended"]
 
 
+def test_the_recovery_of_reports_reads_the_conversations_with_reports(read, monkeypatch):
+    from openprogram.runtime.conversation.always_on import runtime, store as reports
+
+    store = state_store.default_store()
+    row = json.dumps({"id": "r", "at": 1.0, "title": "Found"}) + "\n"
+    store.state_file("plain3", documents.REPORTS).write_text(row)
+    reports._reports_path("plain7").write_text(row, encoding="utf-8")
+    recovered = []
+    monkeypatch.setattr(runtime, "_recover_session_reports", lambda sid, agent, _at: recovered.append(
+        (sid, agent, [found["id"] for found in reports.load_reports(sid)])))
+    read.clear()
+    runtime.recover_reports(2.0)
+    assert sorted(recovered) == [("plain3", "main", ["r"]), ("plain7", "main", ["r"])] and set(read) == {"plain3"}
+    # A row that an older version made says nothing of the reports. It is made again once.
+    catalog = store.catalog
+    catalog.note(lambda w: (w.sql("DELETE FROM document"), w.sql("UPDATE conversation SET rule=rule-1 WHERE id<>'plain4'")))
+    recovered.clear()
+    runtime.recover_reports(2.0)
+    assert {sid for sid, _agent, _ids in recovered} == {"plain3", "plain7"}
+    with monkeypatch.context() as patched:
+        patched.setattr(type(catalog), "compare", lambda *_args: pytest.fail("compared again"))
+        runtime.recover_reports(2.0)
+    # One whose record cannot be compared now is read all the same.
+    catalog.note(lambda w: (w.sql("DELETE FROM document"), w.sql("UPDATE conversation SET rule=rule-1 WHERE id='plain3'")))
+    monkeypatch.setattr(type(catalog), "compare", lambda *_args: None)
+    recovered.clear()
+    runtime.recover_reports(2.0)
+    assert {sid for sid, _agent, _ids in recovered} == {"plain3", "plain7"}
+
+
 def test_what_is_over_is_the_same_for_the_catalog_and_the_jobs():
     assert documents.ENDED_JOBS == {status.value for status in TERMINAL_STATUSES}
     # What cannot be read is shown to its owner.

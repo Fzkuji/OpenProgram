@@ -1,0 +1,64 @@
+<title>用链接分享：设计</title>
+<meta name="description" content="会话或页面的副本如何生成、由单独的监听端口提供、从局域网或 Tailscale 网络访问，以及如何结束。">
+<meta name="covers" content="openprogram/operations/sharing openprogram/interfaces/server/share_app.py openprogram/interfaces/server/share_listener.py openprogram/interfaces/server/routes/files/shares.py openprogram/interfaces/server/routes/files/export.py openprogram/host/resources/page_pdf.py openprogram/state/store/session/reading/export_page.py apps/tailnet/main.go apps/web/lib/share">
+<h1>用链接分享：设计</h1>
+<p>使用方法见<a href="../../../interfaces/share-by-link.zh.html">用链接分享与导出</a>。</p>
+
+<h2>组成</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">记录</th><td>状态目录中的 <code translate="no">shares/shares.json</code>，只有当前用户可读：token、访问方式、到期时间、密码哈希、打开次数和所选内容。只由 <code translate="no">records.py</code> 写入</td></tr>
+<tr><th scope="row">副本</th><td><code translate="no">shares/&lt;id&gt;/&lt;copy&gt;/</code>，由 <code translate="no">snapshots.py</code> 在生成链接时创建，选择<strong>更新副本</strong>时重新生成。访问时只读取这个目录，从不读取会话或项目</td></tr>
+<tr><th scope="row">访问者一侧</th><td><code translate="no">ShareApp</code>，独立于 Worker 的 ASGI 应用。它响应 <code translate="no">/share/&lt;token&gt;/</code> 之下的 <code translate="no">GET</code> 和 <code translate="no">HEAD</code> 以及密码表单，没有其他路由</td></tr>
+<tr><th scope="row">所有者一侧</th><td><code translate="no">/api/shares</code>，只对所有者开放：API 密钥、只配对一个会话的客户端和另一台电脑的 OpenProgram 都会被拒绝</td></tr>
+<tr><th scope="row">页面渲染</th><td><code translate="no">export_page.py</code> 渲染导出文件、PDF 和链接所用的 HTML；Markdown 和 HTML 使用同一份收集好的轮次</td></tr>
+</tbody>
+</table>
+
+<h2>访问途径</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">途径</th><th scope="col">请求如何到达</th></tr></thead>
+<tbody>
+<tr><th scope="row">局域网</th><td>绑定在局域网地址上的监听器，使用已记住的端口，或从 Worker 端口 + 90 起第一个空闲端口</td></tr>
+<tr><th scope="row">Tailscale 应用</th><td>绑定在 Tailscale 地址上的监听器，使用同一端口</td></tr>
+<tr><th scope="row">内置 Tailscale</th><td>Worker 自己的监听器。sidecar 在同一地址上同时提供 Tailscale 网络和 Funnel，因此它用一个请求头标记来自 Tailscale 网络设备的请求；请求头的值由 Worker 在每次启动 sidecar 时生成，sidecar 会从收到的每个请求中移除这个请求头。没有正确的值时，请求按普通请求处理，无法到达任何链接。没有报告 <code translate="no">marks_tailnet</code> 的 sidecar 不提供地址</td></tr>
+</tbody>
+</table>
+<p>只有存在需要监听器的链接时，监听器才会运行。此时有一个任务每 15 秒比较一次网络状态，并结束已到期或会话已删除的链接；没有链接时，既没有监听器也没有任务。</p>
+
+<h2>访问者能做什么</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">会话</th><td>使用不允许任何脚本的内容安全策略提供</td></tr>
+<tr><th scope="row">页面</th><td>在拥有独立来源的沙箱中运行，因此既不能读取其他链接，也不能访问 Worker。沙箱中没有 <code translate="no">localStorage</code>；最先执行的脚本为页面提供一个保存在内存中的实现</td></tr>
+<tr><th scope="row">密码</th><td>以 scrypt 哈希保存。输入正确后转到路径中带有授权值的地址，授权值与访问者的地址绑定，有效期十二小时。cookie 会发送到这台电脑的每个端口，而沙箱中的页面不会发送 cookie，因此不使用 cookie</td></tr>
+<tr><th scope="row">猜测密码</th><td>对每个访问者和每个链接限制尝试次数。未知的 token、已结束的链接和不允许的访问途径得到相同的响应</td></tr>
+<tr><th scope="row">凭据</th><td>生成副本时应用 <code translate="no">remove_secrets_from_prose</code>，并移除隐去设置中的值和已保存的模型服务密钥，因此磁盘上的副本不含这些内容。文本按内容识别，与扩展名无关，也包括 UTF-16 编码</td></tr>
+<tr><th scope="row">会话中的文件</th><td>消息可以引用 App 向所有者显示的任何文件。状态目录中只复制本会话保存的文件或其渠道收到的文件。消息以附件形式带有的文件都由本会话保存，来自其他会话的也一样：保存消息时，存储会接管该文件。指向这类文件的普通链接不会复制任何内容；其他文件夹中隐藏或名称表明含有凭据的文件不会复制，附件的原文件名也按此检查（<code translate="no">conversation_files.py</code>）</td></tr>
+</tbody>
+</table>
+
+<h2>结束</h2>
+<p>结束链接时先删除记录，再删除目录，因此删除文件失败时链接也不会继续开放。删除会话会结束它的链接；没有通知 Worker 的删除（通过命令行，或随整个工作区删除）会在下一次检查时发现，最迟 15 秒后，或在下次启动时发现。</p>
+<p>如果访问者仍打开着文件，或 Worker 在生成副本时结束，会留下没有链接的副本；下次链接有变化或 Worker 启动时会删除它们。</p>
+<p>这个目录不包含在备份中：地址只属于一台电脑，而恢复的副本会重新打开已经结束的链接。</p>
+
+<h2>PDF</h2>
+<p>已安装的 Chrome、Edge 或 Chromium 使用新的空白配置、在不打开窗口的情况下打印导出的 HTML；没有这些浏览器时，使用 OpenProgram 为自己的浏览器功能下载的 Chromium。一个浏览器没有写出 PDF 时，尝试下一个。都没有或都失败时，路由返回 <code translate="no">no_browser</code> 或 <code translate="no">pdf_failed</code>，由网页在沙箱框架中打印同一份 HTML。</p>
+<p>Ubuntu 的 Chromium 是 snap 软件包，无法访问 <code translate="no">/tmp</code>，因此它的文件放在它自己的目录中。消息中的图片以 <code translate="no">data:</code> 地址包含在 HTML 中。</p>
+
+<h2>取舍</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">提供副本而不是实时内容</th><td>分享的正是所有者看过的内容；之后的消息可能包含不打算公开的内容</td></tr>
+<tr><th scope="row">使用单独的监听器</th><td>Worker 的监听器只留在这台电脑上，Worker 路由中的错误不会向访问者开放</td></tr>
+<tr><th scope="row">只提供文件</th><td>提供程序自己的服务器会让访问者运行这台电脑上的代码</td></tr>
+<tr><th scope="row">不使用互联网中继</th><td>那需要一个账户，并且内容会经过别人的服务器</td></tr>
+</tbody>
+</table>
+
+<h2>实现状态</h2>
+<p>已按上述内容实现。iOS 应用使用系统提示框（<code translate="no">ShareAlert.swift</code>），可以分享会话，不能分享页面。Tailscale 网络的标记包含在下一个运行时层所构建的 sidecar 中；在此之前，<strong>我的 Tailscale 网络</strong>需要使用 Tailscale 应用。</p>

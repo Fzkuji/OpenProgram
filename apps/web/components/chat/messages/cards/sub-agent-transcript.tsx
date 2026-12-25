@@ -28,6 +28,58 @@ export function subAgentKey(card: ChatMsg): string {
   return attach.job_id || attach.head_id || card.id;
 }
 
+/** How long until a branch is read again whose reply is on its way: the server
+ *  has nothing to keep up to date before its first row. */
+const AWAITED_MS = 1000;
+
+/** Keep the rows of another branch, `key`, read and up to date while the
+ *  caller is mounted. True once the server has answered: its rows, or that
+ *  there are none. Until then an empty body says nothing. While a reply is
+ *  `awaited` an empty branch is no answer yet. */
+export function useBranchRows(
+  sessionId: string,
+  key: string,
+  { jobId, headId, awaited = false }: { jobId?: string; headId?: string; awaited?: boolean },
+  onTip?: (tip: string) => void,
+): boolean {
+  // The server holds this view for the socket it was read on. A socket that
+  // came back holds none, so the rows are read again then: without it an
+  // agent that finished while the socket was down stays drawn as running.
+  const online = useSessionStore((s) => s.wsStatus === "open");
+  const [read, setRead] = useState(false);
+  const tipRef = useRef(onTip);
+  tipRef.current = onTip;
+  const awaitedRef = useRef(awaited);
+  useEffect(() => { awaitedRef.current = awaited; }, [awaited]);
+  useEffect(() => {
+    if (!online) return;
+    const release = retainSubAgentView(sessionId, key);
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Rows read before stay on screen from the store; this read refreshes
+    // them. A read that failed is asked again, quietly, with backoff; one
+    // the server refused ends here and the card shows what it already has.
+    const load = (attempt: number) => {
+      void readSubAgentTranscript(sessionId, key, { jobId, headId }).then((result) => {
+        if (!live) return;
+        if (result.tip) tipRef.current?.(result.tip);
+        // Read once more after it ended, too: its row may have come with its end.
+        else if (result.read && awaitedRef.current) { timer = setTimeout(() => load(0), AWAITED_MS); return; }
+        if (result.read || !result.retry) { setRead(true); return; }
+        console.warn("sub-agent transcript read failed; retrying", { sessionId, key, attempt });
+        timer = setTimeout(() => load(attempt + 1), Math.min(30_000, 1000 * 2 ** attempt));
+      });
+    };
+    load(0);
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+      release();
+    };
+  }, [sessionId, key, jobId, headId, online]);
+  return read;
+}
+
 export function SubAgentTranscript({ card, sessionId, onTip }: {
   card: ChatMsg;
   sessionId: string;
@@ -42,43 +94,10 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
   const status = attach.status || "completed";
   const chatKey = subAgentChatKey(sessionId, key);
   const order = useSessionStore((s) => s.messageOrder[chatKey]);
-  // The server holds this view for the socket it was read on. A socket that
-  // came back holds none, so the rows are read again then: without it an
-  // agent that finished while the socket was down stays drawn as running.
-  const online = useSessionStore((s) => s.wsStatus === "open");
-  // Whether the server has answered for this agent (its rows, or that there
-  // is no transcript to read): until it has, an empty body says nothing.
-  const [read, setRead] = useState(false);
+  const read = useBranchRows(sessionId, key, { jobId, headId }, onTip);
   const bodyRef = useRef<HTMLDivElement>(null);
   // A running agent opens at its newest output; a finished one at its task.
   const followRef = useRef(isAgentRunning(status));
-  const tipRef = useRef(onTip);
-  tipRef.current = onTip;
-
-  useEffect(() => {
-    if (!online) return;
-    const release = retainSubAgentView(sessionId, key);
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // Rows read before stay on screen from the store; this read refreshes
-    // them. A read that failed is asked again, quietly, with backoff; one
-    // the server refused ends here and the card shows what it already has.
-    const load = (attempt: number) => {
-      void readSubAgentTranscript(sessionId, key, { jobId, headId }).then((result) => {
-        if (!live) return;
-        if (result.tip) tipRef.current?.(result.tip);
-        if (result.read || !result.retry) { setRead(true); return; }
-        console.warn("sub-agent transcript read failed; retrying", { sessionId, key, attempt });
-        timer = setTimeout(() => load(attempt + 1), Math.min(30_000, 1000 * 2 ** attempt));
-      });
-    };
-    load(0);
-    return () => {
-      live = false;
-      if (timer) clearTimeout(timer);
-      release();
-    };
-  }, [sessionId, key, jobId, headId, online]);
 
   // Stay at the newest output while it streams, unless the reader scrolled up.
   useLayoutEffect(() => {

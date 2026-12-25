@@ -23,7 +23,7 @@ const mocks={
   "@/lib/net/ws/ws-request":`export const wsRequest=(action,payload)=>globalThis.__fileRequest(action,payload);
     export const wsMutationRequest=()=>Promise.resolve(null); export const reconcileWsMutation=()=>{};
     export const idempotencyKeyFor=()=>"test"; export class MutationRegistryCapacityError extends Error {}`,
-  "@/lib/session-store":'export const useSessionStore=Object.assign((selector)=>selector({currentSessionId:null,activeChatKey:null,pendingProjectsByChat:{}}),{getState:()=>({currentSessionId:null})});',
+  "@/lib/session-store":'export const useSessionStore=Object.assign((selector)=>selector({currentSessionId:null,activeChatKey:null,pendingProjectsByChat:{}}),{getState:()=>({currentSessionId:null}),subscribe:()=>()=>{}});',
   "@/components/ui/confirm-dialog":'export const ConfirmDialog=()=>null;',
   "../explorer/tree-context-menu":'export const TreeContextMenu=()=>null; export const treeClipboard={};',
   "../explorer/explorer-header":'export const ExplorerHeader=()=>null; export const copyText=()=>Promise.resolve();',

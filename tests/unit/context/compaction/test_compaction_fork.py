@@ -77,6 +77,57 @@ def test_the_fork_sends_the_last_request_again_with_the_prompt(monkeypatch):
     assert options.max_tokens == 20_000
 
 
+@pytest.mark.parametrize("model_id, reasoning, output", [
+    ("claude-opus-5-6", "high", 36_000),   # part of what Claude caches
+    ("claude-haiku-4-5", None, 20_000),    # a budget follows the output cap, so it would differ
+    ("m", None, 20_000),
+])
+def test_the_fork_keeps_the_thinking_the_cache_was_written_with(monkeypatch, model_id, reasoning, output):
+    from openprogram.models.providers.types import SimpleStreamOptions
+
+    model, sent = MODEL.model_copy(update={"id": model_id}), []
+
+    async def reply(_model, _context, options):
+        sent.append(options)
+        return AssistantMessage(content=[TextContent(text=sectioned())], api=model.api,
+                                provider=model.provider, model=model.id, timestamp=0)
+
+    install_summary_reply(monkeypatch, reply)
+    fork.remember_request("c", "u1", model, _request(), SimpleStreamOptions(reasoning="high"))
+    source = fork.fork_source("c", ("u1",), model, prompt=SUMMARY_PROMPT, output_tokens=20_000)
+    asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
+                                       max_tokens=20_000, cancel_event=None))
+    assert (sent[0].reasoning, sent[0].max_tokens) == (reasoning, output)
+
+
+@pytest.mark.parametrize("api, sent_with, repeated", [
+    ("anthropic-messages", {"web_search": True, "service_tier": "priority", "tool_choice": "none",
+                            "parallel_tool_calls": False},
+     {"web_search": True, "service_tier": "priority", "tool_choice": "none", "parallel_tool_calls": False}),
+    # The speed is no part of what OpenAI caches: the summary does not pay for it.
+    ("openai-responses", {"web_search": True, "service_tier": "priority"}, {"web_search": True, "service_tier": None}),
+    # A forced tool call would leave no room for the summary.
+    ("anthropic-messages", {"tool_choice": "required"}, {"tool_choice": None}),
+    ("anthropic-messages", {}, {"web_search": None, "service_tier": None, "tool_choice": None}),
+])
+def test_the_fork_repeats_the_options_that_are_part_of_the_cached_prefix(monkeypatch, api, sent_with, repeated):
+    from openprogram.models.providers.types import SimpleStreamOptions
+
+    model, sent = MODEL.model_copy(update={"api": api}), []
+
+    async def reply(_model, _context, options):
+        sent.append(options)
+        return AssistantMessage(content=[TextContent(text=sectioned())], api=model.api,
+                                provider=model.provider, model=model.id, timestamp=0)
+
+    install_summary_reply(monkeypatch, reply)
+    fork.remember_request("c", "u1", model, _request(), SimpleStreamOptions(**sent_with))
+    source = fork.fork_source("c", ("u1",), model, prompt=SUMMARY_PROMPT, output_tokens=20_000)
+    asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
+                                       max_tokens=20_000, cancel_event=None))
+    assert {name: getattr(sent[0], name) for name in repeated} == repeated
+
+
 @pytest.mark.parametrize("case", ["other model", "too big", "off the chain"])
 def test_otherwise_the_summary_reads_the_text(case):
     if case == "other model":
@@ -328,3 +379,13 @@ def test_a_turn_names_its_branch_with_the_request_it_sends(frozen):
     for user_id in ("u1", "u2"):
         asyncio.run(turn(user_id))
     assert list(fork._requests) == [("c", "main", "u2")]
+
+
+def test_a_turn_s_request_is_the_last_one_until_its_branch_sends_another():
+    fork.remember_request("c", "u1", MODEL, _request(), branch_id="main")
+    begun = fork.last_request("c", "u1")
+    fork.remember_request("c", "u1", MODEL, _request(), branch_id="main", ended=True)
+    fork.remember_request("c", "s1", MODEL, _request(), branch_id="side")
+    assert fork.last_request("c", "u1").sent_at == begun.sent_at
+    fork.remember_request("c", "u2", MODEL, _request(), branch_id="main")
+    assert fork.last_request("c", "u1") is None and fork.last_request("c", "s1") is not None

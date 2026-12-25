@@ -45,13 +45,15 @@ class SettingSpec:
     label_zh: str = ""
     help_zh: str = ""
     secret: bool = False
-    minimum: int | None = None</pre>
+    minimum: int | None = None
+    default_from: Callable[[dict], Any] | None = None</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">SETTINGS</code></th><td>The ordered list; source of truth</td></tr>
 <tr><th scope="row"><code translate="no">label_zh</code>, <code translate="no">help_zh</code></th><td>The label and help in Chinese, set on every setting: the phone lists them all and the web page some. A group's Chinese name is in <code translate="no">GROUPS_ZH</code></td></tr>
 <tr><th scope="row"><code translate="no">choice_labels</code></th><td>What the choices of an enum are called in both languages; one the person added, as an output style, goes by its own name</td></tr>
+<tr><th scope="row"><code translate="no">default_from</code></th><td>Reads the default from the stored config, for one that depends on another setting: <code translate="no">context.auto_compact_token_limit</code> is off by default beside a share the user stored</td></tr>
 <tr><th scope="row"><code translate="no">get_settings()</code></th><td>Reads <code translate="no">config.json</code> once, resolves values, computes <code translate="no">choices()</code> lazily, masks secrets</td></tr>
 <tr><th scope="row"><code translate="no">set_setting(key, value)</code></th><td>Validates, then writes through the key's typed helper when one exists (<code translate="no">set_ui_ports</code> for <code translate="no">ui.*</code>), else a generic dot-path write. Returns <code translate="no">{applied, value}</code> or <code translate="no">{error}</code></td></tr>
 <tr><th scope="row">Blocked keys</th><td>The dot-path write refuses <code translate="no">__proto__</code>, <code translate="no">constructor</code>, <code translate="no">prototype</code> at every level</td></tr>

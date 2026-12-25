@@ -33,6 +33,7 @@ import { useSessionStore } from "@/lib/session-store";
 import { skillHref, useSkills } from "@/lib/abilities/skills-store";
 import { onStartupReady } from "@/lib/net/startup-ready";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { openNewPrivateChat } from "@/lib/tabs/navigation/open-session";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
@@ -73,7 +74,7 @@ interface UntrustedSkill { name: string; description: string; source: string; pr
 /** POST /api/commands/invoke. */
 interface CommandInvokeReply { ok?: boolean; kind?: string; rendered?: unknown }
 
-type Submitter = Pick<SlashContext, "busy" | "sendChat" | "sendCommand">;
+type Submitter = Pick<SlashContext, "busy" | "sendChat" | "sendCommand" | "toggleVoice" | "toggleCompare">;
 
 /** Commands available in the current execution engine: an external harness
  *  (Codex, Claude Code, …) runs tools in its own sandbox, so OpenProgram's
@@ -138,7 +139,6 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
         : setComposerInputFor(boundSessionId, value),
     [boundSessionId, setComposerInputUnbound, setComposerInputFor],
   );
-  const skills = useSkills((s) => s.skills);
   const skillChanges = useSkills((s) => s.changes);
 
   // Unified slash-command list — plugin + user + project layers
@@ -146,6 +146,8 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // ``/api/plugins/commands`` is also fetched as a fallback for any
   // host that hasn't restarted onto the new registry yet.
   const [unifiedCommands, setUnifiedCommands] = useState<UnifiedCommand[]>([]);
+  // Only the fallback below draws the skills themselves.
+  const skills = useSkills((s) => (unifiedCommands.length > 0 ? null : s.skills));
   const [pluginCommands, setPluginCommands] = useState<PluginCommand[]>([]);
   const [untrustedSkills, setUntrustedSkills] = useState<UntrustedSkill[]>([]);
 
@@ -236,7 +238,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
   // We keep the legacy path as a fallback for hosts that haven't
   // restarted onto the Phase-3 backend yet.
   const skillCommands = useMemo<SlashCommand[]>(() => {
-    if (unifiedCommands.length > 0) return [];
+    if (!skills) return [];
     return skills
       .filter((s) => s.enabled && s.trusted !== false)
       .map<SlashCommand>((s) => ({
@@ -249,7 +251,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
           return true;
         },
       }));
-  }, [skills, unifiedCommands]);
+  }, [skills]);
 
   // Unified registry — every entry is invoked by POSTing to
   // ``/api/commands/invoke`` which resolves + renders + returns the
@@ -403,6 +405,7 @@ export function useSlashMenu({ input, textareaRef, send, openContextPanel, bound
       newConversation: () => {
         newSession(useCenterTabs.getState().openDraftSessionTab());
       },
+      newPrivateConversation: () => { openNewPrivateChat(); },
       setInput: (value, focus) => {
         filledRef.current = true;
         setComposerInput(value);

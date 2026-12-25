@@ -84,7 +84,18 @@ def open_skill(skill: Skill, *, query: str = "") -> str:
         "md_hash": md_hash,
         "sha256": full_sha,
     })
-    return text
+    return _with_plugin_folder(skill, text)
+
+
+def _with_plugin_folder(skill: Skill, text: str) -> str:
+    """A plugin's skill names files of its plugin by ``${CLAUDE_PLUGIN_ROOT}``: here is where they are."""
+    source = str(skill.source or "")
+    if "${CLAUDE_PLUGIN_" not in text or not source.startswith("plugin:"):
+        return text
+    from openprogram.extensions.plugins import loader, paths
+    name = source.removeprefix("plugin:").split("/")[0]
+    plugin = loader.get_plugin(name)
+    return paths.with_variables(text, name, plugin.manifest.root) if plugin is not None else text
 
 
 def read_trace(name: str | None = None, limit: int = 50) -> list[dict]:

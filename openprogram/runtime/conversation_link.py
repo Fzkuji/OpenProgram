@@ -29,6 +29,7 @@ LINKS = frozenset({
     "agent_adapter",
     "kill_process",
     "unregister_cancel_event",
+    "record_files_left",
     "conversation_permission",
     "freeze_branch_request",
     "branch_holding",
@@ -84,6 +85,11 @@ def kill_process(session_id: str, *, execution_id: str) -> bool:
 def unregister_cancel_event(session_id: str, cancel_event: Any, *, execution_id: str) -> None:
     """Forget the cancel event registered for a run that never started."""
     _provider("unregister_cancel_event")(session_id, cancel_event, execution_id=execution_id)
+
+
+def record_files_left(session_id: str) -> None:
+    """Record what the turns that ran when the Worker ended had changed in the project."""
+    _provider("record_files_left")(session_id)
 
 
 # ── the conversation's settings ───────────────────────────────────────────

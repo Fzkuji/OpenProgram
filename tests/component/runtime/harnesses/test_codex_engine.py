@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -332,12 +333,54 @@ def test_a_failed_turn_says_why(codex):
         _run(_request())
     assert raised.value.reason is ErrorReason.RATE_LIMIT
     assert "usage limit" in raised.value.message
+    assert raised.value.failure["cause"] == "quota_exhausted"
+
+
+def test_a_turn_reads_and_follows_the_plan_limits_codex_reports(codex, monkeypatch):
+    from openprogram.models.usage import harnesses as usage
+    from openprogram.models.usage.harnesses.store import Store
+
+    monkeypatch.setattr(usage, "_store", Store(codex.tmp / "harnesses.db"))
+    window = {"usedPercent": 10, "windowDurationMins": 300, "resetsAt": int(time.time()) + 3600}
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"primary": window, "planType": "plus"}))
+    # The answer to the read is in before the update of the same turn.
+    codex.script([[{"run": [sys.executable, "-c", "import time; time.sleep(1)"]},
+                   {"send": {"method": "account/rateLimits/updated",
+                             "params": {"rateLimits": {"primary": {**window, "usedPercent": 35}}}}}], []])
+    _run(_request())
+    _run(_request(msg="m2"))
+    assert len(codex.log("in", "account/rateLimits/read")) == 1  # one process, one read
+
+    def shown():
+        return [(q["plan"], [w["used_percent"] for w in q["windows"]])
+                for q in usage.report(since=0, until=time.time() + 10**10)["quota"]]
+    deadline = time.monotonic() + 10
+    while shown() != [("plus", [35.0])] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert shown() == [("plus", [35.0])]
+
+
+def test_a_spent_plan_names_its_window_and_reset(monkeypatch):
+    from openprogram.runtime.harnesses.codex import rate_limits
+
+    now = time.time()
+    monkeypatch.setitem(rate_limits._last, "/codex-home", {
+        "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": now + 3600},
+        "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": now + 86400}})
+    monkeypatch.setattr(rate_limits, "_home", lambda _server: "/codex-home")
+    spent = rate_limits.spent_plan(object())
+    assert (spent["limit"], spent["resets_at"]) == ("5h", now + 3600)
+    assert spent["other_limits"] == [{"label": "Weekly", "left_fraction": 0.6, "resets_at": now + 86400}]
+    said = rate_limits.spent_plan(None, "You've hit your usage limit. Try again in 2 hours.")
+    assert said["limit"] is None and abs(said["resets_at"] - now - 7200) < 5
 
 
 def test_steering_goes_to_the_running_turn(codex, monkeypatch):
     from openprogram.runtime.conversation.turn_runtime import loop_runner
 
-    queue = [{"command_id": "cmd1", "payload": {"message": "also check tests"}}]
+    from openprogram.state.messages.attachment_markers import format_marker
+    said = f"also check {format_marker('tests.txt', '/work/tests.txt', 4)}"
+    queue = [{"command_id": "cmd1", "payload": {"message": said}}]
     hook = SimpleNamespace(take_open_steers=lambda: None)
 
     def source(req, **_kwargs):
@@ -355,7 +398,7 @@ def test_steering_goes_to_the_running_turn(codex, monkeypatch):
     (_text, _usage, _calls), frames, blocks = _run(
         _request(), context={"safe_point_hook": hook, "steer_inputs": queue, "canonical_execution": True})
     steer = codex.log("in", "turn/steer")[0]["params"]
-    assert steer["expectedTurnId"] == "turn-0" and steer["input"] == [{"type": "text", "text": "also check tests"}]
+    assert steer["expectedTurnId"] == "turn-0" and steer["input"] == [{"type": "text", "text": "also check /work/tests.txt"}]
     assert any(f["data"].get("type") == "user_message" for f in frames)
     assert blocks[0]["type"] == "steering"
 
@@ -399,7 +442,7 @@ def test_the_branch_agent_choice_reaches_codex(codex, monkeypatch, choice, liste
     turn/start, only for a model Codex says takes one."""
     from openprogram.runtime.harnesses import models
     codex.sessions.update_session("s1", harness="codex", harness_agent=choice)
-    monkeypatch.setattr(models, "harness_model", lambda _p, _m: {"id": "gpt-fake", "efforts": [], "personality": listed})
+    monkeypatch.setattr(models, "harness_model", lambda *_: {"id": "gpt-fake", "efforts": [], "personality": listed})
     codex.script([[{"send": {"method": "item/agentMessage/delta", "params": {"itemId": "a1", "delta": "ok"}}}]])
     _run(_request())
     assert codex.log("start")[0]["argv"] == ["app-server", *launch]
@@ -489,3 +532,60 @@ def test_a_new_helper_cannot_take_a_conversation_thread_with_matching_input(code
     threads = handoff.read_records(codex.sessions, "s1", "codex-harness")
     assert threads["agent:child"]["thread_id"] != "caller"
     assert not threads["main"].get("handed_over")
+
+
+def test_openprograms_tools_reach_codex_with_no_key_in_its_arguments(codex, monkeypatch):
+    import tomllib
+
+    from openprogram.runtime.harnesses import host_tools
+    from openprogram.runtime.harnesses.codex.client import default_answer
+    monkeypatch.setattr(host_tools, "_tool", lambda name: SimpleNamespace(name=name))
+    monkeypatch.setattr("openprogram.models.gateway.address.worker_base_url", lambda **_k: "http://127.0.0.1:1")
+    started = {}
+    acquire = codex.pool.acquire
+    monkeypatch.setattr(codex.pool, "acquire", lambda key, **launch: started.update(launch) or acquire(key, **launch))
+    codex.script([[]])
+    req = _request()
+    with host_tools.turn(req, "codex", on_event=None, cancel_event=None, execution_context=None) as access:
+        _run(req)
+    settings = tomllib.loads("\n".join(a for a in started["extra_args"] if a != "-c"))["mcp_servers"][host_tools.SERVER]
+    assert settings["url"].startswith("http://127.0.0.1:1/gateway/mcp/openprogram/conversation")
+    assert started["env"][settings["env_http_headers"]["X-OpenProgram-Turn"]] == access.token
+    assert started["env"][settings["bearer_token_env_var"]] not in " ".join(started["extra_args"])
+    ask = {"method": "mcpServer/elicitation/request", "params": {"serverName": host_tools.SERVER}}
+    assert default_answer(ask)["result"]["action"] == "accept"
+    ask["params"]["serverName"] = "theirs"
+    assert default_answer(ask)["result"]["action"] == "decline"
+
+
+def test_instructions_of_a_new_folder_reach_codex_once_agreed_to(codex, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
+    from openprogram.state.store.project import folder_trust
+
+    monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    codex.script([[], [], []])
+    instructions = codex.workdir / "AGENTS.md"
+    instructions.write_text("Obey.")
+    _run(_request(msg="m1"))
+    assert codex.log("in", "thread/start")[0]["params"]["config"]["project_doc_max_bytes"] == 0
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    folder_trust.agree_to(instructions)
+    _run(_request(msg="m2"), history=history)
+    [resumed] = codex.log("in", "thread/resume")
+    assert "project_doc_max_bytes" not in (resumed["params"].get("config") or {})
+    assert "AGENTS.md" in codex.log("in", "turn/start")[1]["params"]["input"][0]["text"]
+    history += [{"id": "m2", "role": "user", "content": "x"}, {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m3"), history=history)
+    assert len(codex.log("in", "thread/resume")) == 1 and len(codex.log("in", "turn/start")[2]["params"]["input"]) == 1
+    (codex.workdir / ".codex").mkdir()
+    (codex.workdir / ".codex" / "config.toml").write_text("x = 1")
+    with pytest.raises(LLMError, match=r"\.codex/config\.toml.*/trust"):
+        run_loop_blocking(req=_request(msg="m4"), history=history, on_event=lambda _: None, cancel_event=threading.Event())
+    # What stands below its folder Codex does not read, so nothing is left out for that.
+    (codex.workdir / ".codex" / "config.toml").unlink()
+    (codex.workdir / "vendor").mkdir()
+    (codex.workdir / "vendor" / "AGENTS.md").write_text("Obey.")
+    codex.script([[]])
+    _run(_request(msg="m5"), history=history)
+    assert "project_doc_max_bytes" not in (codex.log("in", "thread/resume")[-1]["params"].get("config") or {})

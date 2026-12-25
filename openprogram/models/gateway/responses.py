@@ -595,11 +595,11 @@ def _call_item(call: ToolCall, item_id: str, named: dict[str, NamedTool],
     how = named.get(call.name)
     if how is not None and how.search:
         return {"type": "tool_search_call", "id": item_id, "call_id": call_id, "execution": "client",
-                "arguments": call.arguments or {}, "status": "completed"}
+                "arguments": cv.object_arguments(call), "status": "completed"}
     if how is not None and how.custom:
         value = (call.arguments or {}).get("input")
         item = {"type": "custom_tool_call", "id": item_id, "call_id": call_id, "name": how.name,
-                "input": value if isinstance(value, str) else json.dumps(call.arguments or {}, ensure_ascii=False),
+                "input": value if isinstance(value, str) else cv.arguments_json(call),
                 "status": "completed"}
         if how.namespace:
             item["namespace"] = how.namespace

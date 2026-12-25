@@ -1,6 +1,6 @@
 // Focused unit tests for Domain 06 (Settings UI) fixes:
 // - SET-07: Routing overview `ago()` guards invalid / epoch-zero timestamps
-// - SET-10: Settings SecondaryRail search filters all 16 subpages by EN/ZH title & keywords
+// - SET-10: Settings SecondaryRail search filters all 17 subpages by EN/ZH title & keywords
 // - SET-15: Token Usage zero-spend chart ticks render a single baseline tick (never 3× "<$0.01")
 // - SET-17: Keyboard shortcuts search matches English modifier/key aliases on macOS
 // - SET-22: Remote OpenProgram machines disambiguate duplicate names with host or short ID
@@ -17,7 +17,7 @@ const { ago } = await import("../../components/settings/providers/routing-overvi
 const { computeYAxisTicks } = await import("../../components/settings/token-usage/stacked-bar-chart.tsx");
 const { fmtCost } = await import("../../components/settings/token-usage/index.tsx");
 const { matchesShortcutQuery } = await import("../../components/settings/sections/keyboard-search.ts");
-const { filterSettingsGroups } = await import("../../components/settings/settings-nav-search.ts");
+const { filterSettingsGroups, SETTINGS_TAB_KEYWORDS } = await import("../../components/settings/settings-nav-search.ts");
 const { summary } = await import("../../components/settings/machines-settings.tsx");
 
 const enText = (en) => en;
@@ -95,7 +95,7 @@ describe("SET-17: macOS keyboard shortcut search aliases", () => {
   });
 });
 
-describe("SET-10: Settings SecondaryRail search across all 16 subpages", () => {
+describe("SET-10: Settings SecondaryRail search across all 17 subpages", () => {
   const GROUPS = [
     {
       label: "Personal",
@@ -113,6 +113,7 @@ describe("SET-10: Settings SecondaryRail search across all 16 subpages", () => {
         { id: "providers", href: "/settings/providers", label: "Providers" },
         { id: "usage", href: "/settings/usage", label: "Token Usage" },
         { id: "harnesses", href: "/settings/harnesses", label: "Third-Party Clients" },
+        { id: "hooks", href: "/settings/hooks", label: "Hooks" },
         { id: "memory", href: "/settings/memory", label: "Memory" },
         { id: "search", href: "/settings/search", label: "Search" },
         { id: "voice", href: "/settings/voice", label: "Voice" },
@@ -122,6 +123,7 @@ describe("SET-10: Settings SecondaryRail search across all 16 subpages", () => {
       label: "Computers and connections",
       tabs: [
         { id: "machines", href: "/settings/machines", label: "Devices" },
+        { id: "shares", href: "/settings/shares", label: "Shared links" },
         { id: "browser", href: "/settings/browser", label: "Browser" },
         { id: "channels", href: "/settings/channels", label: "Channels" },
       ],
@@ -130,6 +132,8 @@ describe("SET-10: Settings SecondaryRail search across all 16 subpages", () => {
       label: "Data",
       tabs: [
         { id: "import", href: "/settings/import", label: "Import" },
+        { id: "backup", href: "/settings/backup", label: "Backup" },
+        { id: "storage", href: "/settings/storage", label: "Storage" },
         { id: "versions", href: "/settings/versions", label: "Versions" },
       ],
     },
@@ -137,8 +141,22 @@ describe("SET-10: Settings SecondaryRail search across all 16 subpages", () => {
 
   const ids = (q) => filterSettingsGroups(GROUPS, q).flatMap((g) => g.tabs.map((t) => t.id));
 
-  test("returns all 16 subpages when query is blank and narrows by EN & ZH keywords", () => {
-    assert.equal(ids("").length, 16);
+  test("the page's tabs, this list and the keywords name the same subpages", () => {
+    const layout = readFileSync(new URL("../../components/settings/settings-tabs-layout.tsx", import.meta.url), "utf8");
+    const tabs = [...layout.matchAll(/id: "(\w+)" as const, href: "([^"]+)"/g)].map(([, id, href]) => [id, href]);
+    assert.deepEqual(tabs, GROUPS.flatMap((g) => g.tabs.map((t) => [t.id, t.href])));
+    assert.deepEqual(Object.keys(SETTINGS_TAB_KEYWORDS).sort(), ids("").sort());
+  });
+
+  test("returns all 20 subpages when query is blank and narrows by EN & ZH keywords", () => {
+    assert.equal(ids("").length, 20);
+    assert.deepEqual(ids("PreToolUse"), ["hooks"]);
+    assert.deepEqual(ids("redact"), ["providers"]);
+    assert.deepEqual(ids("usage limit"), ["providers"]);
+    assert.deepEqual(ids("摘要"), ["providers"]);
+    assert.deepEqual(ids("acp"), ["harnesses"]);
+    assert.deepEqual(ids("restore"), ["backup"]);
+    assert.deepEqual(ids("磁盘"), ["storage"]);
     assert.ok(ids("sandbox").includes("permissions"), "sandbox maps to Permissions");
     assert.ok(ids("沙箱").includes("permissions"), "Chinese 沙箱 maps to Permissions");
     assert.ok(ids("css").includes("appearance"), "css maps to Appearance");

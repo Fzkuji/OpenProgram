@@ -1,4 +1,5 @@
 """Authenticated reopen protocol over private updates and real session history."""
+import os
 from dataclasses import replace
 import time
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from openprogram.operations.self_update.verification.verifier_config import conf
 from openprogram.operations.self_update.verification.verifier_config import freeze_verifier_config
 from tests.component.agent import async_job_support as _async_job_support
 from tests.component.webui.settings import test_self_update_routes as _test_self_update_routes
+from tests.support.private_files import assert_owner_only
 from tests.unit.self_update.test_store import _request
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
@@ -89,7 +91,7 @@ def test_ack_is_exact_durable_and_idempotent(reopening, monkeypatch):
     assert result.json()["status"] == "acknowledged"
     path = store.root / "su_test" / "reopen-ack-1-activation.json"
     before = path.read_bytes(), path.stat().st_mtime_ns
-    assert path.stat().st_mode & 0o777 == 0o600
+    assert_owner_only(path)
     # A fresh store simulates a lost HTTP response and process restart.
     assert resolve_reopen(SelfUpdateStore(store.root), update_id="su_test",
                           principal_id=intent["owner_principal_id"])["status"] == "acknowledged"
@@ -160,6 +162,8 @@ def test_missing_expired_and_foreign_owner_fall_back(reopening, monkeypatch, cas
     elif case == "owner":
         monkeypatch.setattr(authority, "owner_principal_id", lambda: "new-owner")
     elif case == "mode":
+        if os.name == "nt":
+            pytest.skip("a file of Windows has no group and other bits")
         path.chmod(0o644)
     result = client.get(URL, headers=headers)
     assert result.status_code in (403, 409)

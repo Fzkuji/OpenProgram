@@ -1,0 +1,78 @@
+<title>Simple view and hiding personal information</title>
+<meta name="description" content="Show OpenProgram without code, branches and terminals, and cover your name, e-mail addresses and computer names while you share the screen.">
+<meta name="covers" content="apps/web/lib/interface-view/ apps/web/components/interface-view/ openprogram/runtime/commands/interface_view.py openprogram/interfaces/server/routes/settings/interface_view.py apps/desktop/main/app-interface.js apps/cli/src/utils/interfaceView.ts">
+<h1>Simple view and hiding personal information</h1>
+<svg class="fig-wide" viewBox="0 0 680 170" role="img" aria-label="The same reply in both views. Full view: Ran 2 commands, Edited letter.md with 12 lines added and 3 removed, then the branch and worktree under the message box. Simple view: Ran a command on the computer, changed letter.md. One switch goes from one to the other.">
+<text class="t-soft" x="0" y="16">Full view</text>
+<rect class="tile" x="0" y="26" width="300" height="130" rx="10"/>
+<text class="t-cmd" x="16" y="54">$ pandoc letter.md -o l.pdf</text>
+<text x="16" y="80">Edited letter.md  +12 −3</text>
+<rect class="tone-plain" x="16" y="112" width="70" height="26" rx="8"/><text class="mid" x="51" y="130">main</text>
+<rect class="tone-plain" x="96" y="112" width="90" height="26" rx="8"/><text class="mid" x="141" y="130">worktree</text>
+<line class="ln head" x1="312" y1="91" x2="366" y2="91"/>
+<text class="t-soft" x="380" y="16">Simple view</text>
+<rect class="tile" x="380" y="26" width="300" height="130" rx="10"/>
+<text x="396" y="60">Ran a command on the computer,</text>
+<text x="396" y="82">changed letter.md</text>
+<text class="t-soft" x="396" y="130">Show all details (full view)</text>
+</svg>
+<p>The simple view is for work that has nothing to do with code: writing, files, research, office work. It changes what the windows show, not what the Agent does or may do. Both settings belong to the installation, so every open window follows a change: App, browser, phone and terminal.</p>
+<p>The iPhone app draws screens of its own and follows neither; the phone's browser does.</p>
+<p>A new installation asks once what you mainly use OpenProgram for. <strong>Everyday tasks</strong> turns the simple view on; <strong>Writing code</strong>, <strong>Both</strong> and <strong>Not now</strong> keep the full view. <code translate="no">openprogram setup</code> asks the same.</p>
+
+<h2>Switch the view</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">App, web, phone</th><td><strong>Settings → General → View</strong></td></tr>
+<tr><th scope="row">App and web</th><td>The menu of your name at the bottom left, the ⋯ menu of a conversation, or the command palette</td></tr>
+<tr><th scope="row">Under a reply</th><td>Open the steps and click <strong>Show all details (full view)</strong></td></tr>
+<tr><th scope="row">App</th><td><strong>View → Simple View</strong>, or the menu of the icon in the notification area or menu bar</td></tr>
+<tr><th scope="row">Any message box, also in the terminal</th><td><code translate="no">/simple-view</code>, or <code translate="no">/simple-view on</code> and <code translate="no">off</code></td></tr>
+<tr><th scope="row">Shell</th><td><code translate="no">openprogram config set interface.view simple</code>, or <code translate="no">full</code></td></tr>
+<tr><th scope="row">Keyboard</th><td>No key at first; give <strong>Simple view</strong> one in <a href="keyboard-shortcuts.html">Keyboard shortcuts</a></td></tr>
+</tbody>
+</table>
+
+<h2>What the simple view shows</h2>
+<table class="stack">
+<thead><tr><th scope="col">Part</th><th scope="col">Simple view</th></tr></thead>
+<tbody>
+<tr><th scope="row">Steps of a reply</th><td>One sentence, for example <em>Ran a command on the computer, changed letter.md</em>, and how many steps did not work. Commands, arguments, output and line counts are left out</td></tr>
+<tr><th scope="row">Request for permission</th><td>Complete: the command or the values are shown whole. Before them stands what allowing it means, and how long each answer holds</td></tr>
+<tr><th scope="row">Conversation</th><td>No branches, diffs, checkpoints, token and context figures, raw text or run details. Files that were changed stay listed and open as before</td></tr>
+<tr><th scope="row">Message box</th><td>Attachments, the project, the model and the permission mode stay. Git branch, worktree, computer, sandbox and preview are left out</td></tr>
+<tr><th scope="row">Tabs and side panel</th><td>No Terminal and no Activity. One that is open already stays open</td></tr>
+<tr><th scope="row"><a href="../capabilities/project-board.html">Project board</a></th><td>Complete, without the worktree choice and branch names</td></tr>
+<tr><th scope="row">Settings</th><td>Agents, search, hooks, features and keyboard shortcuts are behind <strong>Show all settings</strong>. Searching finds every page</td></tr>
+<tr><th scope="row">Terminal interface</th><td>One sentence for the steps, and a bottom bar with permission mode, Agent and model. <code translate="no">Ctrl+O</code> shows the details without leaving the view</td></tr>
+</tbody>
+</table>
+<p class="note">What is switched on stays visible: a conversation that runs on another computer, in a worktree of its own, in the sandbox or with a running preview shows that in the simple view too. Commands and shortcuts work in both views.</p>
+
+<h2 id="hide-personal">Hide personal information</h2>
+<p>For sharing or recording your screen. Your name and picture, e-mail addresses, account labels, the name in home folder paths and the names of your computers and paired devices are covered with dots, in messages, menus, settings and window titles inside the page.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">Keyboard, App and web</th><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>, on a Mac <kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd></td></tr>
+<tr><th scope="row">App</th><td><strong>View → Hide Personal Information</strong>, or the menu of the icon in the notification area or menu bar. That also works while the window is closed: the next window opens covered</td></tr>
+<tr><th scope="row">App and web</th><td>The menu of your name, which then says that it is hidden, or the command palette</td></tr>
+<tr><th scope="row">App, web, phone</th><td><strong>Settings → General → Hide personal information on screen</strong></td></tr>
+<tr><th scope="row">Any message box, also in the terminal</th><td><code translate="no">/hide-personal</code>, or <code translate="no">/hide-personal on</code> and <code translate="no">off</code></td></tr>
+<tr><th scope="row">Shell</th><td><code translate="no">openprogram config set interface.hide_personal true</code></td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
+<tbody>
+<tr><th scope="row">Copy, send, export</th><td>Complete text. Only the screen and the notifications of the App are covered; what the model gets does not change. In the terminal, text you select on the screen is copied as it is drawn, with dots</td></tr>
+<tr><th scope="row"><code translate="no">openprogram tui --no-alt-screen</code></th><td>Lines that have already scrolled off stay as they were written; turn hiding on first, or clear the terminal</td></tr>
+<tr><th scope="row">After a restart</th><td>Still covered, from the first thing drawn</td></tr>
+<tr><th scope="row">Saving failed</th><td>This window stays covered and says that the others do not know yet</td></tr>
+<tr><th scope="row">A name is not covered</th><td>Names come from your computers, your model, chat channel, GitHub and GitLab accounts, Git and your profile in Settings → General. A name of somebody else is ordinary text. A name of one or two Latin letters is not covered</td></tr>
+<tr><th scope="row">Not covered</th><td>Web pages in browser tabs, previews of HTML files, pictures, PDF pages, windows of other programs inside OpenProgram, what <code translate="no">openprogram</code> commands print in a shell, the iPhone app, the text of a box while you write in it, and titles that the system shows outside the page</td></tr>
+<tr><th scope="row">Old browser</th><td>One without the CSS Custom Highlight API covers only your name and picture; Settings says so</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="web.html">Web interface</a></p>

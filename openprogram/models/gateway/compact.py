@@ -6,7 +6,9 @@ an API key is asked on that provider's own ``/responses/compact``, with
 OpenProgram's API key for it (``resolve_store_api_key_sync``: keys only, a
 sign-in token never goes out); nothing the client sent beyond the body goes
 on. Any other model is answered 400, on which Codex compacts on
-``/responses`` itself. The request is checked as ``/responses`` checks one,
+``/responses`` itself. The body's secrets go out as placeholders
+(``masking.py``); the sealed summary can name them, so their values are kept
+for the turns after it. The request is checked as ``/responses`` checks one,
 and the call is recorded in the usage ledger as the agent's.
 
 The ``compaction`` items of the answer are sealed by that provider for the
@@ -26,6 +28,7 @@ from typing import Any, Optional
 
 from . import conversion as cv
 from .conversion import GatewayError
+from .masking import masked_json
 from .native import client_options
 
 _DEFAULT_BASE = "https://api.openai.com/v1"
@@ -117,6 +120,7 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
     key = resolve_store_api_key_sync(model.provider)
     if not key:
         raise _refused(name, "OpenProgram holds no API key for its provider")
+    body, vault = await masked_json(body, harness, keep=True)
     import httpx
 
     base = (getattr(model, "base_url", None) or _DEFAULT_BASE).rstrip("/")
@@ -138,4 +142,8 @@ async def compact(body: Any, *, harness: str = "openai-responses") -> tuple[int,
     if reply.status_code < 400:
         _record(model, payload, harness)
         remember(payload, model)
+    if vault is not None:
+        # blocking-ok: the vault is of this module, so it is loaded
+        from openprogram.models.providers.request_hygiene.raw_requests import restored
+        payload = restored(payload, vault)
     return reply.status_code, payload

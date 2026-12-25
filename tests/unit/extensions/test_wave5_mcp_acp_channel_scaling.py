@@ -6,6 +6,8 @@ import io
 import json
 import threading
 import time
+
+import pytest
 from types import SimpleNamespace
 
 from openprogram.extensions.mcp import client as mcp_client
@@ -40,7 +42,7 @@ def test_mcp_log_history_thread_safety():
             mcp_client._log_history[:] = orig_history
 
 
-def test_mcp_refresh_tools_and_disconnect_idle_servers(monkeypatch):
+def test_mcp_refresh_tools_and_stop_idle_servers(monkeypatch):
     async def _scenario() -> None:
         cfg = MCPServerConfig(name="dyn-srv", type=LOCAL, command="echo")
         cli = mcp_client.MCPClient(cfg)
@@ -63,7 +65,7 @@ def test_mcp_refresh_tools_and_disconnect_idle_servers(monkeypatch):
         assert [t.name for t in updated] == ["alpha", "beta"]
         assert seen_names == [["alpha", "beta"]]
 
-        # Idle eviction removes idle ready server while leaving active ones intact.
+        # An idle server is stopped and stays listed; an active one keeps running.
         active_cfg = MCPServerConfig(name="active-srv", type=LOCAL, command="echo")
         active_cli = mcp_client.MCPClient(active_cfg)
         active_cli._session = _FakeSession()
@@ -72,27 +74,27 @@ def test_mcp_refresh_tools_and_disconnect_idle_servers(monkeypatch):
         cli.last_used_at = time.monotonic() - 120.0
         stopped: list[str] = []
 
-        async def _fake_stop():
+        async def _fake_end():
             stopped.append("dyn-srv")
             cli._session = None
 
-        monkeypatch.setattr(cli, "stop", _fake_stop)
+        monkeypatch.setattr(cli, "_end_supervisor", _fake_end)
         monkeypatch.setitem(mcp_registry._clients, "dyn-srv", cli)
         monkeypatch.setitem(mcp_registry._clients, "active-srv", active_cli)
         monkeypatch.setitem(mcp_registry._registered_tool_names, "dyn-srv", [])
         monkeypatch.setitem(mcp_registry._registered_tool_names, "active-srv", [])
         monkeypatch.setattr(mcp_registry, "signal", lambda *_args: None)
 
-        evicted = await mcp_registry.disconnect_idle_servers(60.0)
-        assert evicted == ["dyn-srv"]
+        assert await mcp_registry.stop_idle_servers(60.0) == ["dyn-srv"]
         assert stopped == ["dyn-srv"]
-        assert "dyn-srv" not in mcp_registry._clients
-        assert "active-srv" in mcp_registry._clients
+        assert mcp_registry._clients["dyn-srv"].standby and not cli.is_ready
+        assert [t.name for t in cli.tools] == ["alpha", "beta"]
+        assert active_cli.is_ready
 
         # Inflight calls protect server even if idle threshold elapsed
         active_cli.last_used_at = time.monotonic() - 120.0
         active_cli._inflight_calls = 1
-        assert await mcp_registry.disconnect_idle_servers(60.0) == []
+        assert await mcp_registry.stop_idle_servers(60.0) == []
         mcp_registry._clients.pop("active-srv", None)
         mcp_registry._registered_tool_names.pop("active-srv", None)
 
@@ -273,3 +275,25 @@ def test_channel_bounded_executor_and_condition_slot_wakeup(monkeypatch):
     elapsed = time.monotonic() - started
     assert state["calls"] == 2
     assert elapsed < 0.3
+
+
+def test_restart_starts_a_configured_server_that_is_not_loaded(monkeypatch):
+    cfg = MCPServerConfig(name="lost-srv", type=LOCAL, command="echo", enabled=False)
+    monkeypatch.setattr(mcp_registry, "load_configs", lambda **_kw: [cfg])
+    monkeypatch.setattr(mcp_registry, "signal", lambda *_args: None)
+
+    async def _scenario() -> None:
+        async def _no_prompts() -> None:
+            return None
+
+        monkeypatch.setattr(mcp_registry, "_sync_prompts", _no_prompts)
+        try:
+            assert (await mcp_registry.restart_server("lost-srv"))["name"] == "lost-srv"
+            assert "lost-srv" in mcp_registry._clients
+            with pytest.raises(KeyError):
+                await mcp_registry.restart_server("never-configured")
+        finally:
+            mcp_registry._clients.pop("lost-srv", None)
+            mcp_registry._registered_tool_names.pop("lost-srv", None)
+
+    asyncio.run(_scenario())

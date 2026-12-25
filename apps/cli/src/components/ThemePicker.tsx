@@ -6,6 +6,7 @@ import { THEME_SETTINGS, THEME_LABELS, ThemeSetting } from '../theme/themes.js';
 import { usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
 import { setCachedSystemTheme, getSystemThemeName } from '../theme/systemTheme.js';
 import { detectAutoTheme } from '../theme/autoTheme.js';
+import { tr } from '../i18n.js';
 
 export interface ThemePickerProps {
   /** Called after the user confirms a choice (preview already saved). */
@@ -90,11 +91,11 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({ onDone, onCancel }) =>
 
   const innerW = Math.max(16, width - 4);
   const headerHint = width >= 66
-    ? 'arrow keys live-preview · enter save · esc revert'
-    : '↑↓ preview · enter · esc';
+    ? tr('arrow keys live-preview · enter save · esc revert', '方向键实时预览 · enter 保存 · esc 还原')
+    : tr('↑↓ preview · enter · esc', '↑↓ 预览 · enter · esc');
   const descText =
-    'The text below repaints in the highlighted theme — pick the one that reads cleanest against your terminal background.';
-  const footerText = `Saved → ${savedSetting}  ·  rendering as ${currentTheme}`;
+    tr('The text below repaints in the highlighted theme — pick the one that reads cleanest against your terminal background.', '下面的文字会以选中的主题重绘，请选择在你的终端背景上最清晰的一个。');
+  const footerText = tr(`Saved → ${savedSetting}  ·  rendering as ${currentTheme}`, `已保存 → ${savedSetting}  ·  显示为 ${currentTheme}`);
   const descLines = wrapAnsi(descText, innerW, { hard: true, trim: false }).split('\n').length;
   const footerLines = wrapAnsi(footerText, innerW, { hard: true, trim: false }).split('\n').length;
   const baseHeight =
@@ -116,7 +117,7 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({ onDone, onCancel }) =>
     >
       <Box justifyContent="space-between">
         <Box flexShrink={0}>
-          <Text bold color={colors.primary}>Theme</Text>
+          <Text bold color={colors.primary}>{tr('Theme', '主题')}</Text>
         </Box>
         <Box flexShrink={1} marginLeft={1}>
           <Text color={colors.muted} wrap="truncate-end">{headerHint}</Text>
@@ -134,8 +135,8 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({ onDone, onCancel }) =>
           // For 'auto' show what it currently resolves to so the user can
           // tell whether OSC 11 actually came back from their terminal.
           const suffix = setting === 'auto'
-            ? `  · now: ${resolvedAuto}`
-            : isSaved ? '  · saved' : '';
+            ? tr(`  · now: ${resolvedAuto}`, `  · 当前：${resolvedAuto}`)
+            : isSaved ? tr('  · saved', ' · 已保存') : '';
           return (
             <Box key={setting} backgroundColor={rowBg}>
               <Box flexShrink={0}>
@@ -180,16 +181,16 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({ onDone, onCancel }) =>
               <Text backgroundColor={colors.user.bg} color={colors.user.glyph} bold>{'> '}</Text>
             </Box>
             <Box flexShrink={1}>
-              <Text backgroundColor={colors.user.bg} color={colors.user.fg} wrap="truncate-end">refactor parser</Text>
+              <Text backgroundColor={colors.user.bg} color={colors.user.fg} wrap="truncate-end">{tr('refactor parser', '重构解析器')}</Text>
             </Box>
           </Box>
           <Box paddingX={1}>
             <Text wrap="truncate-end">
               <Text color={colors.assistant.glyph}>● </Text>
-              <Text>Updated </Text>
+              <Text>{tr('Updated ', '已更新 ')}</Text>
               <Text color={colors.markdown.inlineCodeFg} backgroundColor={colors.markdown.inlineCodeBg}>parse.ts</Text>
               <Text> — </Text>
-              <Text bold>3 tests pass</Text>
+              <Text bold>{tr('3 tests pass', '3 个测试通过')}</Text>
             </Text>
           </Box>
           <Box backgroundColor={colors.diff.removedBg} paddingX={1}>
@@ -210,9 +211,9 @@ export const ThemePicker: React.FC<ThemePickerProps> = ({ onDone, onCancel }) =>
       ) : null}
       <Box marginTop={1}>
         <Text color={colors.muted}>
-          Saved → <Text color={colors.text}>{savedSetting}</Text>
+          {tr('Saved → ', '已保存 → ')}<Text color={colors.text}>{savedSetting}</Text>
           <Text color={colors.border}>  ·  </Text>
-          rendering as <Text color={colors.text}>{currentTheme}</Text>
+          {tr('rendering as ', '显示为 ')}<Text color={colors.text}>{currentTheme}</Text>
         </Text>
       </Box>
     </Box>

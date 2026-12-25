@@ -72,6 +72,13 @@ class Channels:
         return bound_reply.open_reply(channel, account_id, peer_id, flatten=flatten,
                                       thread_id=thread_id)
 
+    def limit_line(self, view: dict[str, Any], chat: tuple[str, str, str]) -> str:
+        from openprogram.host._platform.language import speaking
+        from openprogram.interfaces.channels.inbound import _language
+        from openprogram.interfaces.channels.inbound._limits import limit_line
+        with speaking(_language.of_chat(*chat)):
+            return limit_line(view)
+
     def flatten_tables(self, text: str) -> str:
         from openprogram.interfaces.channels.delivery import _format
         return _format.flatten_tables(text)

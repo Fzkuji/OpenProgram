@@ -97,6 +97,27 @@ def test_rich_goal_only_starts_when_command_requests_work(clean_registry, monkey
     assert len(calls) == int(send)
 
 
+def test_a_command_that_answers_with_a_message_goes_on_as_a_turn(clean_registry, monkeypatch):
+    from openprogram.interfaces.cli.repl import turn
+    from openprogram.runtime.commands.dispatch import invoke
+
+    seen, turns = [], []
+
+    def handler(context, raw):
+        seen.append((context["session_id"], raw))
+        return {"text": "[1] shown as it is", "send_text": "Research: trams"}
+
+    monkeypatch.setattr("openprogram.runtime.commands.dispatch.invoke",
+                        lambda *_args, **_kw: SimpleNamespace(kind="local", local_handler=handler, raw_args="trams", command_name="research"))
+    monkeypatch.setattr(turn, "_run_turn_with_history", lambda agent, sid, text, console: turns.append((sid, text)))
+    console = _console()
+    assert handlers._handle_slash("/research trams", console, None, agent=_FakeAgent(), session_id="s") is False
+    assert seen == [("s", "trams")] and turns == [("s", "Research: trams")] and "[1] shown as it is" in console.export_text()
+    # The arguments of a command can begin on the next line.
+    monkeypatch.undo()
+    assert invoke("/help\nfirst line\nsecond").raw_args == "first line\nsecond"
+
+
 def test_local_action_dispatch(clean_registry):
     console = _console()
     out = handlers._handle_slash("/session", console, None,

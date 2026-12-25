@@ -253,7 +253,6 @@ final class TelegramWorld {
         var stopped: String?
         /// Open or recently resolved approvals and questions.
         var waits: [TelegramWaitItem] = []
-        var waitOrder: [String: Int] = [:]
         /// Turn settings for this chat (`session_loaded` + live updates).
         var settings = ChatSettings() {
             didSet {
@@ -488,10 +487,12 @@ final class TelegramWorld {
 
     /// By command id.
     private var waitCommands: [String: WaitCommand] = [:]
+    /// The files of each folder the person was shown, with their texts: asked about once while the app runs.
+    private var reviewedFolders: [String: String] = [:]
     private(set) var connected = false
     /// A chat without a name and without a word in it.
     static var unnamed: String {
-        return AppLanguage.isChinese ? "新会话" : "New chat"
+        return AppLanguage.isChinese ? "新对话" : "New chat"
     }
 
     /// Its lists are put together: those kept, or the computer's own.
@@ -514,6 +515,19 @@ final class TelegramWorld {
         self.connection.frames = Self.frames
         self.connection.connected = { [weak self] open in
             self?.connectionChanged(open)
+            if let self, !open {
+                self.catalogue.devices.left(self.computer.id)
+            }
+        }
+        self.connection.bound = { [weak self] key in
+            if let self {
+                self.catalogue.devices.bound(self, key: key)
+            }
+        }
+        self.connection.devices = { [weak self] type, data in
+            if let self {
+                self.catalogue.devices.heard(self, type, data)
+            }
         }
         self.connection.announced = { [weak self] capabilities in
             self?.capabilitiesRead(capabilities)
@@ -587,6 +601,7 @@ final class TelegramWorld {
             self.catalogue.gone?(chat)
         }
         self.ended = true
+        self.catalogue.devices.left(self.computer.id)
         self.projects = []
         self.catalogue.projectsChanged()
         self.catalogue.ended(self)
@@ -595,7 +610,7 @@ final class TelegramWorld {
         self.connection.end()
         self.catalogue.forgotten?(self.catalogue.worlds.filter { $0 !== self }.reduce(self.files.resources) { $0.subtracting($1.files.resources) })
         self.files.close()
-        self.kept.close()
+        self.kept.finish()
     }
 
     /// What the demo shows, in place of a computer's lists. `asleep` since
@@ -691,6 +706,8 @@ final class TelegramWorld {
             self.noteConnected()
         }
         self.leftChat()
+        self.files.finish()
+        self.kept.finish()
     }
 
     private func noteConnected() {
@@ -978,6 +995,7 @@ final class TelegramWorld {
         "question.asked", "question.replied", "question.rejected", "execution.command.updated", "execution.updated",
         "permission_changed", "sandbox_changed", "attended_changed", "provider_changed", "model_switched",
         "project_updated", "models_list", "settings", "setting_result", "search_results",
+        "my_devices", "my_devices_view",
     ]
 
     private func received(_ type: String, _ data: Any, envelope: [String: Any]) {
@@ -2980,6 +2998,8 @@ final class TelegramWorld {
             reason = zh ? "这个对话已在别处归档或删除。" : "The conversation was archived or deleted elsewhere."
         case "session_deleted":
             reason = zh ? "这个对话已被删除。" : "The conversation was deleted."
+        case "disk_full":
+            reason = zh ? "电脑的磁盘已满。请先在电脑上释放空间，然后重新发送。" : "The disk of the computer is full. Free some space on it, then send it again."
         default:
             reason = !detail.isEmpty ? detail : (zh ? "电脑拒绝了这条消息（\(code)）。" : "The computer refused it (\(code)).")
         }
@@ -3314,8 +3334,8 @@ final class TelegramWorld {
     // MARK: Request / Response & Waits
 
     /// Sends a WS frame carrying a `request_id` and invokes `completion` when
-    /// a matching frame arrives (or with `"timeout"` after 15s).
-    func request(_ frame: [String: Any], completion: @escaping (String, [String: Any]) -> Void) {
+    /// a matching frame arrives (or with `"timeout"` after `wait` seconds).
+    func request(_ frame: [String: Any], wait: Double = 15.0, completion: @escaping (String, [String: Any]) -> Void) {
         let requestId = ((frame["request_id"] as? String) ?? UUID().uuidString).lowercased()
         var payload = frame
         payload["request_id"] = requestId
@@ -3325,7 +3345,7 @@ final class TelegramWorld {
             done = true
             completion(type, (data as? [String: Any]) ?? [:])
         }
-        self.queue.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+        self.queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard !done else { return }
             done = true
             self?.pendingRequests.removeValue(forKey: requestId)
@@ -3373,7 +3393,12 @@ final class TelegramWorld {
         case "deepseek-harness": return "deepseek-harness"
         case "hermes-harness": return "hermes"
         case "cursor-harness": return "cursor"
-        default: return ""
+        case "grok-harness", "opencode-harness", "pi-harness", "goose-harness", "copilot-harness":
+            return String(provider.dropLast("-harness".count))
+        default:
+            // An ACP agent the person added: provider "acp-<id>-harness", harness "acp-<id>".
+            return provider.hasPrefix("acp-") && provider.hasSuffix("-harness")
+                ? String(provider.dropLast("-harness".count)) : ""
         }
     }
 
@@ -3458,12 +3483,7 @@ final class TelegramWorld {
             held.refresh(from: dict)
             return
         }
-        let orderIndex = chat.waitOrder[id] ?? {
-            let next = chat.waitOrder.count
-            chat.waitOrder[id] = next
-            return next
-        }()
-        guard let item = TelegramWaitItem(from: dict, orderIndex: orderIndex) else {
+        guard let item = TelegramWaitItem(from: dict) else {
             return
         }
         chat.waits.append(item)
@@ -3490,6 +3510,73 @@ final class TelegramWorld {
     func declineWait(_ wait: TelegramWaitItem, in chat: Chat, summary: String) {
         self.submitWait(wait, in: chat, summary: summary) { commandId in
             Wire.WaitDeclineCommand(commandId: commandId, executionId: wait.executionId, expectedVersion: wait.expectedVersion, payload: Wire.WaitDeclinePayload(waitId: wait.id, generation: wait.waitGeneration, reason: "declined")).json
+        }
+    }
+
+    /// The files of the chat's folder that instruct the agent or run something, for the person's answer: after a
+    /// message once as they are, and whenever the person `asked`.
+    func reviewFolder(of chat: Chat, asked: Bool = false) {
+        let session = chat.id
+        self.connection.http("/api/folder-trust?session_id=\(session)") { [weak self] value in
+            guard let self else {
+                return
+            }
+            let review = value as? [String: Any] ?? [:]
+            let files = review["pending"] as? [[String: Any]] ?? []
+            let folder = review["folder"] as? String ?? ""
+            let about = files.map { "\($0["path"] ?? "") \($0["sha256"] ?? "")" }.joined(separator: "\n")
+            guard asked || review["state"] as? String == "ask" && !files.isEmpty && self.reviewedFolders[folder] != about else {
+                return
+            }
+            self.reviewedFolders[folder] = about
+            DispatchQueue.main.async {
+                FolderTrustAlert.show(review) { body, answer in
+                    self.queue.async {
+                        self.connection.http("/api/folder-trust", body: body.merging(["session_id": session]) { $1 }) { value in
+                            DispatchQueue.main.async { answer(value as? [String: Any]) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fills in a protected form. The values are in this one request and in
+    /// nothing that is sent again after a reconnect.
+    func fillWait(_ wait: TelegramWaitItem, in chat: Chat, values: [String: String], summary: String) {
+        guard wait.acceptsAnswer else {
+            return
+        }
+        let commandId = UUID().uuidString.lowercased()
+        wait.sendingCommand = commandId
+        wait.refusal = nil
+        self.catalogue.touched?(chat)
+        let body: [String: Any] = [
+            "type": "execution.command", "action": "execution.wait.answer", "command_id": commandId,
+            "execution_id": wait.executionId, "expected_version": wait.expectedVersion,
+            "payload": ["wait_id": wait.id, "generation": wait.waitGeneration], "values": values,
+        ]
+        // A refusal names the button: `summary` says that it was filled in.
+        let sent = WaitCommand(wait: wait, chat: chat, summary: TelegramWaitItem.fillTitle, frame: [:])
+        self.connection.http("/api/execution/wait/secure-input", body: body, timeout: 60) { [weak self] value in
+            guard let self else {
+                return
+            }
+            let answer = value as? [String: Any]
+            let command = (answer?["command"] as? [String: Any]).map { Wire.CommandState(json: $0) }
+            if command?.status == "applied" {
+                // Looked up again, as in `handleWaitCommandResult`.
+                if let (chat, wait) = self.wait(id: wait.id) {
+                    wait.sendingCommand = nil
+                    wait.resolvedSummary = summary
+                    self.catalogue.touched?(chat)
+                }
+                return
+            }
+            if let version = command?.latestSnapshot?["status_version"] as? Int {
+                wait.refresh(from: ["expected_version": version])
+            }
+            self.reopenWait(sent, commandId: commandId, code: command?.rejectionCode ?? (answer?["error"] as? String))
         }
     }
 

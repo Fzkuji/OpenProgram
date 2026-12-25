@@ -23,6 +23,7 @@ widens).
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Iterable, Optional
 
 from openprogram.runtime.agent_registry import manager
@@ -31,7 +32,7 @@ from openprogram.runtime.agent_registry import manager
 # writer for the default isolation rule.
 WRITE_TOOLS = frozenset({
     "write", "edit", "apply_patch", "bash", "exec", "shell", "execute_code",
-    "ptc_execute", "write_stdin", "notebook_edit",
+    "ptc_execute", "write_stdin", "project_preview", "notebook_edit", "translate_document",
 })
 ROSTER_MAX = 30
 
@@ -95,18 +96,38 @@ def delegate_model(spec: Optional[manager.AgentSpec], *, caller_agent: str) -> O
     return f"{pair[0]}/{pair[1]}" if pair else None
 
 
+def _called(specs: Iterable[manager.AgentSpec]) -> set[str]:
+    """What names one of ``specs``: its id and its name, in lower case."""
+    return {word.casefold() for spec in specs for word in (spec.id, spec.name) if word}
+
+
+def name_taken(name: str) -> bool:
+    """Whether a saved or a built-in Agent answers to ``name``."""
+    from openprogram.runtime.agent_registry.builtin_agents import BUILTINS
+
+    folded = name.casefold()
+    return folded in _called(manager.list_all()) or any(
+        folded == str(entry[key]).casefold() for entry in BUILTINS for key in ("id", "name", "name_zh"))
+
+
 def delegatable() -> list[manager.AgentSpec]:
     """The saved Agents, then the Agents defined as Markdown files in the
-    project or home folder (``markdown_imports``) whose name no saved Agent
-    already has: a saved Agent wins a name."""
+    project or home folder (``markdown_imports``). A person's own saved Agent
+    wins a name: it is what a file becomes once it is duplicated to be edited
+    here. A file under the name of a built-in Agent is another Agent, and is
+    called by its id (``md:explorer``)."""
+    from openprogram.runtime.agent_registry.builtin_agents import BUILTIN_IDS
+
     saved = manager.list_all()
     try:
         from openprogram.runtime.agent_registry.markdown_imports import list_imports
         imported = list_imports()
     except Exception:  # noqa: BLE001 - the saved Agents still serve
         imported = []
-    names = {(spec.name or "").casefold() for spec in saved}
-    return saved + [spec for spec in imported if spec.name.casefold() not in names]
+    built_in = _called(spec for spec in saved if spec.id in BUILTIN_IDS)
+    own = {(spec.name or "").casefold() for spec in saved if spec.id not in BUILTIN_IDS}
+    return saved + [replace(spec, name=spec.id) if spec.name.casefold() in built_in else spec
+                    for spec in imported if spec.name.casefold() not in own]
 
 
 def find(ref: str, specs: Optional[Iterable[manager.AgentSpec]] = None) -> Optional[manager.AgentSpec]:

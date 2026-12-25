@@ -3,7 +3,7 @@
 /**
  * History, organised by project. Left rail: the projects, grouped like the
  * sidebar (Pinned → Active → Collapsible Hidden). Right: the selected
- * project's Chats, Workbenches, Memory, Settings and Info. Same-page
+ * project's Chats, Board, Workbenches, Memory, Settings and Info. Same-page
  * switching, synced to `?project=&tab=` URL parameters.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -49,6 +49,7 @@ import { canConfirmInPlace, confirmProjectFolder, locationMessage, locationProbl
 import { generateAllProjectLogos, generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/project-logo";
 import { ProjectEditor, type EditableProject } from "@/components/sidebar/projects/project-editor";
 import { ProjectIcon } from "./project-icon";
+import { shellPart } from "@/components/shell-part";
 import { Button } from "@/components/ui/button";
 import { ProjectWorkbenches } from "@/components/workbench/project-workbenches";
 import { CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "@/components/ui/capsule";
@@ -59,9 +60,6 @@ import { MemoryPage } from "@/components/memory";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
-import { PermissionsSection } from "./permissions-section";
-import { ComputerUseAppsSection } from "./computer-use-apps-section";
-import { ProjectConfigSection } from "./project-config-section";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import {
   buildHistoryUrl,
@@ -69,6 +67,10 @@ import {
   type ProjectTab,
 } from "@/components/history/history-url";
 import { cn } from "@/lib/utils";
+
+// Read when their tab is opened, not with the list of projects and chats.
+const ProjectBoard = shellPart(() => import("./board/project-board").then((m) => m.ProjectBoard));
+const ProjectSettingsTab = shellPart(() => import("./project-settings-tab").then((m) => m.ProjectSettingsTab));
 
 export type { ProjectTab };
 
@@ -92,7 +94,7 @@ interface Project extends EditableProject {
 /** The History page's project rail; its header shows the toggle. */
 export const PROJECTS_RAIL = "projects";
 
-const PROJECT_TABS: ProjectTab[] = ["chats", "workbenches", "memory", "settings", "info"];
+const PROJECT_TABS: ProjectTab[] = ["chats", "board", "workbenches", "memory", "settings", "info"];
 
 /** Settings and Info scroll inside the panel, under fixed head and tabs, on
     the Settings page's blocks and the Chats tab's 24px edge. */
@@ -518,7 +520,7 @@ export function ProjectsPage({
   }, [openOn, refresh]);
 
   const addProject = useCallback(() => {
-    if (environmentMachines(machines).length > 1) setChoosingMachine(true);
+    if (environmentMachines(machines).length > 1 || useMachines.getState().wsl.length) setChoosingMachine(true);
     else void addProjectOn(findMachine(machines, LOCAL_ID) ?? machines[0]);
   }, [addProjectOn, machines]);
 
@@ -824,6 +826,8 @@ export function ProjectsPage({
                     >
                       {tk === "chats"
                         ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{projectChatCount(selected)}</span></>
+                        : tk === "board"
+                        ? text("Board", "看板")
                         : tk === "workbenches"
                           ? text("Workbenches", "工作台")
                           : tk === "memory"
@@ -857,6 +861,8 @@ export function ProjectsPage({
                   />
                 )}
 
+                {tab === "board" && <ProjectBoard key={selected.id} projectId={selected.id} query={query} />}
+
                 {tab === "workbenches" && (
                   selectedProblem === "missing" ? (
                     <ManageEmptyState
@@ -886,9 +892,7 @@ export function ProjectsPage({
 
                 {tab === "settings" && (
                   <div className={TAB_SCROLL}>
-                    <ProjectConfigSection projectId={selected.id} />
-                    <ComputerUseAppsSection projectId={selected.id} />
-                    <PermissionsSection projectId={selected.id} />
+                    <ProjectSettingsTab projectId={selected.id} isDefault={Boolean(selected.is_default)} />
                   </div>
                 )}
 

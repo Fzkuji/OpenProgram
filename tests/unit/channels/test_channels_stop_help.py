@@ -117,14 +117,97 @@ def test_stop_never_starts_a_new_generation(monkeypatch) -> None:
 @pytest.mark.parametrize(("status", "text"), [
     (ExecutionStatus.CANCELLING, "已停止。"),
     (ExecutionStatus.CANCELLED, "已停止。"),
-    (ExecutionStatus.COMPLETED, "(empty reply)"),
+    (ExecutionStatus.COMPLETED, "（回复为空）"),
 ])
 def test_a_stopped_turn_with_no_text_says_it_stopped(status, text) -> None:
     store = SimpleNamespace(get_execution=lambda _id: SimpleNamespace(status=status))
     assert _conversation._empty_reply_text(store, "e1") == text
 
 
-@pytest.mark.parametrize("command", ["/stop", "/help"])
+def test_a_limited_conversation_says_when_it_goes_on_and_takes_continue(monkeypatch) -> None:
+    from openprogram.interfaces.channels.inbound import _limits
+    from openprogram.runtime.conversation import limit_continuation
+
+    _no_dispatch(monkeypatch)
+    view = {"reply_id": "r", "state": "waiting", "continues_at": 9_000.0, "resets_at": 8_990.0, "max_in_a_row": 3}
+    monkeypatch.setattr(limit_continuation, "of_conversation", lambda session_id: {"e1": view} if session_id == SESSION else {})
+    assert "自动继续" in _limits.after_failure(SESSION, "e1") and _limits.after_failure(SESSION, "other") == ""
+    assert "/continue cancel" in _limits.limit_line(view, now=1_000.0)
+    for state in ("cancelled", "off", "stopped", "expired", "failed"):
+        assert _limits.limit_line({**view, "state": state}, now=1_000.0).endswith("可以让它到时继续。")
+        assert _limits.limit_line({**view, "state": state}, now=10_000.0).endswith("发送 /continue 可以现在继续。")
+    assert _limits.limit_line({"state": "not_continued", "why": "helper"}) == ""
+
+    asked: list[tuple] = []
+    monkeypatch.setattr(limit_continuation, "latest", lambda _session: view)
+    monkeypatch.setattr(limit_continuation, "ask", lambda *args: asked.append(("ask", *args)) or view)
+    monkeypatch.setattr(limit_continuation, "cancel",
+                        lambda *args: asked.append(("cancel", *args)) or {**view, "state": "cancelled"})
+    channel = _FakeChannel()
+    for text in ("/continue", "/continue cancel", "/continue later"):
+        channel._dispatch_and_reply(_direct(text))
+    assert asked == [("ask", SESSION, "r"), ("cancel", SESSION, "r")]
+    assert "已取消自动继续" in channel.sent[1][1] and channel.sent[2][1] == _limits.usage()
+    monkeypatch.setattr(limit_continuation, "latest", lambda _session: None)
+    channel._dispatch_and_reply(_direct("/continue"))
+    assert channel.sent[-1][1] == _limits.nothing_to_continue()
+
+
+def test_pull_requests_answers_for_the_conversation_of_the_chat(monkeypatch) -> None:
+    from openprogram.operations import pull_request_command
+
+    _no_dispatch(monkeypatch)
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(pull_request_command, "run",
+                        lambda args, *, session_id: asked.append((args, session_id)) or "#7 is closed.")
+    channel = _FakeChannel()
+    channel._dispatch_and_reply(_direct("/pull-requests 7 close"))
+    assert asked == [("7 close", SESSION)] and channel.sent[0][1] == "#7 is closed."
+    channel._dispatch_and_reply(_direct("/help"))
+    assert "/pull-requests" in channel.sent[1][1]
+
+
+def test_routine_is_answered_at_once_and_a_run_becomes_a_turn(monkeypatch) -> None:
+    from openprogram.extensions.skills import routines
+
+    turns: list[str] = []
+    monkeypatch.setattr(_conversation, "dispatch_inbound", lambda **options: turns.append(options["user_text"]))
+    monkeypatch.setattr(_room, "activation", lambda *args: "mention")
+    _set_group_level(monkeypatch, "full")
+    routines.save(routines.Routine("Invoice", "Bills a client.", [routines.Input("client")], ["Bill {client}."]))
+    channel = _FakeChannel()
+    channel._dispatch_and_reply(_direct("/routine"))
+    assert "invoice (client=…)" in channel.sent[0][1] and turns == []
+    channel._dispatch_and_reply(_group("/routine run invoice client=Ada"))
+    assert len(channel.sent) == 1 and turns[0].endswith("Inputs:\n- client: Ada")
+
+
+def test_research_begins_a_turn_and_its_report_comes_as_a_file(monkeypatch) -> None:
+    from openprogram.programs.tools.knowledge.research import command, control, export
+
+    turns, sent, created = [], [], []
+    monkeypatch.setattr(_conversation, "dispatch_inbound", lambda **options: turns.append(options["user_text"]))
+    monkeypatch.setattr(_conversation, "_load_or_init_session", lambda **options: created.append(options["session_key"]) or ({}, []))
+    monkeypatch.setattr(command, "research_command", lambda context, raw: (
+        {"send_text": f"Research: {raw}"} if command.begins_question(raw) else {"text": f"{context['scoped']} status"}))
+    channel = _FakeChannel()
+    channel._dispatch_and_reply(_direct("/research How many trams?"))
+    assert turns == ["Research: How many trams?"] and created == [SESSION] and channel.sent == []
+    channel._dispatch_and_reply(_direct("/deep-research"))
+    assert channel.sent == [("701", "True status")] and created == [SESSION]
+
+    monkeypatch.setattr(control, "current", lambda _session: {"id": "r"})
+    monkeypatch.setattr(control, "read_report", lambda _session, _id: {"title": "Trams", "language": "en"})
+    monkeypatch.setattr(export, "export", lambda _report, form, _language: form.encode())
+    channel.send_file = lambda target, path, thread_id=None: sent.append((target, path[-10:], open(path, "rb").read())) or SendResult.success()
+    channel._dispatch_and_reply(_direct("/research report docx"))
+    assert sent == [("701", "Trams.docx", b"docx")] and len(channel.sent) == 1
+    monkeypatch.setattr(control, "read_report", lambda _session, _id: None)
+    channel._dispatch_and_reply(_direct("/research report pdf"))
+    assert "还没有报告" in channel.sent[1][1]
+
+
+@pytest.mark.parametrize("command", ["/stop", "/continue", "/pull-requests 7 close", "/routine", "/research trams", "/help"])
 def test_group_member_without_full_access_is_refused(command, monkeypatch) -> None:
     _no_dispatch(monkeypatch)
     _set_group_level(monkeypatch, "chat")

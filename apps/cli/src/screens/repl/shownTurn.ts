@@ -1,6 +1,8 @@
 /** How the transcript names a reply that was cut off, and finds the reply to a message. */
 /** What the transcript says under a reply that was cut off (the web's words). */
-export const REPLY_INTERRUPTED = 'This reply was interrupted.';
+import { tr } from '../../i18n.js';
+
+export const REPLY_INTERRUPTED = () => tr('This reply was interrupted.', '此回复已中断。');
 
 /** Execution states in which a reply without a running turn is not finished. */
 const CUT_OFF = new Set(['interrupted', 'paused', 'reconciliation_required']);

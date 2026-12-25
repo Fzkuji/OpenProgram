@@ -117,6 +117,7 @@ def test_remotefs_single_rtt_read_apply_patch_and_glob(monkeypatch):
     class _Machine:
         id = "m1"
         remote_files = True
+        method = "ssh"
         is_local = False
         connection = None
 
@@ -154,7 +155,7 @@ def test_remotefs_single_rtt_read_apply_patch_and_glob(monkeypatch):
         pass
 
     # glob takes 1 RTT total (directory check + find combined)
-    b_glob = _Backend(lambda _cmd, _d: (0, b"100.0\t/proj/a.py\n", b""))
+    b_glob = _Backend(lambda _cmd, _d: (0, b"100.0\t7\t./a.py\n", b""))
     out = _remote.glob(RemoteFS(_Machine(b_glob)), "*.py", "/proj")
     assert "/proj/a.py" in out
     assert len(b_glob.calls) == 1

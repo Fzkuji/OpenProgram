@@ -1,0 +1,30 @@
+/* Personal information while it is hidden (lib/interface-view/). Characters
+   inside a text are found by personal-cover.ts and painted over; a whole box
+   or picture carries data-personal. The document keeps the text. The file tree's
+   shadow root has the same rule (components/files/explorer/pierre-tree-theme.ts). */
+::highlight(personal) {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  background-color: var(--text-muted);
+  text-decoration-color: transparent;
+  text-shadow: none;
+}
+
+html[data-hide-personal] [data-personal] {
+  color: transparent;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+  user-select: none;
+}
+
+html[data-hide-personal] [data-personal] > * { visibility: hidden; }
+
+html[data-hide-personal] :is(:is(img, svg, canvas)[data-personal], [data-personal-label]) { visibility: hidden; }
+
+/* A field keeps its value and is drawn as dots, as a password is. A text
+   area shows its text again while the person writes in it. */
+html[data-hide-personal] input:is([data-personal], [data-personal-value]),
+html[data-hide-personal] textarea[data-personal-value]:not(:focus) {
+  color: inherit;
+  -webkit-text-security: disc;
+}

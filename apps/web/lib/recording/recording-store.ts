@@ -10,13 +10,16 @@
 import { create } from "zustand";
 
 import { desktopBridge, type RecordingSummary } from "@/lib/desktop/bridge/bridge-api";
+import { showToast } from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
 import { errorDetailText } from "@/lib/net/error-text";
 
 export const RECORDING_TAG = "recorded-demonstration";
 
 interface RecordingState {
-  /** The recording in progress and the composer that started it. */
-  active: { id: string; composer: string } | null;
+  /** The recording in progress, the composer that started it, and the new
+   *  chat it is for when the App's browser is recorded. */
+  active: { id: string; composer: string; chat?: string } | null;
   /** Finished recordings waiting in a composer. */
   pending: Record<string, RecordingSummary>;
   setActive(active: RecordingState["active"]): void;
@@ -45,6 +48,8 @@ interface RecordingStartReply {
   max_seconds?: unknown;
   error?: unknown;
   capability?: unknown;
+  /** The recording that is in progress already, when that is the reason. */
+  active?: unknown;
 }
 
 export interface RecordingStartError {
@@ -53,42 +58,85 @@ export interface RecordingStartError {
   capability?: string;
 }
 
+/** Start a recording and its bar. `browser` records the App's browser instead
+ *  of the whole computer; it is called once the recording runs and answers
+ *  with the new chat the result is for. */
 export async function startRecording(
   composer: string,
-  options: { mic: boolean; deviceId?: string },
+  options: { mic: boolean; deviceId?: string; browser?: () => string },
 ): Promise<RecordingStartError | null> {
   const bridge = desktopBridge();
-  if (!bridge?.recording) return { message: "Recording needs the OpenProgram desktop app." };
-  let response: Response;
-  try {
-    response = await fetch("/api/recordings", {
+  if (!bridge?.recording) {
+    return { message: translateText("Recording needs the OpenProgram desktop app.", "录制需要 OpenProgram 桌面 App。") };
+  }
+  const { browser } = options;
+  const ask = async () => {
+    const response = await fetch("/api/recordings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ purpose: "workflow" }),
+      body: JSON.stringify(browser ? { purpose: "routine", source: "browser" } : { purpose: "workflow" }),
     });
+    return { response, body: await response.json().catch(() => ({})) as RecordingStartReply };
+  };
+  let answer: Awaited<ReturnType<typeof ask>>;
+  try {
+    answer = await ask();
+    // One without a bar was left behind when the App ended: it is stopped, and
+    // what it holds is offered before anything new is recorded.
+    if (answer.response.status === 409 && typeof answer.body.active === "string"
+        && await bridge.recording.barOpen?.().catch(() => true) === false) {
+      const left = await stoppedRecording(answer.body.active);
+      if (left?.steps) {
+        const { openNewChat } = await import("@/lib/tabs/navigation/open-session");
+        if (browser) openNewChat({ fresh: true });
+        useRecordingStore.getState().setPending(composer, left);
+        showToast(translateText(
+          `The App ended during an earlier recording. Its ${left.steps} ${left.steps === 1 ? "step waits" : "steps wait"} in this chat. Remove it there, or start again for a new recording.`,
+          `App 在之前的一次录制中退出。那次录制的 ${left.steps} 个步骤已放在这个对话里。可以在那里移除，或再次开始新的录制。`));
+        return null;
+      }
+      answer = await ask();
+    }
   } catch {
-    return { message: "Could not reach the worker." };
+    return { message: translateText("Could not reach the Worker.", "无法连接 Worker。") };
   }
-  const body = await response.json().catch(() => ({})) as RecordingStartReply;
+  const { response, body } = answer;
   if (!response.ok || typeof body.id !== "string" || !body.id) {
     return {
-      message: errorDetailText(body.error, "The recording could not start."),
+      message: errorDetailText(body.error, translateText("The recording could not start.", "无法开始录制。")),
       capability: typeof body.capability === "string" ? body.capability : undefined,
     };
   }
   useRecordingStore.getState().setActive({ id: body.id, composer });
   const opened = await bridge.recording.openBar({
     id: body.id, maxSeconds: Number(body.max_seconds) || 600, mic: options.mic, deviceId: options.deviceId,
+    ...(browser ? { browser: true } : {}),
   }).catch(() => false);
   if (!opened) {
     await fetch(`/api/recordings/${body.id}/discard`, { method: "POST" }).catch(() => {});
     useRecordingStore.getState().setActive(null);
-    return { message: "The recording bar could not open." };
+    return { message: translateText("The recording bar could not open.", "无法打开录制条。") };
   }
+  if (browser) useRecordingStore.getState().setActive({ id: body.id, composer, chat: browser() });
   return null;
 }
 
 let listening = false;
+
+/** The recording a bar left when it closed by itself: stopped, with the steps it has. */
+async function stoppedRecording(id: string): Promise<RecordingSummary | null> {
+  try {
+    const response = await fetch(`/api/recordings/${encodeURIComponent(id)}/stop`, { method: "POST" });
+    return response.ok ? await response.json() as RecordingSummary : null;
+  } catch {
+    return null;
+  }
+}
+
+/** End the recording in progress from the App itself, as the bar's Stop does. */
+export function stopRecording(): void {
+  void desktopBridge()?.recording?.askStop?.().catch(() => false);
+}
 
 /** Route the bar's result to the composer that started the recording. */
 export function listenForRecordingResults(): void {
@@ -98,8 +146,26 @@ export function listenForRecordingResults(): void {
   bridge.recording.onFinished((result) => {
     const { active, setActive, setPending } = useRecordingStore.getState();
     const composer = active && active.id === result.id ? active.composer : "focused";
+    const chat = active?.id === result.id ? active.chat : undefined;
     setActive(null);
-    if (result.summary) setPending(composer, result.summary);
+    void (async () => {
+      const summary = result.summary ?? (result.error && result.id ? await stoppedRecording(result.id) : null);
+      if (!summary) {
+        if (result.error) showToast(result.error, { tone: "error" });
+        return;
+      }
+      if (chat) {
+        if (!summary.steps) {
+          showToast(translateText("Nothing was done in the App's browser, so there is no recording.",
+            "没有在 App 的浏览器里进行操作，因此没有录制内容。"));
+          return;
+        }
+        // The page is in front: back to the chat the recording waits in.
+        const { openNewChat } = await import("@/lib/tabs/navigation/open-session");
+        openNewChat({ draft: chat });
+      }
+      setPending(composer, summary);
+    })();
   });
 }
 

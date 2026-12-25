@@ -8,9 +8,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.rbac import caller_tenant
 from openprogram.interfaces.server.routes.execution.sandboxes import (
     _authorize_any,
-    _caller_tenant,
     _json_body,
 )
 
@@ -61,7 +61,7 @@ def register(app: Any) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*", "sandboxes:read")
         if err is not None:
             return err
-        _ws, _org, unrestricted = _caller_tenant(actor)
+        _ws, _org, unrestricted, _principal = caller_tenant(actor)
         try:
             body = await _json_body(request)
         except Exception:
@@ -104,7 +104,7 @@ def register(app: Any) -> None:
         actor, err = _authorize_any(request, "executions:read", "read:*")
         if err is not None:
             return err
-        ws, _org, unrestricted = _caller_tenant(actor)
+        ws, _org, unrestricted, _principal = caller_tenant(actor)
 
         def _fetch() -> tuple[dict[str, Any] | None, bool]:
             from openprogram.runtime.jobs.subagent_envelope import get_envelope_tracker

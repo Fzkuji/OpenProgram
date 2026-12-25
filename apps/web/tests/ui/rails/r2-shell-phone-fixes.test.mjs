@@ -243,7 +243,8 @@ test("SHL2-03, 05, 07, 08, 10, 12, 14, 15, 16, 17 structural contracts", () => {
 
   // SHL2-15: RightSidebar orphan view fallback, timeline concentricity, agent-chart delimiter & focus ring.
   const rightSidebar = read("components/right-sidebar/right-sidebar.tsx");
-  assert.match(rightSidebar, /isNodeView && !nodeSelected \? VIEW_FILES : storedView/);
+  // The simple view leaves Activity out in the same expression.
+  assert.match(rightSidebar, /const view = \(isNodeView && !nodeSelected\) .+ \? VIEW_FILES : storedView/);
   const timelineCss = read("components/right-sidebar/context-commit-timeline/styles.module.css");
   assert.match(timelineCss, /\.popout\s*\{[^}]*padding:\s*4px;/);
   assert.match(timelineCss, /\.item\s*\{[^}]*border-radius:\s*var\(--radius-md\);/);

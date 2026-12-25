@@ -28,7 +28,6 @@
  * the server's echo lands.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LayoutGroup } from "framer-motion";
 import { ActivePillLayout } from "@/components/ui/active-pill";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { copyText } from "@/lib/clipboard";
@@ -141,18 +140,6 @@ function patchConv(id: string, fields: Partial<ConvSummary>) {
 function setFlags(id: string, fields: { pinned?: boolean; archived?: boolean; group?: string }) {
   patchConv(id, fields);
   wsSend({ action: "update_session_flags", session_id: id, ...fields });
-}
-
-// The endpoint answers with Content-Disposition: attachment and rides
-// the same session cookie as every other call, so pointing the browser
-// at it downloads the file — no fetch/blob dance needed.
-function exportSession(id: string, format: "md" | "html") {
-  const a = document.createElement("a");
-  a.href = `/api/sessions/${encodeURIComponent(id)}/export?format=${format}`;
-  a.download = `${id}.${format}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
 }
 
 // The chat takes a time between its new neighbours' (now, at the top),
@@ -349,7 +336,6 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         success ? t("sidebar.link_copied") : `${t("sidebar.link_copy_failed")} ${url}`,
       ));
     },
-    exportAs: exportSession,
     remove(id) {
       const title = conversationOf(id)?.title || t("sidebar.untitled");
       askToDelete(
@@ -568,6 +554,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         ? [...collapsedProjects].filter((other) => other !== id) : [...collapsedProjects, id]));
     },
     open: (id) => router.push(`/projects?project=${encodeURIComponent(id)}`),
+    openBoard: (id) => router.push(`/projects?project=${encodeURIComponent(id)}&tab=board`),
     // ＋ on a group header creates a distinct provisional chat and records
     // this project against that chat key until its chat_ack arrives. Never a
     // reused draft: that one may already belong to another project.
@@ -868,11 +855,10 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           window finds them under this element. */}
       <div ref={rowWindow.scopeRef} className="contents" data-carrying={carrying || undefined}>
         <ListContext.Provider value={listState}>
-          <LayoutGroup id="sidebar-sessions">
-            <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
-              {body}
-            </ActivePillLayout.Provider>
-          </LayoutGroup>
+          {/* No LayoutGroup: it draws every row's mark again each time one has faded. */}
+          <ActivePillLayout.Provider value={windowed ? "static" : "shared"}>
+            {body}
+          </ActivePillLayout.Provider>
         </ListContext.Provider>
       </div>
 

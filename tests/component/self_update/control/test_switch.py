@@ -21,6 +21,7 @@ from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions.impact import Impact
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.state.store.record import Record
+from tests.support.private_files import assert_owner_only
 
 OLD, NEW = "old-version", "new-version"
 BASE = "py3.12-" + "a" * 16
@@ -1077,7 +1078,7 @@ def test_a_worker_started_directly_gets_the_environment_the_last_one_had(machine
     monkeypatch.setenv("ANTHROPIC_API_KEY", "from-the-owner")
     monkeypatch.setenv("PYTHONHOME", "/not-for-a-worker")
     controller.save_worker_environment(store=machine.store)
-    assert (machine.store.root / controller.WORKER_ENVIRONMENT).stat().st_mode & 0o077 == 0
+    assert_owner_only(machine.store.root / controller.WORKER_ENVIRONMENT)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
 
     seen = {}

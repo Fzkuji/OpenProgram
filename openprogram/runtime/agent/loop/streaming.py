@@ -375,6 +375,20 @@ def _build_request_context(
     return request.model_copy(update={"messages": list(llm_messages)})
 
 
+def _with_backups(backups: list, fallbacks: list) -> list:
+    """Auto's backups, then the person's fallback models that are not among them."""
+    known = {(model.provider, model.id) for model in backups}
+    return [*backups, *(model for model in fallbacks if (model.provider, model.id) not in known)]
+
+
+def _keep_answering(config: AgentLoopConfig, final_message: AssistantMessage, tried: list) -> None:
+    """After a switch in a turn on Auto, its later requests start with the model that answered."""
+    if not config.backup_models or not final_message.failover or final_message.stop_reason in ("error", "aborted"):
+        return
+    answered = (final_message.provider, final_message.model)
+    config.answering_model = next((model for model in tried if (model.provider, model.id) == answered), None)
+
+
 def _compatible_fallback_models(
     config: AgentLoopConfig,
     context: AgentContext,
@@ -434,12 +448,18 @@ def _build_stream_dispatch(
     fn = stream_fn
 
     if fn is None:
+        from openprogram.models.providers.settings.fast import resolve_service_tier
         from openprogram.models.providers.streaming.stream import stream_simple_with_provider
 
         async def snapshot_stream(candidate, candidate_context, candidate_options):
             snapshot = dispatch_snapshots.get(id(candidate))
             if candidate is not config.model:
-                update = {"max_tokens": config.max_tokens}
+                # What the person set, as this model has it: the options were resolved for ``config.model``.
+                update = {
+                    "max_tokens": config.max_tokens,
+                    "reasoning": _reasoning_for(candidate, config.reasoning),
+                    "service_tier": resolve_service_tier(candidate, config.service_tier),
+                }
                 if (
                     getattr(candidate_options, "web_search", None)
                     and not getattr(snapshot, "supports_web_search", False)
@@ -460,19 +480,24 @@ def _build_stream_dispatch(
         try:
             import os as _os
             from openprogram.models.providers.failures.failover import (
+                another_pick_helps,
                 failover_stream_fn,
                 resolve_fallback_models,
+                should_failover,
             )
 
             fallbacks = _compatible_fallback_models(
                 config, context, structured_plan,
-                resolve_fallback_models(config.model),
+                [] if config.only_this_model
+                else _with_backups(config.backup_models, resolve_fallback_models(config.model)),
                 resolve_api_provider_snapshot,
                 dispatch_snapshots,
             )
             dispatch_models.extend(fallbacks)
             if fallbacks:
-                fn = failover_stream_fn(fn, fallbacks)
+                fn = failover_stream_fn(
+                    fn, fallbacks, switches=another_pick_helps if config.backup_models else should_failover,
+                    start=next((model for model in fallbacks if model is config.answering_model), None))
                 if _os.environ.get("OPENPROGRAM_DEBUG_PROVIDER", "").strip().lower() in ("1", "true", "yes"):
                     _log.info(
                         "provider failover candidates=%s",
@@ -491,9 +516,21 @@ def _build_stream_dispatch(
         )
     )
     assert fn is not None
-    if redaction_enabled():
+    if stream_fn is not None and redaction_enabled():
+        # The provider path of the other branch redacts by itself (stream.py).
         fn = redacting_stream_fn(fn)
     return fn, dispatch_models, dispatch_snapshots, provider_supports_idempotency_key
+
+
+def _reasoning_for(model: Any, effort: str | None) -> str | None:
+    """The effort the person set, as ``model`` takes it."""
+    from openprogram.models.providers.settings.thinking_spec import normalize_reasoning_level, off_wire_value
+    if effort not in ("off", "none"):
+        return normalize_reasoning_level(model, effort)
+    if getattr(model, "reasoning", False) and off_wire_value(
+            model.provider, model.id, getattr(model, "api", None)) is not None:
+        return "off"
+    return None
 
 
 async def _build_stream_options(
@@ -505,10 +542,6 @@ async def _build_stream_options(
 ):
     """Resolve credentials, structured output schema, reasoning level, and SimpleStreamOptions."""
     from openprogram.models.providers import SimpleStreamOptions
-    from openprogram.models.providers.settings.thinking_spec import (
-        normalize_reasoning_level,
-        off_wire_value,
-    )
 
     resolved_api_key = config.api_key
     if stream_fn is not None and config.get_api_key:
@@ -523,19 +556,8 @@ async def _build_stream_options(
             config.response_format, schema=structured_plan.provider_schema,
         )
 
-    if config.reasoning in ("off", "none"):
-        model = config.model
-        reasoning = (
-            "off"
-            if getattr(model, "reasoning", False)
-            and off_wire_value(model.provider, model.id, getattr(model, "api", None)) is not None
-            else None
-        )
-    else:
-        reasoning = normalize_reasoning_level(config.model, config.reasoning)
-
     return SimpleStreamOptions(
-        reasoning=reasoning,
+        reasoning=_reasoning_for(config.model, config.reasoning),
         thinking_budgets=config.thinking_budgets,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
@@ -1055,6 +1077,7 @@ async def _stream_in_conversation(
                         structured_plan=structured_plan, partial_message=partial_message,
                         added_partial=added_partial, anchor=anchor,
                     )
+                    _keep_answering(config, final_msg, dispatch_models)
                     if (
                         cached_hit is None
                         and cache_ctx is not None

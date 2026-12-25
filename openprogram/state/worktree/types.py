@@ -131,6 +131,12 @@ class Worktree:
     # Both empty when no .worktreeinclude exists in source_repo.
     include_synced: list[str] = field(default_factory=list)
     include_failed: list[str] = field(default_factory=list)
+    # The files and folders Git ignores that were in it when it was removed, and
+    # where they are now: ``trash``, or the folder of the worktree, which then stayed.
+    results: list[str] = field(default_factory=list)
+    results_at: Optional[str] = None
+    # Those of ``results`` that are in the trash although the folder stayed: moving the next one failed.
+    results_in_trash: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

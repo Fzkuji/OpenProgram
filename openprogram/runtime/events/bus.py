@@ -44,7 +44,7 @@ from openprogram.state.standalone import is_standalone_run
 
 from openprogram.host._platform.asyncio import run_in_background
 from openprogram.runtime.events.event_log import log_event as _log_event
-from openprogram.runtime.events.registry import EVENTS
+from openprogram.runtime.events.registry import CONTINUES, EVENTS
 
 _log = logging.getLogger(__name__)
 
@@ -270,7 +270,8 @@ class EventBus:
         (lower ``priority`` runs first; equal priority preserves registration
         order) inside ``emit_gate``; return ``None`` to allow, a reason
         string to deny. When ``fail_closed=True``, exceptions, budget
-        timeouts, and re-entrant skips deny instead of allowing.
+        timeouts, and re-entrant skips deny instead of allowing; it has no
+        effect on an event of ``registry.CONTINUES``.
         Returns an unregister function."""
         with self._lock:
             seq = self._reg_seq
@@ -338,7 +339,7 @@ class EventBus:
         with self._lock:
             gates = list(self._gates.get(event.type, []))
             gate_names = dict(self._gate_names)
-            gate_fail_closed = dict(self._gate_fail_closed)
+            gate_fail_closed = {} if event.type in CONTINUES else dict(self._gate_fail_closed)
         active: set[str] = getattr(self._gate_active, "types", None) or set()
         self._gate_active.types = active
         if event.type in active:
@@ -413,7 +414,7 @@ class EventBus:
         with self._lock:
             gates = list(self._gates.get(event.type, []))
             gate_names = dict(self._gate_names)
-            gate_fail_closed = dict(self._gate_fail_closed)
+            gate_fail_closed = {} if event.type in CONTINUES else dict(self._gate_fail_closed)
         if not gates:
             return self._finalize_gate_outcome(
                 event, reasons=[], sources=[], gate_count=0, started=time.monotonic(),

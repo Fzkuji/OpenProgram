@@ -75,6 +75,14 @@ from typing import Any
 from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from openprogram.host._platform.lean_imports import on_use
+
+# Few agents ask for these, so the Worker does not load them to open its port.
+audio = on_use("openprogram.models.gateway.audio")
+media = on_use("openprogram.models.gateway.media")
+videos = on_use("openprogram.models.gateway.videos")
+openmausbot = on_use("openprogram.models.gateway.agents.openmausbot")
+
 _log = logging.getLogger(__name__)
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
@@ -156,13 +164,11 @@ def _anthropic_model(entry: dict[str, Any]) -> dict[str, Any]:
 def register(app) -> None:
     from openprogram.models.gateway import (
         agy_subagent,
-        audio,
         chat_completions,
         claude_subagent,
         compact,
         desktop,
         gemini,
-        media,
         messages,
         model_information,
         ollama,
@@ -171,14 +177,13 @@ def register(app) -> None:
         responses_ws,
         science,
         self_proof,
-        videos,
         web_search,
     )
     from openprogram.models.gateway.claude_plan import plan as claude_plan, warm as claude_plan_warm
     from openprogram.models.gateway.codex import app as codex_app, beside as codex_beside
-    from openprogram.models.gateway.agents import openmausbot
     from openprogram.models.gateway.attribution import with_clone
     from openprogram.models.gateway.conversion import GatewayError, level_in
+    from openprogram.models.gateway.masking import decoded, masked
     from openprogram.models.gateway.stream import UpstreamCall
 
     # the Claude plan's windows started as they reset, where a row asks (claude_plan_warm.py)
@@ -200,8 +205,7 @@ def register(app) -> None:
         try:
             moved = compact_to(agent, request.headers, context, model)
             # masked before it is routed, with request redaction on (masking.py)
-            from openprogram.models.gateway.masking import masked
-            context, vault = await masked(context)
+            context, vault = await masked(context, agent)
             # each request's way kept in the routing trace (trace.py)
             call = await gateway_trace.open_traced(request.headers, agent, moved, options, lambda: UpstreamCall.open(
                 moved, context, options, harness=agent, level_asked=level_asked, vault=vault))
@@ -395,10 +399,7 @@ def register(app) -> None:
         return _error("openai", GatewayError(401, "unauthorized", "Codex isn't signed in to ChatGPT"))
 
     async def _beside_relay(request: Request, rest: str, body: bytes, sign) -> Response:
-        if sign is None:
-            upstream = await codex_beside.relay_turn(request.method, rest, request.url.query, request.headers, body)
-        else:
-            upstream = await codex_beside.relay(request.method, rest, request.url.query, request.headers, body, sign)
+        upstream = await codex_beside.relay_masked(request.method, rest, request.url.query, request.headers, body, sign)
         kind = upstream.headers.pop("content-type", None)
         return StreamingResponse(upstream.body, status_code=upstream.status, headers=upstream.headers,
                                  media_type=kind)
@@ -418,7 +419,7 @@ def register(app) -> None:
             body = await request.body()
             if request.method == "POST" and rest in ("/responses", "/responses/compact"):
                 try:
-                    data = json.loads(codex_beside.decoded(body, request.headers.get("content-encoding") or ""))
+                    data = json.loads(decoded(body, request.headers.get("content-encoding") or ""))
                 except (ValueError, OSError) as exc:
                     raise GatewayError(400, "invalid_request", f"the request body is not JSON: {exc}") from exc
                 model = data.get("model") if isinstance(data, dict) else None
@@ -427,8 +428,8 @@ def register(app) -> None:
                     if rest == "/responses":
                         return await serve_responses(request, data)
                     return await serve_compact(request, data)
-                # one of ChatGPT's own: on to OpenAI as Codex sent it, on
-                # Codex's accounts in turn (codex_beside.relay_turn)
+                # one of ChatGPT's own: on to OpenAI as Codex sent it but for
+                # its secrets, on Codex's accounts in turn (codex_beside.relay_masked)
                 end = codex_app.note_request("codex")
                 try:
                     reply = await _beside_relay(request, rest, body, None)
@@ -481,7 +482,7 @@ def register(app) -> None:
         async def relay(body: dict[str, Any]):
             # a turn on one of ChatGPT's own models goes on as Codex's POST would
             send = {**headers, "content-type": "application/json", "accept": "text/event-stream"}
-            return await codex_beside.relay_turn("POST", "/responses", "", send, json.dumps(body).encode("utf-8"))
+            return await codex_beside.relay_masked("POST", "/responses", "", send, json.dumps(body).encode("utf-8"))
         await responses_ws.serve(websocket, "codex", relay=relay)
 
     @app.post("/gateway/openai/v1/chat/completions")
@@ -775,8 +776,7 @@ def register(app) -> None:
                 return JSONResponse(loaded)
             model, context, options = parsed
             agent = _agent(request, "ollama")
-            from openprogram.models.gateway.masking import masked
-            context, vault = await masked(context)
+            context, vault = await masked(context, agent)
             call = await gateway_trace.open_traced(request.headers, agent, model, options, lambda: UpstreamCall.open(
                 model, context, options, harness=agent, vault=vault))
             if stream:

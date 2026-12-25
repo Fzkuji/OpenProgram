@@ -7,6 +7,9 @@ const path = require("node:path");
 
 const WORKER_PID_FILE = "worker.pid";
 const WORKER_LOCK_FILE = "worker.lock";
+// The request of a backup restore while a worker carries it out, before it
+// answers (openprogram/operations/backup_requests.py, RUNNING_FILE).
+const RESTORE_FILE = ".restore-running.json";
 
 function defaultProcessAlive(pid) {
   try {
@@ -164,6 +167,23 @@ const HUNG_WORKER_MS = 10 * 60_000;
 /** How long it may be silent before the wait page says so and offers a restart. */
 const SILENT_NOTICE_MS = 20_000;
 
+/** A restore that has not got further for this long no longer holds back the restart of its worker. */
+const RESTORE_MAX_MS = 2 * 60 * 60_000;
+
+/**
+ * Whether the live worker process `workerPid` restores a backup. It answers
+ * nothing until that is done, which takes minutes for a large profile, and
+ * ending it reverses the restore.
+ */
+function restoreRunning(stateDir, workerPid, now = Date.now()) {
+  if (!stateDir || workerPid === null) return false;
+  try {
+    return now - fs.statSync(path.join(stateDir, RESTORE_FILE)).mtimeMs < RESTORE_MAX_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether an outage of `unreachableMs` may still end on its own. */
 function workerMayStillAnswer({ workerAlive = false, unreachableMs = 0 } = {}) {
   return Boolean(workerAlive) && unreachableMs < HUNG_WORKER_MS;
@@ -171,11 +191,14 @@ function workerMayStillAnswer({ workerAlive = false, unreachableMs = 0 } = {}) {
 
 module.exports = {
   HUNG_WORKER_MS,
+  RESTORE_FILE,
+  RESTORE_MAX_MS,
   SILENT_NOTICE_MS,
   WORKER_LOCK_FILE,
   WORKER_PID_FILE,
   hasServedWorkerPid,
   liveWorkerPid,
+  restoreRunning,
   workerMayStillAnswer,
   probeLocalHealth,
   startupProbePlan,

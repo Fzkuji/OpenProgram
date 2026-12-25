@@ -132,6 +132,7 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                                    "tool": getattr(ev, "tool_name", "?"),
                                    "tool_call_id": getattr(ev, "tool_call_id", None),
                                    "text": said["text"],
+                                   **({"text_zh": said["text_zh"]} if isinstance(said.get("text_zh"), str) else {}),
                                    "progress": said.get("progress"),
                                    "total": said.get("total")}},
             }

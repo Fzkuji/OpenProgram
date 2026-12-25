@@ -22,14 +22,14 @@ const { createElement } = await import("react");
 const { default: QuickEntryPage } = await import("../../app/menu-overlay/quick-entry/page.tsx");
 
 /** The page with a main process that answers each submission when told to. */
-async function openBox() {
+async function openBox(context = null) {
   const submissions = [];
   let show;
   window.openprogramDesktop = {
     quickEntry: {
-      getContext: async () => null,
+      getContext: async () => context,
       onShow: (listener) => { show = listener; return () => {}; },
-      submit: (payload) => new Promise((resolve) => { submissions.push({ text: payload.text, answer: resolve }); }),
+      submit: (payload) => new Promise((resolve) => { submissions.push({ text: payload.text, payload, answer: resolve }); }),
       resize() {}, close() {},
     },
   };
@@ -38,6 +38,7 @@ async function openBox() {
   const props = (node) => node[Object.keys(node).find((key) => key.startsWith("__reactProps"))];
   return {
     submissions,
+    click: (label) => view.act(() => props(view.container.querySelector(`button[aria-label="${label}"]`)).onClick()),
     text: () => props(box()).value,
     type: (value) => view.act(() => props(box()).onChange({ target: { value } })),
     send: () => view.act(() => props(box()).onKeyDown({ key: "Enter", nativeEvent: {}, preventDefault() {} })),
@@ -104,5 +105,22 @@ test("an earlier answer does not end a later submission", async () => {
   assert.equal(box.submissions.length, 2, "the second is still on its way");
   await box.answer(1, true);
   assert.equal(box.text(), "");
+  await box.close();
+});
+
+test("the front window goes along with its selected text, and with its picture when asked for", async () => {
+  const context = { appName: "Notepad", windowTitle: "notes.txt", windowId: 42, selection: "marked" };
+  const box = await openBox(context);
+  await box.type("explain");
+  await box.click("Send a picture of this window");
+  await box.send();
+  assert.deepEqual(box.submissions[0].payload.appContext, context);
+  assert.equal(box.submissions[0].payload.includePicture, true);
+  await box.answer(0, false);
+  await box.click("Leave out the selected text");
+  await box.click("Send a picture of this window");
+  await box.send();
+  assert.equal(box.submissions[1].payload.appContext.selection, undefined);
+  assert.equal(box.submissions[1].payload.includePicture, false);
   await box.close();
 });

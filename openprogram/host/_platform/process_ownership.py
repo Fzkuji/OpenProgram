@@ -1,13 +1,10 @@
 """Platform process ownership."""
 from __future__ import annotations
-import logging
 import functools as _functools
 import os as _os
 import signal as _signal
 import subprocess as _subprocess
 import sys as _sys
-
-_log = logging.getLogger(__name__)
 
 
 def no_window_creation_flags() -> int:
@@ -124,7 +121,9 @@ class ProcessTreeOwner:
         try:
             self.terminate()
         except BaseException:
-            _log.debug("process tree release in __del__ failed", exc_info=True)
+            import logging     # not at the top: a supervisor loads no more than it needs
+
+            logging.getLogger(__name__).debug("process tree release in __del__ failed", exc_info=True)
 
     def popen(self, *args, **kwargs) -> _subprocess.Popen:
         """Start and take ownership of one process tree."""
@@ -403,15 +402,19 @@ def run_with_deadline(args, *, timeout, input=None, check=False, terminal=False,
     user can answer its prompts, such as the one for the passphrase of an SSH
     key. On POSIX a command always runs there. On Windows any other command
     has a console nobody sees, so git and ssh are told not to prompt there.
+    Without ``terminal`` no credential manager opens a sign-in window either.
 
     A git command that only reads takes no lock, and one that is ended leaves
     no lock file behind: on POSIX it gets a moment to delete its own.
     """
     import time
-    from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS, is_git, let_git_end, remove_locks_left_by
+    from openprogram.host._platform.git_locks import (
+        NO_SIGN_IN_WINDOW, READ_WITHOUT_LOCKS, is_git, let_git_end, remove_locks_left_by)
 
     popen = {"stdout": _subprocess.PIPE, "stderr": _subprocess.PIPE, **popen}
     env = popen["env"] = {**(_os.environ if popen.get("env") is None else popen["env"]), **READ_WITHOUT_LOCKS}
+    if not terminal:
+        env.update(NO_SIGN_IN_WINDOW)
     if _sys.platform != "win32":
         if not is_git(args):
             return _subprocess.run(args, input=input, timeout=timeout, check=check, **popen)

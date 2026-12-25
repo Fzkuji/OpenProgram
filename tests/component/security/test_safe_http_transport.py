@@ -666,3 +666,24 @@ def test_async_public_consumer_ignores_an_unrelated_configured_exception():
     error = asyncio.run(exercise())
     assert error.reason == "NON_GLOBAL_ADDRESS"
     assert calls == [("safe.test", 80)]
+
+
+def test_a_prepared_request_is_sent_with_the_sign_in_of_the_client(http_server):
+    """The MCP SDK sends prepared requests and names no ``auth``."""
+    url = f"http://safe.test:{http_server.port}/resource"
+    signed = []
+
+    class SignIn(httpx.Auth):
+        def auth_flow(self, request):
+            signed.append(str(request.url))
+            yield request
+
+    options = {"configured_origin": url, "security": _security(lambda _hostname, _port: ("127.0.0.1",))}
+
+    async def exercise():
+        async with SafeAsyncClient(AsyncManagedHTTPTransport("runtime.local_probe", **options)) as client:
+            client.auth = SignIn()
+            await client.send(client.build_request("GET", url), follow_redirects=False)
+
+    anyio.run(exercise)
+    assert signed == [url]

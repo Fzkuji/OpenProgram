@@ -437,3 +437,30 @@ def test_optional_office_consent_cancel_retry_and_open(office_window):
     expect(page.locator('[data-office-editor]')).to_have_attribute('aria-busy', 'false', timeout=45000)
     assert len(attempts) == 2
     assert not errors
+
+
+@pytest.mark.parametrize("extension, place", [("docx", "p1"), ("xlsx", "A2"), ("pptx", "slide1")])
+def test_what_is_selected_in_the_editor_is_found_in_the_file(office_window, extension, place):
+    """The functions the plugin calls are those of the real editor (office_editor/selection/selection.js)."""
+    from playwright.sync_api import expect
+    page, origin, _, errors = office_window
+    page.goto(origin + f"/?file=baseline.{extension}")
+    host = page.locator('[data-office-editor]')
+    expect(host).to_be_visible(timeout=45000)
+    expect(host).to_have_attribute("aria-busy", "false", timeout=45000)
+    bounds = host.bounding_box()
+    # The page of a document, the second row of a sheet, the title of a slide.
+    across, down = {"docx": (bounds["width"] / 2, 300), "xlsx": (140, 155), "pptx": (bounds["width"] / 2, bounds["height"] / 2)}[extension]
+    page.mouse.click(bounds["x"] + across, bounds["y"] + down)
+    if extension == "docx":
+        page.keyboard.press("ControlOrMeta+A")
+    with page.expect_response(lambda response: "/api/documents/office-place" in response.url, timeout=20000) as answered:
+        page.get_by_role("button", name="Ask for a change", exact=True).click()
+    told, found = answered.value.request.post_data_json, answered.value.json()
+    assert told["touched"], told
+    first = found["places"][0]
+    assert first.get("range", first.get("place", "")).startswith(place), (told, found)
+    if extension != "pptx":
+        assert found["certain"], (told, found)
+        expect(page.get_by_placeholder("What should change?")).to_be_visible()
+    assert errors == []

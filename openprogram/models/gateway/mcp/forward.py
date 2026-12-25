@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import logging
 import time
 from typing import Any, Optional
@@ -66,6 +65,9 @@ _HOP = frozenset({
     "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip",
     "origin",
 })
+#: Microsoft Entra ID refuses a request that names a resource beside a scope.
+_NO_RESOURCE_HOSTS = frozenset({"login.microsoftonline.com", "login.microsoftonline.us",
+                                "login.partner.microsoftonline.cn"})
 #: Token endpoint errors that mean the refresh token, or the client it was
 #: given to, won't be taken again (magpie ``dead``).
 _DEAD_CODES = frozenset({"invalid_grant", "invalid_client", "bad_refresh_token", "incorrect_client_credentials"})
@@ -97,11 +99,7 @@ def _storage(name: str):
 
 def _stored(name: str) -> dict[str, Any]:
     """The server's token file as it is now; ``{}`` for none."""
-    try:
-        data = json.loads(_storage(name).path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return _storage(name).stored()
 
 
 def _host(url: Any) -> str:
@@ -234,7 +232,9 @@ def rejected(name: str, access: str) -> None:
 
 
 async def _renew(name: str, cfg: Any, still, *, good: bool) -> str:
-    async with _lock(name):
+    # The first lock is for this loop's requests, the second for the MCP
+    # client and the worker's periodic renewal, which renew the same sign-in.
+    async with _lock(name), _storage(name).renewing():
         data = _stored(name)
         if not _signed_in_to(cfg, data):
             raise _expired(name)
@@ -260,6 +260,9 @@ async def _renew(name: str, cfg: Any, still, *, good: bool) -> str:
             _cool(name, retry_after, status // 100 == 5)
             return _waiting(name, data, good)
         if code in _DEAD_CODES or status == 401:
+            data = _stored(name)
+            if _access(data) != access and _signed_in_to(cfg, data):
+                return _access(data)  # another process renewed it with the same refresh token
             _dead[name] = access
             raise _expired(name)
         if status != 200 or not isinstance(answer, dict) or not answer.get("access_token"):
@@ -317,9 +320,9 @@ async def _token_request(cfg: Any, data: dict[str, Any]) -> tuple[int, Any, floa
         if secret:
             form["client_secret"] = str(secret)
     resource = _resource(data)
-    if resource:
-        form["resource"] = resource
     endpoint = _token_endpoint(cfg, data)
+    if resource and _host(endpoint) not in _NO_RESOURCE_HOSTS:
+        form["resource"] = resource
     async with _client(endpoint, same_host=_host(endpoint) == _host(cfg.url)) as client:
         reply = await client.post(endpoint, data=form, headers=headers)
         status = reply.status_code
@@ -350,12 +353,15 @@ def _client(url: str, *, same_host: bool = True, stream: bool = False):
     """A client for ``url``'s origin alone, as OpenProgram's MCP client
     reaches the server: a server at a private address the user set up is
     reached, and a redirect to another origin is refused, so the token
-    stays with the server's own host."""
+    stays with the server's own host. An authorization server on another
+    host is public (``same_host`` False)."""
     import httpx
 
-    from openprogram.host.security.safe_http import configured_safe_async_client
+    from openprogram.host.security.safe_http import configured_safe_async_client, safe_async_client
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
-    exception = OwnerURLException(consumer=CONSUMER, origin=normalize_origin(url)) if same_host else None
+    if not same_host:
+        return safe_async_client("mcp.oauth.sign_in", timeout=30.0)
+    exception = OwnerURLException(consumer=CONSUMER, origin=normalize_origin(url))
     timeout = httpx.Timeout(None if stream else 300.0, connect=30.0)
     return configured_safe_async_client(CONSUMER, url, owner_exception=exception, timeout=timeout,
                                         overall_timeout=24 * 3600.0 if stream else 600.0)

@@ -1,6 +1,8 @@
 """``openprogram remote-access <verb>`` CLI commands."""
 from __future__ import annotations
 
+import math
+import time
 from typing import Any
 
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
@@ -8,6 +10,7 @@ from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 def _offline_status() -> dict[str, Any]:
     from openprogram.host.security import remote_access as ways
+    from openprogram.host.security import ways_in
     from openprogram.interfaces.server import lan_listener
     from openprogram.operations.worker.lifecycle import resolve_worker_port
 
@@ -22,6 +25,7 @@ def _offline_status() -> dict[str, Any]:
             "configured": ways.anywhere_configured(),
             **ways.anywhere.status(),
         },
+        "own": ways_in.own_configured(),
     }
 
 
@@ -35,8 +39,18 @@ def _print_status(payload: dict[str, Any], *, as_json: bool) -> int:
     if lan.get("warning"):
         print(f"LAN warning:      {lan['warning']}")
     print(f"Anywhere:         state={anyw.get('state') or ('configured' if anyw.get('configured') else 'off')}  address={anyw.get('address') or '-'}")
+    expires = anyw.get("expires")
+    days = max(0, math.ceil((expires - time.time()) / 86400)) if expires else None
+    if days is not None and days <= 14:
+        print(f"Anywhere stops in {days} day{'' if days == 1 else 's'}. Sign in again." if days
+              else "Anywhere has stopped: the sign-in to Tailscale ran out. Sign in again.")
     if anyw.get("login_url"):
         print(f"Login URL:        {anyw['login_url']}")
+    if (anyw.get("on") or anyw.get("configured")) and not lan.get("on"):
+        print("Switch on Same Wi-Fi too, so your devices still work at home if Tailscale is unavailable: "
+              "openprogram remote-access set --lan on")
+    if payload.get("own"):
+        print(f"Own address:      {', '.join(payload['own'])}")
     if payload.get("worker_running") is False:
         print("(Worker is not running; changes take effect on next worker start.)")
     return 0

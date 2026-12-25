@@ -406,6 +406,7 @@ def _write_worker_pid(state: Path, pid: int) -> None:
     (state / "worker.pid").write_text(f"{pid}\n")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no signal to ask a worker with (test_versions_tool_windows.py)")
 def test_use_gives_a_worker_time_to_checkpoint(layout, line, tmp_path):
     _, commits = line
     versions_of(layout, commits, 2, 4)
@@ -431,6 +432,7 @@ def test_use_gives_a_worker_time_to_checkpoint(layout, line, tmp_path):
     assert "moved from v4 to v2" in layout.recovery_log.read_text()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no signal to ask a worker with (test_versions_tool_windows.py)")
 def test_use_does_not_wait_forever_for_a_broken_worker(layout, line, monkeypatch):
     _, commits = line
     versions_of(layout, commits, 2, 4)

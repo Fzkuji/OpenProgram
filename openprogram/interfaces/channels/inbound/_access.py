@@ -54,6 +54,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.channels.inbound._room import (
     GROUP_USER_KEYS,
     clear_room_users,
@@ -289,10 +290,13 @@ def decide_inbound_sender(
         _save(channel, account_id, data)
 
     reply = (
-        "This bot only talks to approved contacts.\n"
-        f"Your pairing code: {row['code']}\n"
-        "Ask the owner to approve you on their machine:\n"
-        f"  openprogram channels access approve {channel} {row['code']}"
+        tr("This bot only talks to approved contacts.\n"
+           f"Your pairing code: {row['code']}\n"
+           "Ask the owner to approve you on their machine:\n",
+           "这个机器人只回应已批准的联系人。\n"
+           f"你的配对码：{row['code']}\n"
+           "请主人在自己的电脑上批准你：\n")
+        + f"  openprogram channels access approve {channel} {row['code']}"
         + _id_flag(account_id)
     )
     return _decision(False, "unpaired", "PAIRING_REQUIRED", reply)

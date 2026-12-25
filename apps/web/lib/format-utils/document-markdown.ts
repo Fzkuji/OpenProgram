@@ -16,8 +16,10 @@ function escapeHtml(value: string): string {
  *  images follow the document URL policy, footnotes are GFM's, and fenced
  *  code is a code card (mermaid ones become diagrams). `obsidian` adds
  *  Obsidian's reading-view syntax (highlights, tags, comments, block IDs,
- *  wikilinks) for file previews; callouts come with proseMarkdown. */
-export function createDocumentMarkdown(resolveImage?: (src: string) => string | null, obsidian = false): Marked {
+ *  wikilinks) for file previews; callouts come with proseMarkdown. Without
+ *  `remoteImages` an image of another site is a link to it: loading it would
+ *  tell that site who reads the text, and when. */
+export function createDocumentMarkdown(resolveImage?: (src: string) => string | null, obsidian = false, remoteImages = true): Marked {
   const headings = new Set<string>();
   // Its types name the workspace root's older `marked`.
   return new Marked(...proseMarkdown, mathMarkdown, markedFootnote({ backRefLabel: "Back to reference" }) as unknown as MarkedExtension, {
@@ -51,6 +53,7 @@ export function createDocumentMarkdown(resolveImage?: (src: string) => string | 
           : destination.kind === "local" ? resolveImage?.(destination.href) : null;
         const alt = decodeHTMLAttribute(this.parser.parseInline(token.tokens, this.parser.textRenderer));
         if (!src) return escapeHtml(alt);
+        if (!remoteImages && destination.kind === "external") return `<a href="${escapeHtml(src)}">${escapeHtml(alt || src)}</a>`;
         const title = token.title ? ` title="${escapeHtml(decodeHTMLAttribute(token.title))}"` : "";
         return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${title}>`;
       },

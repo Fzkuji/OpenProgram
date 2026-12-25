@@ -11,6 +11,7 @@
 <tr><th scope="row">产品运行时</th><td>薄壳 + seed。macOS 没有签名或更新密钥时：平台归档 + Electron</td><td>平台归档</td><td>相同能力 + 开发覆盖层</td></tr>
 <tr><th scope="row">系统 Python、Node.js</th><td>不需要</td><td>不需要</td><td>需要工具链</td></tr>
 <tr><th scope="row">Git</th><td>内置、固定版本，排在 <code translate="no">PATH</code> 最前</td><td>相同</td><td>需要系统 Git</td></tr>
+<tr><th scope="row">ripgrep</th><td>来自锁定的 <code translate="no">ripgrep-bin</code> wheel（由 <a href="https://github.com/Bing-su/pip-binary-factory">pip-binary-factory</a> 从 BurntSushi 的源码构建，下载约 2 MB）。电脑没有 <code translate="no">rg</code> 时供 <code translate="no">grep</code> 和 <code translate="no">glob</code> 使用。命令也按名称找到它：<code translate="no">PATH</code> 末尾是 <code translate="no">cache/commands</code>，里面只有这个程序的副本，因为程序文件夹还装着运行时的 Python</td><td>相同</td><td>相同，由锁定的环境安装</td></tr>
 <tr><th scope="row">升级目标</th><td>已发布的运行时</td><td>同左</td><td>明确的 Git ref</td></tr>
 <tr><th scope="row">渠道</th><td><code translate="no">stable</code></td><td><code translate="no">stable</code></td><td><code translate="no">dev</code></td></tr>
 </tbody>
@@ -155,7 +156,7 @@
 <tr><th scope="row">开发</th><td>同一命令对明确的 ref 拉取、构建、探测和重启</td></tr>
 <tr><th scope="row">Program</th><td>在独立环境迁移；失败只禁用该 Program</td></tr>
 <tr><th scope="row">移除桌面</th><td>删除 <code translate="no">OpenProgram.app</code>；Windows 上在已安装的应用中卸载；<code translate="no">apt remove openprogram-desktop</code>；删除 AppImage</td></tr>
-<tr><th scope="row">卸载 CLI</th><td>macOS、Linux：<code translate="no">~/.local/bin/openprogram</code> 和 <code translate="no">~/.openprogram/runtime/cli</code>。Windows：<code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> 和 <code translate="no">%USERPROFILE%\.openprogram\runtime\cli</code></td></tr>
+<tr><th scope="row">卸载 CLI</th><td><code translate="no">openprogram uninstall</code>，它移除：macOS、Linux 上的 <code translate="no">~/.local/bin/openprogram</code> 和 <code translate="no">~/.openprogram/runtime/cli</code>，Windows 上的 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code> 和 <code translate="no">%USERPROFILE%\.openprogram\runtime\cli</code></td></tr>
 <tr><th scope="row">删除数据</th><td>只有明确清除 <code translate="no">~/.openprogram</code></td></tr>
 </tbody>
 </table>

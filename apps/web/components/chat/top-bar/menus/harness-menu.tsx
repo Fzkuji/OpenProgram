@@ -5,7 +5,8 @@
  * engine this conversation's turns run in. OpenProgram is its own engine
  * (the default); an outside agent (Codex) runs the model, tools and
  * approvals itself. A harness not installed or not signed in on the
- * conversation's machine is listed disabled with the reason.
+ * conversation's machine is listed with the reason, and its row opens the
+ * commands to run there where they are known (harness-setup-dialog.tsx).
  *
  * The model, effort, Agent and permission chips follow the chosen harness:
  * `useHarness()` is what they read. With Codex the Agent chip lists Codex's
@@ -13,7 +14,7 @@
  * config.toml, and personalities for a model that takes one.
  */
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   DropdownMenu,
@@ -28,6 +29,8 @@ import { MenuRow } from "@/components/ui/menu/menu-parts";
 import {
   GROUP_LABEL,
   MENU_ITEM_STATES,
+  MENU_NOTE,
+  MENU_NOTE_ERROR,
   MENU_PANEL,
   MENU_SEPARATOR,
   itemCls,
@@ -41,17 +44,25 @@ import {
   OPENPROGRAM_HARNESS,
   agentChoices,
   agentName,
+  canEdit,
+  canSetUp,
   defaultModel,
+  editAddress,
+  harnessNeeds,
   harnessOf,
+  isAddedAgent,
+  machineProblem,
   unavailable,
   type Harness,
 } from "@/lib/models/harnesses";
-import { harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
+import { checkHarness, harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
 import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
 import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 
+import { openHarnessSetup } from "@/components/chat/composer/harness-sign-in/harness-setup-store";
 import { useBoundChat } from "../bound-chat";
+import { useProjectMachine, type ProjectMachine } from "../use-project-machine";
 import { BotIcon } from "@/components/animated-icons";
 import { AgentMark } from "../chips/model-mark";
 
@@ -66,31 +77,51 @@ export interface HarnessState {
   harness: string | null;
   /** The harness's agent choice, or null for its default. */
   agent: string | null;
-  /** The listing of the conversation's machine (once read). */
+  /** The listing of the conversation's machine, as a menu last read it. */
   harnesses: Harness[] | undefined;
   /** The chosen harness's entry in that listing. */
   entry: Harness | undefined;
+  /** The WSL distribution or SSH host of the chat's project, where the listed harnesses are. */
+  machine: ProjectMachine | null;
+  /** The list is being read from that machine for the first time. */
+  reading: boolean;
+  /** The chat runs in an agent the person added that is not there any more. */
+  removed: boolean;
+  /** Why that machine's list could not be read (`machineProblem` says it). */
+  error?: unknown;
   provider?: string;
   model?: string;
 }
 
 const liveRefreshedLocalHarnesses = new Set<string>();
 
-/** The pane's harness. `read` asks the conversation's machine for its
- *  harnesses (a menu opening, or a harness in use whose models are named). */
+/** The pane's harness. `read` (a menu opening) asks the conversation's machine for
+ *  its harnesses, which starts each; without it only the harness in use is asked,
+ *  whose models are named. */
 export function useHarness(read = false): HarnessState {
   const { sessionId } = useBoundChat();
+  const machine = useProjectMachine();
+  // A connected computer's own conversation, or one whose project is on a machine of this computer's.
   const machineId = useSessionStore((s) => {
     const conv = sessionId ? (s.conversations[sessionId] as { machine_id?: string | null } | undefined) : undefined;
     return conv?.machine_id ?? null;
-  });
+  }) ?? machine?.id ?? null;
   const chat = useSessionAgentSettings().chat;
   const harness = chat?.harness ?? harnessOf(chat?.provider);
   const cached = machineId ? undefined : readCachedLocalHarnesses();
-  const { data, refetch } = useQuery({
+  // What a chat's own agent needs is asked again once: it may have been set up since the listing was kept.
+  const cachedEntry = harness ? cached?.find((h) => h.id === harness) : undefined;
+  const recheck = read ? !!cached : !!cachedEntry && (!!cachedEntry.signIn || !!harnessNeeds(cachedEntry));
+  // A machine that did not answer, or an agent that was not there, can be there the next time the menu opens.
+  const staleTime = (query: { state: { data?: Harness[] } }) => (
+    machine && query.state.data?.some((h) => h.error === "unreachable" || canSetUp(h)) ? 10_000 : 5 * 60_000);
+  // Another machine's answer about itself is not asked for again and again.
+  const retry = machine ? { retry: false } : {};
+  const listing = useQuery({
     queryKey: harnessQueryKey(machineId),
-    queryFn: async () => {
-      const rows = await listHarnesses(sessionId);
+    queryFn: async ({ client }) => {
+      const rows = await listHarnesses(sessionId, machine?.projectId);
+      if (harness) client.setQueryData(harnessQueryKey(machineId, harness), rows.filter((h) => h.id === harness));
       if (!machineId) {
         writeCachedLocalHarnesses(rows);
         liveRefreshedLocalHarnesses.add("");
@@ -100,20 +131,45 @@ export function useHarness(read = false): HarnessState {
     ...(machineId || !cached
       ? {}
       : { initialData: cached }),
-    enabled: read || !!harness,
-    staleTime: 5 * 60_000,
+    enabled: read,
+    subscribed: read,
+    staleTime,
+    ...retry,
   });
+  const own = useQuery({
+    queryKey: harnessQueryKey(machineId, harness ?? OPENPROGRAM_HARNESS),
+    queryFn: async () => {
+      const rows = await listHarnesses(sessionId, machine?.projectId, harness ?? undefined);
+      const kept = machineId ? undefined : readCachedLocalHarnesses();
+      if (kept) writeCachedLocalHarnesses(cachedEntry ? kept.flatMap((h) => (h.id === harness ? rows : [h])) : [...kept, ...rows]);
+      return rows;
+    },
+    ...(cachedEntry ? { initialData: [cachedEntry] } : {}),
+    enabled: !read && !!harness,
+    staleTime,
+    ...retry,
+  });
+  const { refetch } = read ? listing : own;
   useEffect(() => {
-    if (!read || machineId || !cached) return;
-    if (liveRefreshedLocalHarnesses.has("")) return;
-    liveRefreshedLocalHarnesses.add("");
+    const asked = read ? "" : harness ?? "";
+    if (!recheck || liveRefreshedLocalHarnesses.has(asked)) return;
+    liveRefreshedLocalHarnesses.add(asked);
     void refetch();
-  }, [read, machineId, cached, refetch]);
+  }, [recheck, read, harness, refetch]);
+  // Of the two readings the later one says how the harness in use is; what reads no list follows its own.
+  const latest = (!read && harness) || Math.max(own.dataUpdatedAt, own.errorUpdatedAt) > Math.max(listing.dataUpdatedAt, listing.errorUpdatedAt) ? own : listing;
+  const { data, error, isFetching } = latest;
+  const entry = harness ? data?.find((h) => h.id === harness) : undefined;
   return {
     harness: harness ?? null,
     agent: chat?.harness_agent ?? null,
-    harnesses: data,
-    entry: harness ? data?.find((h) => h.id === harness) : undefined,
+    harnesses: listing.data,
+    entry,
+    machine,
+    reading: !!machine && !listing.data && listing.isFetching,
+    removed: isAddedAgent(harness) && !!data && !entry && !isFetching && !error
+      && (latest === own || !!machineId || liveRefreshedLocalHarnesses.has("")),
+    error: machine && error ? error : undefined,
     provider: chat?.provider,
     model: chat?.model,
   };
@@ -160,6 +216,8 @@ export function HarnessBadge({ id }: { id: string }) {
             type="button"
             id={id}
             data-control="harness"
+            // OpenProgram's own engine needs no mention in the simple view; another agent's does.
+            data-technical={state.harness ? undefined : ""}
             className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge"}
           >
             <HarnessMark harness={state.harness} />
@@ -192,13 +250,24 @@ export function harnessName(state: HarnessState): string {
 export function useHarnessPick(state: HarnessState, onPicked: () => void) {
   const { text } = useTranslation();
   const { sessionId, chatKey } = useBoundChat();
+  const client = useQueryClient();
   return async function pick(target: string, entry?: Harness) {
     onPicked();
+    if (entry && canSetUp(entry)) {
+      openHarnessSetup(chatKey, entry.id);
+      return;
+    }
+    if (entry && canEdit(entry)) {
+      navigate(editAddress(entry.id));
+      return;
+    }
     if ((state.harness ?? OPENPROGRAM_HARNESS) === target) return;
     try {
       const sid = await ensureChatSession(sessionId, chatKey);
       if (!sid) return;
       await switchSessionHarness(sid, target, defaultModel(entry)?.id);
+      // Its sign-in and models, before the first message; the chat shows what is missing.
+      if (entry?.signIn) void checkHarness(sid, target, state.machine?.projectId).catch(() => {}).then(() => client.invalidateQueries({ queryKey: ["harnesses"] }));
     } catch (e) {
       showToast(text("Could not switch harness: ", "切换 Harness 失败：") + String(e), { tone: "error" });
     }
@@ -208,11 +277,25 @@ export function useHarnessPick(state: HarnessState, onPicked: () => void) {
 /** Why an outside agent cannot be picked now, else its version. */
 export function harnessNote(h: Harness, text: (en: string, zh: string) => string): string | undefined {
   const why = unavailable(h);
-  return why === "not_installed" ? text("Not installed", "未安装")
+  // Where picking it opens the commands for its machine, the ellipsis says that something opens.
+  if (canSetUp(h)) return why === "not_installed" ? text("Install…", "安装…") : text("Set up…", "设置…");
+  return why === "this_computer_only" ? text("This computer only", "仅限这台电脑")
+    : why === "unreachable" ? text("No answer", "没有响应")
+    : why === "not_installed" ? canEdit(h) ? text("Command not found…", "找不到命令…") : text("Not installed", "未安装")
     : why === "not_started" ? text("Would not start", "无法启动")
     : why === "not_signed_in" ? text("Not signed in", "未登录")
     : why === "no_models" ? text("No models", "没有模型")
+    : h.missingEnv?.length ? text("Value missing", "缺少变量值")
+    : !h.signedIn ? text("Not signed in", "未登录")
       : h.version;
+}
+
+/** Under the harnesses of a project on another machine: whose they are, or why there are none. */
+export function machineNote(state: HarnessState, text: (en: string, zh: string) => string): string {
+  const name = state.machine?.name ?? "";
+  if (state.error) return machineProblem(state.error, text);
+  return state.reading ? text(`Looking for agents on ${name}…`, `正在 ${name} 上查找 Agent…`)
+    : text(`Agents run on ${name}, where the project is.`, `Agent 在项目所在的 ${name} 上运行。`);
 }
 
 export function HarnessRows({ state, onPicked }: { state: HarnessState; onPicked: () => void }) {
@@ -230,13 +313,16 @@ export function HarnessRows({ state, onPicked }: { state: HarnessState; onPicked
         {(state.harnesses ?? []).map((h) => (
           <DropdownMenuItem
             key={h.id}
-            disabled={!!unavailable(h)}
+            disabled={!!unavailable(h) && !canSetUp(h) && !canEdit(h)}
             onSelect={() => void pick(h.id, h)}
             className={cn(itemCls(false), MENU_ITEM_STATES)}
           >
             <MenuRow icon={<AgentMark harness={h.id} />} label={h.label} trail={reason(h) || undefined} checked={state.harness === h.id} />
           </DropdownMenuItem>
         ))}
+        {state.machine ? (
+          <div className={cn(MENU_NOTE, !!state.error && MENU_NOTE_ERROR)} role="status">{machineNote(state, text)}</div>
+        ) : null}
     </>
   );
 }
@@ -251,7 +337,7 @@ export function HarnessAgentBadge({ id, state }: { id: string; state: HarnessSta
   const { text } = useTranslation();
   const [open, setOpen] = useExclusiveOpen();
   const label = harnessAgentLabel(state, text);
-  const runner = agentName(state.harness) ?? state.entry?.label ?? state.harness ?? "";
+  const runner = harnessName(state);
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
@@ -334,7 +420,7 @@ export function useHarnessAgents(state: HarnessState, onPicked: () => void) {
     { title: named ? null : text("Agent", "Agent"), kind: "default" },
     { title: text("Profiles", "配置"), kind: "profile" },
     { title: text("Personality", "性格"), kind: "personality" },
-    { title: text("Agents", "智能体"), kind: "agent" },
+    { title: text("Agents", "Agent"), kind: "agent" },
   ];
   const shown = groups.filter((g) => choices.some((a) => a.kind === g.kind));
   const label = (a: { id: string; label: string }) => agentRowLabel(a, text);

@@ -28,6 +28,14 @@ class _Shutdown(shared.threading.Event):
         for wake in self._wakes:
             wake.set()
 
+def _record_files_of(session_ids: tuple[str, ...]) -> None:
+    """Record what the turns that ran when the Worker ended had changed in their projects."""
+    from openprogram.runtime import conversation_link
+
+    for session_id in session_ids:
+        conversation_link.record_files_left(session_id)
+
+
 class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, CancellationOperations, DispatchOperations, RecoveryOperations, ProgressOperations):
     """Singleton job pool. Use :func:`get_runner`.
 
@@ -173,6 +181,11 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         self._recovered_sessions = {
             recovery.execution.session_id for recovery in startup_recovery.canonical
         }
+        if self._recovered_sessions:
+            shared.threading.Thread(
+                target=_record_files_of, args=(tuple(self._recovered_sessions),),
+                name="op-files-after-restart", daemon=True,
+            ).start()
         # Before the pool opens, a "running" Job of a previous process is
         # flipped to errored, and every admission the dispatcher below could
         # claim is settled.

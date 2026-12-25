@@ -180,6 +180,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
+<tr><th scope="row">Auto</th><td>The first row where OpenProgram's own loop runs the conversation (<code translate="no">openprogram/models/listing/auto_model.py</code>, stored as the pair <code translate="no">auto</code>/<code translate="no">auto</code>). It never stands for a provider: each turn replaces it with the model chosen before anything is sent. Every reply names its model beside its time</td></tr>
 <tr><th scope="row">Row width</th><td>A state word is always whole. The trailing column is as wide as its widest entry, a model name there truncates at 164 px, and when the panel reaches its 360 px the provider name is what shortens. The smaller trailing text is centred on the row's height, like the icon and the chevron</td></tr>
 <tr><th scope="row">Tones</th><td>The ring and the bars use the context meter's tokens: warning from 80 % used, danger from 95 % or when spent; a ring older than 15 minutes is drawn at half opacity; in the submenu a stale value is muted and its bar fill drawn at half opacity</td></tr>
 <tr><th scope="row">Quota rows</th><td>A submenu starts with the provider's quota rows, worst first: a window or key limit is a line <code translate="no">label reset ···· NN%</code> over a full-width bar, a balance or credits is the line <code translate="no">label ···· amount</code> alone. A provider that reports nothing has no header</td></tr>
@@ -207,6 +208,31 @@
 </tbody>
 </table>
 <p>A choice pins the model on the branch the pane shows and sends the failed turn again there; other branches and conversations keep their model. Nothing switches by itself; the failover chain still treats a spent quota as final.</p>
+<h3 id="auto">Auto</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Choice</th><td><code translate="no">models/listing/auto_model.py</code> picks once a message among the enabled, reachable models that setting <code translate="no">auto_model.exclude</code> does not name, and keeps the model, its class and the reason in <code translate="no">TurnRequest.auto_choice</code></td></tr>
+<tr><th scope="row">Backups</th><td>Up to three more candidates, one of another provider first. They answer when the chosen one fails before it wrote anything, for the errors where another model helps (<code translate="no">failover.another_pick_helps</code>), without the setting for fallback models. The rest of the turn, the model calls inside its tools and Programs, and the next message stay on the model that answered; the outcome counts against the chosen one. A failed reply names every model that was tried</td></tr>
+<tr><th scope="row">On the reply</th><td><code translate="no">auto_choice</code> and <code translate="no">model_switch</code> (the models tried and what stopped them), beside the model that answered</td></tr>
+<tr><th scope="row">Which models</th><td><code translate="no">GET /api/models/auto</code>: every enabled model with its class, price and whether Auto may use it. <code translate="no">openprogram models auto</code> prints and changes it</td></tr>
+</tbody>
+</table>
+<h3 id="limit-continuation">Continuing after the reset</h3>
+<p>A failed reply whose failure names a reset (a spent quota's <code translate="no">resets_at</code>, or a rate limit's Retry-After) is continued by the Worker at that time (<code translate="no">openprogram/runtime/conversation/limit_continuation.py</code>). The pattern is Claude Code's.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where the reset comes from</th><td>The provider's body or headers, else the last quota read. Claude Code: its <code translate="no">rate_limit_event</code>. Codex: the spent window of its last <code translate="no">rateLimits</code> snapshot. Any other agent: its sentence (<code translate="no">failures/limit_reset.py</code>)</td></tr>
+<tr><th scope="row">Record</th><td><code translate="no">limit_continuations.json</code> in the state directory, one entry per failed reply, written when the turn ends. States: waiting, cancelled, stopped (three in a row), expired (over a day late), failed, not continued (<code translate="no">why</code>: a sub-agent, a check-in or a single run of the command line, which something else goes on with)</td></tr>
+<tr><th scope="row">Continuation turn</th><td>Admitted from the failed turn's own request on the same branch, under the branch's run slot. Its prompt is a runtime row the chat does not draw (<code translate="no">trigger: "limit_reset"</code>), and the failed reply's card becomes one line</td></tr>
+<tr><th scope="row">Settings chosen meanwhile</th><td>The record holds the branch's model, effort, Fast, Sandbox and permission mode as the turn ended (<code translate="no">branch_config.branch_choices</code>). What differs when the continuation starts replaces the value of the turn's request</td></tr>
+<tr><th scope="row">Scheduled run</th><td>Admitted again whole on the task's branch, with a note that an earlier run was cut off. Its end is recorded like any other run's. Dropped when the task ran again, was switched off or deleted</td></tr>
+<tr><th scope="row">Sub-agent</th><td>Its result block tells the agent that started it when the limit resets</td></tr>
+<tr><th scope="row">Dropped when</th><td>The branch has a newer turn, the message was sent again, a rewind left the reply, or the conversation is archived</td></tr>
+<tr><th scope="row">Count</th><td>Travels in the continuation's request (<code translate="no">TurnRequest.limit_continuation</code>), so any other turn starts it over. A Goal counts its own automatic resumes and goes on through the <code translate="no">limit_reset</code> turn moment; a completion check has its candidate submitted again</td></tr>
+</tbody>
+</table>
 
 <h2 id="usage">Token Usage</h2>
 <table class="stack even">
@@ -215,6 +241,7 @@
 <tr><th scope="row">Split</th><td>Cost is split by how it is billed: billed (pay-per-token providers, priced calls), included (a subscription's calls at list price, shown only in a tooltip) and the number of pay-per-token calls without a price. One unpriced call no longer hides the total</td></tr>
 <tr><th scope="row">Cost card</th><td>The cost card shows the billed sum, "N calls unpriced" beside its label and, on hover, what subscriptions cover at API prices. A subscription's row in By model reads Included with the list price on hover; a By source or By function row splits its cost the same way, reading Included when a subscription covers all of its calls</td></tr>
 <tr><th scope="row">Subscription</th><td>A provider is a subscription when it is a plan provider (OpenAI Codex, SuperGrok, OpenCode Go, Kimi Coding, GitHub Copilot, Gemini subscription) or its id names a coding or token plan</td></tr>
+<tr><th scope="row">Names of the sources</th><td>English and Chinese, in <code translate="no">CALL_KIND_NAMES</code> (<code translate="no">models/usage/event.py</code>); the summary carries them and <code translate="no">openprogram usage</code> prints them. A test fails when a call site uses a kind without a name</td></tr>
 <tr><th scope="row">Token totals</th><td>Every token total counts cached tokens: an older row whose stored total left them out reads as the sum of its parts</td></tr>
 </tbody>
 </table>
@@ -236,6 +263,7 @@
 <tr><th scope="row"><code translate="no">GET</code>, <code translate="no">POST /api/sessions/{sid}/credentials</code></th><td>A conversation's binding and pin per provider</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/models/enabled</code></th><td>The picker's models and each provider's picker state</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/providers/fallback</code></th><td>The model the spent-quota card offers, and up to four more</td></tr>
+<tr><th scope="row"><code translate="no">GET</code>, <code translate="no">POST /api/sessions/{sid}/limit-continuation</code></th><td>A failed reply's continuation (<code translate="no">reply_id</code>); <code translate="no">cancel</code> or <code translate="no">continue</code> changes it. The WebSocket frame <code translate="no">limit_continuation</code> says it changed</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider_quota</code></th><td>One key's new quota and its provider's picker state</td></tr>
 <tr><th scope="row">WebSocket <code translate="no">provider.credentials.changed</code>, <code translate="no">session.credentials.changed</code></th><td>A provider's list changed; a conversation's binding or pin changed</td></tr>
 </tbody>

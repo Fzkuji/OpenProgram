@@ -97,6 +97,7 @@ openprogram web    # 打开工作区，地址 http://localhost:18100
 <tr><td><b>是图，不是聊天记录</b></td><td>每轮对话、模型调用和函数调用都是节点，可以查看、分支和重放。子 Agent 在自己的分支上工作，只交回结果。</td></tr>
 <tr><td><b>受检查的决策</b></td><td>模型从固定选项里选，代码先验证再执行。</td></tr>
 <tr><td><b>一个工作区</b></td><td>聊天、文件、终端和内置浏览器并排摆开，可在桌面 App、网页界面、终端界面或 CLI 中使用。</td></tr>
+<tr><td><b>也能用你的其他 Agent</b></td><td>Claude Code、Codex、Gemini CLI、OpenCode、Goose 等在同样的聊天里回答，可以在这台电脑、SSH 主机或 WSL 里运行。导入会带来它们的配置和对话。</td></tr>
 <tr><td><b>操作你的电脑</b></td><td>在后台操作桌面应用、浏览器页面和远程虚拟机，不占用你的屏幕。</td></tr>
 <tr><td><b>常驻运行</b></td><td>定时任务、重启后继续的目标，以及在 Telegram、Discord、Slack 和微信里对话。</td></tr>
 <tr><td><b>任意模型</b></td><td>300 多个服务商和本地模型；每个服务商可放多个密钥，到限额时自动切换。</td></tr>

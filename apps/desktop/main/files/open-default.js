@@ -3,7 +3,8 @@
 // a double-click in Finder or Explorer would. Only a regular file is
 // opened, and never one the system would run instead of open (a program,
 // a script, an app bundle, a shortcut), so the menu item cannot be used
-// to start something the agent wrote.
+// to start something the agent wrote. Such a file opens in the code editor
+// when it is text (main/files/open-in-editor.js).
 
 const RUNNABLE = new Set([
   ".app", ".appimage", ".bat", ".bash", ".cmd", ".com", ".command", ".cpl", ".csh", ".desktop",
@@ -49,12 +50,12 @@ function openableFile(filePath, { fs, path, platform }) {
   return platform === "win32" || (stat.mode & 0o111) === 0;
 }
 
-function registerOpenFileIpc({ ipcMain, shell, fs, path, platform, contextForSender }) {
+function registerOpenFileIpc({ ipcMain, shell, fs, path, platform, contextForSender, openText = async () => false }) {
   ipcMain.handle("files:open-default", async (event, filePath) => {
     const ctx = contextForSender(event);
     // Only a window's own page, never a website shown in a tab.
     if (!ctx || event.sender !== ctx.win.webContents) return false;
-    if (!openableFile(filePath, { fs, path, platform })) return false;
+    if (!openableFile(filePath, { fs, path, platform })) return openText(filePath);
     return (await shell.openPath(filePath)) === "";
   });
 }

@@ -6,8 +6,10 @@ import { GoalChip } from "../../badges/goal-chip";
 import { ProjectBadge, WorkingDirChips } from "../../top-bar";
 import { ChannelChip } from "./chips/channel-chip";
 import { EnvironmentChip } from "./chips/environment-chip";
+import { PrivateChip } from "./chips/private-chip";
 import { WebSurfaceChip } from "./chips/web-surface-chip";
 import { WorktreeChip } from "./chips/worktree-chip";
+import { FolderChips } from "./folder-chips";
 import { useCompactEnvironmentRow } from "./use-compact-environment-row";
 import styles from "./environment-row.module.css";
 
@@ -27,11 +29,13 @@ export const EnvironmentRow = memo(function EnvironmentRow({ sessionId }: Enviro
       className={`${styles.envChips} -mt-[6px] mb-[4px] min-[761px]:mx-auto min-[761px]:max-w-[min(calc(var(--chat-column-max)_+_12px),calc(100%_-_2_*_var(--composer-column-gutter,var(--chat-column-gutter))_+_12px))] max-[760px]:-mx-[6px] max-[760px]:w-[calc(100%_+_12px)] max-[760px]:max-w-none`}
       data-environment-row
     >
+      <PrivateChip />
       <EnvironmentChip />
       {/* Checkout or the branch's own worktree (Codex's Local / Worktree). */}
       <WorktreeChip />
       <ChannelChip />
       <WorkingDirChips mainFolder={ProjectBadge} />
+      <FolderChips />
       <GoalChip />
       {/* Web tab access; restores the floating preview: right-aligned (CSS). */}
       <WebSurfaceChip sessionId={sessionId} />

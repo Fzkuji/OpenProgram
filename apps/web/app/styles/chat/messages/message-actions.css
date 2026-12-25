@@ -186,6 +186,18 @@
   user-select: none;
 }
 
+/* The model a reply names, between its time and its buttons. */
+.message-model {
+  max-width: min(360px, 60vw);
+  overflow: hidden;
+  padding-right: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+}
+
 /* Inline edit mode — the bubble's content swaps out for a textarea
    and Save/Cancel buttons. */
 .message.is-editing .message-actions,

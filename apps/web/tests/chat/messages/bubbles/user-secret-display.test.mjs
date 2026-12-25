@@ -66,6 +66,8 @@ test('a send waiting for its ACK is faded; one that never got it says Not sent a
     await v.update({ id: 'pending_1', role: 'user', content: 'hello', status: 'error', errorReason: 'not_sent' });
     assert.equal(v.host.querySelector('.is-pending'), null);
     assert.match(v.host.querySelector('.user-not-sent').textContent, /Not sent\s*Retry/);
+    await v.update({ id: 'pending_1', role: 'user', content: 'hello', status: 'error', errorReason: 'disk_full', errorDetail: 'The disk is full, so' });
+    assert.match(v.host.querySelector('.user-not-sent').textContent, /^Not sent: the disk is full\. .*Storage, then try again\.\s*Retry$/);
     await v.update({ id: 'pending_1', role: 'user', content: 'hello', status: 'done' });
     assert.equal(v.host.querySelector('.user-not-sent'), null);
   } finally { await v.close(); }

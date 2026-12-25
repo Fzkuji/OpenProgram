@@ -9,7 +9,9 @@ from openprogram.interfaces.cli.commands._output import emit_error, emit_json, f
 def _cmd_status(*, as_json: bool = False) -> int:
     from openprogram.interfaces.speech import speech_to_text as stt
 
-    data = stt.status()
+    from openprogram.interfaces.speech import text_to_speech as tts
+
+    data = {**stt.status(), "speech": tts.status()}
     if as_json:
         emit_json(data)
         return 0
@@ -31,6 +33,13 @@ def _cmd_status(*, as_json: bool = False) -> int:
                 for e in engines
             ],
         ))
+    speech = data["speech"]
+    usable = {row["id"]: row["available"] for row in speech["engines"]}
+    reader = speech["provider"]
+    note = ("the system voice, in the App and the browser" if reader == "none"
+            else "not offered" if reader not in usable else "ready" if usable[reader] else "no API key")
+    print()
+    print(f"Read aloud: {reader} ({note}); voice: {speech['voice'] or 'default'}")
     return 0
 
 
@@ -39,13 +48,15 @@ def _cmd_set(
     engine: str | None = None,
     language: str | None = None,
     model: str | None = None,
+    reader: str | None = None,
+    reader_voice: str | None = None,
     as_json: bool = False,
 ) -> int:
-    from openprogram.interfaces.speech import speech_to_text as stt
     from openprogram.state.user.config import update_config
 
-    if engine is None and language is None and model is None:
-        return emit_error("Pass at least one of --engine, --language, or --model", as_json=as_json, code=2)
+    if engine is None and language is None and model is None and reader is None and reader_voice is None:
+        return emit_error("Pass at least one of --engine, --language, --model, --reader, or --reader-voice",
+                          as_json=as_json, code=2)
 
     def _mutate(cfg: dict) -> None:
         voice_cfg = dict(cfg.get("voice") or {})
@@ -56,6 +67,15 @@ def _cmd_set(
         if model is not None:
             voice_cfg["model"] = model
         cfg["voice"] = voice_cfg
+        if reader is None and reader_voice is None:
+            return
+        tts_cfg = dict(cfg.get("tts") or {})
+        if reader is not None and reader != (tts_cfg.get("provider") or "none"):
+            tts_cfg["provider"] = reader
+            tts_cfg.pop("voice", None)  # a voice belongs to its service
+        if reader_voice is not None:
+            tts_cfg["voice"] = reader_voice
+        cfg["tts"] = tts_cfg
 
     update_config(_mutate)
     return _cmd_status(as_json=as_json)
@@ -97,6 +117,33 @@ def _cmd_transcribe(
     return 0
 
 
+def _cmd_speak(text: str, *, output: str | None = None, as_json: bool = False) -> int:
+    from openprogram.interfaces.speech import text_to_speech as tts
+
+    if text == "-":
+        import sys
+        text = sys.stdin.read()
+    if not text.strip():
+        return emit_error("There is no text to read aloud.", as_json=as_json, code=2)
+    try:
+        if output:
+            target = Path(output).expanduser()
+            target.write_bytes(tts.audio(text))
+        else:
+            target = None
+            tts.play(text)
+    except tts.SpeechError as exc:
+        hint = " Or run: openprogram voice set --reader openai" if exc.code == "no_engine" else ""
+        return emit_error(f"{exc}{hint}", as_json=as_json)
+    except OSError as exc:
+        return emit_error(f"The audio could not be written: {exc}", as_json=as_json)
+    if as_json:
+        emit_json({"spoken": target is None, "path": str(target) if target else None})
+    elif target:
+        print(f"Wrote {target}")
+    return 0
+
+
 def _cmd_download_model(model: str | None = None, *, as_json: bool = False) -> int:
     from openprogram.interfaces.speech import speech_to_text as stt
 
@@ -133,8 +180,12 @@ def dispatch_voice(args, parser) -> int:
             engine=getattr(args, "engine", None),
             language=getattr(args, "language", None),
             model=getattr(args, "model", None),
+            reader=getattr(args, "reader", None),
+            reader_voice=getattr(args, "reader_voice", None),
             as_json=as_json,
         )
+    if verb == "speak":
+        return _cmd_speak(args.text, output=getattr(args, "output", None), as_json=as_json)
     if verb == "transcribe":
         return _cmd_transcribe(
             args.wav_path,

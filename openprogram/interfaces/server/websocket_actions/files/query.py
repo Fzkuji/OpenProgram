@@ -6,6 +6,7 @@ remains in files.py.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import ntpath
 import os
@@ -13,13 +14,15 @@ import posixpath
 import secrets
 import re
 import subprocess
-from functools import cmp_to_key
+from functools import cached_property, cmp_to_key
 import stat
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from openprogram.host._platform.filesystem import (
+    deep_directory,
     directory_handle,
     directory_child,
     directory_close,
@@ -27,6 +30,9 @@ from openprogram.host._platform.filesystem import (
     is_link_metadata,
 )
 from openprogram.host._platform.process_ownership import run_with_deadline
+
+from openprogram.state.files.ignore_files import IgnoreFiles
+from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTROL, is_home_or_drive_root
 
 from . import remote as _remote
 from . import shared as _shared
@@ -43,7 +49,7 @@ _QUERY_MAX_TOTAL_ITEMS = _shared._QUERY_MAX_TOTAL_ITEMS
 _QUERY_MAX_TOTAL_BYTES = _shared._QUERY_MAX_TOTAL_BYTES
 _QUERY_MAX_CURSORS = _shared._QUERY_MAX_CURSORS
 _QUERY_SNAPSHOT_TTL = _shared._QUERY_SNAPSHOT_TTL
-_SEARCH_IGNORED_DIRS = _shared._SEARCH_IGNORED_DIRS
+_SEARCH_MAX_ENTRIES = _shared._SEARCH_MAX_ENTRIES
 
 @dataclass(frozen=True)
 class _QuerySnapshot:
@@ -58,6 +64,12 @@ class _QuerySnapshot:
     basis: tuple
     rows: tuple
     created_at: float
+    include_ignored: bool = False
+
+    @cached_property
+    def footprint(self) -> tuple[int, int]:
+        """Items and bytes. Every new listing adds up those of all that are kept, which do not change."""
+        return _snapshot_footprint(self)
 
 
 _QUERY_SNAPSHOTS: dict[str, _QuerySnapshot] = {}
@@ -133,17 +145,11 @@ def _snapshot_footprint(snapshot: _QuerySnapshot) -> tuple[int, int]:
 
 def _snapshot_usage() -> tuple[int, int, int]:
     with _QUERY_LOCK:
-        footprints = [_snapshot_footprint(snapshot)
-                      for snapshot in _QUERY_SNAPSHOTS.values()]
-        return (
-            sum(items for items, _bytes in footprints),
-            sum(_bytes for _items, _bytes in footprints),
-            len(_QUERY_CURSORS),
-        )
+        return _snapshot_usage_locked()
 
 
 def _remember_snapshot(snapshot: _QuerySnapshot) -> None:
-    new_items, new_bytes = _snapshot_footprint(snapshot)
+    new_items, new_bytes = snapshot.footprint
     if (new_items > _setting("_QUERY_MAX_TOTAL_ITEMS")
             or new_bytes > _setting("_QUERY_MAX_TOTAL_BYTES")):
         raise _QueryLimitError
@@ -160,7 +166,7 @@ def _remember_snapshot(snapshot: _QuerySnapshot) -> None:
             evicted = next(iter(_QUERY_SNAPSHOTS))
             old = _QUERY_SNAPSHOTS.get(evicted)
             if old is not None:
-                old_items, old_bytes = _snapshot_footprint(old)
+                old_items, old_bytes = old.footprint
                 used_items -= old_items
                 used_bytes -= old_bytes
             _evict_snapshot(evicted)
@@ -174,8 +180,7 @@ def _remember_snapshot(snapshot: _QuerySnapshot) -> None:
 
 
 def _snapshot_usage_locked() -> tuple[int, int, int]:
-    footprints = [_snapshot_footprint(snapshot)
-                  for snapshot in _QUERY_SNAPSHOTS.values()]
+    footprints = [snapshot.footprint for snapshot in _QUERY_SNAPSHOTS.values()]
     return (
         sum(items for items, _bytes in footprints),
         sum(_bytes for _items, _bytes in footprints),
@@ -248,7 +253,8 @@ def _project_info(project_id: str) -> tuple[str | None, str | None, str | None]:
 
 
 def _query_ignored_path(path: str) -> bool:
-    return any(part in _SEARCH_IGNORED_DIRS for part in path.split("/"))
+    """Whether ``path`` leads into the data of version control, which no query shows."""
+    return not VERSION_CONTROL.isdisjoint(path.split("/"))
 
 
 def _open_query_dir(project_id: str, path: str) -> int:
@@ -297,6 +303,9 @@ def _open_child_dir(parent_fd: int, name: str) -> int:
 
 
 def _open_relative_dir(root_fd: int, relative_dir: str) -> int:
+    if isinstance(root_fd, str) and relative_dir:
+        # A path instead of a descriptor: opening it checks every folder above it, once.
+        return _open_child_dir(root_fd, os.path.join(*relative_dir.split("/")))
     fd = directory_duplicate(root_fd)
     try:
         for part in relative_dir.split("/") if relative_dir else ():
@@ -382,6 +391,8 @@ def _search_match(value: str, query: str, mode: str) -> tuple[bool, int]:
         return True, 0
     if mode == "contains":
         return query in value, 0
+    if mode == "suffix":
+        return value.endswith(tuple(query.split())), 0
     return False, 0
 
 
@@ -400,10 +411,14 @@ def _search_rank(name: str, rel: str, query: str, mode: str) -> int | None:
 
 
 def _remote_search_rows(remote, project_id: str, path: str, query: str, mode: str,
-                        entry_type: str) -> tuple[list[dict], tuple, tuple[str, str] | None]:
+                        entry_type: str, include_ignored: bool, sort: str,
+                        ) -> tuple[list[dict], tuple, tuple[str, str] | None]:
     """Search a project folder on its machine: one listing there, matched here."""
     try:
-        found, basis = _remote.search(remote, path, _setting("_QUERY_MAX_SNAPSHOT_ITEMS"))
+        found, basis = _remote.search(
+            remote, path, _setting("_SEARCH_MAX_ENTRIES"), include_ignored=include_ignored)
+    except ConnectionError as exc:
+        return [], (), ("UNREACHABLE", str(exc) or "the machine cannot be reached")
     except OSError as exc:
         return [], (), _fs_query_failure(exc)
     rows: list[tuple[int, dict]] = []
@@ -415,15 +430,40 @@ def _remote_search_rows(remote, project_id: str, path: str, query: str, mode: st
         if rank is not None:
             rows.append((rank, {"name": name, "path": rel, "type": kind, "size": size, "mtime": mtime,
                                 "project_id": project_id, "project_name": remote.project.name}))
-    rows.sort(key=lambda item: (item[0], item[1]["path"].casefold(), item[1]["path"]))
-    return [row for _rank, row in rows], basis, None
+    return _best_rows(rows, sort), _basis_of(list(basis)), None
+
+
+def _best_rows(rows: list[tuple[int, dict]], sort: str) -> list[dict]:
+    """The rows a snapshot keeps, in order: all, or the best of a search that matches more than anybody pages through."""
+    rows.sort(key=lambda item: (item[0] if sort == "rank_path" else -(item[1]["mtime"] or 0),
+                                item[1]["path"].casefold(), item[1]["path"]))
+    return [row for _rank, row in rows[:_setting("_QUERY_MAX_SNAPSHOT_ITEMS")]]
+
+
+def _basis_of(entries: list[tuple]) -> tuple:
+    """What tells whether any file a search looked at has changed since: their number and a digest."""
+    digest = hashlib.sha256()
+    for entry in sorted(entries):
+        digest.update(repr(entry).encode("utf-8", "surrogatepass"))
+    return len(entries), digest.hexdigest()
+
+
+_SUPERSEDED = ("SUPERSEDED", "a newer query replaced this one")
 
 
 def _search_rows(project_id: str, path: str, query: str, mode: str,
-                 entry_type: str) -> tuple[list[dict], tuple, tuple[str, str] | None]:
+                 entry_type: str, include_ignored: bool = False, stopped: Callable[[], bool] = lambda: False,
+                 sort: str = "rank_path") -> tuple[list[dict], tuple, tuple[str, str] | None]:
+    """The files and folders whose name or path matches, by the rules of ``state.files.search_scope``.
+
+    ``stopped`` is asked in every folder; the search ends once it answers yes. The rows are sorted
+    by how well they match, or with ``sort`` "recent" the last changed first.
+    """
+    if stopped():
+        return [], (), _SUPERSEDED
     remote = _remote.target(project_id)
     if remote is not None:
-        return _remote_search_rows(remote, project_id, path, query, mode, entry_type)
+        return _remote_search_rows(remote, project_id, path, query, mode, entry_type, include_ignored, sort)
     root, project_name, error = _project_info(project_id)
     if error:
         return [], (), ("NOT_FOUND", error)
@@ -438,9 +478,15 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
         code, message = _fs_query_failure(exc)
         return [], (), (code, message)
 
+    skipped = VERSION_CONTROL if include_ignored else SKIPPED_FOLDERS
+    hidden = include_ignored or not is_home_or_drive_root(root)
+    searched = str(deep_directory(os.path.join(root, *path.split("/")))) if path else str(deep_directory(root))
+    ignore_files = None if include_ignored else IgnoreFiles(searched)
     pending = [path]
     try:
       while pending:
+        if stopped():
+            return [], (), _SUPERSEDED
         relative_dir = pending.pop()
         try:
             within_root = posixpath.relpath(relative_dir or ".", path or ".")
@@ -464,6 +510,15 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
                 # One folder this account may not read, such as "System Volume
                 # Information" in a drive root, does not end the search.
                 continue
+            if ignore_files is not None:
+                folders = [entry.name for entry in children if entry.is_dir(follow_symlinks=False)]
+                folder = searched if within_root == "." else os.path.join(searched, *within_root.split("/"))
+                named = set(folders)
+                kept = set().union(*ignore_files.keep(
+                    folder, folders, [entry.name for entry in children if entry.name not in named]))
+                children = [entry for entry in children if entry.name in kept]
+            children = [entry for entry in children
+                        if entry.name not in skipped and (hidden or not entry.name.startswith("."))]
             for entry in children:
                 if entry.is_symlink():
                     continue
@@ -481,22 +536,14 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
                     stat_result.st_size, stat_result.st_mtime_ns,
                     stat_result.st_mode,
                 ))
-                if len(basis) > _setting("_QUERY_MAX_SNAPSHOT_ITEMS"):
+                if len(basis) > _setting("_SEARCH_MAX_ENTRIES"):
                     raise _QueryLimitError
-                if is_dir and entry.name in _SEARCH_IGNORED_DIRS:
-                    continue
                 if entry_type != "all" and entry_type != kind:
                     if is_dir:
                         pending.append(rel)
                     continue
-                name_match, _name_rank = _search_match(entry.name, query, mode)
-                path_match, path_rank = _search_match(rel, query, mode)
-                if name_match or path_match:
-                    rank = 0 if name_match and query and entry.name.casefold() == query.casefold() else (
-                        1 if name_match and query and entry.name.casefold().startswith(query.casefold()) else (
-                            2 if name_match else 3 + path_rank
-                        )
-                    )
+                rank = _search_rank(entry.name, rel, query, mode)
+                if rank is not None:
                     rows.append((rank, {
                         "name": entry.name,
                         "path": rel,
@@ -515,8 +562,7 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
         return [], (), (code, message)
     finally:
         directory_close(root_fd)
-    rows.sort(key=lambda item: (item[0], item[1]["path"].casefold(), item[1]["path"]))
-    return [row for _rank, row in rows], tuple(sorted(basis)), None
+    return _best_rows(rows, sort), _basis_of(basis), None
 
 
 def _query_page(snapshot: _QuerySnapshot, offset: int, page_size: int,
@@ -737,11 +783,16 @@ def _tree_query(project_id: str, path: object, page_size: object,
 
 def _search_query(project_id: str, path: object, query: object,
                   mode: object, entry_type: object, page_size: object,
-                  cursor: object, snapshot_id: object, sort: object) -> dict:
+                  cursor: object, snapshot_id: object, sort: object,
+                  include_ignored: object = None, stopped: Callable[[], bool] = lambda: False) -> dict:
     canonical_path, path_error = _query_path(path)
     if path_error:
         return _query_error(project_id, "", code="INVALID_REQUEST",
                             message=path_error, kind="search")
+    if include_ignored is not None and not isinstance(include_ignored, bool):
+        return _query_error(project_id, canonical_path or "", code="INVALID_REQUEST",
+                            message="include_ignored must be a boolean", kind="search")
+    with_ignored = bool(include_ignored)
     if not isinstance(project_id, str) or not project_id:
         return _query_error(project_id or "", canonical_path or "",
                             code="INVALID_REQUEST", message="project_id is required",
@@ -779,7 +830,7 @@ def _search_query(project_id: str, path: object, query: object,
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="path is ignored",
                             kind="search")
-    if mode_name not in {"contains", "prefix", "exact", "fuzzy"}:
+    if mode_name not in {"contains", "prefix", "exact", "fuzzy", "suffix"}:
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="unsupported match mode",
                             kind="search")
@@ -787,7 +838,7 @@ def _search_query(project_id: str, path: object, query: object,
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="unsupported entry type",
                             kind="search")
-    if sort_name != "rank_path":
+    if sort_name not in {"rank_path", "recent"}:
         return _query_error(project_id, canonical_path or "",
                             code="INVALID_REQUEST", message="unsupported sort",
                             kind="search")
@@ -815,12 +866,13 @@ def _search_query(project_id: str, path: object, query: object,
             or snapshot.mode != mode_name
             or snapshot.entry_type != type_name
             or snapshot.sort != sort_name
+            or snapshot.include_ignored != with_ignored
             or (snapshot_id is not None and snapshot.snapshot_id != snapshot_id)
         ):
             return _query_error(project_id, canonical_path or "",
                                 code="STALE_SNAPSHOT", kind="search")
         rows, basis, error = _search_rows(
-            project_id, canonical_path or "", query_text, mode_name, type_name,
+            project_id, canonical_path or "", query_text, mode_name, type_name, with_ignored, stopped, sort_name,
         )
         if error:
             code, message = error
@@ -832,7 +884,7 @@ def _search_query(project_id: str, path: object, query: object,
         return _query_page(snapshot, offset, size, "results", str(cursor))
 
     rows, basis, error = _search_rows(
-        project_id, canonical_path or "", query_text, mode_name, type_name,
+        project_id, canonical_path or "", query_text, mode_name, type_name, with_ignored, stopped, sort_name,
     )
     if error:
         code, message = error
@@ -842,12 +894,8 @@ def _search_query(project_id: str, path: object, query: object,
         snapshot_id=secrets.token_urlsafe(18), kind="project_search",
         project_id=project_id, path=canonical_path or "", query=query_text,
         mode=mode_name, entry_type=type_name, sort=sort_name, basis=basis,
-        rows=tuple(rows), created_at=time.monotonic(),
+        rows=tuple(rows), created_at=time.monotonic(), include_ignored=with_ignored,
     )
-    if len(rows) > _setting("_QUERY_MAX_SNAPSHOT_ITEMS"):
-        return _query_error(project_id, canonical_path or "",
-                            code="LIMIT_EXCEEDED", message="snapshot is too large",
-                            kind="search")
     try:
         _remember_snapshot(snapshot)
     except _QueryLimitError:

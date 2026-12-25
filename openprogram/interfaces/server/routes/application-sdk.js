@@ -80,12 +80,13 @@
     /* Resolves once the host's theme and language are applied (or after 1.5 s). */
     appearance,
     /* Applications that declare `audio.record`: the host records the microphone and the
-       computer's sound under `key`, hands each chunk to the manifest's recording.ingest
+       computer's sound (or one program's, `program`, an id of `programs()`) under `key`, hands each chunk to the manifest's recording.ingest
        operation and runs recording.finish once it stops. Closing the window does not stop it. */
     audio: Object.freeze({
       start: (options = {}) => call('audio.start', options),
       stop: () => call('audio.stop'),
       status: () => call('audio.status'),
+      programs: () => call('audio.programs'),
     }),
     /* Applications that declare `conversation`: show a conversation the backend opened. */
     conversations: Object.freeze({

@@ -295,6 +295,30 @@ enum Wire {
         }
     }
 
+    struct CompareColumn {
+        var model: String
+        var effort: String?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["model"] = model
+            if let effort { json["effort"] = effort }
+            return json
+        }
+    }
+
+    struct CompareRequest {
+        var columns: [CompareColumn]
+        var tools: String?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["columns"] = columns.map(\.json)
+            if let tools { json["tools"] = tools }
+            return json
+        }
+    }
+
     struct ChatCommand {
         var text: String
         var sessionId: String?
@@ -303,6 +327,7 @@ enum Wire {
         var client: ClientIdentity?
         var agentId: String?
         var projectId: String?
+        var `private`: Bool?
         var branchId: String?
         var expectedBranchId: String?
         var attachments: [Attachment]?
@@ -317,10 +342,12 @@ enum Wire {
         var sandboxEnabled: Bool?
         var serviceTier: String?
         var additionalWorkingDirs: [Any]?
+        var knowledge: [String]?
         var turnModel: String?
         var turnEffort: String?
         var turnPermissionMode: String?
         var turnNoWeb: Bool?
+        var compare: CompareRequest?
         var interaction: String?
         var responseFormat: Any?
         var maxIterations: Int?
@@ -343,6 +370,7 @@ enum Wire {
             if let client { json["client"] = client.json }
             if let agentId { json["agent_id"] = agentId }
             if let projectId { json["project_id"] = projectId }
+            if let `private` { json["private"] = `private` }
             if let branchId { json["branch_id"] = branchId }
             if let expectedBranchId { json["expected_branch_id"] = expectedBranchId }
             if let attachments { json["attachments"] = attachments.map(\.json) }
@@ -357,10 +385,12 @@ enum Wire {
             if let sandboxEnabled { json["sandbox_enabled"] = sandboxEnabled }
             if let serviceTier { json["service_tier"] = serviceTier }
             if let additionalWorkingDirs { json["additional_working_dirs"] = additionalWorkingDirs }
+            if let knowledge { json["knowledge"] = knowledge }
             if let turnModel { json["turn_model"] = turnModel }
             if let turnEffort { json["turn_effort"] = turnEffort }
             if let turnPermissionMode { json["turn_permission_mode"] = turnPermissionMode }
             if let turnNoWeb { json["turn_no_web"] = turnNoWeb }
+            if let compare { json["compare"] = compare.json }
             if let interaction { json["interaction"] = interaction }
             if let responseFormat { json["response_format"] = responseFormat }
             if let maxIterations { json["max_iterations"] = maxIterations }
@@ -376,6 +406,63 @@ enum Wire {
         }
     }
 
+    struct MyDevicesCommand {
+        var requestId: String?
+        var me: [String: String]?
+        var key: String?
+        var nonce: String?
+        var bind: String?
+        var card: [String: String]?
+        var mine: Bool?
+        var list: [String: Any]?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["action"] = "my_devices"
+            if let requestId { json["request_id"] = requestId }
+            if let me { json["me"] = me }
+            if let key { json["key"] = key }
+            if let nonce { json["nonce"] = nonce }
+            if let bind { json["bind"] = bind }
+            if let card { json["card"] = card }
+            if let mine { json["mine"] = mine }
+            if let list { json["list"] = list }
+            return json
+        }
+    }
+
+    struct MyDevicesViewCommand {
+        var requestId: String?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["action"] = "my_devices_view"
+            if let requestId { json["request_id"] = requestId }
+            return json
+        }
+    }
+
+    struct MyDevicesEditCommand {
+        var `do`: String
+        var requestId: String?
+        var key: String?
+        var of: String?
+        var keys: [String]?
+        var lost: Bool?
+
+        var json: [String: Any] {
+            var json: [String: Any] = [:]
+            json["action"] = "my_devices_edit"
+            json["do"] = `do`
+            if let requestId { json["request_id"] = requestId }
+            if let key { json["key"] = key }
+            if let of { json["of"] = of }
+            if let keys { json["keys"] = keys }
+            if let lost { json["lost"] = lost }
+            return json
+        }
+    }
+
     struct ServerHost {
         let json: [String: Any]
 
@@ -383,6 +470,7 @@ enum Wire {
         var machine: String? { return json["machine"] as? String }
         var name: String? { return json["name"] as? String }
         var system: String? { return json["system"] as? String }
+        var profile: String? { return json["profile"] as? String }
     }
 
     struct ServerIdentity {
@@ -560,6 +648,31 @@ enum Wire {
         var type: String? { return json["type"] as? String }
     }
 
+    struct SecureFormField {
+        let json: [String: Any]
+
+        var name: String? { return json["name"] as? String }
+        var label: String? { return json["label"] as? String }
+        var kind: String? { return json["kind"] as? String }
+        var maxLength: Int? { return json["max_length"] as? Int }
+    }
+
+    struct SecureForm {
+        let json: [String: Any]
+
+        var target: String? { return json["target"] as? String }
+        var site: String? { return json["site"] as? String }
+        var address: String? { return json["address"] as? String }
+        var title: String? { return json["title"] as? String }
+        var insecure: Bool? { return json["insecure"] as? Bool }
+        var local: Bool? { return json["local"] as? Bool }
+        var embeddedIn: String? { return json["embedded_in"] as? String }
+        var command: String? { return json["command"] as? String }
+        var asks: String? { return json["asks"] as? String }
+        var reason: String? { return json["reason"] as? String }
+        var fields: [SecureFormField]? { return (json["fields"] as? [[String: Any]]).map { $0.map(SecureFormField.init(json:)) } }
+    }
+
     struct QuestionAsked {
         let json: [String: Any]
 
@@ -586,6 +699,7 @@ enum Wire {
         var reason: String? { return json["reason"] as? String }
         var writeRoot: String? { return json["write_root"] as? String }
         var askedBy: String? { return json["asked_by"] as? String }
+        var secureForm: SecureForm? { return (json["secure_form"] as? [String: Any]).map { SecureForm(json: $0) } }
         var visualId: String? { return json["visual_id"] as? String }
         var takeoverUrl: String? { return json["takeover_url"] as? String }
         var takeoverReason: String? { return json["takeover_reason"] as? String }
@@ -614,6 +728,90 @@ enum Wire {
         var index: Int? { return json["index"] as? Int }
         var text: String? { return json["text"] as? String }
         var final: Bool? { return json["final"] as? Bool }
+    }
+
+    struct DeviceList {
+        let json: [String: Any]
+
+        var id: String? { return json["id"] as? String }
+        var was: [String]? { return json["was"] as? [String] }
+        var facts: [[String: String]]? { return json["facts"] as? [[String: String]] }
+        var good: [String]? { return json["good"] as? [String] }
+        var cards: [[String: String]]? { return json["cards"] as? [[String: String]] }
+        var seen: [String: Int]? { return json["seen"] as? [String: Int] }
+        var heard: [String: [String]]? { return json["heard"] as? [String: [String]] }
+        var again: [String]? { return json["again"] as? [String] }
+        var join: [String]? { return json["join"] as? [String] }
+        var adopt: Bool? { return json["adopt"] as? Bool }
+        var part: [Int]? { return json["part"] as? [Int] }
+    }
+
+    struct MyDevicesAnswer {
+        let json: [String: Any]
+
+        var me: [String: String]? { return json["me"] as? [String: String] }
+        var key: String? { return json["key"] as? String }
+        var nonce: String? { return json["nonce"] as? String }
+        var sig: String? { return json["sig"] as? String }
+        var card: [String: String]? { return json["card"] as? [String: String] }
+        var mine: Bool? { return json["mine"] as? Bool }
+        var list: DeviceList? { return (json["list"] as? [String: Any]).map { DeviceList(json: $0) } }
+        var copyOf: String? { return json["copy_of"] as? String }
+        var requestId: String? { return json["request_id"] as? String }
+        var action: String? { return json["action"] as? String }
+    }
+
+    struct MyDevice {
+        let json: [String: Any]
+
+        var key: String? { return json["key"] as? String }
+        var name: String? { return json["name"] as? String }
+        var kind: String? { return json["kind"] as? String }
+        var system: String? { return json["system"] as? String }
+        var label: String? { return json["label"] as? String }
+        var here: Bool? { return json["here"] as? Bool }
+        var `in`: Bool? { return json["in"] as? Bool }
+        var rowIds: [String]? { return json["row_ids"] as? [String] }
+        var machineId: String? { return json["machine_id"] as? String }
+        var reach: String? { return json["reach"] as? String }
+        var again: Bool? { return json["again"] as? Bool }
+        var waits: Bool? { return json["waits"] as? Bool }
+        var unaware: [String]? { return json["unaware"] as? [String] }
+        var added: [String: Any]? { return json["added"] as? [String: Any] }
+        var ways: [[String: String]]? { return json["ways"] as? [[String: String]] }
+    }
+
+    struct MyDevicesQuestion {
+        let json: [String: Any]
+
+        var t: String? { return json["t"] as? String }
+        var of: String? { return json["of"] as? String }
+        var id: String? { return json["id"] as? String }
+        var on: String? { return json["on"] as? String }
+        var by: String? { return json["by"] as? String }
+        var names: [String]? { return json["names"] as? [String] }
+        var devices: [[String: Any]]? { return json["devices"] as? [[String: Any]] }
+        var name: String? { return json["name"] as? String }
+    }
+
+    struct MyDevicesNews {
+        let json: [String: Any]
+
+        var t: String? { return json["t"] as? String }
+        var of: String? { return json["of"] as? String }
+        var id: String? { return json["id"] as? String }
+        var on: String? { return json["on"] as? String }
+        var by: String? { return json["by"] as? String }
+    }
+
+    struct MyDevicesView {
+        let json: [String: Any]
+
+        var devices: [MyDevice]? { return (json["devices"] as? [[String: Any]]).map { $0.map(MyDevice.init(json:)) } }
+        var questions: [MyDevicesQuestion]? { return (json["questions"] as? [[String: Any]]).map { $0.map(MyDevicesQuestion.init(json:)) } }
+        var news: [MyDevicesNews]? { return (json["news"] as? [[String: Any]]).map { $0.map(MyDevicesNews.init(json:)) } }
+        var removedBy: String? { return json["removed_by"] as? String }
+        var token: String? { return json["token"] as? String }
     }
 
     /// Codes that prove a send ran nothing (interfaces/send_refusal.py). Any other code leaves it unknown.

@@ -66,17 +66,20 @@ export function Markdown({
   escapeRawHtml,
   resolveImage,
   obsidian,
+  remoteImages = true,
 }: {
   source: string;
   escapeRawHtml?: boolean;
   resolveImage?: MarkdownImageResolver;
   /** With escapeRawHtml: Obsidian's highlights, tags and wikilinks (callouts are always on). */
   obsidian?: boolean;
+  /** With escapeRawHtml: false shows an image of another site as a link to it. */
+  remoteImages?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const parser = useMemo(() => escapeRawHtml ? createDocumentMarkdown(resolveImage, obsidian)
+  const parser = useMemo(() => escapeRawHtml ? createDocumentMarkdown(resolveImage, obsidian, remoteImages)
     : resolveImage ? imageResolvingMarked(resolveImage) : undefined,
-    [resolveImage, escapeRawHtml, obsidian]);
+    [resolveImage, escapeRawHtml, obsidian, remoteImages]);
   const html = markdownToHtml(source, escapeRawHtml, parser);
 
   // KaTeX draws the formulas into the DOM after marked has produced HTML.

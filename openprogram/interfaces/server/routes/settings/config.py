@@ -165,15 +165,23 @@ def register(app):
     # config` use, mirrored over REST so the web pages render the SAME source.
     @app.get("/api/settings")
     def get_settings_api(request: Request, scope: str = ""):
-        if scope in {"memory", "editor"}:
+        if scope in {"memory", "editor", "interface"}:
             _, _, auth_err = require_route_scope(request, "chat:read")
         else:
             _, auth_err = require_owner_route(request, "system:read")
         if auth_err is not None:
             return auth_err
         from openprogram.state.settings import get_settings
-        # A page reads only its own rows: Memory, or the editor rows the
-        # prompt inputs follow (``editor.vim_mode``).
+        # A page reads only its own rows: Memory, the editor rows the prompt
+        # inputs follow (``editor.vim_mode``), or what every window draws by,
+        # which holds the editor rows too: a window that opens asks once.
+        if scope == "interface":
+            from .interface_view import view_offered
+            # The question is the owner's: nobody else could store the answer.
+            _, not_owner = require_owner_route(request, "system:reload")
+            return JSONResponse(content={
+                "settings": [*get_settings(key_prefix="interface."), *get_settings(key_prefix="editor.")], "offer": not_owner is None and view_offered(),
+            })
         prefix = {"memory": "memory.", "editor": "editor."}.get(scope)
         return JSONResponse(content={
             "settings": get_settings(key_prefix=prefix),
@@ -257,7 +265,7 @@ def register(app):
         _, auth_err = require_owner_route(request, "system:reload")
         if auth_err is not None:
             return auth_err
-        if not is_declared_credential_name(env_var):
+        if not await asyncio.to_thread(is_declared_credential_name, env_var):
             return JSONResponse(
                 content={"error": "unknown credential name"},
                 status_code=404,
@@ -268,8 +276,11 @@ def register(app):
                 status_code=400,
             )
 
-        from openprogram.models.auth.services import remove_key
-        await asyncio.to_thread(remove_key, env_var)
+        def remove() -> None:
+            from openprogram.models.auth.services import remove_key
+            remove_key(env_var)
+
+        await asyncio.to_thread(remove)
         return Response(status_code=204)
 
     @app.post("/api/config/verify")

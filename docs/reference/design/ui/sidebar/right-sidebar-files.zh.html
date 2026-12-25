@@ -92,7 +92,9 @@
 <tr><th scope="row">列表</th><td><code translate="no">project_file_tree</code>：按目录懒加载、分页，由服务端排序。可按名称、类型、修改时间、大小排序，并可文件夹优先。框架比较器保持后端顺序，不回到字母排序。</td></tr>
 <tr><th scope="row">分页</th><td>目录已加载的最后一个条目在视野内、或距视野不到一屏时读取下一页，没有分页按钮。哪些行在视野内由滚动位置、行高和树的行数算出，直接跳到末尾和滚动一样会加载。新的一页就地加入树（<code translate="no">model.batch</code>）：选择、焦点和正在编辑的名称都保留。条目被删除、换序或移动时才重建所有行。</td></tr>
 <tr><th scope="row">视野范围</th><td>视野高度和列宽一起读取：树接入时读一次，之后在它的 <code translate="no">ResizeObserver</code> 回报时读；滚动位置在视野移动时读取。展开文件夹或加入新的一页都不读取。</td></tr>
-<tr><th scope="row">搜索</th><td>使用后端权限范围与分页。结果用 Pierre 层级显示；高亮模式保留目录。</td></tr>
+<tr><th scope="row">搜索</th><td>使用后端权限范围与分页。结果用 Pierre 层级显示；高亮模式保留目录。查询带有 <code translate="no">search_scope</code>，即输入它的搜索框；同一搜索框的新查询会在服务器上结束旧查询（<code translate="no">SUPERSEDED</code>）。</td></tr>
+<tr><th scope="row">内容搜索</th><td><code translate="no">project_text_search</code>，运行 <code translate="no">grep</code> 工具的搜索（<code translate="no">matching_lines</code>），但不应用工具的读取策略：面板本来就能打开这些文件。一次回复最多 2,000 行，按文件分组，并带有 <code translate="no">more</code> 和遗漏文件的原因。页面自己标出匹配部分；哪些行匹配由服务器决定。</td></tr>
+<tr><th scope="row">在某行打开</th><td>带 <code translate="no">scrollToLine</code> 的 <code translate="no">openFileTab</code>。窗口在该行显示源文本，有渲染预览的文件也一样，直到选择其他视图；<code translate="no">scrollSequence</code> 使同一行再次滚动。</td></tr>
 <tr><th scope="row">匹配</th><td>模糊匹配由后端判定，以匹配标记及原生当前项选中表示。字面查询使用框架文本高亮。</td></tr>
 <tr><th scope="row">定位</th><td>由控制器展开与滚动，不依赖手写行 DOM。</td></tr>
 </tbody>
@@ -176,20 +178,23 @@
 <tbody>
 <tr><th scope="row">未输入</th><td>项目根目录、本项目最近移动到的五个文件夹、顶层文件夹。</td></tr>
 <tr><th scope="row"><code translate="no">folder/name</code></th><td>最后一个斜杠之前的部分所指文件夹的子文件夹，来自 <code translate="no">project_file_tree</code>，再按其后的部分筛选，以它开头的排在前面。文件夹排在前面，读到第一个文件即停止。每层一次列表读取，因此任何大小的项目都能用。Tab 进入高亮的文件夹。</td></tr>
-<tr><th scope="row"><code translate="no">name</code></th><td>还会用 <code translate="no">project_file_search</code>（<code translate="no">type: "dir"</code>）列出项目其他位置的结果；超过搜索快照上限时没有这部分。</td></tr>
+<tr><th scope="row"><code translate="no">name</code></th><td>还会用 <code translate="no">project_file_search</code>（<code translate="no">type: "dir"</code>）列出项目其他位置的结果；项目文件数超过一次搜索的上限时没有这部分。</td></tr>
 <tr><th scope="row">路径不存在</th><td>可新建该文件夹（含缺失的父目录）并移入。</td></tr>
 </tbody>
 </table>
 <p class="note">当前所在文件夹与被移动的文件夹不可选。</p>
 
-<h2 id="desktop-files">从桌面拖入</h2>
+<h2 id="desktop-files">添加文件</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">目标</th><td>指针下的文件夹、指针下文件所在的文件夹或项目根目录。树显示描边，提示标签写明目标。</td></tr>
-<tr><th scope="row">传输</th><td>浏览器读取拖入的文件，逐个以项目相对路径流式发送到 <code translate="no">POST /api/files/upload</code>。不传本地路径，不打开项目以外的内容。</td></tr>
+<tr><th scope="row">不用拖放</th><td>工具栏和行菜单里的<strong>添加文件…</strong>，菜单里的<strong>添加文件夹…</strong>。手机上没有拖放</td></tr>
+<tr><th scope="row">传输</th><td>浏览器读取文件，同时最多四个，以项目相对路径流式发送到 <code translate="no">POST /api/files/upload</code>。不传本地路径，不打开项目以外的内容。文件夹在 SSH 主机上、WSL 里或已配对的电脑上时，服务器把每一段转交给那台机器（<a href="../../runtime/session/environments.zh.html#file-tools">远程文件工具</a>）。</td></tr>
 <tr><th scope="row">文件夹</th><td>按其中的文件上传，并创建缺少的父目录。</td></tr>
-<tr><th scope="row">同名项</th><td>从不覆盖：上传拒绝，提示中统计未改动的数量。</td></tr>
+<tr><th scope="row">同名项</th><td><code translate="no">POST /api/files/upload/check</code> 在发送之前给出它们。只问一次：两者都保留（第一个可用的“name 2.ext”）、替换或跳过。替换时发送 <code translate="no">replace=1</code>：新文件完整后，旧文件移入回收站。期间才被占用的名称会被拒绝。</td></tr>
+<tr><th scope="row">进度</th><td><code translate="no">lib/files/uploads.ts</code> 独立于文件树保存每次上传，显示其他面板或项目时它继续进行。文件树下方的卡片显示字节数、文件数和“取消”；取消结束各个请求，不留下不完整的文件。机器没有响应时上传结束，其余文件列为失败。</td></tr>
+<tr><th scope="row">失败</th><td>列出原因，直到关闭；重试只发送这些文件。</td></tr>
 <tr><th scope="row">上限</th><td>单个文件 1 GiB。</td></tr>
 <tr><th scope="row">输入框</th><td>拖放停留在文件树内，不进入附件拖放。</td></tr>
 </tbody>

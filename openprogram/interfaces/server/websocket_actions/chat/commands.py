@@ -179,9 +179,9 @@ async def handle_operation_cancel(ws, cmd: dict):
 
 async def handle_sandbox(ws, cmd: dict):
     """Toggle the system sandbox on or off."""
-    from openprogram.host.sandbox import is_enabled, set_mode, unavailable_reason
+    from openprogram.host.sandbox import command_sandbox_reason, is_enabled, limits_writing_only, set_mode
     current = is_enabled()
-    reason = unavailable_reason()
+    reason = command_sandbox_reason()
     if not current and reason:
         await ws.send_text(json.dumps({
             "type": "chat_response",
@@ -195,7 +195,9 @@ async def handle_sandbox(ws, cmd: dict):
     state = "ON" if not current else "OFF"
     msg = f"Sandbox: {state}"
     if not current:
-        msg += (" — bash writes confined to the working directory, "
+        msg += (" — commands write only in the working directory and a temporary folder; "
+                "reading and the network are not limited" if limits_writing_only() else
+                " — bash writes confined to the working directory, "
                 "credential paths unreadable, no network")
     await ws.send_text(json.dumps({
         "type": "chat_response",

@@ -1,0 +1,88 @@
+<title>Change and translate documents</title>
+<meta name="description" content="Point at a paragraph, a table cell, a slide or words in a PDF and ask for a change there; translate a whole Word, PowerPoint, Excel or PDF file into a new one.">
+<meta name="covers" content="openprogram/programs/tools/files/translate_document.py openprogram/programs/tools/files/_translation.py openprogram/extensions/skills/builtin/office-files/scripts/places.py openprogram/extensions/skills/builtin/office-files/scripts/pdf_places.py openprogram/interfaces/cli/commands/capabilities/translate.py apps/web/components/files/surfaces/document-requests.tsx apps/web/components/files/surfaces/translate-dialog.tsx apps/web/components/files/preview/place-picker.tsx apps/web/components/files/preview/place-request.tsx apps/web/components/files/preview/pdf-requests.tsx apps/web/components/files/surfaces/editor-place.tsx apps/web/components/files/surfaces/pointed-place.tsx apps/web/lib/documents/editor-selection.ts openprogram/programs/applications/office_editor/selection/selection.js openprogram/programs/tools/files/_office_lookup.py">
+<h1>Change and translate documents</h1>
+<p>Open a Word, PowerPoint, Excel or PDF file in the App or the browser and say what to change exactly where it stands, or have the whole file translated. Microsoft Office is not needed and is not started.</p>
+<h2 id="change">Ask for a change at a place</h2>
+<ol class="step-list">
+<li>Open the file: from the file list, a link in a reply or an attachment.</li>
+<li>In the ONLYOFFICE editor, select the words, cells or shape, or put the cursor into a paragraph. Then press <strong>Ask for a change</strong> in the toolbar. In a PDF, select words and press the button beside them.</li>
+<li>The field opens over the document and names the place. Write what should change.</li>
+<li><strong>Send</strong>, or <strong>Add to message</strong> to collect several changes and send them together.</li>
+</ol>
+<p>The editor's edits are saved first. Then the selection is looked up in the saved file, and only a place that is certain is taken:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">The selection</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Fits one place</th><td>The request is for that place. <strong>Another place</strong> opens the content to pick from</td></tr>
+<tr><th scope="row">Fits several, or one that is not certain</th><td>They are listed with what stands before and after them, and you choose</td></tr>
+<tr><th scope="row">Is a picture or a whole shape on a slide</th><td>A shape's text is found like other text. A picture has no place of its own, so the whole slide is offered</td></tr>
+<tr><th scope="row">Is not found, or more than eight fit</th><td>The content opens near it, and you pick the place there</td></tr>
+<tr><th scope="row">Nothing was selected or clicked yet</th><td>The content opens</td></tr>
+</tbody>
+</table>
+<p>The document cannot be edited while the field is open; <kbd>Esc</kbd> or a second press of the button closes it. When the file cannot be saved, or another program changed it, nothing is sent and the window says so.</p>
+<h3 id="content">Pick in the content</h3>
+<p>Without ONLYOFFICE, and on a phone or another computer, the file shows its content without its layout, and you pick the place there: press <strong>Ask for a change</strong> beside it.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Document</th><th scope="col">What you can pick</th></tr></thead>
+<tbody>
+<tr><th scope="row">Word</th><td>A paragraph, a table cell, a footnote, a comment, a page header or footer. Click one, <kbd>Shift</kbd>+click for all up to there, or select words</td></tr>
+<tr><th scope="row">PowerPoint</th><td>A slide, its title, a text, a table cell, the speaker notes</td></tr>
+<tr><th scope="row">Excel</th><td>A cell, or drag over several. <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>C</kbd> copies them</td></tr>
+<tr><th scope="row">PDF</th><td>Select words on a page</td></tr>
+<tr><th scope="row">Keyboard</th><td>Arrow keys go from place to place, <kbd>Shift</kbd> with them takes several, <kbd>Enter</kbd> asks, <kbd>Esc</kbd> lets go</td></tr>
+<tr><th scope="row">Touch screen</th><td>Tap a place. For several, tap <strong>Select a range</strong> and then the last one</td></tr>
+</tbody>
+</table>
+<p>The request goes to the conversation the file was opened from, else to the one you used last; its name is under the field. When none is open, a new one opens with the message in it, and you send it there. The agent receives the file, the exact place and what it says now, and changes only that.</p>
+<h2 id="result">See what changed, and undo</h2>
+<p>When the agent has written the file, the open document is read again by itself. Changed paragraphs and cells are marked, with what they said before, and <strong>Next</strong> goes from one to the next.</p>
+<p>A place whose words stayed and whose look was changed is marked as well. In a PDF the new words are marked and the pages with changes are listed.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Button</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Undo</th><td>Writes back the file as it was when you asked. The changed version stays in <strong>History</strong></td></tr>
+<tr><th scope="row">Keep</th><td>Takes the marks away</td></tr>
+</tbody>
+</table>
+<p>If you edit the file yourself after the change, <strong>Undo</strong> goes away, because it would take your edits too; use <strong>History</strong>. A file outside your projects, such as an attachment, is undone with <strong>Undo</strong> under the reply that changed it. A change made by another program shows <strong>File changed on disk</strong> with <strong>Show what changed</strong>.</p>
+<h2 id="translate">Translate a document</h2>
+<p>Press <strong>Translate</strong> in the toolbar, choose the language, and press <strong>Translate</strong>. Everywhere else:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">A conversation, in any client</th><td>Ask for it, or <code translate="no">/translate report.docx German</code>. Attach the file, or name its path</td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram translate report.docx --to German</code>, with <code translate="no">--glossary FILE</code>, <code translate="no">--output FILE</code> and <code translate="no">--model PROVIDER/MODEL</code></td></tr>
+</tbody>
+</table>
+<p>The result is a new file beside the original, such as <code translate="no">report.de.docx</code>. The original is not changed and no file is replaced. Styles, layout, pictures, links, tables, charts, comments, notes, formulas and numbers stay as they are. A PDF becomes a Word file with its headings, paragraphs, lists, tables and pictures in order, without the look of its pages.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">Model</th><td>The one of the conversation; on the command line, and where the conversation runs in another agent program such as Claude Code, the one used last. The texts of the document go to it, and the answer names it</td></tr>
+<tr><th scope="row">Long documents</th><td>Translated in parts, several at a time. The step in the conversation shows how many percent are done</td></tr>
+<tr><th scope="row">Stopped, failed or restarted</th><td>What is translated is kept, and the same request goes on from there, also when only the new file could not be written. It is removed with the finished file, or by the next translation after 14 days</td></tr>
+<tr><th scope="row">Asked for twice</th><td>While a file is being translated into a language, a second request for the same is refused, also between the App and the command line, so it is paid for once</td></tr>
+<tr><th scope="row">Same words for the same term</th><td>In a longer document the recurring terms are found first and used everywhere. They are listed with the result</td></tr>
+<tr><th scope="row">Your own terms</th><td><strong>Settings → General → Documents</strong> or the field in the dialog: <code translate="no">Umsatz = revenue</code>, one on each line. They come before those that are found</td></tr>
+<tr><th scope="row">Names of sheets</th><td>Translated, with every formula, chart, defined name, pivot table and link in the file that refers to them. The result lists the new names. A name can have 31 characters, and a longer translation is shortened</td></tr>
+<tr><th scope="row">Something was left out</th><td>The answer names every text that is not translated, and why</td></tr>
+</tbody>
+</table>
+<h2 id="limits">What does not work</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">.doc, .xls, .ppt, .odt, .rtf and other formats</th><td>They can be read, not changed or translated. Save the file as .docx, .xlsx or .pptx first</td></tr>
+<tr><th scope="row">Scanned PDF, PDF with a password</th><td>Their words cannot be changed or translated, and the answer says so</td></tr>
+<tr><th scope="row">PDF whose author forbids changes</th><td>Its words are not changed. It can be translated into a new Word file</td></tr>
+<tr><th scope="row">Digital signature</th><td>Does not hold for a changed or translated file, and the answer says so. <strong>Undo</strong> brings the signed file back</td></tr>
+<tr><th scope="row">Longer text in a PDF</th><td>It must fit where the old one stood: the paragraph is set again and made up to a fifth smaller. Otherwise nothing is written, and the agent says so</td></tr>
+<tr><th scope="row">Workbook that finds a sheet by a text</th><td>With macros, or with a function that takes the name of a sheet as a text, such as <code translate="no">INDIRECT(A2&amp;"!B2")</code>, the names of all sheets stay, and the result says which formula it is. They also stay when the structure of the workbook is protected. Everything else is translated. When you rename a sheet in Excel, check that formula</td></tr>
+<tr><th scope="row">Text inside pictures</th><td>Stays as it is</td></tr>
+<tr><th scope="row">Line breaks and pages after a translation</th><td>A language that needs more room moves them. Look the new file through</td></tr>
+<tr><th scope="row">Terminal interface</th><td>Shows no documents, so a place cannot be picked there. Name it in words; <code translate="no">/translate</code> works</td></tr>
+</tbody>
+</table>
+<p class="next">Next: <a href="tools.html#document-versions">Formats, editing and History</a>, <a href="skills.html#built-in-skills">the skill that makes Office files</a></p>

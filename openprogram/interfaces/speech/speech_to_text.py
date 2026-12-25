@@ -75,7 +75,16 @@ _MODEL_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/{_MODEL_REVI
 
 
 class VoiceError(TranscriptionError):
-    """A failure the composer shows to the user as is."""
+    """A phrase that was not transcribed. The message says why; ``code`` lets a page say it in its own language.
+
+    The codes are ``no_engine``, ``no_key``, ``key_refused``, ``limit``, ``unreachable``, ``too_long``,
+    ``download``, ``slow`` and ``local``; ``service`` names the company asked, where there is one.
+    """
+
+    def __init__(self, message: str, code: str = "", service: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.service = service
 
 
 @dataclass(frozen=True)
@@ -153,7 +162,7 @@ def install_local_package(progress: Callable[[float], None] | None = None) -> No
         return
     if not local_package_offered():
         raise VoiceError("whisper.cpp is not installed. Install it with "
-                         "`brew install whisper-cpp`, or pick another engine in Settings → Voice.")
+                         "`brew install whisper-cpp`, or pick another engine in Settings → Voice.", "no_engine")
     with _LOCAL_PACKAGES_LOCK:
         if local_runnable():
             return
@@ -161,7 +170,7 @@ def install_local_package(progress: Callable[[float], None] | None = None) -> No
         try:
             LOCAL_PACKAGES.install()
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            raise VoiceError(f"Could not download whisper.cpp: {exc}") from exc
+            raise VoiceError(f"Could not download whisper.cpp: {exc}", "download") from exc
         finally:
             _announce_download()
     if progress is not None:
@@ -261,7 +270,7 @@ def download_local_model(model: str, progress: Callable[[float], None] | None = 
         except VoiceError:
             raise
         except Exception as exc:
-            raise VoiceError(f"Could not download the Whisper model {model}: {exc}") from exc
+            raise VoiceError(f"Could not download the Whisper model {model}: {exc}", "download") from exc
         finally:
             _FRACTIONS.pop(model, None)
             _announce_download()
@@ -300,7 +309,7 @@ def _fetch_model(model: str, target: Path, progress: Callable[[float], None] | N
                                   follow_redirects=True, timeout=120) as response:
                     if response.status_code != 200:
                         raise VoiceError(f"Could not download the Whisper model {model} "
-                                         f"(HTTP {response.status_code}).")
+                                         f"(HTTP {response.status_code}).", "download")
                     # Content-Length counts encoded bytes; compare only unencoded bodies.
                     encoded = response.headers.get("content-encoding", "identity") != "identity"
                     expected = None if encoded else response.headers.get("content-length")
@@ -314,16 +323,16 @@ def _fetch_model(model: str, target: Path, progress: Callable[[float], None] | N
                         if progress is not None and total:
                             progress(written / total)
             except httpx.HTTPError as exc:
-                raise VoiceError(f"Could not download the Whisper model {model}: {exc}") from exc
+                raise VoiceError(f"Could not download the Whisper model {model}: {exc}", "download") from exc
         if expected and expected.isdigit() and written != int(expected):
             raise VoiceError(f"The Whisper model {model} download was incomplete "
-                             f"({written} of {expected} bytes). Try again.")
+                             f"({written} of {expected} bytes). Try again.", "download")
         if written == 0:
-            raise VoiceError(f"The Whisper model {model} download was empty. Try again.")
+            raise VoiceError(f"The Whisper model {model} download was empty. Try again.", "download")
         wanted = LOCAL_MODEL_SHA256.get(model)
         if wanted and digest.hexdigest() != wanted:
             raise VoiceError(f"The Whisper model {model} that was downloaded is not the one this "
-                             "version was checked with. Try again.")
+                             "version was checked with. Try again.", "download")
         replace_file(partial, target)
     finally:
         partial.unlink(missing_ok=True)
@@ -353,10 +362,10 @@ def _run_local(audio: bytes, *, model: str, language: str, timed: bool) -> str:
         try:
             done = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
         except subprocess.TimeoutExpired as exc:
-            raise VoiceError("Local transcription took longer than 5 minutes.") from exc
+            raise VoiceError("Local transcription took longer than 5 minutes.", "slow") from exc
     if done.returncode != 0:
         tail = (done.stderr or done.stdout).strip().splitlines()[-1:] or ["no output"]
-        raise VoiceError(f"whisper.cpp failed: {tail[0]}")
+        raise VoiceError(f"whisper.cpp failed: {tail[0]}", "local")
     return done.stdout
 
 
@@ -406,10 +415,10 @@ def _request_http(engine: str, audio: bytes, *, model: str, language: str, respo
     import httpx
 
     key = _provider_key(engine)
+    name = "OpenAI" if engine == "openai" else "Groq"
     if not key:
-        name = "OpenAI" if engine == "openai" else "Groq"
         raise VoiceError(f"No {name} API key. Add one in Settings → Model Services, "
-                         "or pick another engine in Settings → Voice.")
+                         "or pick another engine in Settings → Voice.", "no_key", name)
     data: dict[str, Any] = {"model": model, "response_format": response_format}
     if language != "auto":
         data["language"] = language
@@ -427,13 +436,14 @@ def _request_http(engine: str, audio: bytes, *, model: str, language: str, respo
                 files={"file": ("phrase.wav", audio, "audio/wav")},
             )
     except (httpx.HTTPError, URLPolicyError) as exc:
-        raise VoiceError(f"Transcription request failed: {exc}") from exc
+        raise VoiceError(f"Transcription request failed: {exc}", "unreachable", name) from exc
     if response.status_code != 200:
         try:
             detail = response.json().get("error", {}).get("message") or response.text
         except Exception:
             detail = response.text
-        raise VoiceError(f"Transcription failed (HTTP {response.status_code}): {detail[:300]}")
+        code = {401: "key_refused", 403: "key_refused", 402: "limit", 429: "limit"}.get(response.status_code, "")
+        raise VoiceError(f"Transcription failed (HTTP {response.status_code}): {detail[:300]}", code, name)
     return response.json()
 
 
@@ -492,7 +502,10 @@ def engine_status(settings: VoiceSettings | None = None) -> list[dict[str, Any]]
                     else f"downloads ggml-{local_model}.bin on first use" if local_runnable()
                     else f"downloads whisper.cpp and ggml-{local_model}.bin on first use")
          if offered else "whisper.cpp not installed",
-         "model_ready": model_ready and local_runnable()},
+         "model_ready": model_ready and local_runnable(),
+         # What the first phrase waits for: the size in MB, and how far a download in progress is (0 to 1).
+         "download_mb": 0 if model_ready else LOCAL_MODEL_SIZES.get(local_model, 0),
+         "progress": download_fraction(local_model)},
     ]
 
 
@@ -525,12 +538,12 @@ def status() -> dict[str, Any]:
 
 def _engine_for(audio: bytes) -> tuple[str, str, VoiceSettings]:
     if len(audio) > MAX_AUDIO_BYTES:
-        raise VoiceError("The recording is too long to transcribe in one piece.")
+        raise VoiceError("The recording is too long to transcribe in one piece.", "too_long")
     settings = read_settings()
     engine = resolve_engine(settings)
     if engine is None:
         raise VoiceError("No speech engine is set up. Add an OpenAI or Groq key in "
-                         "Settings → Model Services, or install whisper.cpp.")
+                         "Settings → Model Services, or install whisper.cpp.", "no_engine")
     return engine, model_for(engine, settings), settings
 
 

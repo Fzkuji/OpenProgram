@@ -14,13 +14,19 @@ import json
 import time
 import uuid
 
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.runtime.events import turn_performance
+from openprogram.state import disk_room
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
+from ..compare import columns_begin
+from ..compare import columns_begun
+from ..compare import start_columns
 from .session_agent import _db_agent_id
 from .context_usage import _record_context_usage
 from .attachments import _persist_attachments_async
 from .attachments import _attachments_for_dispatch
+from .attachments import files_of_this_computer
 from .message_input import MessageRefused
 from .message_input import _title_from_text
 from .message_input import _pasted_text_elements
@@ -61,6 +67,9 @@ async def handle_chat(ws, cmd: dict):
                            {"code": SESSION_DELETED, "error": SESSION_DELETED_ERROR})
     except MessageRefused as refused:
         # Not a ``handler_error``: that would tell the sender the turn may run.
+        if refused.code == disk_room.CODE:
+            await _refuse_full_disk(ws, cmd.get("session_id"))
+            return
         await _send_chat_error(ws, cmd.get("session_id"), refused.code, f"{refused}. The message was not sent.")
     finally:
         _client_request_id.reset(token)
@@ -75,6 +84,9 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     fingerprint = await _fingerprint_of(cmd)
     if await _send_repeat_refusal(ws, _s, cmd.get("session_id"), cmd, fingerprint,
                                   before_open=True, lookup_only=lookup_only):
+        return
+    if not await asyncio.to_thread(disk_room.has_room_for_a_turn):
+        await _refuse_full_disk(ws, cmd.get("session_id"))
         return
     req = await _parse_chat_command(ws, cmd)
     if req is None:
@@ -159,6 +171,9 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     committed, interrupted = await settle_transition(_reserve_and_commit(ws, _s, req, conv))
     if committed:
         turn, user_msg, effective_permission = committed
+        if req.comparison is not None:
+            # Before the acknowledgement: its reader asks for the state at once.
+            columns_begin(turn.session_id, turn.msg_id, req.comparison)
         try:
             # Reads the project of the conversation, for whom the message is.
             _, shown_interrupted = await settle_transition(
@@ -170,11 +185,26 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
         finally:
             # No cancellable await between publishing and starting the
             # runner. A failed handoff settles the execution and its slot.
-            _, launch_interrupted = await settle_transition(
-                run_for_conversation(req.session_id, _launch, _s, turn))
-            interrupted = interrupted or launch_interrupted
+            try:
+                _, launch_interrupted = await settle_transition(
+                    run_for_conversation(req.session_id, _launch, _s, turn))
+                interrupted = interrupted or launch_interrupted
+                if req.comparison is not None:
+                    # The other models are asked as well when nobody is left to acknowledge it to.
+                    _, columns_interrupted = await settle_transition(run_for_conversation(
+                        req.session_id, start_columns, _s, turn.session_id, turn.msg_id, turn.branch_id,
+                        req.comparison, turn.authority, keep=req.from_owner))
+                    interrupted = interrupted or columns_interrupted
+            finally:
+                if req.comparison is not None:
+                    columns_begun(turn.session_id, turn.msg_id, req.comparison)
     if interrupted is not None:
         raise interrupted
+
+
+async def _refuse_full_disk(ws, session_id: str | None) -> None:
+    """The sender keeps the message. Said before anything is written, or after what was begun is undone."""
+    await _send_chat_error(ws, session_id, disk_room.CODE, disk_room.NOT_SENT, kind=disk_room.CODE, retryable=True)
 
 
 def _launch(_s, turn: _AdmittedTurn) -> None:
@@ -198,6 +228,11 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
     except BranchConfigConflict:
         await _send_chat_error(ws, req.session_id, "branch_config_conflict",
                                "The selected branch changed. Reload it before sending.")
+        return
+    except Exception as exc:
+        if not disk_room.refused_write(exc):
+            raise
+        await _refuse_full_disk(ws, req.session_id)
         return
     try:
         await _persist_turn_attachments(_s, req, msg_id)
@@ -223,6 +258,9 @@ async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
         # Admission refused the input (too large, a bad image): the turn
         # ends with that reason, not a bare ``handler_error``. Nothing was
         # written and the reservation is already released (``_admit_turn``).
+        if refused.code == disk_room.CODE:
+            await _refuse_full_disk(ws, req.session_id)
+            return
         await _send_chat_error(ws, req.session_id, refused.code, str(refused),
                                kind=refused.code)
         return
@@ -302,6 +340,7 @@ def _broadcast_user_message(_s, ws, turn: _AdmittedTurn, user_msg: dict) -> None
 
 def _open_session(_s, req: _ChatRequest) -> dict:
     from openprogram.interfaces.server.branch_settings import prepare_initial_guard, materialized_guard
+    from openprogram.interfaces.server.server_runtime.private_chats import session_fields
     if req.session_id is None:
         req.session_id = "local_" + uuid.uuid4().hex[:10]
     req.initial_branch_id = prepare_initial_guard(req.session_id, req.cmd)
@@ -339,6 +378,7 @@ def _open_session(_s, req: _ChatRequest) -> dict:
                     session_id,
                     req.agent_id or _s._default_agent_id(),
                     project_id=project_id,
+                    **session_fields(cmd.get("private")),
                 )
         except Exception:
             # The turn proceeds; the first save creates the row without the
@@ -568,6 +608,7 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
         from openprogram.interfaces.server.branch_settings import (
             check_branch, branch_guard, prepare_initial_guard, materialized_guard,
         )
+        from openprogram.interfaces.server.server_runtime.private_chats import session_fields
         if req.initial_branch_id is None:
             req.initial_branch_id = prepare_initial_guard(session_id, req.cmd)
         req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
@@ -575,7 +616,7 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
         creating = not session_db.is_created(session_id)
         if creating:
             session_db.create_session(session_id, req.agent_id or _s._default_agent_id(),
-                                      project_id=req.project_id)
+                                      project_id=req.project_id, **session_fields(req.cmd.get("private")))
             _bind_draft_channel(_s, req)
             req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
         if req.agent_invocation is not None:
@@ -607,6 +648,10 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
             sandbox_enabled=req.sandbox_flag,
             **({"branch_id": req.side_branch_id} if req.side_branch_id else branch_guard(req.cmd)),
         )
+        if req.knowledge is not None:
+            from openprogram.runtime.conversation.session_settings import knowledge
+            session_db.update_branch_config(session_id, req.side_branch_id or None,
+                                            {knowledge.FIELD: knowledge.as_choice(req.knowledge)})
         # Inside the guard: a failure here would otherwise keep the run
         # reservation, and every send would be refused until it went stale.
         effective_permission = permission_from_config(
@@ -675,9 +720,16 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
             # durable admission/ACK order is unchanged, but do not block the
             # WebSocket event loop while a browser upload is being copied.
             req.text = await _persist_attachments_async(
-                req.session_id, attachments, req.text,
+                req.session_id, attachments, req.text, named_here=req.from_owner,
             )
             attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
+        except BaseException:
+            await run_for_conversation(
+                req.session_id, _s._release_run_reservation, req.session_id, msg_id)
+            raise
+    elif req.from_owner and "@json" in req.text:
+        try:
+            req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
         except BaseException:
             await run_for_conversation(
                 req.session_id, _s._release_run_reservation, req.session_id, msg_id)
@@ -716,7 +768,7 @@ def _backfill_title(req: _ChatRequest) -> None:
 
 
 def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
-    """Parse the text, take the local authority and bind the surface.
+    """Parse the text, take the sender's authority and bind the surface.
 
     Returns ``(parsed, local_authority, surface_context, release_bindings)``.
     """
@@ -728,18 +780,13 @@ def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
         raise
 
     try:
-        from openprogram.runtime.permissions.authority import (
-            local_owner_authority,
-            restricted_mesh_peer_authority,
-        )
-        # A chat a paired computer forwards runs as the owner's only when that
-        # computer holds the owner's authority here.
-        _local_authority = restricted_mesh_peer_authority() or local_owner_authority()
+        from openprogram.state.authority import normalize_authority
+        _local_authority = normalize_authority(authority_of(getattr(ws, "scope", None)))
         # A client with no one behind it (``openprogram --print`` in a
         # pipeline) says so, and the turn runs as one nobody answers: an
         # operation that would ask is refused at once and the question tool
         # is not offered, instead of the turn waiting on an approval card.
-        # It can only narrow the owner's authority, never widen it.
+        # It can only narrow the sender's authority, never widen it.
         if req.cmd.get("interaction") == "non-interactive":
             _local_authority = {**_local_authority, "interaction": "non-interactive"}
     except BaseException:
@@ -776,6 +823,9 @@ def _build_user_msg(req: _ChatRequest, msg_id: str, parsed: dict,
     if getattr(req, "starts_goal", False):
         # The chat labels this message Goal; its content stays the objective.
         user_msg["starts_goal"] = True
+    if req.comparison is not None:
+        from openprogram.runtime.conversation.comparison import first_message_fields
+        user_msg["compare"] = first_message_fields(msg_id, req.comparison)
     request_id = client_request_id_of(req.cmd)
     if request_id is not None:
         user_msg["client_request_id"] = request_id
@@ -878,7 +928,7 @@ def _agent_event_sink(_s, session_id: str, msg_id: str, conv: dict,
     return _on_agent_event
 
 
-def _turn_request_fields(req: _ChatRequest, parsed: dict) -> dict:
+def _turn_request_fields(req: _ChatRequest, parsed: dict, msg_id: str) -> dict:
     """What a chat command adds to the turn request beside what every
     surface's request carries (``turn_input.build_turn_request``)."""
     response_format = req.response_format
@@ -898,6 +948,7 @@ def _turn_request_fields(req: _ChatRequest, parsed: dict) -> dict:
         "user_already_persisted": True,
         **_side_branch_fields(req),
         **_one_turn_fields(req),
+        **_comparison_fields(req, msg_id),
     }
 
 
@@ -915,8 +966,16 @@ def application_note(cmd: dict) -> str | None:
     return note.strip()[:APPLICATION_NOTE_LIMIT] or None
 
 
+def _comparison_fields(req: _ChatRequest, msg_id: str) -> dict:
+    """The first of several models answers in this turn (``compare.start_columns`` starts the others)."""
+    if req.comparison is None:
+        return {}
+    from ..compare import first_column_fields
+    return first_column_fields(req.comparison, msg_id, _db_agent_id(req.session_id))
+
+
 def _surface_fields(session_id: str, req: _ChatRequest, parsed: dict,
-                    admitted: str | None) -> dict:
+                    admitted: str | None, msg_id: str) -> dict:
     """The fields a chat command passes to ``build_turn_request``: the Agent
     binding the conversation runs (an Agent trial's profile and saved model),
     then the command's own fields, which win, so a model chosen for this
@@ -925,7 +984,7 @@ def _surface_fields(session_id: str, req: _ChatRequest, parsed: dict,
     from ..agent_invocation import request_agent_invocation
     return {
         **request_agent_invocation(session_id, req.agent_invocation),
-        **_turn_request_fields(req, parsed),
+        **_turn_request_fields(req, parsed, msg_id),
         **({"branch_id": admitted} if admitted and not req.side_branch_id else {}),
     }
 
@@ -998,8 +1057,9 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
             # A chat command no client answers (``--print`` through the
             # Worker) is told so, the same way the in-process run is.
             unattended=_local_authority.get("interaction") == "non-interactive",
-            surface_context=surface_context,
-            **_surface_fields(session_id, req, parsed, admitted),
+            # The open pages go to the one model of a window's own turn, not to one of several.
+            surface_context=surface_context if req.comparison is None else None,
+            **_surface_fields(session_id, req, parsed, admitted, msg_id),
         )
         turn = _AdmittedTurn(
             session_id=session_id,
@@ -1014,6 +1074,7 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
             side_branch_id=req.side_branch_id,
             branch_from=_request.branch_from if req.side_branch_id else None,
             branch_id=admitted,
+            authority=_local_authority,
         )
         turn.admission = _adapter.admit(
             _request,
@@ -1033,11 +1094,15 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
             write_message=lambda: _write_user_message(_s, turn, user_msg),
         )
         turn.execution_id = turn.admission.execution_id
-    except BaseException:
+    except BaseException as error:
+        turn_error = error if isinstance(error, Exception) else None
         _release_surface_bindings(surface_context)
         _s._release_run_reservation(session_id, msg_id)
         # No turn is admitted in a conversation that is gone.
         _refuse_deleted(_s, session_id, msg_id)
+        if turn_error is not None and disk_room.refused_write(turn_error):
+            from openprogram.runtime.conversation.production_driver import AgentDriverError
+            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT) from turn_error
         raise
     if _request.run_note:
         # ``--print`` on the Worker: note what its requests send, for the

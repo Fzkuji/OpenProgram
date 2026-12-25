@@ -32,14 +32,14 @@ export function RestoreOnQuit() {
   }
 
   if (!data) return null;
-  const label = text("Put agents back when quitting", "退出时还原智能体");
+  const label = text("Put agents back when quitting", "退出时还原 Agent");
   return (
     <SettingsSection>
       <SettingsRow
         label={label}
         description={text(
           "When OpenProgram stops, every agent connected here gets its own settings back, and the next start connects it again. Off: they keep pointing at OpenProgram, which can't answer them while it's stopped.",
-          "OpenProgram 停止时，这里连接的每个智能体都还原成它自己的设置，下次启动时再重新连接。关闭时，它们仍指向 OpenProgram，停止期间无法使用。",
+          "OpenProgram 停止时，这里连接的每个 Agent 都还原成它自己的设置，下次启动时再重新连接。关闭时，它们仍指向 OpenProgram，停止期间无法使用。",
         )}
       >
         <Switch checked={data.on} aria-label={label} onCheckedChange={(on) => void save(on)} />

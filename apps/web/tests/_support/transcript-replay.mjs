@@ -72,6 +72,8 @@ function boot() {
     window.WebSocket = ReplaySocket;
     globalThis.fetch = async () => ({ status: 200, ok: true, json: async () => ({}) });
     const { createElement } = await import("react");
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    const { PICKER_QUERY_KEY } = await import("../../lib/models/provider-state.ts");
     const { useWS } = await import("../../lib/net/ws/use-ws.ts");
     const { appendLocalUserTurn } = await import("../../lib/net/ws/chat-stream.ts");
     const { flushTextFrames } = await import("../../lib/net/ws/text-frames.ts");
@@ -88,9 +90,14 @@ function boot() {
     const { clearPendingUserText, clearPendingFirstAck } = await import("../../lib/chat/send/pending-user-text.ts");
     const { resetRunSeqForTests } = await import("../../lib/chat/decisions/run-seq.ts");
     const { MessageRow } = await import("../../components/chat/messages/list/rows/message-rows.tsx");
+    // As the page has one: a reply asks it for the name of the model that wrote it. No timer of it keeps the test open.
+    const queries = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } } });
+    queries.setQueryData(PICKER_QUERY_KEY, { models: [] });
+    const drawRow = (id) => render(createElement(QueryClientProvider, { client: queries },
+      createElement(MessageRow, { id, sessionIdOverride: SESSION_ID })));
     return {
       HISTORY_PROTOCOL, client, createElement, useWS, appendLocalUserTurn, flushTextFrames, selectRow, setPendingUserText,
-      requestSessionLoad, loadSessionHistoryWindow, useSessionStore, MessageRow,
+      requestSessionLoad, loadSessionHistoryWindow, useSessionStore, drawRow,
       stores: [useSessionStore, useSessionHistory, useSendQueue, useConversationDetails, useSessionGoals],
       forget() {
         dropSessionStore(SESSION_ID);
@@ -192,7 +199,7 @@ async function captureView(app) {
   const rows = Object.fromEntries(ids.map((id) => [id, structuredClone(app.selectRow(SESSION_ID, id)(state))]));
   const dom = {};
   for (const id of ids) {
-    const view = await render(app.createElement(app.MessageRow, { id, sessionIdOverride: SESSION_ID }));
+    const view = await app.drawRow(id);
     dom[id] = normalizeMarkup(view.container.innerHTML);
     await view.unmount();
   }
@@ -204,7 +211,7 @@ async function captureView(app) {
 async function captureSteps(app, ids) {
   const steps = {};
   for (const id of ids) {
-    const view = await render(app.createElement(app.MessageRow, { id, sessionIdOverride: SESSION_ID }));
+    const view = await app.drawRow(id);
     const { act } = await import("react");
     await act(async () => { for (const toggle of view.container.querySelectorAll(".tl-toggle")) toggle.click(); });
     await flush();
@@ -311,7 +318,7 @@ async function fieldsExplainMarkup(app, id, live, cold, fields) {
     rowsByView: { ...rowsByView, [SESSION_ID]: { ...rowsByView[SESSION_ID], [id]: row } },
   });
   try {
-    const view = await render(app.createElement(app.MessageRow, { id, sessionIdOverride: SESSION_ID }));
+    const view = await app.drawRow(id);
     const markup = normalizeMarkup(view.container.innerHTML);
     await view.unmount();
     return markup === live.dom[id];

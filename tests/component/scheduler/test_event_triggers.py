@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -344,7 +345,10 @@ def test_a_command_task_records_how_it_exited(scheduler_env, monkeypatch, script
     from openprogram.runtime.scheduler import task_runs
 
     task = _create(scheduler_env, task_type="recurring", command=script, cron="@hourly")
-    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: (["/bin/sh", "-c", command], False, None, False))
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("no POSIX shell here")
+    monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: ([shell, "-c", command], False, None, False))
     worker._spawn(task, str(scheduler_env / "logs"), event=None).wait(timeout=10)
     # The exit is recorded by a thread that waits for the command.
     assert wait_until(lambda: task_runs.recent(task["id"]))

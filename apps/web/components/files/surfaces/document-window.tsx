@@ -1,7 +1,7 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
 import { useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History, PencilLine, RotateCw, X } from "lucide-react";
+import { Code, Columns2, Download, ExternalLink, Eye, FileOutput, Globe, History, PencilLine, RotateCw, SquareCode, X } from "lucide-react";
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
 import { useTranslation } from "@/lib/i18n";
@@ -15,12 +15,18 @@ import styles from "./document-window.module.css";
 
 import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
+import { lineInView } from "@/lib/files/code-editors";
+import { useChatFilesHere, useProjectFolderHere } from "@/lib/files/files-here";
+import { OpenInEditorButton, useOpenInEditor, type EditorTarget } from "../open-in-editor";
 import { openHtmlPage, projectFileAbsolutePath } from "@/lib/files/open-html-page";
 import { fileName, isAbsolutePath } from "@/lib/files/prose-file-paths";
+import { parsePlace, placeText, type Place } from "@/lib/files/file-place";
 import { rawFileUrl, absRawFileUrl } from "@/lib/files/files-shared";
 import { convertOfficeDocument } from "@/lib/documents/office-editor";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { OfficeSurface } from "./office-surface";
+import { OfficeContent } from "./office-content";
+import { OfficeSurface, type ReadSelection } from "./office-surface";
+import { useDocumentRequests } from "./document-requests";
 import { convertRasterToPng } from "@/lib/documents/raster-format";
 import { PdfSurface } from "./pdf-surface";
 import { RasterSurface } from "./raster-surface";
@@ -81,6 +87,7 @@ interface PromptDialogState {
 }
 
 function DocumentToolbarActions({
+  requestItems,
   showConvertOffice,
   officeFormat,
   convertOfficeDisabled,
@@ -94,6 +101,8 @@ function DocumentToolbarActions({
   canOpenPage,
   openPageDisabled,
   onOpenPage,
+  editorTarget,
+  editorDisabled,
   canDownload,
   downloadHref,
   downloadName,
@@ -101,6 +110,8 @@ function DocumentToolbarActions({
   historyOpen,
   onToggleHistory,
 }: {
+  /** Asking for a change and a translation (document-requests.tsx). */
+  requestItems: MoreItem[];
   showConvertOffice: boolean;
   officeFormat?: string;
   convertOfficeDisabled: boolean;
@@ -114,6 +125,9 @@ function DocumentToolbarActions({
   canOpenPage: boolean;
   openPageDisabled: boolean;
   onOpenPage: () => void;
+  /** What a code editor opens; null for a file that is not text. */
+  editorTarget: EditorTarget | null;
+  editorDisabled: boolean;
   canDownload: boolean;
   downloadHref: string;
   downloadName: string;
@@ -125,6 +139,7 @@ function DocumentToolbarActions({
   const { ref: refreshIconRef, handlers: refreshIconHandlers } = useActionIconAnimation(refreshSpinning);
   const convertInline = useToolbarFits(560);
   const secondaryInline = useToolbarFits(440);
+  const codeEditor = useOpenInEditor(editorTarget ?? { path: "" });
   const convertOfficeLabel = officeFormat
     ? text(`Convert to ${officeFormat.toUpperCase()}`, `转换为 ${officeFormat.toUpperCase()}`)
     : "";
@@ -150,6 +165,7 @@ function DocumentToolbarActions({
     });
   }
   if (!secondaryInline) {
+    overflowItems.push(...requestItems);
     const hasConvert = overflowItems.length > 0;
     overflowItems.push({
       key: "refresh",
@@ -166,6 +182,15 @@ function DocumentToolbarActions({
         icon: ExternalLink,
         disabled: openPageDisabled,
         onSelect: onOpenPage,
+      });
+    }
+    if (editorTarget && codeEditor.current) {
+      overflowItems.push({
+        key: "open-in-editor",
+        label: codeEditor.label,
+        icon: SquareCode,
+        disabled: editorDisabled,
+        onSelect: () => void codeEditor.open(),
       });
     }
     if (canDownload) {
@@ -203,6 +228,10 @@ function DocumentToolbarActions({
       <div className="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
         {secondaryInline && (
           <>
+            {requestItems.map(({ key, label, icon: Icon, checked, disabled, onSelect }) => <button key={key} type="button" className={styles.iconButton}
+              disabled={disabled} aria-pressed={checked} aria-label={label} data-tip={label} onClick={onSelect}>
+              {Icon ? <Icon size={14} aria-hidden /> : null}<span className="sr-only">{label}</span>
+            </button>)}
             <button type="button" className={styles.iconButton} disabled={refreshDisabled}
               aria-label={text("Refresh", "刷新")} data-tip={text("Refresh", "刷新")}
               onClick={onRefresh} {...refreshIconHandlers}>
@@ -213,6 +242,7 @@ function DocumentToolbarActions({
               onClick={onOpenPage}>
               <ExternalLink size={14} aria-hidden /><span className="sr-only">{text("View page", "网页预览")}</span>
             </button>}
+            {editorTarget && <OpenInEditorButton {...editorTarget} disabled={editorDisabled} />}
             {canDownload && <a className={styles.iconButton} href={downloadHref}
               download={downloadName} aria-label={text("Download disk file", "下载磁盘文件")} data-tip={text("Download", "下载")}>
               <Download size={14} aria-hidden /><span className="sr-only">{text("Download disk file", "下载磁盘文件")}</span>
@@ -230,10 +260,13 @@ function DocumentToolbarActions({
   );
 }
 
-export function DocumentWindow({ projectId, path, sessionId, readOnly = false, sectionNavigation, previewSessionId, onPageOpened, onGone }: {
+export function DocumentWindow({ projectId, path, sessionId, readOnly = false, sectionNavigation, previewSessionId, line, lineSequence = 0, onPageOpened, onGone }: {
   projectId: string; path: string; sessionId?: string; readOnly?: boolean; sectionNavigation?: FileSectionNavigation;
   /** The chat this file previews for; an HTML page opens beside it. */
   previewSessionId?: string;
+  /** Text files: shows the source at this line. ``lineSequence`` changes when it is asked for again. */
+  line?: number;
+  lineSequence?: number;
   onPageOpened?: () => void;
   /** A window outside the tabs (an attachment preview) closes itself when the file is gone. */
   onGone?: () => void;
@@ -285,16 +318,34 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     setError(null);
     setEditorOpened(false);
   }, [projectId, path, sessionId, restingMode]);
+  // The line asked for, until another view is chosen.
+  const [leftLine, setLeftLine] = useState<string | null>(null);
+  const lineKey = line ? `${projectId}\n${path}\n${line}\n${lineSequence}` : null;
+  const shownLine = lineKey !== null && leftLine !== lineKey ? line! : null;
+  const [askedLine, setAskedLine] = useState(lineKey);
+  if (askedLine !== lineKey) {
+    setAskedLine(lineKey);
+    if (lineKey !== null) { setMode(restingMode); setSelected(null); }
+  }
   const selectionRequest = useRef(0);
   const sectionNavigationRef = useRef(sectionNavigation);
   useEffect(() => { sectionNavigationRef.current = sectionNavigation; }, [sectionNavigation]);
+  // The place a link names (a page, a slide, a sheet and row): the reader goes there, or its number is shown.
+  const [place, setPlace] = useState<{ file: string; sequence: number; at: Place } | null>(null);
+  const placeFile = `${projectId}\n${path}\n${sessionId ?? ""}`;
+  const shownPlace = place?.file === placeFile ? place : null;
+  const shownCell = useMemo(() => (shownPlace?.at.cell ? { at: shownPlace.at.cell } : undefined), [shownPlace]);
   const answerSectionRequest = useEffectEvent(() => {
     if (!sectionNavigation) return;
     selectionRequest.current++;
     setSelected(null);
     setMode(restingMode);
     if (!state.snapshot && state.status === "error") sectionNavigation.consume(sectionNavigation.request.sequence);
-    if (!isMarkdownPath(path) || state.snapshot?.binary) {
+    const at = parsePlace(sectionNavigation.request.fragment);
+    if (at) {
+      setPlace({ file: placeFile, sequence: sectionNavigation.request.sequence, at });
+      sectionNavigation.consume(sectionNavigation.request.sequence);
+    } else if (!isMarkdownPath(path) || state.snapshot?.binary) {
       setError(text("Section not found.", "未找到章节。"));
       sectionNavigation.consume(sectionNavigation.request.sequence);
     }
@@ -322,6 +373,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const isHtml = format.richFormat === "html";
   const canSplit = !fixedText && format.supportsSplit && isText;
   const isSplit = canSplit && mode === "split" && !selected;
+  const atLine = shownLine !== null && isText && mode === restingMode && !selected && !!state.snapshot;
 
   useEffect(() => {
     let active = true;
@@ -410,17 +462,43 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     });
   }
 
+  /** The file on this computer's disk with these edits saved to it, for
+   *  another program to read; null where it has no local path. */
+  async function savedDiskPath(): Promise<string | null> {
+    if (!readOnly && controller.hasLocalChanges()) await controller.flush();
+    const absolute = readOnly ? path : await projectFileAbsolutePath(projectId, path);
+    return absolute && isAbsolutePath(absolute) ? absolute : null;
+  }
+
+  const readSelection = useRef<ReadSelection | null>(null);
+  const documentRequests = useDocumentRequests({ readSelection, controller, state, projectId, path, sessionId, readOnly, savedPath: savedDiskPath,
+    openedFrom: previewSessionId ?? sessionId, active: (isOffice || isPdf) && !selected, report: (problem) => setError(problem || null) });
+
+  // Another program and a page read the file from this computer's disk.
+  const folderHere = useProjectFolderHere(projectId);
+  const chatHere = useChatFilesHere(sessionId);
+  const fileHere = projectId ? folderHere : chatHere;
   // HTML is a page: it renders in a browser tab, which loads its relative
   // assets from disk. Saving first makes the page show these edits.
-  const canOpenPage = isHtml && canBrowseLocalFiles();
+  const canOpenPage = isHtml && fileHere && canBrowseLocalFiles();
   async function openPage() {
     await perform(async () => {
-      if (!readOnly && controller.hasLocalChanges()) await controller.flush();
-      const absolute = readOnly ? path : await projectFileAbsolutePath(projectId, path);
-      if (!absolute || !isAbsolutePath(absolute)) throw new Error(text("This file has no local disk path to open.", "这个文件没有可打开的本地路径。"));
+      const absolute = await savedDiskPath();
+      if (!absolute) throw new Error(text("This file has no local disk path to open.", "这个文件没有可打开的本地路径。"));
       openHtmlPage(absolute, previewSessionId);
       onPageOpened?.();
     });
+  }
+
+  /** The picture's path for the chat, whose tools read it from disk; what
+   *  went wrong stands in the window, and there is then no path. */
+  async function savedImagePath(): Promise<string | null> {
+    let saved: string | null = null;
+    await perform(async () => {
+      saved = await savedDiskPath();
+      if (!saved) throw new Error(text("The path of this file could not be read.", "无法读取这个文件的路径。"));
+    });
+    return saved;
   }
 
   async function perform(action: () => Promise<unknown>) {
@@ -463,7 +541,13 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         useCenterTabs.getState().openFileTab(projectId, target);
       }
     } catch (failure) {
-      if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
+      if (!abort.signal.aborted) setError(failure instanceof Error && failure.name === "OfficeNotInstalledError"
+        ? text("Converting needs Office document support. Install it from the bar above the document, then convert again.", "转换需要 Office 文档支持。请在文档上方的提示栏中安装，然后再次转换。")
+        : failure instanceof Error && failure.name === "OfficeDisabledError"
+        ? text("ONLYOFFICE is turned off. Turn it on in Applications, then convert again.", "ONLYOFFICE 已关闭。请在“应用”中开启，然后再次转换。")
+        : failure instanceof Error && /^local_\w+_required$/.test(failure.message)
+        ? text("A file is converted on the computer that runs OpenProgram.", "请在运行 OpenProgram 的电脑上转换文件。")
+        : failure instanceof Error ? failure.message : String(failure));
     } finally { if (!abort.signal.aborted) setConverting(false); }
   }
   function convert() {
@@ -524,7 +608,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   async function showCurrent() {
     await perform(async () => {
       if ((isOffice || (isSvg && mode === "edit")) && !readOnly) await controller.flush();
-      selectionRequest.current++; setSelected(null); setMode(restingMode);
+      selectionRequest.current++; setSelected(null); setMode(restingMode); setLeftLine(lineKey);
     });
   }
   async function switchMode(nextMode: "preview" | "split" | "edit" | "source" | "html-preview") {
@@ -532,6 +616,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       await perform(() => controller.flush());
     }
     setSelected(null);
+    setLeftLine(lineKey);
     if (nextMode === "edit" || nextMode === "split" || (isSvg && nextMode === "source")) setEditorOpened(true);
     setMode(nextMode);
   }
@@ -600,7 +685,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
           aria-pressed={mode === "preview" && !selected} aria-label={text("Source", "源代码")} data-tip={text("Source", "源代码")}
           onClick={() => void showCurrent()}><Code size={14} aria-hidden /><span className="sr-only">{text("View", "视图")}</span></button>
           : <button type="button" className={styles.iconButton}
-          aria-pressed={mode === "preview" && !selected} aria-label={text("Preview", "预览")} data-tip={text("Preview", "预览")}
+          aria-pressed={mode === "preview" && !selected && !(atLine && format.richFormat)} aria-label={text("Preview", "预览")} data-tip={text("Preview", "预览")}
           onClick={() => void showCurrent()}><Eye size={14} aria-hidden /><span className="sr-only">{text("Preview", "预览")}</span></button>}
         {isHtml && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
           aria-pressed={mode === "html-preview" && !selected} aria-label={text("Page preview", "网页视图")} data-tip={text("Page preview", "网页视图")}
@@ -617,6 +702,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <span className={styles.sep} aria-hidden />
       </div>}
       <DocumentToolbarActions
+        requestItems={documentRequests.items}
         showConvertOffice={!readOnly && Boolean(office?.conversionRequired) && !selected}
         officeFormat={office?.format}
         convertOfficeDisabled={!currentBytes || converting}
@@ -630,6 +716,8 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         canOpenPage={canOpenPage}
         openPageDisabled={state.restoring || state.renaming}
         onOpenPage={() => void openPage()}
+        editorTarget={fileHere && (isText || isHtml || isSvg) ? { path: savedDiskPath, line: () => lineInView(host.current) } : null}
+        editorDisabled={!state.snapshot || state.restoring || state.renaming}
         canDownload={canDownload}
         downloadHref={readOnly ? absRawFileUrl(path, sessionId) : rawFileUrl(projectId, path)}
         downloadName={fileName(path)}
@@ -638,7 +726,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         onToggleHistory={() => { if (historyOpen) setHistoryOpen(false); else void openHistory(); }}
       />
     </PreviewToolbar>
-    {state.externalChanged && <div className={styles.updateNotice} role="status">
+    {documentRequests.bar}
+    {documentRequests.dialog}
+    {documentRequests.note}
+    {state.externalChanged && !documentRequests.followed && <div className={styles.updateNotice} role="status">
       {text("File changed. Refresh to load the latest version.", "文件已修改。点击刷新加载最新版本。")}
       {controller.hasLocalChanges() && <span>{text("Your local edits are preserved.", "本地编辑已保留。")}</span>}
     </div>}
@@ -650,6 +741,10 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={exportDraft}>{text("Export draft", "导出草稿")}</button>
         <button type="button" className={BUTTON} disabled={!state.draft} onClick={() => void discard()}>{text("Discard draft", "丢弃草稿")}</button>
       </span>}
+    </div>}
+    {shownPlace && !(isPdf && shownPlace.at.page) && <div className={styles.subtoolbar} role="status">
+      <span>{text(`The link points to ${placeText(shownPlace.at, text)}.`, `链接指向${placeText(shownPlace.at, text)}。`)}</span>
+      <button type="button" className={styles.toolButton} onClick={() => setPlace(null)}>{text("Close", "关闭")}</button>
     </div>}
     {selected && <div className={styles.subtoolbar}>
       <span>{selected.disk ? text("Disk version", "磁盘版本") : text("History version", "历史版本")}</span>
@@ -734,7 +829,11 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
 
-      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><OfficeSurface key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
+      {isPdf && currentBytes ? <><div className="h-full min-h-0 overflow-auto" hidden={Boolean(selected)}><PdfSurface saveStatus={state.status} page={shownPlace?.at.page} pageSequence={shownPlace?.sequence} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} readOnly={readOnly} hideDownload requests={documentRequests.requests} asking={documentRequests.asking} before={documentRequests.asking ? documentRequests.before : undefined} /></div>{selected && <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow snapshot={{ project_id: projectId, path, binary: true, size: selected.blob.size, mtime: 0 }} /></div>}</> : isOffice && currentBytes ? <><div className="relative h-full min-h-0 overflow-hidden" hidden={Boolean(selected)}><div className="h-full min-h-0 overflow-auto" inert={documentRequests.asking || documentRequests.pointing}><OfficeSurface onEditor={(read) => { readSelection.current = read; }} requests={documentRequests.requests} key={state.editorRevision} controller={controller} bytes={currentBytes} path={path} place={shownPlace?.at} readOnly={readOnly || !office?.editable} mode={mode === "edit" ? "edit" : "preview"} /></div>
+        {/* The editor keeps its place behind the content that is picked from. */}
+        {documentRequests.asking && <div className="absolute inset-0 z-(--z-sticky) overflow-auto bg-(--bg-primary)"><OfficeContent key={state.editorRevision} controller={controller} bytes={currentBytes} path={path}
+          place={documentRequests.near?.place ?? shownPlace?.at} pick={documentRequests.near?.pick} requests={documentRequests.requests} asking before={documentRequests.before} /></div>}
+        {documentRequests.pointed}</div>{selected && <div className="h-full min-h-0 overflow-auto"><OfficeSurface key={`${selected.version ?? "disk"}:${selected.side ?? "after"}`} controller={controller} bytes={selected.blob} path={path} readOnly={true} mode="preview" earlier /></div>}</> : selected ? <div className="h-full min-h-0 overflow-auto"><FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId} sourceBlob={selected.blob} inDocumentWindow
         snapshot={{ project_id: projectId, path, content: selected.content, binary: !isText, size: selected.blob.size, mtime: 0 }} /></div> : <div className={isSplit ? `${styles.splitPane} grid grid-cols-2 h-full min-h-0 overflow-hidden` : "h-full min-h-0 overflow-auto"}>
       {!isRaster && editorOpened && (!otherEncoding || isSvg) && <div hidden={(isSvg ? mode !== "source" : mode !== "edit" && !isSplit) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
         {fixedText && isSvg ? (
@@ -757,7 +856,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
         </Suspense>
       </div>}
       <div hidden={(mode === "edit" && (isRaster || isSvg || editorOpened)) || (isSvg && mode === "source") || (isHtml && (mode === "html-preview" || isSplit)) || Boolean(selected)} style={isSplit ? undefined : { height: "100%" }}>
-        {(snapshot || isMedia) ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
+        {atLine ? (
+          decodedBytes ? <NumberedCode key={lineKey} content={content} path={path} line={shownLine} /> : null
+        ) : (snapshot || isMedia) ? <FileViewer projectId={projectId} path={path} abs={readOnly} sessionId={sessionId}
           sectionNavigation={(mode === "preview" || mode === "split") && (decodedBytes === currentBytes || editedBytes.current === currentBytes) ? sectionNavigation : undefined}
           onDraftChange={!fixedText ? (value) => {
             setContent(value);
@@ -765,8 +866,9 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
             editedBytes.current = controller.currentDraft();
           } : undefined}
           inDocumentWindow
+          cell={shownCell}
           svgSource={isSvg ? content : undefined}
-          snapshot={snapshot} sourceBlob={isMedia ? undefined : currentBytes} /> : null}
+          snapshot={snapshot} sourceBlob={isMedia ? undefined : currentBytes} savedPath={savedImagePath} /> : null}
       </div>
       </div>}
     </div>

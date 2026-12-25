@@ -172,6 +172,14 @@ def test_create_worktree_lands_beside_the_repo(repo: Path) -> None:
         folder_git.create_worktree(str(repo), "feat/wt")
 
 
+def test_create_worktree_copies_the_files_the_include_list_names(repo: Path) -> None:
+    (repo / ".worktreeinclude").write_text(".env\n")
+    (repo / ".env").write_text("KEY=1\n")
+    (repo / "other.log").write_text("x\n")
+    target = Path(folder_git.create_worktree(str(repo), "feat/env")["path"])
+    assert (target / ".env").read_text() == "KEY=1\n" and not (target / "other.log").exists()
+
+
 def test_create_worktree_checks_out_files_past_the_windows_path_limit(repo: Path) -> None:
     from openprogram.host._platform.filesystem import deep_directory
 
@@ -243,11 +251,94 @@ def test_a_folder_inside_the_repository_opens_as_that_folder_in_another_checkout
 
 def test_create_pr_refuses_without_remote_or_on_base(repo: Path, monkeypatch) -> None:
     monkeypatch.setattr(folder_git.shutil, "which", lambda name: None)
-    with pytest.raises(folder_git.FolderGitError, match="GitHub CLI"):
+    monkeypatch.setattr(folder_git, "_GH_PLACES", ())
+    with pytest.raises(folder_git.FolderGitError, match="GitHub CLI") as missing:
         folder_git.create_pull_request(str(repo))
+    assert missing.value.code == "gh_missing"
     monkeypatch.setattr(folder_git.shutil, "which", lambda name: "/usr/bin/false")
     with pytest.raises(folder_git.FolderGitError, match="origin"):
         folder_git.create_pull_request(str(repo))
+
+
+@pytest.fixture()
+def pushed(repo: Path, tmp_path: Path, monkeypatch):
+    """The repository with an ``origin`` of its own, a branch with one commit, and a recorded ``gh``."""
+    origin = tmp_path / "me" / "proj.git"
+    origin.mkdir(parents=True)
+    _git(origin, "init", "-q", "--bare")
+    _git(repo, "remote", "add", "origin", str(origin).replace("\\", "/"))
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "switch", "-q", "-c", "feat/new-thing")
+    (repo / "b.txt").write_text("b\n")
+    _git(repo, "add", "b.txt")
+    _git(repo, "commit", "-q", "-m", "Add b", "-m", "Because of a.")
+    asked: list[tuple[list[str], str | None]] = []
+    real = folder_git.run_with_deadline
+    answers = {"view": (1, "", 'no pull requests found for branch "feat/new-thing"'),
+               "create": (0, "https://github.com/up/proj/pull/7\n", "")}
+
+    def run(argv, *, input=None, **options):
+        if argv[0] != "gh":
+            return real(argv, input=input, **options)
+        asked.append((argv[1:], input))
+        code, out, err = answers[argv[2]]
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    monkeypatch.setattr(folder_git, "_which_gh", lambda: "gh")
+    monkeypatch.setattr(folder_git, "run_with_deadline", run)
+    folder_git._pr_cache.clear()
+    return type("Pushed", (), {"path": str(repo), "origin": origin, "asked": asked, "answers": answers})
+
+
+def test_a_pull_request_starts_from_the_commits_of_its_branch(pushed) -> None:
+    from openprogram.state.worktree import pull_requests
+
+    draft = pull_requests.prepare(pushed.path)
+    assert (draft["branch"], draft["base"], draft["title"], draft["body"]) == (
+        "feat/new-thing", "main", "Add b", "Because of a.")
+    assert (draft["commits"], draft["uncommitted"], draft["existing"], draft["problem"]) == (1, 0, None, None)
+    repo = Path(pushed.path)
+    (repo / "c.txt").write_text("c\n")
+    _git(repo, "add", "c.txt")
+    _git(repo, "commit", "-q", "-m", "Add c")
+    (repo / "d.txt").write_text("d\n")
+    draft = pull_requests.prepare(pushed.path)
+    assert (draft["title"], draft["body"], draft["uncommitted"]) == ("New thing", "- Add b\n- Add c", 1)
+    (repo / ".github").mkdir()
+    (repo / ".github" / "pull_request_template.md").write_text("## What changed\n")
+    assert pull_requests.prepare(pushed.path)["body"] == "## What changed"
+
+
+def test_what_keeps_github_from_answering_is_not_read_as_no_pull_request(pushed) -> None:
+    from openprogram.state.worktree import pull_requests
+
+    pushed.answers["view"] = (4, "", "To get started with GitHub CLI, please run:  gh auth login")
+    draft = pull_requests.prepare(pushed.path)
+    assert draft["existing"] is None and draft["problem"]["code"] == "gh_signed_out"
+    with pytest.raises(folder_git.FolderGitError) as refused:
+        folder_git.open_pull_request(pushed.path, "feat/new-thing")
+    assert refused.value.code == "gh_signed_out"
+    assert folder_git.folder_status(pushed.path, include_pr=True)["pr"] is None
+
+
+def test_a_pull_request_is_created_with_its_title_text_base_and_as_a_draft(pushed) -> None:
+    made = folder_git.create_pull_request(
+        pushed.path, title="Add  b\nnow", body="long text", base="main", draft=True, repository_owner="up")
+    assert made == {"url": "https://github.com/up/proj/pull/7", "number": 7, "existing": False}
+    argv, text = pushed.asked[-1]
+    assert argv == ["pr", "create", "--title", "Add b now", "--body-file", "-",
+                    "--head", "me:feat/new-thing", "--base", "main", "--draft"]
+    assert text == "long text"
+    assert "feat/new-thing" in _git(pushed.origin, "branch"), "the branch was pushed first"
+    folder_git.create_pull_request(pushed.path, title="b", repository_owner="Me")
+    assert "feat/new-thing" in pushed.asked[-1][0], "origin is that repository: the branch has no owner"
+    for title in ("", "  ", 3):
+        with pytest.raises(folder_git.FolderGitError, match="title"):
+            folder_git.create_pull_request(pushed.path, title=title)
+    pushed.answers["create"] = (1, "", "GraphQL: must have push access to repository (createPullRequest)")
+    with pytest.raises(folder_git.FolderGitError) as refused:
+        folder_git.create_pull_request(pushed.path, title="b")
+    assert refused.value.code == "gh_forbidden"
 
 
 class _WS:
@@ -304,3 +395,48 @@ def test_open_pr_reports_checks_from_gh(repo: Path, monkeypatch) -> None:
     pr = folder_git._open_pr(str(repo), "feature")
     assert "statusCheckRollup" in seen["argv"][-1]
     assert pr["number"] == 7 and pr["checks"]["failed"] == [{"name": "unit", "url": None}]
+
+
+SAID = """fatal: detected dubious ownership in repository at '//nas/work/app'
+'//nas/work/app' is owned by:
+\t'S-1-5-21-1'
+but the current user is:
+\t'S-1-5-21-2'
+To add an exception for this directory, call:
+
+\tgit config --global --add safe.directory '%(prefix)///nas/work/app'"""
+
+
+def test_a_repository_of_another_user_names_the_reason_and_what_allows_it(repo: Path, monkeypatch) -> None:
+    from openprogram.state.worktree import pull_requests
+
+    settings = repo.parent / "gitconfig"
+    settings.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    status = folder_git.folder_status(str(repo))
+    assert (status["is_repo"], status["code"]) == (True, "dubious_ownership")
+    assert "dubious ownership" in status["detail"]
+    assert status["command"].startswith("git config --global --add safe.directory ") and "proj" in status["command"]
+    assert folder_git.checkout_root(str(repo)) is None
+    with pytest.raises(folder_git.FolderGitError) as refused:
+        pull_requests.list_open(str(repo))
+    assert refused.value.as_dict()["command"] == status["command"]
+    assert settings.read_text(encoding="utf-8") == "", "the person allows it, not OpenProgram"
+
+    # The command does what it says.
+    subprocess.run(status["command"], shell=True, check=True, cwd=repo.parent)
+    assert folder_git.folder_status(str(repo))["branch"] == "main"
+
+
+@pytest.mark.parametrize("platform, folder, shown", [
+    ("win32", "'%(prefix)///nas/work/my app'", '"%(prefix)///nas/work/my app"'),
+    ("win32", "'%(prefix)///nas/C$/app'", "'%(prefix)///nas/C$/app'"),
+    ("win32", "D:/app", "D:/app"),
+    ("linux", "'/mnt/nas/my app'", "'/mnt/nas/my app'"),
+])
+def test_the_command_holds_for_every_windows_shell(monkeypatch, platform, folder, shown) -> None:
+    monkeypatch.setattr(folder_git.sys, "platform", platform)
+    said = SAID.replace("'%(prefix)///nas/work/app'", folder)
+    assert folder_git._allow_command(said) == f"git config --global --add safe.directory {shown}"
+    assert folder_git._allow_command("fatal: something else") is None

@@ -5,6 +5,7 @@
 tests/component/config/windows/test_windows_install_contract.py
 tests/component/config/test_conversational_update_capability.py
 tests/component/config/windows/test_windows_cli_launchers.py
+tests/component/self_update/versions/test_direct_edit_capture.py
 tests/component/self_update/versions/test_launcher_windows.py
 tests/component/config/windows/test_windows_release_transaction.py
 tests/component/runtime/test_windows_process.py
@@ -31,9 +32,11 @@ tests/component/webui/files/test_turn_files_ws.py
 tests/component/config/test_upgrade_cmd.py
 tests/component/store/test_backup_command.py
 tests/component/store/test_backup_staged_restore.py
+tests/component/worker/test_backup_process.py
 tests/component/store/file_history/test_long_windows_paths.py
 tests/component/programs/tools/test_command_sessions_windows.py
 tests/component/agent/security/test_find_delete_windows.py
+tests/component/security/test_windows_write_limit.py
 tests/component/agent/security/test_trash_long_paths.py
 tests/component/agent/security/test_trash_entries.py
 tests/component/operations/test_mesh_sync_refused_names.py
@@ -68,11 +71,14 @@ tests/component/cli/test_command_dispatch.py
 tests/component/cli/test_stdio_servers.py
 tests/component/core/test_hook_processes.py
 tests/component/host/test_folder_copies_with_junctions.py
+tests/component/host/test_remote_search.py
 tests/component/host/test_ssh_long_command.py
+tests/component/host/test_wsl_projects.py
 tests/component/models/test_resume_command.py
 tests/component/operations/test_forge_git_network.py
 tests/component/operations/test_local_sandbox_commands_and_files.py
 tests/component/operations/test_mesh_commands_on_windows.py
+tests/component/operations/test_mesh_search.py
 tests/component/operations/test_mesh_transport_loops.py
 tests/component/operations/test_mesh_workspace_watch.py
 tests/component/operations/test_speculative_file_checks.py
@@ -87,9 +93,11 @@ tests/component/programs/test_auto_research_host_commands.py
 tests/component/programs/test_export_launcher.py
 tests/component/programs/test_program_install_from_folder.py
 tests/component/programs/tools/test_computer_use_windows_host.py
+tests/component/programs/tools/test_file_tools_legacy_encodings.py
 tests/component/programs/tools/test_file_tools_long_and_wide_files.py
 tests/component/programs/tools/test_git_bash_paths.py
 tests/component/programs/tools/test_powershell_scripts_on_windows.py
+tests/component/programs/tools/test_search_without_rg.py
 tests/component/providers/gateway/test_claude_plan_windows_console.py
 tests/component/providers/gateway/test_windows_artifact_comments.py
 tests/component/providers/gateway/test_windows_powershell_names.py

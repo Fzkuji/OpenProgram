@@ -518,6 +518,7 @@ _KINDS = {
     "StreamIdleTimeout": "stream_idle",
     "StreamTotalTimeout": "stream_total",
     "MemoryPolicyError": "memory_unavailable",
+    "DiskFull": "disk_full",
     "ModelUnavailableError": "model_unavailable",
 }
 
@@ -657,14 +658,22 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
                 "limit": extra.get("limit"), "resets_at": extra.get("resets_at"),
                 "account": extra.get("account"), "other_limits": extra.get("other_limits") or []}
 
-    if status == 402 or is_quota_spent(lowered) \
+    from openprogram.models.providers.failures.limit_reset import (
+        SHORT_WAIT_S, is_plan_limit, limit_name, reset_from_text)
+    # An outside agent (Claude Code, Codex, Gemini CLI) says it in a sentence
+    # with no status. One that clears within two minutes is a request rate.
+    said_reset = reset_from_text(text, now) if is_plan_limit(text) else None
+    plan_limit = is_plan_limit(text) and (said_reset is None or said_reset - now > SHORT_WAIT_S)
+    if status == 402 or is_quota_spent(lowered) or plan_limit \
             or (status == 429 and "insufficient" in lowered):
         resets_at, _plan = _body_reset(text, now)
         retry_after = next((getattr(e, "retry_after_s", None) for e in chain
                             if isinstance(getattr(e, "retry_after_s", None), (int, float))), None)
         if resets_at is None and retry_after and not _daily_quota(text):
             resets_at = now + float(retry_after)
-        limit = account = None
+        resets_at = resets_at or said_reset
+        limit = limit_name(text) if plan_limit else None
+        account = None
         others: list[dict] = []
         if provider:
             try:

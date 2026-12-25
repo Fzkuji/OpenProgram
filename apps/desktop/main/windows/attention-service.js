@@ -4,7 +4,8 @@
 // so the same "turn finished" or "needs your input" arrives once per window.
 // This service is the one place that decides: it shows each event key once,
 // only while no OpenProgram window has focus, and holds the system awake
-// while any window reports a running session. An urgent request (a
+// while any window reports a running session. It also keeps how many chats
+// wait for the user, for the taskbar (main/windows/taskbar.js). An urgent request (a
 // reminder the user set) shows even while the App has focus. Electron objects are injected
 // so tests/windows/check-attention-service.js can drive it in plain Node.
 const crypto = require("crypto");
@@ -88,6 +89,8 @@ class DesktopAttentionService {
     openSession,
     emit = () => {},
     onBusyChange = () => {},
+    onWaitingChange = () => {},
+    onAttention = () => {},
     now = () => Date.now(),
   }) {
     this.statePath = statePath;
@@ -100,10 +103,13 @@ class DesktopAttentionService {
     this.openSession = openSession;
     this.emit = emit;
     this.onBusyChange = typeof onBusyChange === "function" ? onBusyChange : () => {};
+    this.onWaitingChange = onWaitingChange;
+    this.onAttention = onAttention;
     this.now = now;
     this.prefs = readPrefs(statePath);
     this.seen = new Map();
     this.busySenders = new Set();
+    this.waitingBySender = new Map();
     this.blockerId = null;
     // Electron drops a Notification's click handler once the object is
     // garbage collected; hold each one until it is clicked or closed.
@@ -157,7 +163,9 @@ class DesktopAttentionService {
     for (const [key, at] of this.seen) if (now - at > DEDUPE_MS) this.seen.delete(key);
     if (this.seen.has(normalized.key)) return false;
     this.seen.set(normalized.key, now);
-    if ((!normalized.urgent && this.isAppFocused()) || !this.notificationsSupported()) return false;
+    const focused = this.isAppFocused();
+    if (!focused) this.onAttention(senderId);
+    if ((!normalized.urgent && focused) || !this.notificationsSupported()) return false;
     const notification = this.createNotification({
       title: normalized.title,
       body: normalized.body,
@@ -191,8 +199,23 @@ class DesktopAttentionService {
     }
   }
 
+  /** How many chats wait for the user. Every window counts the same chats, so the largest report stands. */
+  waiting() {
+    return Math.max(0, ...this.waitingBySender.values());
+  }
+
+  reportWaiting(senderId, count) {
+    const before = this.waiting();
+    const chats = Number.isInteger(count) && count > 0 ? count : 0;
+    if (chats) this.waitingBySender.set(senderId, chats);
+    else this.waitingBySender.delete(senderId);
+    const after = this.waiting();
+    if (after !== before) this.onWaitingChange(after);
+  }
+
   forgetSender(senderId) {
     this.reportBusy(senderId, false);
+    this.reportWaiting(senderId, 0);
   }
 
   isHoldingAwake() {

@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.gateway import edit
+from tests.support.started_command import command_file
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     monkeypatch.delenv("GEMINI_CLI_HOME", raising=False)
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
@@ -32,14 +34,6 @@ def home(tmp_path, monkeypatch):
         {"id": "openai/gpt-5", "name": "GPT-5", "provider": "openai", "thinking_levels": ["minimal", "low", "medium", "high"]},
     ])
     return tmp_path
-
-
-def _command(home: Path, name: str) -> None:
-    folder = home / "bin"
-    folder.mkdir(exist_ok=True)
-    path = folder / name
-    path.write_text("#!/bin/sh\n")
-    path.chmod(0o755)
 
 
 # Antigravity CLI
@@ -185,9 +179,11 @@ def test_devin_split_and_pick(devin_list) -> None:
     assert tier_of("swe-1-6-fast") == ("", "")
 
 
-def test_devin_keeps_the_effort_and_puts_its_own_back(home, devin_list) -> None:
-    from openprogram.models.gateway.agents import engine
-    path = home / ".config" / "devin" / "config.json"
+def test_devin_keeps_the_effort_and_puts_its_own_back(home, devin_list, monkeypatch) -> None:
+    from openprogram.models.gateway.agents import devin, engine
+    monkeypatch.delenv("APPDATA", raising=False)  # Devin's folder on Windows when it is set
+    path = devin.config_path()
+    assert path == home / ".config" / "devin" / "config.json"
     path.parent.mkdir(parents=True)
     path.write_text('{\n  // mine\n  "theme_mode": "dark",\n  "agent": {"model": "swe-2-max"}\n}\n')
     assert engine.status("devin")["installed"]
@@ -212,7 +208,7 @@ def test_antigravity_follows_explicit_agy_model_and_rejects_loop(home, monkeypat
     monkeypatch.setattr(antigravity, "admin_path", lambda: home / "no-admin.json")
     with pytest.raises(ValueError, match="Install Antigravity CLI"):
         agy.follow_model()
-    _command(home, "agy")
+    command_file(home / "bin", "agy")
     assert agy.follow_model() == ""
     engine.connect("antigravity", {"model": "openai/gpt-5"})
     with pytest.raises(ValueError, match="desktop gateway"):

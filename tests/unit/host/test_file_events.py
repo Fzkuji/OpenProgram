@@ -21,6 +21,8 @@ def told():
 
 @pytest.fixture
 def folder(tmp_path):
+    """A folder made long ago: the first look, which goes by its time, has nothing to tell of it."""
+    os.utime(tmp_path, (time.time() - 3600,) * 2)
     return os.path.realpath(tmp_path)
 
 
@@ -37,9 +39,10 @@ def _ran(notices):
 
 def _tick():
     """What is written from here on has a later time than all before, on file systems with coarse ones
-    too, and a look from here on tells once of what is there."""
+    too, and a look from here on tells once of what is there. Windows moves both clocks on every
+    1/64 s, and a look goes back by ``_CLOCK_SLACK_SECONDS``."""
     began = time.time()
-    assert wait_until(lambda: time.time() > began + 0.03)
+    assert wait_until(lambda: time.time() > began + file_events._CLOCK_SLACK_SECONDS + 2 / 64)
 
 
 def _write(*parts):

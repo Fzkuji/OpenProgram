@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.models.gateway import edit
+from tests.support.private_files import assert_owner_only
 
 GW = "http://127.0.0.1:18100"
 MODELS = [
@@ -69,7 +70,8 @@ def test_self_proof_answers_only_with_its_secret(homes) -> None:
     assert not self_proof.answers_as_self(200, {"name": "openprogram", "self": "0" * 64}, nonce)
     assert self_proof.answer({"name": "openprogram"}, "x" * 200) == {"name": "openprogram"}
     secret = self_proof.secret_path()
-    assert secret.is_file() and (secret.stat().st_mode & 0o777) == 0o600
+    assert secret.is_file()
+    assert_owner_only(secret)
 
 
 def test_self_proof_asked_waits_once(homes, monkeypatch) -> None:
@@ -195,6 +197,7 @@ def test_newmax_windows_notice_and_catalog_order(homes, monkeypatch) -> None:
     from openprogram.models.gateway.agents import newmax
     from openprogram.models.gateway.agents.base import Wiring
     from openprogram.models.gateway.agents.model_rows import LISTED_KEY
+    monkeypatch.setattr(sys, "platform", "linux")
     assert newmax._notice() == ""
     monkeypatch.setattr(sys, "platform", "win32")
     assert "quit NewMax" in newmax._notice()
@@ -337,6 +340,7 @@ def test_openchamber_follows_opencodes_protocol_and_says_so_on_windows(homes, mo
     engine.connect("openchamber", {"model": "deepseek/deepseek-chat"})
     block = _json(homes / ".config" / "opencode" / "opencode.json")["providers"]["openprogram"]
     assert block["package"] == "aisdk:@ai-sdk/openai"
+    monkeypatch.setattr(sys, "platform", "linux")
     assert openchamber._running_note() == ""
     monkeypatch.setattr(sys, "platform", "win32")
     assert "new sessions" in openchamber._notice() and openchamber.agent().notice_off() == openchamber._running_note()

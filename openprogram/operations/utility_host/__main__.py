@@ -4,9 +4,9 @@ One JSON object per line. In: ``call{id, job, args, name_files}`` and
 ``tell{skip}``, the files to leave out, or ``tell{job, args}``, what the Worker
 has to say to a job in the middle of its run. Out: ``hello{protocol, version}``,
 ``file{path}`` once a file has taken a while, or before each file with
-``name_files``, ``part{id, text}`` for each full piece of a long
-answer, then ``result{id, text}`` with the rest of it or ``error{id, code}``,
-both with the job's cost.
+``name_files``, ``progress{value}`` from a job that reports, ``part{id, text}``
+for each full piece of a long answer, then ``result{id, text}`` with the rest
+of it or ``error{id, code}``, both with the job's cost.
 
 The end of the input means that the Worker stopped or died: the process ends
 at once, in the middle of a job too. A job must therefore leave its files
@@ -165,6 +165,8 @@ class Child:
             args = dict(call.get("args") or {})
             if job.reads_files:
                 args["starting"] = self._starting
+            if job.reports:
+                args["report"] = lambda value: self.send(type="progress", value=value)
             text = json.dumps(job.function()(**args), separators=(",", ":"))
         except Exception as exc:  # noqa: BLE001 - the Worker is told, the process goes on
             _log.warning("job %s failed", call.get("job"), exc_info=True)

@@ -244,6 +244,22 @@ def test_a_spent_budget_keeps_the_pause(runtime, monkeypatch):
     assert not chat.continue_after_failure(SID, paused)
 
 
+def test_a_goal_a_usage_limit_stopped_goes_on_when_the_limit_resets(runtime, monkeypatch):
+    goals, chat, _store = runtime
+    paused = _failed_goal(goals, chat, monkeypatch, automatic_resumes=1,
+                          failure={"reason": "authz", "cause": "quota_exhausted"})
+    started, _seen = _continuations(chat, monkeypatch)
+    assert not chat.continue_after_failure(SID, paused)  # the next turn would meet the limit again
+    assert chat.limit_attempts(SID, "exec-failed") == 1
+    assert chat.limit_attempts(SID, "exec-other") is None and not chat.continue_after_limit(SID, "exec-other")
+
+    assert chat.continue_after_limit(SID, "exec-failed")
+    goal = goals.load_goal(SID)
+    assert goal["status"] == "active" and goal["automatic_resumes"] == 2
+    assert started == [("exec-failed", chat.identity(goal))]
+    assert not chat.continue_after_limit(SID, "exec-failed")
+
+
 def test_a_goal_someone_changed_during_the_wait_is_left_alone(runtime, monkeypatch):
     goals, chat, _store = runtime
     paused = _failed_goal(goals, chat, monkeypatch, failure={"reason": "transport"})
@@ -258,7 +274,8 @@ def test_a_goal_someone_changed_during_the_wait_is_left_alone(runtime, monkeypat
     assert goal["status"] == "paused_recoverable" and goal["automatic_resumes"] == 1
 
 
-def test_a_failed_verification_turn_is_verified_again(runtime, monkeypatch):
+@pytest.mark.parametrize("failure", [{"reason": "provider"}, {"reason": "authz", "cause": "quota_exhausted"}])
+def test_a_failed_verification_turn_is_verified_again(runtime, monkeypatch, failure):
     """The candidate is submitted again from the failed verification turn;
     the Goal does not go back to a work turn, and a repeated notice of the
     failed turn judges nothing."""
@@ -266,7 +283,7 @@ def test_a_failed_verification_turn_is_verified_again(runtime, monkeypatch):
     from openprogram.runtime.execution.model import ExecutionStatus
     goals, chat, store = runtime
     paused = _failed_goal(
-        goals, chat, monkeypatch, failure={"reason": "provider"},
+        goals, chat, monkeypatch, failure=failure,
         verification={"id": "candidate-1", "status": "pending", "execution_id": "exec-failed",
                       "previous_execution_id": "exec-work"})
     execution = SimpleNamespace(execution_id="exec-failed", session_id=SID,
@@ -284,7 +301,10 @@ def test_a_failed_verification_turn_is_verified_again(runtime, monkeypatch):
     monkeypatch.setattr(verification, "prepare", prepare)
     started, seen = _continuations(chat, monkeypatch)
 
-    assert chat.continue_after_failure(SID, paused)
+    if failure.get("cause"):  # a usage limit: the reset starts it
+        assert chat.continue_after_limit(SID, "exec-failed")
+    else:
+        assert chat.continue_after_failure(SID, paused)
     assert seen.wait(30)
     assert _wait_until(lambda: not chat._continuing)
 

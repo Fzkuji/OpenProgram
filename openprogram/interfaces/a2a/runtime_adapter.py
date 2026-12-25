@@ -129,6 +129,10 @@ def _coerce_wait_answer(wait: Any, prompt_text: str, data_part: Any) -> tuple[bo
         count = len(questions) if isinstance(questions, list) and questions else 1
         return False, [text] * count
 
+    if kind == "secure_input":
+        # Typed by the person into OpenProgram's own form; another agent's message never is.
+        return True, "a protected form cannot be filled in over A2A"
+
     if kind == "human_takeover":
         if isinstance(data_part, dict):
             return False, data_part

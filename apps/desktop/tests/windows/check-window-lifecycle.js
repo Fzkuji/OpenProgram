@@ -147,6 +147,7 @@ function checkHiddenHelperWindowsAreNotTheApp() {
       ensureMainWindow: () => { state.ensures += 1; state.order.push("create"); },
       onSecondInstance: () => { state.order.push("session"); },
       appWindows: () => state.app,
+      fullWindows: () => state.full ?? state.app,
       platform,
     });
     return { listeners, helper, main, state };
@@ -162,6 +163,11 @@ function checkHiddenHelperWindowsAreNotTheApp() {
   closed.listeners.get("second-instance")({}, ["OpenProgram", "--open-session=s1"]);
   assert.equal(closed.helper.shown, undefined, "a hidden helper stays hidden");
   assert.deepEqual(closed.state.order, ["session", "create"], "the new window can start on the session asked for");
+
+  const onlySmall = shell("win32");
+  onlySmall.state.full = [];
+  onlySmall.listeners.get("second-instance")({}, []);
+  assert.deepEqual(onlySmall.state.order, ["session", "create"], "starting the App again opens the main window beside a small one");
 
   // Closing the last App window destroys what is hidden, so window-all-closed can fire.
   for (const [visible, left, destroyed] of [[false, false, true], [true, false, false], [false, true, false]]) {

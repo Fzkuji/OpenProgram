@@ -42,6 +42,7 @@ export interface SidebarProject extends EditableProject {
 export interface ProjectActions {
   toggle: (projectId: string) => void;
   open: (projectId: string) => void;
+  openBoard: (projectId: string) => void;
   newSession: (projectId: string) => void;
   saved: (project: EditableProject) => void;
   move: (projectId: string, direction: -1 | 1) => void;
@@ -119,6 +120,7 @@ const ProjectGroupBody = memo(function ProjectGroupBody({
     <>
       <ProjectMenu project={project}
         onOpen={() => actions.open(id)}
+        onOpenBoard={() => actions.openBoard(id)}
         onNewSession={() => actions.newSession(id)}
         onSaved={actions.saved}>
         {(menuTrigger, menuOpen) => <ProjectGroupHeader

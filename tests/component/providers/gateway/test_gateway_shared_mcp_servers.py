@@ -201,6 +201,22 @@ def test_settings_are_read_and_the_writable_ones_set(client) -> None:
     assert json.loads(_text(_call(client, "settings", "get_config", {})))
 
 
+def test_a_default_that_follows_another_setting_is_told_and_put_back(client) -> None:
+    from openprogram.state import settings
+    key = "context.auto_compact_token_limit"
+
+    def default() -> int:
+        return json.loads(_text(_call(client, "settings", "list_settings", {"query": key})))[0]["default"]
+
+    assert default() == settings.AUTO_COMPACT_TOKEN_LIMIT
+    settings.set_setting(key, 250_000)
+    settings.set_setting("context.auto_compact_percent", 70)
+    assert default() == 0  # a share of the person's own holds alone
+    done = _text(_call(client, "settings", "set_setting", {"key": key, "value": None}))
+    assert json.loads(done) == {"key": key, "was": 250_000, "now": 0}
+    assert not settings.setting_is_stored(key)
+
+
 # The hub (hub_mcp_test.go)
 
 def test_the_hub_gives_each_servers_tools_and_memory(client, mcp) -> None:
@@ -439,3 +455,9 @@ def test_owner_auth_lets_a_browser_here_into_an_artifact_alone() -> None:
     assert not let(_scope("/gateway/artifacts/abc/", x_forwarded_for="1.2.3.4"))
     assert not let(_scope("/gateway/openai/v1/models"))
     assert not let(_scope("/gateway/artifacts/abc/", method="DELETE"))
+
+
+def test_an_agent_saves_to_memory_more_than_once(client) -> None:
+    for text in ("The user prefers short names #style", "The user works in Berlin #place"):
+        saved = _call(client, "memory", "memory_save", {"text": text})
+        assert not saved.get("isError"), _text(saved)

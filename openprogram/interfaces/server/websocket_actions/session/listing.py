@@ -20,8 +20,9 @@ def _project_names() -> Callable[[str], str]:
 
         @functools.cache
         def names() -> dict[str, str]:
-            named = {p.id: p.name for p in _ps.list_projects() if not p.is_default}
-            return {sid: named[pid] for pid, sids in _ps.conversations_by_project().items() if pid in named for sid in sids}
+            projects = _ps.list_projects()
+            named = {p.id: p.name for p in projects if not p.is_default}
+            return {sid: named[pid] for pid, sids in _ps.conversations_by_project(projects).items() if pid in named for sid in sids}
         return lambda session_id: names().get(session_id) or default_name
     except Exception:
         return lambda _session_id: ""
@@ -36,7 +37,7 @@ def _project_name_of(session_id: str) -> str:
 def _project_member_ids(project_id: str) -> set[str] | None:
     """Return all session IDs belonging to ``project_id`` (with default fallback), or None if unknown."""
     try:
-        from openprogram.interfaces.server.remote_machines.links import remote_projects, split_project_key
+        from openprogram.interfaces.server.remote_machines.links import project_key, remote_projects, split_project_key
         from openprogram.state.store.project import project_store as _ps
 
         remote_split = split_project_key(project_id)
@@ -44,7 +45,7 @@ def _project_member_ids(project_id: str) -> set[str] | None:
             from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_projects
 
             for rp in [*remote_projects(set()), *mesh_remote_projects(set())]:
-                if rp.get("id") == project_id:
+                if rp.get("id") == project_key(*remote_split):
                     return set(rp.get("session_ids") or [])
             return set()
 
@@ -114,6 +115,7 @@ def _format_session_row(
         "project_id": row.get("project_id") or None,
         # Being answered in its own app now (the Claude app, Codex): what it is doing.
         "app_activity": app_activity_fn(sid),
+        **({"private": True} if row.get("private") else {}),
         # One of an earlier version that could not be brought into the present form: why.
         **({"not_converted": row.get("old_form_reason") or "unknown"} if row.get("old_form") == "refused" else {}),
     }
@@ -156,7 +158,7 @@ def build_session_row(session_id: str) -> dict | None:
 def broadcast_session_upsert(session_id: str) -> None:
     """Broadcast a single up-to-date session summary row (create or activity bump)."""
     row = build_session_row(session_id)
-    if row is None:
+    if row is None or row.get("private"):
         return
     from openprogram.interfaces.server import server as _s
     _s._broadcast(json.dumps({"type": "session_updated", "data": row}, default=str))
@@ -434,7 +436,9 @@ def build_sessions_since(stamp: str, *, include_archived: bool = True) -> dict |
     removed = list(changed.gone)
     for found in changed.rows:
         row = database.listed_session(found.id)
-        if row is None or not _row_visible(row) or (row.get("archived") and not include_archived):
+        # A private one, or one that is still arriving from another computer, is in no list.
+        if (row is None or row.get("private") or row.get("arriving") or not _row_visible(row)
+                or (row.get("archived") and not include_archived)):
             removed.append(found.id)
         elif (formatted := _format_session_row(row, _project_name_of, app_activity)) is not None:
             rows.append(formatted)
@@ -538,7 +542,7 @@ async def handle_list_sessions(ws, cmd: dict):
     )
     payload: dict = {
         "type": "sessions_list",
-        "data": page["rows"],
+        "data": _with_fields(page["rows"], cmd.get("fields")),
         "append": bool(before_ts is not None or project_id is not None),
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],

@@ -122,8 +122,8 @@ def _global_settings(name: str) -> Any:
             return "main"
     if name == "model":
         try:
-            from openprogram.models.providers.catalog.last_used import read_last_used_model
-            pair = read_last_used_model()
+            from openprogram.models.providers.catalog.last_used import read_last_pick
+            pair = read_last_pick()
         except Exception:
             pair = None
         return f"{pair[0]}/{pair[1]}" if pair and pair[0] and pair[1] else None

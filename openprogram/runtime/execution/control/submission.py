@@ -8,6 +8,7 @@ target and dispatches it to the runtime control service or the Job runner.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Awaitable, Callable
 
 from .command_schema import (
@@ -304,8 +305,14 @@ async def submit_execution_control(
     surface: str | None = None,
     conversation_session_id: str | None = None,
     prepare_steer: SteerPayloadPreparer | None = None,
+    before_answer: Callable[[Any, dict], None] | None = None,
 ):
     """Submit one authenticated exact command through RuntimeControlService.
+
+    ``before_answer`` takes the store and the command of a ``wait_answer`` once
+    it is authorized, in a worker thread; an ``ExecutionConflict`` it raises
+    refuses the command. A protected form is filled in there, so what the
+    person typed is part of no command (``approvals/secure_input.py``).
 
     Awaited on the caller's event loop. Every read and write of the
     execution's records (they live under its conversation's lock) runs in a
@@ -360,13 +367,28 @@ async def submit_execution_control(
             service = job_runner._execution_control
         if operation in {"wait_answer", "wait_decline"}:
             payload = cmd["payload"]
+            if before_answer is not None and operation == "wait_answer":
+                await asyncio.to_thread(before_answer, store, cmd)
+                # What it did stands: a run that moved on meanwhile must not
+                # make the answer stale.
+                execution = await off_loop(execution_id, store.get_execution, execution_id) or execution
+                expected_version = execution.status_version
             request = service.request_wait_answer if operation == "wait_answer" else service.request_wait_decline
-            dispatch = await request(
-                command_id=command_id, execution_id=execution_id,
-                expected_version=expected_version, actor=actor,
-                wait_id=payload["wait_id"], generation=payload["generation"],
-                **({"answer": payload.get("answer")} if operation == "wait_answer" else {"reason": payload.get("reason")}),
-            )
+            for attempt in range(3):
+                try:
+                    dispatch = await request(
+                        command_id=command_id, execution_id=execution_id,
+                        expected_version=expected_version, actor=actor,
+                        wait_id=payload["wait_id"], generation=payload["generation"],
+                        **({"answer": payload.get("answer")} if operation == "wait_answer"
+                           else {"reason": payload.get("reason")}),
+                    )
+                    break
+                except ExecutionConflict as exc:
+                    if before_answer is None or exc.code != "stale_version" or attempt == 2:
+                        raise
+                    execution = await off_loop(execution_id, store.get_execution, execution_id) or execution
+                    expected_version = execution.status_version
             return dispatch.command, dispatch.execution
         if operation in {"pause", "continue", "step", "steer", "fork", "retry"}:
             if not getattr(execution.capabilities, {

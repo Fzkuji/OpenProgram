@@ -109,8 +109,20 @@ def status_detail(config: "MCPServerConfig", exc: BaseException) -> str:
     return type(exc).__name__ if reason is None else _without_credentials(config, reason)
 
 
+#: The authorization server gives no client to a program that asks for one (RFC 7591).
+NEEDS_OWN_CLIENT = "the server registers no clients by itself: enter a client ID registered with its maker"
+
+
 def sign_in_detail(exc: BaseException) -> str | None:
     """The status code of a refused sign-in. The SDK puts it before the body."""
+    from mcp.client.auth import OAuthRegistrationError
+
+    if reason := getattr(exc, "shown_reason", None):
+        return reason
+    if isinstance(exc, OAuthRegistrationError):
+        answered = re.match(r"Registration failed: (\d{3})", str(exc)[:200])
+        busy = answered is not None and (answered[1] == "429" or answered[1] >= "500")
+        return http_status(int(answered[1])) if busy else NEEDS_OWN_CLIENT
     code = re.search(r"\((\d{3})\)", str(exc)[:200])
     return http_status(int(code.group(1))) if code else None
 

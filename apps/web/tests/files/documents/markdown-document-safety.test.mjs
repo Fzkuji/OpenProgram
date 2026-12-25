@@ -35,6 +35,11 @@ test('document URI policy rejects executable, encoded and unsupported schemes',(
  for(const href of ['https://example.test/a','http://example.test/a','mailto:a@example.test','#section','other%20file.md'])assert.ok(render(`[ok](${href})`).querySelector('a[href]'),href);
  assert.equal(render('[cdn](//example.test/x)').querySelector('a').getAttribute('href'),'https://example.test/x');
 });
+test('without remote images an image of another site is a link to it, and nothing is loaded',()=>{
+ const doc=parseHTML(renderToStaticMarkup(createElement(Markdown,{source:'![shot](https://example.test/x.png) ![](https://example.test/y.png)',escapeRawHtml:true,remoteImages:false}))).document.documentElement;
+ assert.equal(doc.querySelector('img'),null);
+ assert.deepEqual([...doc.querySelectorAll('a')].map(a=>[a.getAttribute('href'),a.textContent]),[['https://example.test/x.png','shot'],['https://example.test/y.png','https://example.test/y.png']]);
+});
 test('math text never creates HTML and literal code never loses its delimiters',()=>{
  for(const source of ['$<img src=x onerror=bad>$','$$<img src=x onerror=bad>$$','\\(<img src=x onerror=bad>\\)','\\[<img src=x onerror=bad>\\]']){
   const doc=render(source);assert.ok(!doc.querySelector('img'),source);assert.ok(doc.textContent.includes(source),doc.textContent);

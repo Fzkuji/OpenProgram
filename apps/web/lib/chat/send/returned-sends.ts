@@ -13,6 +13,7 @@
  */
 import { REPEAT_SEND, workerSupports } from "../../net/ws/worker-capabilities.ts";
 import { readLocal, removeLocal, writeLocal } from "../../storage/local-storage.ts";
+import { isPrivateChat } from "../private-chats.ts";
 
 export interface SendRequest {
   requestId: string;
@@ -33,6 +34,8 @@ export interface SendSettings {
   permission: string | null;
   sandbox: boolean | null;
   agent: string | null;
+  /** The models of a comparison, as JSON; null for a message to one. */
+  compare?: string | null;
 }
 
 /** What a rejected send put back into a composer. */
@@ -147,7 +150,7 @@ function store(keys: Iterable<string>): void {
   const stored = readStored();
   for (const key of keys) {
     const record = records().get(key);
-    if (record?.draft && record.outcome === "unanswered") stored.set(key, record);
+    if (record?.draft && record.outcome === "unanswered" && !isPrivateChat(record.sessionId)) stored.set(key, record);
     else stored.delete(key);
   }
   const kept = [...stored].slice(-MAX_RECORDS);
@@ -175,6 +178,7 @@ function sameSettings(left: SendSettings, right: SendSettings): boolean {
   const known = <T>(a: T | null, b: T | null) => a === null || b === null || a === b;
   return left.thinking === right.thinking && left.webSearch === right.webSearch
     && left.serviceTier === right.serviceTier && left.agent === right.agent
+    && (left.compare ?? null) === (right.compare ?? null)
     && known(left.permission, right.permission) && known(left.sandbox, right.sandbox);
 }
 

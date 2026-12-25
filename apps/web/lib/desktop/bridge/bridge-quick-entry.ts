@@ -3,6 +3,8 @@
 // newly-created draft under the chosen project or a selected recent session.
 
 import { queueComposerPrompt } from "@/lib/chat/composer-inbox";
+import { showToast } from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { useSessionStore } from "@/lib/session-store";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
@@ -14,7 +16,9 @@ export function formatQuickEntryPrompt(payload: QuickEntryDeliverPayload): strin
   const app = payload.appContext;
   if (!app?.appName) return body;
   const label = app.windowTitle ? `${app.appName} · ${app.windowTitle}` : app.appName;
-  return `[Active App: ${label}]\n\n${body}`;
+  // As a Markdown quote, so where the selection ends is clear whatever it holds.
+  const selection = app.selection?.trim() ? `[Selected Text]\n${app.selection.trim().replace(/^/gm, "> ")}\n\n` : "";
+  return `[Active App: ${label}]\n\n${selection}${body}`;
 }
 
 export function subscribeQuickEntry(bridge: DesktopBridge): void {
@@ -22,9 +26,15 @@ export function subscribeQuickEntry(bridge: DesktopBridge): void {
     const text = formatQuickEntryPrompt(payload);
     if (!text) return;
     const autoSend = payload.autoSend !== false;
+    const files = payload.picture
+      ? [new File([payload.picture.png as BlobPart], payload.picture.name, { type: "image/png" })]
+      : [];
+    if (payload.picture === null) {
+      showToast(translateText("The picture of the window could not be taken.", "无法截取该窗口的图片。"), { tone: "error" });
+    }
 
     if (payload.mode === "session" && payload.sessionId) {
-      queueComposerPrompt(payload.sessionId, { text, autoSend });
+      queueComposerPrompt(payload.sessionId, { text, autoSend, files });
       openSession(payload.sessionId);
       return;
     }
@@ -36,7 +46,7 @@ export function subscribeQuickEntry(bridge: DesktopBridge): void {
         window.dispatchEvent(new Event("project-changed"));
       }
     }
-    queueComposerPrompt(draftId, { text, autoSend });
+    queueComposerPrompt(draftId, { text, autoSend, files });
     showCenterSurface();
   });
 

@@ -38,6 +38,8 @@ def write_stdin(session_id: str, chars: str = "", yield_time_ms: int | None = No
     from openprogram.models.providers.types import AgentToolResult
     from openprogram.models.providers.types import TextContent
 
+    from openprogram.state.store.snapshot.checkpoint.helpers import record_left_running
+
     from .bash import session
     from .bash.bash import session_result
 
@@ -47,4 +49,6 @@ def write_stdin(session_id: str, chars: str = "", yield_time_ms: int | None = No
         return AgentToolResult(content=[TextContent(text=f"Error: {exc}")],
                                details={"session_id": session_id, "error": type(exc).__name__},
                                is_error=True)
+    finally:
+        record_left_running()  # What the session did to the files since the last look.
     return session_result(reply)

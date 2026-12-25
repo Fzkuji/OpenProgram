@@ -16,7 +16,7 @@ installLoader({
   transpileTs: true,
   // A React dialog lib modules only reach through confirmAction.
   stubs: {
-    "@/components/ui/confirm-dialog": "export const confirmAction = async () => true;"
+    "@/components/ui/confirm-dialog": "export const confirmAction = async () => true; export const chooseAction = async () => null;"
       + " export const ConfirmDialog = () => null; export const ConfirmDialogHost = () => null;",
   },
 });

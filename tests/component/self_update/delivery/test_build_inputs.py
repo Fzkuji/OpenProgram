@@ -10,6 +10,7 @@ import time
 import pytest
 
 from openprogram.operations.self_update.delivery import controller_bundle as bundle
+from tests.support.needs import macos_source_update
 
 
 @pytest.mark.parametrize(
@@ -118,6 +119,7 @@ def test_changed_dependency_input_fails_before_copy(inputs, path):
     assert not (update / "build-inputs").exists()
 
 
+@macos_source_update
 def test_expired_build_input_budget_does_not_copy(inputs):
     _home, update, candidate, build_home = inputs
     with pytest.raises(TimeoutError, match="deadline expired"):
@@ -153,6 +155,7 @@ def test_failed_build_releases_only_its_private_caches(inputs):
     assert (update / "controller/runtime/product-uv.lock").is_file()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the runtime of Windows is prepared by prepare-desktop-runtime.ps1")
 @pytest.mark.parametrize("mismatch", ["lock", "product", "existing-output"])
 def test_public_runtime_preparation_rejects_incompatible_base_before_staging(tmp_path, mismatch):
     repo, base = tmp_path / "repo", tmp_path / "base"

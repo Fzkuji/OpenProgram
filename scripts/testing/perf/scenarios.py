@@ -44,10 +44,11 @@ VIEWPORT = {"width": 1512, "height": 900}
 CHROMIUM_ARGS = ["--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,"
                  "PrivateNetworkAccessSendPreflights", "--js-flags=--expose-gc"]
 SETTINGS_TABS = ["general", "permissions", "features", "appearance", "providers", "usage", "memory", "machines", "versions",
-                 "browser", "channels", "harnesses", "import", "keyboard", "search", "voice"]
+                 "browser", "channels", "harnesses", "import", "keyboard", "search", "voice", "backup", "hooks", "storage",
+                 "shares"]
 # Shell routes opened by the route scenarios; Settings and the chat have their own.
-PAGE_ROUTES = ["agents", "applications", "chats", "functions", "history", "mcp", "memory", "pending",
-               "plugins", "programs", "projects", "scheduler", "skills", "tasks"]
+PAGE_ROUTES = ["agents", "applications", "chats", "functions", "history", "knowledge", "mcp", "memory", "pending",
+               "plugins", "programs", "projects", "research", "scheduler", "skills", "tasks"]
 MEMORY_SWITCHES = 50
 # Turns that arrive in the open conversation, as a multiple of the scale's
 # own: at N the history window is already full, at 10N it turned over ten times.

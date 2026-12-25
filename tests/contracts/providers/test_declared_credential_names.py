@@ -117,6 +117,12 @@ def test_undeclared_names_are_refused(name):
     assert not is_declared_credential_name(name)
 
 
+@pytest.mark.parametrize("name", ["ELEVENLABS_API_KEY", "FAL_KEY"])
+def test_the_key_of_a_speech_or_image_service_can_be_saved(name):
+    assert is_declared_credential_name(name)
+    assert has_credential_field({name: "x"})
+
+
 def test_declared_names_is_a_nonempty_frozenset():
     names = declared_credential_names()
 

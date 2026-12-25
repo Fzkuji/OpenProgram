@@ -106,6 +106,8 @@ def _turn_notes(request: Any, view: Any) -> list[tuple[str, str, dict]]:
 def _outside_notes(request: Any) -> str:
     from openprogram.programs.tools.planning.goal import chat as goal_chat
 
+    if getattr(request, "background", False):
+        return ""  # a scheduled run works on its task, not on the conversation's Goal
     try:
         return goal_chat.outside_note(request.session_id, getattr(request, "branch_id", None))
     except Exception:  # noqa: BLE001 - a Goal store that cannot be read sends no note
@@ -211,6 +213,20 @@ class _RestartContinuation:
         return None
 
 
+class _LimitReset:
+    """A chat Goal goes on when the limit that failed its turn has reset."""
+
+    def attempts(self, session_id: str, execution_id: str) -> int | None:
+        from openprogram.programs.tools.planning.goal import chat
+
+        return chat.limit_attempts(session_id, execution_id)
+
+    def resume(self, session_id: str, execution_id: str, changed: dict | None = None) -> bool:
+        from openprogram.programs.tools.planning.goal import chat
+
+        return chat.continue_after_limit(session_id, execution_id, changed)
+
+
 def register() -> None:
     from openprogram.programs.tools.planning.goal.standing import StandingGoal
 
@@ -226,4 +242,5 @@ def register() -> None:
     turn_hooks.register("session_owner", OWNER, _session_owner)
     turn_hooks.register("restart_pause", OWNER, _restart_pause)
     turn_hooks.register("restart_continuation", OWNER, _RestartContinuation())
+    turn_hooks.register("limit_reset", OWNER, _LimitReset())
     turn_hooks.register("wake", OWNER, StandingGoal())

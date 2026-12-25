@@ -14,18 +14,30 @@ installLoader({
     "@/lib/i18n": "const t = (key) => key; const text = (en) => en; const value = { t, text, locale: 'en' }; export const useTranslation = () => value; export const translateText = text;",
     "@/components/animated-icons": "export const FeatherIcon = () => null;",
     "@/lib/chat/send/send-queue": "export const sendFromTranscript = (sessionId, text) => { (globalThis.__sentMessages ??= []).push({ sessionId, text }); return 'q1'; };",
-    "@/lib/format-utils/toast": "export const showToast = () => {};",
+    "@/lib/format-utils/toast": "export const showToast = (message, options) => { (globalThis.__toasts ??= []).push({ message, ...options }); };",
+    // The chat's project: none, unless a test puts one here.
+    "@/lib/projects/list-projects": [
+      "const changed = new Set();",
+      "globalThis.__projectsChanged = () => changed.forEach((notify) => notify());",
+      "const none = { projects: [] };",
+      "const listed = () => globalThis.__projects === undefined ? none : globalThis.__projects;",
+      "export const listSessionProjects = async () => listed();",
+      "export const peekSessionProjects = listed;",
+      "export const subscribeSessionProjects = (_session, notify) => { changed.add(notify); return () => changed.delete(notify); };",
+    ].join("\n"),
+    "@/lib/net/ws/changes": "export const onReconnected = () => () => {};",
     // The socket is open unless a test closes it; reopening calls the reconnect handlers.
     "@/lib/net/ws/socket": "export const getSocket = () => ({ readyState: globalThis.__socketOpen === false ? 3 : 1 });",
     "@/lib/net/ws/change-bus": "export const onReconnected = (handler) => { (globalThis.__onReconnected ??= new Set()).add(handler); return () => globalThis.__onReconnected.delete(handler); };",
   },
   replace: {
     "/lib/net/ws/ws-request.ts": [
-      "export const wsRequest = (action, payload, responseType, match, timeout, options) =>",
-      "  new Promise((resolve) => (globalThis.__wsRequests ??= []).push({ action, payload, responseType, match, options, resolve }));",
+      "export const REPLY_WAIT_MS = 120_000;",
+      "export const wsRequest = (action, payload, responseType, match, timeout = REPLY_WAIT_MS, options) =>",
+      "  new Promise((resolve) => (globalThis.__wsRequests ??= []).push({ action, payload, responseType, match, timeout, options, resolve }));",
       "export const wsFire = (action, payload) => { (globalThis.__wsFired ??= []).push({ action, payload }); return true; };",
     ].join("\n"),
-    "/components/files/file-viewer.tsx": "export const FileViewer = () => null;",
+    "/components/files/file-viewer.tsx": "import { createElement } from 'react'; export const FileViewer = ({ projectId, path, line }) => createElement('div', { 'data-viewer': `${projectId ? `${projectId}/` : ''}${path}:${line ?? ''}` });",
     "/components/ui/tooltip.tsx": "export const HoverTip = ({ children }) => children;",
     "/components/ui/dropdown-menu.tsx": [
       // Menus render open, their items as buttons, so a test picks an item by name.
@@ -286,6 +298,18 @@ test("A ready scope selects the first file and loads its diff against the snapsh
   await view.unmount();
 });
 
+test("Review says why a turn had no snapshots and who else worked in the folder", async () => {
+  const { view } = await mountPane();
+  const [scope] = sentOf("review_scope");
+  await answer(view, scope, scopeAnswer(scope, {
+    status: "ready", snapshot_id: "snap-1", files: FILES, file_count: 2, no_snapshots: ["no_git"],
+    snapshot_limits: { files: 50_000, bytes: 2 ** 31, scanned_bytes: 512 * 1024 }, beside: [{ session_id: "s2", title: "Tidy up" }],
+  }));
+  assert.match(view.container.textContent, /Snapshots need Git, and none was found.*up to 512 KB/);
+  assert.match(view.container.textContent, /Another conversation worked in this folder at the same time: “Tidy up”/);
+  await view.unmount();
+});
+
 test("A stale snapshot clears the pane and retries once; a second stale answer says nothing and is asked again later", async () => {
   const { view } = await mountPane();
   const [first] = sentOf("review_scope");
@@ -345,9 +369,9 @@ test("A scope request with no reply, or whose listing ran out of time, says noth
 
 test("A scope that cannot be listed says why instead of No changes", async () => {
   for (const [reason, said, initialFolder] of [
-    ["no_folder", "This chat has no project folder on this computer"],
+    ["no_folder", "This chat's project folder was not found"],
     ["no_repository", "This project is not a Git repository"],
-    ["no_folder", "This chat does not have this folder on this computer", "/work/library"],
+    ["no_folder", "This folder was not found", "/work/library"],
     ["no_repository", "This folder is not a Git repository", "/work/library"],
     ["too_many_changes", "Too many changes to show"],
     ["git_refused", "Git cannot read this repository"],
@@ -501,6 +525,15 @@ test("Unstaged offers Stage on a hunk and the file; Staged offers Unstage; no st
   await view.unmount();
 });
 
+test("A listing, a diff and Stage wait for git on another machine, which answers over several connections", async () => {
+  const { view } = await readyPane("unstaged", { staging: true });
+  await view.act(() => button(view, "Stage").click());
+  for (const action of ["review_scope", "review_file_diff", "review_stage"]) {
+    assert.ok(sentOf(action)[0].timeout >= 60_000, `${action}: ${sentOf(action)[0].timeout} ms`);
+  }
+  await view.unmount();
+});
+
 test("Revert says what the block did to the newline at the end of the file", async () => {
   const { view } = await readyPane("unstaged", {}, {
     diff: "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n\\ No newline at end of file", diff_state: "available", line_count: 5,
@@ -512,6 +545,18 @@ test("Revert says what the block did to the newline at the end of the file", asy
   assert.deepEqual(revert.payload.hunk, {
     new_start: 1, old_lines: ["keep", "old"], new_lines: ["keep", "new"], final_newline: "removed",
   });
+
+  // The notice takes it back with the hunk of the answer, whatever is selected by then.
+  const undo = { new_start: 1, old_lines: ["keep", "new"], new_lines: ["keep", "old"], final_newline: "added", text_digest: "d1" };
+  await view.act(async () => { revert.resolve({ status: "ready", undo }); await new Promise((resolve) => setTimeout(resolve, 5)); });
+  const notice = globalThis.__toasts.at(-1);
+  assert.match(notice.message, /Reverted/);
+  assert.equal(notice.action.label, "Undo");
+  await view.act(async () => notice.action.run());
+  const taken = sentOf("review_revert_hunk").at(-1);
+  assert.deepEqual([taken.payload.undo, taken.payload.hunk, taken.payload.path], [true, undo, revert.payload.path]);
+  await view.act(async () => { taken.resolve({ status: "conflict" }); await new Promise((resolve) => setTimeout(resolve, 5)); });
+  assert.match(globalThis.__toasts.at(-1).message, /changed since, so the revert stays/);
   await view.unmount();
 });
 
@@ -533,6 +578,14 @@ test("A submodule is shown as one, not as a file without textual changes", async
   assert.match(view.container.querySelector("main").textContent, /Submodule/);
   assert.doesNotMatch(view.container.textContent, /No textual changes/);
   assert.ok(button(view, "Stage file"));
+  await view.unmount();
+});
+
+test("A file whose permissions alone changed says from what to what", async () => {
+  const files = [{ path: "/repo/.env", rel: ".env", op: "modify", added: 0, removed: 0 }];
+  const { view } = await readyPane("branch", { files, file_count: 1 }, { diff: "", diff_state: "available", modes: ["0600", "0644"] });
+  assert.match(view.container.querySelector("main").textContent, /Permissions changed from 0600 to 0644/);
+  assert.doesNotMatch(view.container.textContent, /No textual changes/);
   await view.unmount();
 });
 
@@ -568,6 +621,121 @@ test("Line comments stay pinned under their line and go out together", async () 
   assert.deepEqual(useReviewNotes.getState().comments[sessionId], []);
   assert.equal(view.container.querySelector("[data-note=comment]"), null);
   await view.unmount();
+});
+
+test("A line of the diff shows the file at that line and comes back to the diff", async () => {
+  const { view } = await readyPane("unstaged", { staging: true });
+  const line = (text) => [...view.container.querySelectorAll("main .line")].find((element) => element.textContent.endsWith(text) && !element.closest(".hidden"));
+  const viewer = () => view.container.querySelector("[data-viewer]")?.dataset.viewer;
+  await view.act(() => line("new").dispatchEvent(new Event("mouseover", { bubbles: true })));
+  assert.equal(view.container.querySelectorAll('[aria-label="Show this line in the file"]').length, 1, "only the line under the pointer has buttons");
+  await view.act(async () => button(view, "Show this line in the file").click());
+  assert.equal(viewer(), "/repo/a.ts:2");
+  assert.match(view.container.textContent, /Line 2 of the file as it is now/);
+  assert.equal(line("new"), undefined);
+  await view.act(async () => button(view, "Back to the changes").click());
+  assert.equal(viewer(), undefined);
+  assert.ok(line("new"));
+
+  const key = (element, name) => view.act(() => element.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: name })));
+  await key(line("old"), "f");
+  assert.equal(viewer(), "/repo/a.ts:2", "a removed line counts as the one after it");
+  await key(view.container.querySelector("[data-viewer]"), "Escape");
+  assert.ok(line("old"));
+  await key(line("old"), "f");
+  await view.act(async () => [...view.container.querySelectorAll("aside button")].find((element) => element.textContent.includes("b.ts")).click());
+  assert.equal(viewer(), undefined, "another file starts at its changes");
+  await view.unmount();
+});
+
+test("A comment being written is there again after a look at the file", async () => {
+  const { view } = await readyPane("unstaged", { staging: true });
+  const line = (text) => [...view.container.querySelectorAll("main .line")].find((element) => element.textContent.endsWith(text));
+  const press = (element, name) => view.act(() => element.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: name })));
+  await press(line("new"), "c");
+  const field = () => view.container.querySelector("[data-line-comment] textarea");
+  await view.act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field()), "value").set.call(field(), "Two sentences. Not saved yet.");
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press(line("old"), "f");
+  assert.ok(view.container.querySelector("[data-viewer]") && field().closest(".hidden"), "the file stands in place of the diff");
+  await view.act(async () => button(view, "Back to the changes").click());
+  assert.equal(field().value, "Two sentences. Not saved yet.");
+  assert.equal(field().closest(".hidden"), null);
+  await view.unmount();
+});
+
+test("A file of a project on another machine is read through the project, and no editor of this computer opens it", async () => {
+  const { useMachines } = await import("../../lib/machines/store.ts");
+  const { refreshCodeEditors } = await import("../../lib/files/code-editors.ts");
+  useMachines.setState({ loaded: true, items: [{ id: "box", name: "Box", shell: { remote_files: true } }] });
+  // The desktop App on this computer, with an editor.
+  window.location.hostname = "localhost";
+  window.openprogramDesktop = { editors: { list: async () => ({ editors: [{ id: "vscode", name: "VS Code", folders: true }], current: "vscode" }) } };
+  await refreshCodeEditors();
+  globalThis.__projects = { projects: [{ id: "p1", name: "app", path: "/repo", is_default: false, machine_id: "box" }], current_project_id: "p1" };
+  const files = [{ path: "/repo/docs/a.md", rel: "docs/a.md", op: "modify", added: 1, removed: 1 }];
+  try {
+    const { view } = await readyPane("unstaged", { source: "git", files, file_count: 1 });
+    const line = [...view.container.querySelectorAll("main .line")].at(-1);
+    const press = (name) => view.act(() => line.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: name })));
+    const viewer = () => view.container.querySelector("[data-viewer]")?.dataset.viewer;
+    assert.doesNotMatch(view.container.innerHTML, /Open in VS Code/);
+    await press("f");
+    assert.equal(viewer(), "p1/docs/a.md:2");
+    const read = globalThis.__projects;
+    globalThis.__projects = null;
+    await view.act(() => globalThis.__projectsChanged());
+    assert.equal(viewer(), "p1/docs/a.md:2", "the file stays while the project list is read again");
+    globalThis.__projects = read;
+    await view.act(() => globalThis.__projectsChanged());
+    await view.act(async () => button(view, "Back to the changes").click());
+    await view.act(async () => button(view, "Preview").click());
+    assert.equal(viewer(), "p1/docs/a.md:");
+    await view.act(async () => button(view, "Show changes").click());
+    await view.unmount();
+
+    globalThis.__projects = { projects: [{ id: "p1", name: "app", path: "/repo", is_default: false }], current_project_id: "p1" };
+    const { view: local } = await readyPane("unstaged", { source: "git", files, file_count: 1 });
+    assert.ok(button(local, "Open in VS Code"), "a file on this computer has one");
+    await local.unmount();
+  } finally {
+    globalThis.__projects = undefined;
+    delete window.openprogramDesktop;
+    useMachines.setState({ loaded: false, items: [] });
+  }
+});
+
+test("Where a changed file is read: here, through the project on its machine, or nowhere", async () => {
+  const { reviewFilePlace } = await import("../../components/center-tabs/review/review-file-place.ts");
+  const box = { id: "p1", path: "/home/me/app/", machine_id: "box" };
+  const there = { project: box, folderHere: false, chatHere: true };
+  const inProject = (path) => ({ view: { projectId: "p1", path, abs: false }, editor: null });
+  const here = (path) => ({ view: { projectId: "", path, abs: true }, editor: path });
+  assert.deepEqual(reviewFilePlace("/home/me/app/src/a.py", true, there), inProject("src/a.py"));
+  assert.deepEqual(reviewFilePlace("machine://box/home/me/app/src/a.py", false, there), inProject("src/a.py"));
+  assert.equal(reviewFilePlace("machine://other/home/me/app/src/a.py", false, there), null, "the same path on a third machine");
+  assert.equal(reviewFilePlace("/home/me/application/a.py", true, there), null, "a working folder beside the project");
+  assert.deepEqual(reviewFilePlace("/home/me/app/a.py", false, there), here("/home/me/app/a.py"), "an edit recorded without a machine was made here");
+  const local = { project: { id: "p2", path: "C:\\work\\app" }, folderHere: true, chatHere: true };
+  assert.deepEqual(reviewFilePlace("C:\\work\\app\\a.py", true, local), here("C:\\work\\app\\a.py"));
+  assert.equal(reviewFilePlace("/repo/a.py", true, { ...local, project: undefined }), null, "not before the project is known");
+  assert.equal(reviewFilePlace("mesh://peer/repo/a.py", false, local), null);
+  const paired = { project: { id: "p3", path: "C:\\work\\app", machine_id: "laptop" }, folderHere: false, chatHere: false };
+  assert.deepEqual(reviewFilePlace("C:\\work\\app\\src\\a.py", true, paired).view, { projectId: "p3", path: "src/a.py", abs: false });
+  assert.equal(reviewFilePlace("/x/a.py", false, { ...local, chatHere: false }), null, "a chat kept on another computer");
+});
+
+test("A deleted file and one on a paired computer have no line to show", async () => {
+  for (const file of [{ path: "/repo/a.ts", rel: "a.ts", op: "delete" }, { path: "mesh://peer/repo/a.ts", rel: "a.ts", op: "modify" }]) {
+    const { view } = await readyPane("unstaged", { files: [{ ...file, added: 1, removed: 1 }], file_count: 1 });
+    const line = [...view.container.querySelectorAll("main .line")].at(-1);
+    await view.act(() => line.dispatchEvent(new Event("mouseover", { bubbles: true })));
+    assert.ok(button(view, "Comment on this line"));
+    assert.equal(button(view, "Show this line in the file"), undefined);
+    await view.unmount();
+  }
 });
 
 // The same file name in the project and in a working folder of the chat.

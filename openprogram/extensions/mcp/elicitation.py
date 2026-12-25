@@ -284,8 +284,8 @@ async def elicitation_callback(context: Any, params: Any) -> Any:  # noqa: ANN00
     )
     from openprogram.runtime.events import emit_safe
 
-    # Claude Code's Notification hooks hear this; level and title are what
-    # their matchers read.
+    # Claude Code's Notification hooks hear this; kind, level and title are
+    # what their matchers read.
     emit_safe(
         "notification.emit",
         "system",

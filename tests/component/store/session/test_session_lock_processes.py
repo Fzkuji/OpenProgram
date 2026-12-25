@@ -134,7 +134,7 @@ def test_a_killed_holder_frees_the_conversation(store):
         writer.start()
         time.sleep(0.2)
         assert writer.is_alive()  # waiting on the other process
-        os.kill(proc.pid, signal.SIGKILL)
+        proc.kill()
         writer.join(WATCHDOG)
         assert not writer.is_alive(), _stuck(writer)
         assert store.get_session(sid)["model"] == "after"

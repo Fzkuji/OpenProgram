@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error
 
@@ -128,8 +129,8 @@ def refuse(found: Found, *, as_json: bool = False) -> int:
 
     pen = terminal.style(sys.stderr)
     many = len(found.rows)
-    message = (f'"{found.typed}" matches {many} conversations. Use an id:' if many
-               else f'No conversation has the id or title "{found.typed}".')
+    message = (tr(f'"{found.typed}" matches {many} conversations. Use an id:', f"“{found.typed}”匹配 {many} 个会话。请使用 ID：") if many
+               else tr(f'No conversation has the id or title "{found.typed}".', f"没有 ID 或标题为“{found.typed}”的会话。"))
     if as_json:
         ids = ", ".join(str(row["id"]) for row in found.rows[:8])
         return emit_error(message.removesuffix(" Use an id:") + (f" Use an id: {ids}" if ids else ""),
@@ -143,13 +144,14 @@ def refuse(found: Found, *, as_json: bool = False) -> int:
         place = " · ".join(part for part in (
             project.name if project is not None else "",
             terminal.ago(float(row.get("updated_at") or 0), pen.now) if many and row.get("updated_at") else "") if part)
-        lead = "  " if many else "  Closest: " if index == 0 else "           "
+        near = tr("  Closest: ", "  相近的：  ")
+        lead = "  " if many else near if index == 0 else " " * terminal.cells(near)
         title = terminal.clip(title_of(row), max(20, pen.width - 50), pen.ellipsis)
         lines.append(f"{lead}{pen.bold(shorts[sid])}  {title}   {pen.dim(pen.plain(place))}".rstrip())
     if many > len(shown):
-        lines.append(pen.dim(f"  {many - len(shown)} more"))
+        lines.append(pen.dim(tr(f"  {many - len(shown)} more", f"  还有 {many - len(shown)} 个")))
     if not many:
-        lines.append(f"  {pen.dim('All of them:')} {pen.bold('openprogram sessions list')}")
+        lines.append(f"  {pen.dim(tr('All of them:', '所有会话：'))} {pen.bold('openprogram sessions list')}")
     print("\n".join(lines), file=sys.stderr)
     return 2 if many else 1
 

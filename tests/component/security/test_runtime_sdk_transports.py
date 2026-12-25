@@ -117,7 +117,6 @@ def sdk_server():
         ("channel.discord.gateway_sdk", SDKDisposition.DISABLED),
         ("tts.fixed_api", SDKDisposition.EXACT_ORIGIN),
         ("tts.configured_api", SDKDisposition.EXACT_ORIGIN),
-        ("tts.edge_sdk", SDKDisposition.DISABLED),
     ],
 )
 def test_every_task6_sdk_entry_has_an_explicit_disposition(consumer, disposition):

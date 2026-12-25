@@ -6,7 +6,8 @@
  * chat switches and cold boot incur zero synchronous `localStorage.setItem`
  * stalls or redundant serialization.
  */
-import type { Harness } from "@/lib/models/harnesses";
+import { rememberAddedNames, type Harness } from "../models/harnesses.ts";
+import { isPrivateChat } from "../chat/private-chats.ts";
 import { readLocal, removeLocal, writeLocal } from "../storage/local-storage.ts";
 
 export interface SessionUiSnapshot {
@@ -90,7 +91,10 @@ function hydrate(): void {
       const valid = parsed.harnesses.filter(
         (h): h is Harness => Boolean(h && typeof h === "object" && typeof h.id === "string"),
       );
-      if (valid.length > 0) cachedHarnesses = valid;
+      if (valid.length > 0) {
+        cachedHarnesses = valid;
+        rememberAddedNames(valid);
+      }
     }
     if (Array.isArray(parsed.agents) && parsed.agents.length > 0) {
       const valid = parsed.agents.filter(
@@ -159,7 +163,7 @@ export function writeSessionUiSnapshot(
   sessionId: string | null | undefined,
   patch: Partial<Omit<SessionUiSnapshot, "updatedAt">>,
 ): void {
-  if (!sessionId) return;
+  if (!sessionId || isPrivateChat(sessionId)) return;
   hydrate();
   const prev = snapshotCache.get(sessionId);
   const next: SessionUiSnapshot = {
@@ -222,6 +226,11 @@ export function writeCachedLocalHarnesses(harnesses: Harness[]): void {
       installed: h.installed,
       version: h.version,
       signedIn: h.signedIn,
+      ...(h.keepsPrivateCopy ? { keepsPrivateCopy: true } : {}),
+      // What it still needs shows with the chat, before the listing is read again.
+      ...(h.signIn ? { signIn: h.signIn } : {}),
+      ...(h.missingEnv?.length ? { missingEnv: h.missingEnv } : {}),
+      ...(h.setup ? { setup: h.setup } : {}),
       models: Array.isArray(h.models)
         ? h.models.map((m) => ({
             id: m.id,
@@ -361,6 +370,8 @@ export function clearSeededPermissionLoaded(): void {
 export interface SeededSandboxAvailability {
   available: boolean;
   reason: string | null;
+  /** The sandbox of this computer limits writing, but not reading or the network. */
+  writesOnly?: true;
 }
 
 const seededSandboxByKey = new Map<string, SeededSandboxAvailability>();
@@ -369,13 +380,17 @@ const sandboxListeners = new Map<string, Set<(state: SeededSandboxAvailability) 
 export function seedSandboxState(
   sessionId: string,
   branchId: string | null,
-  data: { sandbox?: boolean; sandbox_available?: boolean; sandbox_unavailable_reason?: string | null },
+  data: {
+    sandbox?: boolean; sandbox_available?: boolean; sandbox_unavailable_reason?: string | null;
+    sandbox_limits_writing_only?: boolean;
+  },
 ): void {
   if (!sessionId) return;
   const k = seedKey(sessionId, branchId);
   const next: SeededSandboxAvailability = {
     available: data.sandbox_available !== false,
     reason: data.sandbox_unavailable_reason ?? null,
+    ...(data.sandbox_limits_writing_only ? { writesOnly: true as const } : {}),
   };
   if (seededSandboxByKey.has(k)) seededSandboxByKey.delete(k);
   seededSandboxByKey.set(k, next);

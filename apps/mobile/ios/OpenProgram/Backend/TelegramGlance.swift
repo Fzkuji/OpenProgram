@@ -36,6 +36,9 @@ enum TelegramGlance {
     private static var heldComputers: [Computer] = []
     /// By forum; empty while one computer is paired.
     private static var heldHomes: [Int64: [Home]] = [:]
+    /// The names of the person's own devices, by their number on the Devices screen (`MyDevices`).
+    private static var heldDevices: [Int64: String] = [:]
+    private static var lost: Set<Int64> = []
     /// By where the chat's topic is counted, then by topic.
     private static var heldSettings: [Int64: [Int32: Settings]] = [:]
 
@@ -58,8 +61,28 @@ enum TelegramGlance {
         return self.locked { self.heldSettings[space]?[topic] }
     }
 
-    static func say(_ computers: [Computer], _ homes: [Int64: [Home]]) {
+    static var devices: [Int64: String] {
+        return self.locked { self.heldDevices }
+    }
+
+    /// The person removes the device, and says whether they lost it: the removal itself has no room for that.
+    static func lose(_ device: Int64, _ isLost: Bool) {
         self.locked {
+            if isLost {
+                self.lost.insert(device)
+            } else {
+                self.lost.remove(device)
+            }
+        }
+    }
+
+    static func takeLost(_ device: Int64) -> Bool {
+        return self.locked { self.lost.remove(device) != nil }
+    }
+
+    static func say(_ computers: [Computer], _ homes: [Int64: [Home]], _ devices: [Int64: String]) {
+        self.locked {
+            self.heldDevices = devices
             self.heldComputers = computers
             self.heldHomes = homes
         }

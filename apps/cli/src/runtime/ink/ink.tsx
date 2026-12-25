@@ -48,6 +48,7 @@ import {
   migrateScreenPools,
   StylePool
 } from './screen.js'
+import { coverText, type FindCovered } from './coverText.js'
 import { applySearchHighlight } from './searchHighlight.js'
 import {
   applySelectionOverlay,
@@ -203,6 +204,9 @@ export default class Ink {
   // Search highlight query (alt-screen only). Setter below triggers
   // scheduleRender; applySearchHighlight in onRender inverts matching cells.
   private searchHighlightQuery = ''
+  // Text to replace in every frame before it is written (personal
+  // information while the screen is shared). null: nothing.
+  private covered: FindCovered | null = null
   // Position-based highlight. VML scans positions ONCE (via
   // scanElementSubtree, when the target message is mounted), stores them
   // message-relative, sets this for every-frame apply. rowOffset =
@@ -749,6 +753,12 @@ export default class Ink {
 
         hlActive = hlActive || posApplied
       }
+    }
+
+    // On both screens: replaced cells must not be copied into the next
+    // frame, which is what the contaminated flag set below prevents.
+    if (this.covered && coverText(frame.screen, this.covered)) {
+      hlActive = true
     }
 
     // Full-damage backstop: applies on BOTH alt-screen and main-screen.
@@ -1417,6 +1427,18 @@ export default class Ink {
     }
 
     this.searchHighlightQuery = query
+    this.scheduleRender()
+  }
+
+  /** Replace what `find` finds in every row from the next frame on; null stops it. */
+  setCovered(find: FindCovered | null): void {
+    if (this.covered === find) {
+      return
+    }
+
+    this.covered = find
+    // The rows on the screen were written before the change.
+    this.prevFrameContaminated = true
     this.scheduleRender()
   }
 

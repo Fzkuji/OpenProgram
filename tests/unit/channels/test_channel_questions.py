@@ -173,6 +173,20 @@ def test_an_answer_that_does_not_fit_is_not_called_expired(kind, extra, typed):
     assert get_question_registry().consume("q1") is None
 
 
+def test_a_protected_form_is_not_filled_in_from_a_chat():
+    """A chat keeps what is written in it, so the person is sent to the App."""
+    form = {"target": "page", "site": "example.org", "address": "https://example.org/login",
+            "fields": [{"name": "f1", "label": "Password", "kind": "password"}]}
+    text = _render_question({"id": "q1", "kind": "secure_input", "prompt": "Sign in", "secure_form": form})
+    assert "https://example.org/login" in text and "OpenProgram" in text and "/decline q1" in text
+    assert "/answer" not in text
+    _seed("q1", kind="secure_input")
+    receipt = try_handle_question_command("/answer q1 hunter2", "s1", actor=_ACTOR)
+    assert "不要把密码或验证码发到聊天里" in receipt and "hunter2" not in receipt
+    assert get_question_registry().consume("q1") is None
+    assert "拒绝" in try_handle_question_command("/decline q1", "s1", actor=_ACTOR)
+
+
 def test_a_sender_without_the_owners_authority_is_told_so():
     from openprogram.runtime.permissions.authority import paired_channel_authority
 

@@ -29,9 +29,9 @@ INTERRUPTED_TOOL_TEXT = (
 READ_ONLY_TOOLS = frozenset({
     "read", "glob", "grep", "list", "lsp_definition", "lsp_diagnostics", "lsp_references",
     "lsp_hover", "lsp_symbols", "lsp_call_hierarchy", "dependency_docs",
-    "semble_search", "semble_find_related", "read_conversation", "read_mcp_resource",
+    "semble_search", "semble_find_related", "read_conversation", "read_mcp_resource", "search_knowledge",
     "list_mcp_resources", "list_mcp_prompts", "get_mcp_prompt", "list_agents", "list_jobs",
-    "job_output", "task_list", "get_goal", "help",
+    "job_output", "task_list", "get_goal", "help", "research_sources",
 })
 _FILE_EDIT_TOOLS = frozenset({"write", "edit"})
 

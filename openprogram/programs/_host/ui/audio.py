@@ -13,9 +13,9 @@ Two tracks share one clock that starts with the recording:
     posted here in self-contained chunks of about 30 seconds.
 ``system``
     The computer's sound, recorded here in the worker
-    (``host._platform.system_sound``, ScreenCaptureKit on macOS) in the
-    same cadence. Where it cannot be recorded the recording goes on with
-    the microphone and its status says why.
+    (``host._platform.system_sound``, ScreenCaptureKit on macOS, WASAPI process
+    loopback on Windows) in the same cadence. Where it cannot be recorded the recording goes on with
+    the microphone and its status says why. On Windows it can be the sound of one program alone.
 
 Every chunk is written under the instance's files
 (``<folder>/<track>/<seq>.<ext>``, ``storage.files``) and handed, one at a
@@ -90,16 +90,16 @@ def detach() -> None:
     _runner = None
 
 
-def _system_source():
+def _system_source(program: str = ""):
     from openprogram.host._platform import system_sound
-    return system_sound.default_source()
+    return system_sound.default_source(program)
 
 
 class Recording:
     """One recording of one instance."""
 
     def __init__(self, instance: dict, definition: dict, key: str, folder: str, tracks: tuple[str, ...],
-                 max_seconds: int, *, system_source: Callable[[], Any] | None = None):
+                 max_seconds: int, *, system_source: Callable[..., Any] | None = None, program: str = ""):
         self.id = uuid.uuid4().hex
         self.instance_id = instance["id"]
         self.app_id = definition["id"]
@@ -122,6 +122,9 @@ class Recording:
         self.system_audio_reason = ""
         self.system_audio_message = ""
         self._system_source = system_source or _system_source
+        #: The one program whose sound is recorded (``playing_programs.Program.id``), or ``""`` for the whole computer.
+        self._program = program
+        self.program_name = _program_name(program)
         self._system = None
         self._seen: set[tuple[str, int]] = set()
         self._lock = threading.RLock()
@@ -150,14 +153,23 @@ class Recording:
     def _start_system(self) -> None:
         from openprogram.host._platform import system_sound
         try:
-            source = self._system_source()
+            source = self._system_source(self._program) if self._program else self._system_source()
+        except system_sound.Unavailable as exc:
+            self._note_system("unavailable", exc.reason, exc.message)
+            return
         except Exception as exc:  # noqa: BLE001 — the microphone records regardless
             self._note_system("unavailable", "error", str(exc) or type(exc).__name__)
             return
-        self._system = system_sound.SystemAudio(self._take_system, source, self.elapsed_ms)
+        self._system = system_sound.SystemAudio(self._take_system, source, self.elapsed_ms, on_change=self._system_changed)
         self._system.start()
-        status = self._system.status()
-        self._note_system(status["system_audio"], status["system_audio_reason"], status["system_audio_message"])
+        self._system_changed()
+
+    def _system_changed(self) -> None:
+        # Read under the lock: the sound can end while the recording begins.
+        with self._lock:
+            status = self._system.status()
+            self._note_system(status["system_audio"], status["system_audio_reason"], status["system_audio_message"])
+        self._changed()
 
     def _note_system(self, value: str, reason: str, message: str) -> None:
         with self._lock:
@@ -287,7 +299,16 @@ class Recording:
                 "system_audio": self.system_audio,
                 "system_audio_reason": self.system_audio_reason,
                 "system_audio_message": self.system_audio_message,
+                "system_audio_program": self.program_name,
+                "system_audio_program_ended": self._program_ended(),
             }
+
+    def _program_ended(self) -> bool:
+        """The chosen program was closed while it was being recorded: nothing more of it is heard."""
+        if not self._program or self.state != "recording" or self.system_audio != "recording":
+            return False
+        from openprogram.host._platform import playing_programs
+        return playing_programs.running(self._program) is None
 
     def _changed(self) -> None:
         signal("application-audio", self.instance_id)
@@ -306,9 +327,21 @@ def _definition(instance_id: str) -> tuple[dict, dict]:
     return instance, definition
 
 
+def _program_name(program: str) -> str:
+    if not program:
+        return ""
+    import sys
+    if sys.platform != "win32":
+        return ""
+    from openprogram.host._platform import playing_programs
+    return playing_programs.name_of(program)
+
+
 def start(instance_id: str, key: Any, *, tracks: Any = TRACKS, max_seconds: Any = MAX_SECONDS,
-          system_source: Callable[[], Any] | None = None) -> dict:
-    """Start recording for ``instance_id`` under the application's ``key`` (its own name for it)."""
+          system_source: Callable[..., Any] | None = None, program: Any = "") -> dict:
+    """Start recording for ``instance_id`` under the application's ``key`` (its own name for it).
+
+    ``program`` records the sound of one program of :func:`programs` alone, by its id."""
     instance, definition = _definition(instance_id)
     if not isinstance(key, str) or not KEY.match(key):
         raise RecordingError("invalid recording key")
@@ -319,12 +352,14 @@ def start(instance_id: str, key: Any, *, tracks: Any = TRACKS, max_seconds: Any 
         seconds = max(1, min(MAX_SECONDS, int(max_seconds)))
     except (TypeError, ValueError):
         raise RecordingError("max_seconds must be a number") from None
+    if not isinstance(program, str) or len(program) > 64:
+        raise RecordingError("program must be an id of the program list")
     with _lock:
         current = _recordings.get(instance_id)
         if current is not None and current.state == "recording":
             raise RecordingError("This application is already recording.")
         recording = Recording(instance, definition, key, f"recordings/{key}", wanted, seconds,
-                              system_source=system_source)
+                              system_source=system_source, program=program)
         _recordings[instance_id] = recording
     recording.begin()
     return recording.status()
@@ -379,5 +414,11 @@ def support() -> dict:
     return system_sound.support()
 
 
-__all__ = ["MAX_SECONDS", "Recording", "RecordingError", "TRACKS", "attach", "cancel_application", "detach",
+def programs() -> dict:
+    """The programs whose sound can be recorded alone here, and why none can."""
+    from openprogram.host._platform import system_sound
+    return system_sound.programs()
+
+
+__all__ = ["MAX_SECONDS", "Recording", "RecordingError", "TRACKS", "attach", "cancel_application", "detach", "programs",
            "start", "status", "stop", "stop_all", "support", "take"]

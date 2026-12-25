@@ -537,14 +537,14 @@ def test_memory_status_contract_has_no_commitments(scheduler_env):
 
 def test_scheduler_rest_api_crud_omits_frozen_execution_spec(scheduler_env):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from openprogram.runtime.scheduler import service
     from openprogram.interfaces.server.routes.execution import scheduler as routes
+    from tests.support.owner_client import owner_client
 
     tmp_path, _schedule = scheduler_env
     app = FastAPI()
     routes.register(app)
-    client = TestClient(app)
+    client = owner_client(app)
     created = client.post("/api/scheduler/tasks", json={
         "title": "Daily brief",
         "type": "recurring",
@@ -809,7 +809,7 @@ def test_a_scheduled_workflow_does_not_hold_up_the_other_tasks(workflow_task, sc
 def test_a_scheduled_workflow_stops_at_its_time_limit(workflow_task, monkeypatch):
     from openprogram.runtime.scheduler import task_runs, time_limits, worker
 
-    monkeypatch.setattr(time_limits, "SCHEDULED_RUN_LIMIT_S", 0.2)
+    monkeypatch.setattr(time_limits, "SCHEDULED_RUN_LIMIT_S", 1.5)  # Past the run's own record, on a busy machine too.
     assert worker.run_once() == 1  # Waits for it: the process ends after the tick.
     [row] = task_runs.recent(workflow_task.task["id"])
     assert (row["status"], row["text"]) == (task_runs.FAILED, time_limits.SCHEDULED_RUN_STOPPED)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  attachableKind,
   attachmentFromBytes,
   attachmentFromPath,
   attachmentMarker,
@@ -90,7 +91,16 @@ describe('attachments', () => {
   it('refuses what the server would not take', () => {
     expect(attachmentFromPath('/shots/a.png', 1, fs(40 * 1024 * 1024))).toEqual({ error: 'a.png: too large to attach (up to 32 MB)' });
     expect(attachmentFromPath('/docs/big.pdf', 1, fs(40 * 1024 * 1024))).toEqual({ error: 'big.pdf: too large to attach (up to 32 MB)' });
-    expect(attachmentFromPath('/x/notes.txt', 1, fs(1))).toEqual({ error: 'notes.txt: only images and PDFs can be attached' });
+    expect(attachmentFromPath('/x/notes.txt', 1, fs(1))).toEqual({ error: 'notes.txt: only images, PDFs and Office files can be attached' });
+    const book = attachmentFromPath('/x/Q3 (1).XLS', 3, fs(2048));
+    expect(book).toMatchObject({ label: '[File #3]', kind: 'office', mediaType: 'application/vnd.ms-excel', path: '/x/Q3 (1).XLS' });
+    expect(book).not.toHaveProperty('data');
+    expect(buildOutgoing('read [File #3]', [book as PendingAttachment])).toEqual(
+      { text: 'read [attachment: Q3 _1_.XLS (xls, 2 KB) @json "/x/Q3 (1).XLS"]', attachments: [] });
+    expect(['a.dotx', 'a.XLSB', 'a.ppsx', 'a.ots'].map(attachableKind)).toEqual(['office', 'office', 'office', 'office']);
+    expect(['graph.dot', 'messages.pot'].map(attachableKind)).toEqual([null, null]);
+    expect(attachableKind('constructor')).toBeNull();
+    expect(attachableKind('a.constructor')).toBeNull();
     expect(attachmentFromPath('/x/gone.png', 1, { size: () => { throw new Error('ENOENT'); }, read: () => Buffer.alloc(0) }))
       .toEqual({ error: 'gone.png: cannot be read' });
   });

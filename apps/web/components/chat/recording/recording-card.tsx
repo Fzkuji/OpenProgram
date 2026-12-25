@@ -74,7 +74,8 @@ export function readRecordingSteps(id: string): Promise<Steps | null> {
   return pending;
 }
 
-function useMeta() {
+/** "4 steps · 12.0 s · 2 images", in the language of the interface. */
+export function useRecordingMeta() {
   const { text } = useTranslation();
   return (info: RecordingInfo) => [
     text(`${info.steps} ${info.steps === 1 ? "step" : "steps"}`, `${info.steps} 步`),
@@ -91,7 +92,7 @@ function clock(ms: number): string {
 /** The finished recording waiting in the composer. */
 export function RecordingTile({ info, onRemove }: { info: RecordingInfo; onRemove(): void }) {
   const { text } = useTranslation();
-  const meta = useMeta();
+  const meta = useRecordingMeta();
   const name = text("Recorded demonstration", "录制的演示");
   return (
     <div className={stripStyles.attachmentStrip} data-recording-strip>
@@ -119,30 +120,8 @@ export function RecordingTile({ info, onRemove }: { info: RecordingInfo; onRemov
 /** The recording in a sent message. */
 export function RecordingCard({ info }: { info: RecordingInfo }) {
   const { text } = useTranslation();
-  const meta = useMeta();
+  const meta = useRecordingMeta();
   const [open, setOpen] = useState(false);
-  const [steps, setSteps] = useState<Steps | null>(() => readSteps.get(info.id) ?? null);
-  const [viewing, setViewing] = useState<string | null>(null);
-
-  // While open, a read that failed is asked again, quietly, with backoff.
-  useEffect(() => {
-    if (!open || steps !== null) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const read = (attempt: number) => {
-      void readRecordingSteps(info.id).then((answer) => {
-        if (!live) return;
-        if (answer) setSteps(answer);
-        else timer = setTimeout(() => read(attempt + 1), retryDelay(attempt));
-      });
-    };
-    read(0);
-    return () => { live = false; if (timer) clearTimeout(timer); };
-  }, [open, steps, info.id]);
-
-  const rows = Array.isArray(steps) ? steps : null;
-
-  const image = (name: string) => `/api/recordings/${encodeURIComponent(info.id)}/images/${encodeURIComponent(name)}`;
 
   return (
     <div className={styles.card} data-recording-id={info.id}>
@@ -150,7 +129,7 @@ export function RecordingCard({ info }: { info: RecordingInfo }) {
         type="button"
         className={styles.cardHead}
         aria-expanded={open}
-        onPointerEnter={() => { if (steps === null) void readRecordingSteps(info.id); }}
+        onPointerEnter={() => void readRecordingSteps(info.id)}
         onClick={() => setOpen(!open)}
       >
         <span className={styles.glyph}><RecordingGlyph /></span>
@@ -160,12 +139,43 @@ export function RecordingCard({ info }: { info: RecordingInfo }) {
         </span>
         <ChevronRight className={`${styles.chevron} ${open ? styles.chevronOpen : ""} size-4`} aria-hidden="true" />
       </button>
-      <MotionDrawer open={open && (steps === "gone" || Boolean(rows))}>
-        {steps === "gone" ? (
-          <div className={styles.note}>
-            {text("The recording is no longer on this computer.", "这台电脑上已经没有这个录制了。")}
-          </div>
-        ) : rows ? (
+      <RecordingSteps id={info.id} open={open} />
+    </div>
+  );
+}
+
+/** A recording's steps with their pictures, in a drawer. `explain` says why there are none on another device. */
+export function RecordingSteps({ id, open, explain = false }: { id: string; open: boolean; explain?: boolean }) {
+  const { text } = useTranslation();
+  const [steps, setSteps] = useState<Steps | null>(() => readSteps.get(id) ?? null);
+  const [viewing, setViewing] = useState<string | null>(null);
+
+  // While open, a read that failed is asked again, quietly, with backoff.
+  useEffect(() => {
+    if (!open || steps !== null) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = (attempt: number) => {
+      void readRecordingSteps(id).then((answer) => {
+        if (!live) return;
+        if (answer) setSteps(answer);
+        else timer = setTimeout(() => read(attempt + 1), retryDelay(attempt));
+      });
+    };
+    read(0);
+    return () => { live = false; if (timer) clearTimeout(timer); };
+  }, [open, steps, id]);
+
+  const rows = Array.isArray(steps) ? steps : null;
+  const note = steps === "gone" ? text("The recording is no longer on this computer.", "这台电脑上已经没有这个录制了。")
+    : steps === "refused" && explain ? text("The steps are shown only on the computer that recorded them.", "步骤只能在录制它的电脑上查看。")
+      : "";
+  const image = (name: string) => `/api/recordings/${encodeURIComponent(id)}/images/${encodeURIComponent(name)}`;
+
+  return (
+    <>
+      <MotionDrawer open={open && Boolean(note || rows)}>
+        {note ? <div className={styles.note}>{note}</div> : rows ? (
           <ol className={styles.steps}>
             {rows.map((row, index) => (
               <li key={index} className={styles.step}>
@@ -194,6 +204,6 @@ export function RecordingCard({ info }: { info: RecordingInfo }) {
           </DialogContent>
         </Dialog>
       ) : null}
-    </div>
+    </>
   );
 }

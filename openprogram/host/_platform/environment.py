@@ -207,6 +207,49 @@ def _windows_default_wsl2_distribution() -> tuple[str | None, str | None]:
     return str(name), None
 
 
+#: Distributions that Docker Desktop and Rancher Desktop keep for themselves.
+_WSL_INTERNAL_PREFIXES = ("docker-desktop", "rancher-desktop")
+
+
+def windows_wsl_distributions() -> list[str]:
+    """The names of the user's installed WSL distributions, the default one first.
+
+    Read from the per-user registry, as the default distribution is, so that
+    neither ``wsl.exe`` nor a distribution is started. Empty off Windows and
+    without WSL.
+    """
+
+    if _sys.platform != "win32":
+        return []
+    import winreg
+
+    root_path = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
+    names: list[str] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root_path) as root:
+            try:
+                default_id = str(winreg.QueryValueEx(root, "DefaultDistribution")[0])
+            except OSError:
+                default_id = ""
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                key = winreg.EnumKey(root, index)
+                try:
+                    with winreg.OpenKey(root, key) as distro:
+                        name = str(winreg.QueryValueEx(distro, "DistributionName")[0]).strip()
+                        try:
+                            installed = int(winreg.QueryValueEx(distro, "State")[0]) == 1
+                        except (OSError, ValueError, TypeError):
+                            installed = True
+                except OSError:
+                    continue
+                if not name or not installed or name.lower().startswith(_WSL_INTERNAL_PREFIXES):
+                    continue
+                names.insert(0 if key == default_id else len(names), name)
+    except OSError:
+        return []
+    return names
+
+
 def _windows_wsl_executable() -> str | None:
     import shutil
 
@@ -223,6 +266,11 @@ def windows_wsl_exec_prefix() -> list[str]:
     if reason is not None or distribution is None:
         raise RuntimeError(reason or "Windows sandbox needs a default WSL2 distribution")
     return [executable, "--distribution", distribution, "--exec"]
+
+
+def windows_native_sandbox_off() -> bool:
+    """Whether ``OPENPROGRAM_WINDOWS_SANDBOX`` turns the sandbox without WSL2 off, so that WSL2 is the only one."""
+    return _os.environ.get("OPENPROGRAM_WINDOWS_SANDBOX", "").strip().lower() in {"0", "false", "no", "off"}
 
 
 @_functools.cache
@@ -277,6 +325,16 @@ def fast_windows_drive_to_wsl(path: str) -> str | None:
     drive = match.group(1).lower()
     rest = match.group(2).replace("\\", "/").lstrip("/")
     return f"/mnt/{drive}/{rest}" if rest else f"/mnt/{drive}"
+
+
+_WSL_SHARE_RE = _re.compile(r"^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(.*)$", _re.IGNORECASE)
+
+
+def wsl_share(path: str) -> tuple[str, str] | None:
+    """``(distribution, Linux path)`` of a folder in WSL as Windows opens it
+    (``\\\\wsl.localhost\\Ubuntu\\home\\me``), else ``None``. Nothing is started."""
+    match = _WSL_SHARE_RE.match(str(path))
+    return (match.group(1), match.group(2).replace("\\", "/") or "/") if match else None
 
 
 @_functools.lru_cache(maxsize=64)

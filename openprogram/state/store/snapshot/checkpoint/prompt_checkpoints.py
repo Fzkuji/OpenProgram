@@ -34,7 +34,9 @@ from types import MappingProxyType
 from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
 from . import manifest
-from .paths import file_key, has_two_spellings, names_one_file, path_key, recorded_path, session_backup_root
+from .paths import (
+    file_key, has_two_spellings, is_elsewhere, names_one_file, path_key, recorded_path, session_backup_root,
+)
 from openprogram.host._platform.filesystem import replace_file
 
 _log = logging.getLogger(__name__)
@@ -267,7 +269,11 @@ class PromptCheckpoints:
             if path_key in files:
                 others = [row for row in rows if row is not owner]
                 if not (bound and written_since and written_since(owner, others, files[path_key])):
-                    return
+                    listed = files[path_key]
+                    if listed.get("kind") != "mesh_file" or "mode" in listed or "mode" not in entry:
+                        return
+                    # Edited first and deleted now: its access rights are asked only before it goes.
+                    entry = {**listed, "mode": entry["mode"]}
             files[path_key] = dict(entry)
             manifest.save(self._path(str(owner["user_msg_id"])), owner)
 
@@ -275,10 +281,13 @@ class PromptCheckpoints:
         self, turn_id: str, reasons: set[str], paths: list[str], lost: Iterable[dict] = (),
         written: Mapping[str, int] = MappingProxyType({}),
     ) -> None:
-        """Say what the scan around a shell command could not record.
+        """Say what of a turn's changes to files is not recorded.
 
         ``reasons`` are ``scan_limit`` (the folder holds more files than a
-        scan covers) and ``background`` (the command outlived its scan);
+        scan covers), ``background`` (the command outlived its scan),
+        ``other_machine`` (the command ran where the folder is not on this
+        computer's disk, so nothing is scanned) and ``third_party_agent`` (the
+        turn ran in an agent that changes files there by its own tools);
         ``paths`` changed but have no saved copy. ``lost`` is what is known of
         the contents those files had: ``path``, ``size``, where it was read
         ``digest``, and ``sequence``, the place of the loss among the writes of
@@ -314,6 +323,30 @@ class PromptCheckpoints:
             sorted({reason for value in held for reason in value.get("reasons") or []}),
             sorted({path for value in held for path in value.get("paths") or []}),
         )
+
+    def note_no_snapshot(self, turn_id: str, reason: str) -> None:
+        """Say why the scan, with its limits, and no snapshot recorded what a tool of a turn changed.
+
+        ``reason`` is that of ``project_snapshots.NoSnapshot``.
+        """
+        with self._lock():
+            rows = self.all()
+            owner = next((row for row in rows if turn_id in (row.get("turn_ids") or [])), None)
+            owner = owner or (rows[-1] if rows else None)
+            if owner is None:
+                return
+            held = owner.setdefault("no_snapshots", {}).setdefault(turn_id, [])
+            if reason not in held:
+                held.append(reason)
+                manifest.save(self._path(str(owner["user_msg_id"])), owner)
+
+    def no_snapshots(self, user_ids: list[str] | None = None, turn_ids: list[str] | None = None) -> list[str]:
+        """The reasons noted for the turns of the listed prompts, or for ``turn_ids``."""
+        there = self.ids()
+        rows = self.all() if user_ids is None else [self.get(name) or {} for name in user_ids if name in there]
+        return sorted({
+            reason for row in rows for turn, reasons in (row.get("no_snapshots") or {}).items()
+            if turn_ids is None or turn in turn_ids for reason in reasons})
 
     def lost_contents(self, since: int) -> list[dict]:
         """What :meth:`note_shell_gaps` was told of the contents lost after ``since``, a workspace sequence.
@@ -356,7 +389,7 @@ class PromptCheckpoints:
             temporary.unlink(missing_ok=True)
 
     def _refresh(self, path: str, entry: dict) -> dict:
-        if entry.get("kind") in {"mesh_file", "mesh_absent"} or str(path).startswith("mesh://"):
+        if entry.get("kind") in {"mesh_file", "mesh_absent"} or is_elsewhere(path):
             return dict(entry)
         try:
             info = os.lstat(filesystem_path(path))
@@ -456,6 +489,7 @@ class PromptCheckpoints:
         user_ids_oldest_first: list[str],
         first_writes: dict[str, int],
         other_writes: dict[str, int],
+        recorded: dict[str, dict] | None = None,
     ) -> tuple[dict[str, dict], set[str]]:
         """Targets for paths that turns of other prompts also wrote.
 
@@ -466,13 +500,14 @@ class PromptCheckpoints:
         is the earliest listing read between the two. A path with no such
         listing, or whose other write comes after the first write and so sits
         on top of the listed turns' own edits, cannot be put back without
-        losing the other turn's work: those are the second value.
+        losing the other turn's work: those are the second value. ``recorded``
+        are further listings: what a snapshot before a command found.
         """
         seen: dict[str, str] = {}
         listings = [
             {file_key(path, seen): entry for path, entry in (row.get("files") or {}).items()}
             for row in map(self.get, user_ids_oldest_first) if row
-        ]
+        ] + [{file_key(path, seen): entry for path, entry in (recorded or {}).items()}]
         targets: dict[str, dict] = {}
         overwritten: set[str] = set()
         for path, newest in other_writes.items():
@@ -490,7 +525,7 @@ class PromptCheckpoints:
 
     def _with_blob(self, entry: dict) -> dict:
         value = dict(entry)
-        if value.get("kind") not in {"regular", "mesh_file"}:
+        if value.get("kind") not in {"regular", "mesh_file"} or value.get("snapshot"):
             return value
         blob = self.blob_path(str(value.get("digest") or ""))
         if not blob.is_file():
@@ -635,12 +670,12 @@ def _read_writers(path: str) -> tuple[dict[str, int], dict[str, int]]:
 
 
 def _earlier_writers_files(path: str) -> list[Path]:
-    """Files named after a path as given, before Windows spellings were compared."""
-    current = _writers_file(path)
-    named = {_writers_file_named(path)}
-    if os.name == "nt":
-        named.add(_writers_file_named(path.replace("\\", "/")))
-    return sorted(named - {current})
+    """Files named after a path as given, before the spellings of one file were compared."""
+    return sorted(_earlier_writers_files_named(path) - {_writers_file(path)})
+
+
+def _earlier_writers_files_named(path: str) -> set[Path]:
+    return {_writers_file_named(path)} | ({_writers_file_named(path.replace("\\", "/"))} if os.name == "nt" else set())
 
 
 def _read_writers_file(file: Path) -> tuple[dict[str, int], dict[str, int]]:
@@ -687,6 +722,26 @@ def writers_after(path: str, sequence: int) -> list[tuple[str, int]]:
     for session, value in (*finished.items(), *started.items()):
         latest[session] = max(latest.get(session, 0), int(value))
     return [(session, value) for session, value in latest.items() if value > sequence]
+
+
+def written_since(paths: Iterable[str], sequence: int) -> dict[str, set[str]]:
+    """The sessions that wrote each of ``paths`` with a trusted tool after ``sequence``.
+
+    For many paths as the disk spells them: only those that any tool ever wrote are looked up.
+    """
+    try:
+        listed = set(os.listdir(_writers_root()))
+    except OSError:
+        return {}
+    found = {}
+    for path in paths:
+        # On Windows ``path_key`` asks the disk how it spells the path, which here is known.
+        own = _writers_file_named(os.path.normcase(path)) if os.name == "nt" else _writers_file(path)
+        if own.name in listed or any(
+                file.name in listed for file in _earlier_writers_files_named(path)):
+            if sessions := {session for session, _ in writers_after(path, sequence)}:
+                found[path] = sessions
+    return found
 
 
 def current_mutation_sequence() -> int:

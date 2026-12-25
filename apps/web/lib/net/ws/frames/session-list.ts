@@ -192,7 +192,8 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
   const cursor = meta?.next_cursor ?? null;
 
   const kept = Object.values(held).filter((conv) => {
-    if (serverIds.has(conv.id)) return true;
+    // No list names a private chat; its tab shows it until it is closed.
+    if (serverIds.has(conv.id) || conv.private) return true;
     if (!partialFirstPage) return false;
     // Keep hydrated archived rows and older active pages when receiving page 1.
     if (conv.archived || conv.id === useSessionStore.getState().currentSessionId) return true;
@@ -311,7 +312,6 @@ export function handleSessionUpdated(
   }
 
   const existing: Record<string, unknown> = { ...held };
-  const wasArchived = !!existing.archived;
   if (typeof data.title === "string") existing.title = data.title;
   if (data.pinned !== undefined) existing.pinned = !!data.pinned;
   if (data.archived !== undefined) existing.archived = !!data.archived;
@@ -337,11 +337,6 @@ export function handleSessionUpdated(
   if (data.origin !== undefined) existing.origin = data.origin || null;
   if (data.preview !== undefined) existing.preview = data.preview || null;
 
-  if ("archived" in data && !!data.archived !== wasArchived) {
-    const store = useSessionStore.getState();
-    const delta = data.archived ? 1 : -1;
-    store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + delta) });
-  }
   useSessionStore.getState().upsertConversation(conversationSummary(existing));
   keepListForNextStart();
   if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
@@ -355,21 +350,12 @@ export function handleSessionsBatchUpdated(
   const ids = data.ids.map(String).filter(Boolean);
   const patch = data.patch;
   const store = useSessionStore.getState();
-  let archivedDelta = 0;
-
-  for (const id of ids) {
-    const conv = store.conversations[id];
-    if (conv && "archived" in patch && !!patch.archived !== !!conv.archived) archivedDelta += patch.archived ? 1 : -1;
-  }
   const storePatch: Record<string, unknown> = {};
   if ("archived" in patch) storePatch.archived = !!patch.archived;
   if ("pinned" in patch) storePatch.pinned = !!patch.pinned;
   if ("unread" in patch) storePatch.unread = !!patch.unread;
   if ("group" in patch) storePatch.group = patch.group || "";
   store.batchPatchConversations(ids, storePatch);
-  if (archivedDelta !== 0) {
-    store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + archivedDelta) });
-  }
   keepListForNextStart();
 }
 
@@ -379,16 +365,9 @@ export function handleSessionsBatchDeleted(
   if (!data || !Array.isArray(data.session_ids) || !data.session_ids.length) return;
   const ids = data.session_ids.map(String).filter(Boolean);
   const store = useSessionStore.getState();
-  let archivedDelta = 0;
-  for (const id of ids) {
-    if (store.conversations[id]?.archived) archivedDelta -= 1;
-  }
   // First: clearing their run state would send what is queued.
   forgetQueuedSends(ids);
   store.batchRemoveConversations(ids);
-  if (archivedDelta !== 0) {
-    store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + archivedDelta) });
-  }
   void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
     for (const id of ids) forgetSessionAndRefocus(id, { alreadyRemoved: true });
   });

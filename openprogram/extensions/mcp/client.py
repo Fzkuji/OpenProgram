@@ -6,6 +6,12 @@ Owns one ``ClientSession`` per server, held open by a supervisor
 ``call_tool()`` reuses the live session; ``stop()`` flags the
 supervisor to exit, releasing the underlying transport.
 
+A server whose tools are known can be in *standby*: it does not run, its
+tools are listed, and the first request starts it (``enter_standby``,
+``rest``). A session belongs to the event loop that opened it, and a chat
+turn runs in a loop of its own, so every request is carried out on the
+session's loop, whichever loop asks.
+
 Why a supervisor task instead of opening ``async with`` per call:
 the official Python SDK exposes the session as a nested async-context-
 manager (``async with stdio_client(...) as (r, w): async with
@@ -18,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import datetime
 import errno
 import logging
@@ -31,22 +38,36 @@ import threading
 import time
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from anyio import ClosedResourceError
 import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
 from mcp.types import (
     CallToolResult,
     CancelledNotification,
     CancelledNotificationParams,
+    CancelTaskRequest,
+    CancelTaskRequestParams,
+    CancelTaskResult,
     ClientNotification,
+    ClientRequest,
+    GetTaskRequest,
+    GetTaskRequestParams,
+    GetTaskResult,
     InitializeRequest,
+    LATEST_PROTOCOL_VERSION,
+    ListTasksRequest,
+    ListTasksResult,
+    PaginatedRequestParams,
     Tool,
 )
 from pydantic import AnyUrl, ValidationError
 
 from openprogram.host._platform.changes import signal
+from openprogram.host.security import safe_http
 
 _log = logging.getLogger(__name__)
 
@@ -58,6 +79,7 @@ except ImportError:  # pragma: no cover - older supported MCP v1
     _modern_streamable_http_client = None
 
 from .apps import CLIENT_SETTINGS, EXTENSION_ID
+from .authorization_servers import authorization_address
 from .config import (
     AUTH_BEARER,
     AUTH_OAUTH,
@@ -141,8 +163,6 @@ class _InvalidAnswer(RuntimeError):
 
 
 def _failure_kind(exc: BaseException) -> str:
-    from mcp.shared.exceptions import McpError
-
     if isinstance(exc, _ConnectionLost):
         return _LOST
     if isinstance(exc, (_InvalidAnswer, ValidationError)):
@@ -174,6 +194,33 @@ _STABLE_SECONDS = 60.0
 _RECONNECT_WAIT_SECONDS = 15.0
 #: The longest time between two pings of a connection.
 _PING_SECONDS = 30.0
+#: How long the user may take to finish a sign-in in the browser.
+_SIGN_IN_SECONDS = 240.0
+#: How long a task may stay out of reach before it is given up.
+_TASK_UNREACHABLE_SECONDS = 600.0
+#: How long the server is asked to keep a task and its result.
+_TASK_TTL_MS = 24 * 3600 * 1000
+
+
+def available(client: Any) -> bool:
+    """Whether a request to ``client`` can be answered: its server is connected,
+    starts with the request (also when its last start failed), or is being
+    connected again."""
+    return bool(client.is_ready or getattr(client, "starts_on_request", False)
+                or getattr(client, "reconnecting", False))
+
+
+def unreachable(exc: BaseException) -> bool:
+    """The request got no answer because there is no connection."""
+    return isinstance(exc, MCPCallUnanswered) or str(exc).startswith("mcp_server_unavailable:")
+
+
+def _serves_task_calls(capabilities: Any) -> bool:
+    """Whether the server runs ``tools/call`` as a task (``tasks.requests.tools.call``)."""
+    found = capabilities
+    for name in ("tasks", "requests", "tools", "call"):
+        found = getattr(found, name, None)
+    return found is not None
 
 
 async def _every_page(list_page: Callable[..., Any], field: str) -> list:
@@ -449,6 +496,8 @@ class MCPClient:
         self._task_status_callbacks: list[Callable[[dict[str, Any]], Any]] = []
         self._refresh_lock = asyncio.Lock()
         self._inflight_calls: int = 0
+        #: Tasks followed to their end: between two polls no request is under way.
+        self._followed_tasks: int = 0
         # Coarse classifier for the UI / management API:
         #   None             — healthy or never connected
         #   "transient"      — connection / session dropped; supervisor
@@ -476,6 +525,35 @@ class MCPClient:
         self._health_checks: set[asyncio.Task] = set()
         #: What the server says about using its tools (``initialize``).
         self.instructions: str = ""
+        #: The page the user signs in on, while a sign-in waits for them.
+        self.sign_in_url: Optional[str] = None
+        #: Takes the sign-in's answer while one waits (``answer_sign_in``).
+        self._sign_in_answer: Any = None
+        # The headers and sign-in of this connection's HTTP requests, the id
+        # of its session, and the sessions of former connections in which a
+        # task is asked for, by its id.
+        self._http_request_auth: tuple[dict[str, str], Any] | None = None
+        self._get_session_id: Optional[Callable[[], str | None]] = None
+        self._protocol_version: str | int | None = None
+        self._task_sessions: dict[str, ClientSession] = {}
+        #: Whether this connection is the first of a server just added, so that
+        #: cancelling its sign-in takes the server away again.
+        self.newly_added = False
+        #: Set when the last sign-in asked for has ended; None before the first.
+        self._sign_in_over: Optional[asyncio.Event] = None
+        #: ``start`` waits for the connection. Later ones are the client's own.
+        self._starting = False
+        #: ``prompts/list`` as last answered, for the slash commands of a server in standby.
+        self.prompts: list[dict] = []
+        #: Whether the server runs a tool call as a task when asked to.
+        self.serves_tasks: bool = False
+        #: The loop that holds the connection; None before the first start.
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        #: The next request starts the server when it does not run.
+        self._starts_on_request = False
+        self._start_lock = asyncio.Lock()
+        #: What a start from standby runs in: not the turn whose call caused it.
+        self._start_context: Optional[contextvars.Context] = None
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
         self._warned_sandbox_fallback = False
@@ -496,6 +574,89 @@ class MCPClient:
     @property
     def is_ready(self) -> bool:
         return self._session is not None and self.error is None
+
+    @property
+    def _running(self) -> bool:
+        return self._supervisor_task is not None and not self._supervisor_task.done()
+
+    @property
+    def standby(self) -> bool:
+        """Not running, its tools known: the next request starts it."""
+        return self._starts_on_request and self.config.enabled and not self._running and self.error is None
+
+    @property
+    def starts_on_request(self) -> bool:
+        """The next request starts the server when it does not run, also after a failed start."""
+        return self._starts_on_request and self.config.enabled and self.error_kind != "needs_reauth"
+
+    @property
+    def reconnecting(self) -> bool:
+        """The connection dropped and is being made again; the tools stay listed."""
+        return bool(self.tools) and self._running and self.error_kind in ("transient", "circuit_open")
+
+    def task_support(self, tool: Any) -> str:
+        """``"required"`` or ``"optional"`` when ``tool`` can run as a task, else ``""``."""
+        declared = getattr(getattr(tool, "execution", None), "taskSupport", None)
+        return declared if self.serves_tasks and declared in ("required", "optional") else ""
+
+    def enter_standby(self, tools: list[Tool], *, instructions: str = "", prompts: list[dict] | None = None,
+                      serves_tasks: bool = False) -> None:
+        """List ``tools``, known from an earlier run, without starting the server."""
+        self._loop = asyncio.get_running_loop()
+        self.tools = list(tools)
+        self.instructions = instructions
+        self.prompts = list(prompts or ())
+        self.serves_tasks = serves_tasks
+        self._start_on_request()
+
+    def _start_on_request(self) -> None:
+        from .oauth_flow import unattended
+        self._start_context = contextvars.copy_context()
+        self._start_context.run(unattended.set, True)
+        self._starts_on_request = True
+
+    def _on_own_loop(self) -> bool:
+        return self._loop is None or self._loop is asyncio.get_running_loop()
+
+    async def _on_session_loop(self, request: Callable[[], Any]) -> Any:
+        """Carry out ``request`` on the session's loop and wait for it on this one."""
+        if self._loop is None or not self._loop.is_running():
+            raise self._connection_failure()
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(request(), self._loop))
+
+    async def _wake(self) -> None:
+        """Start a server in standby, or one whose last start failed."""
+        self.touch()
+        if not self._starts_on_request or (self._running and not self._shutdown.is_set()):
+            return
+        async with self._start_lock:
+            if not self._starts_on_request or self._running or self.error_kind == "needs_reauth":
+                return
+            self._supervisor_task = None
+            for event in (self._shutdown, self._reconnect_signal, self._ready, self._end_known):
+                event.clear()
+            self.error = self.error_kind = self.error_detail = None
+            self._announce()
+            await self.start()
+
+    async def rest(self, idle_seconds: float) -> bool:
+        """Stop the server if nothing used it for ``idle_seconds``; whether it was.
+
+        Its tools stay listed and the next request starts it again. A server
+        with a request under way, or one whose resource updates somebody
+        listens to, is not idle.
+        """
+        if not self._on_own_loop():
+            return await self._on_session_loop(lambda: self.rest(idle_seconds))
+        async with self._start_lock:
+            if (not self.is_ready or self._inflight_calls or self._followed_tasks or self._resource_updated_callbacks
+                    or time.monotonic() - self.last_used_at < idle_seconds):
+                return False
+            self._start_on_request()
+            # A request that arrives from here on waits for the lock and starts it again.
+            await self._end_supervisor()
+        self._announce()
+        return True
 
     def touch(self) -> None:
         """Record recent client activity for idle lifecycle tracking."""
@@ -565,15 +726,17 @@ class MCPClient:
         """
         if self._supervisor_task is not None:
             return
+        self._loop = asyncio.get_running_loop()
+        self._starting = True
         self._supervisor_task = asyncio.create_task(
             self._supervisor(),
             name=f"mcp-supervisor:{self.config.name}",
+            context=None if self._start_context is None else self._start_context.copy(),
         )
         try:
             # Bound the wait so a hung subprocess / unresponsive server
             # doesn't pin worker startup.
-            await asyncio.wait_for(self._ready.wait(),
-                                    timeout=self.config.timeout_seconds)
+            await self._wait_ready()
         except asyncio.TimeoutError:
             self.error = (
                 f"server did not become ready within "
@@ -590,6 +753,45 @@ class MCPClient:
                     await asyncio.wait_for(task, timeout=2.0)
             self._announce()
             return
+        finally:
+            self._starting = False
+
+    async def _wait_ready(self) -> None:
+        """Wait ``timeout_seconds`` at most until connected or failed.
+
+        The time a user takes to sign in in the browser is not counted; it has
+        its own limit.
+        """
+        if self._ready.is_set():
+            return
+        ready = asyncio.create_task(self._ready.wait())
+        stopped = asyncio.create_task(self._shutdown.wait())
+        waited_for: Optional[asyncio.Event] = None
+        try:
+            while True:
+                await asyncio.wait({ready, stopped}, timeout=self.config.timeout_seconds,
+                                   return_when=asyncio.FIRST_COMPLETED)
+                if ready.done():
+                    return
+                sign_in = self._sign_in_over
+                if stopped.done() or sign_in is None or sign_in is waited_for:
+                    raise asyncio.TimeoutError
+                waited_for = sign_in
+                await sign_in.wait()
+        finally:
+            ready.cancel()
+            stopped.cancel()
+
+    def answer_sign_in(self, address: str) -> None:
+        """Finish the waiting sign-in with the address the user's browser ended
+        on: its redirect goes to this computer, which a browser on another one
+        does not reach. ``ValueError`` says why the address is no answer."""
+        from .oauth_flow import ALREADY_ENDED, answer_query
+
+        waiting = self._sign_in_answer
+        reason = ALREADY_ENDED if waiting is None else waiting.take(answer_query(address))
+        if reason:
+            raise ValueError(reason)
 
     def _announce(self) -> None:
         """Tell the open MCP pages this server's status changed."""
@@ -597,9 +799,17 @@ class MCPClient:
 
     async def stop(self) -> None:
         """Trigger shutdown and wait for the supervisor to clean up."""
+        if self._loop is not None and self._loop.is_running() and not self._on_own_loop():
+            return await self._on_session_loop(self.stop)
+        self._starts_on_request = False
+        await self._end_supervisor()
+
+    async def _end_supervisor(self) -> None:
         self._shutdown.set()
         task = self._supervisor_task
         if task is not None:
+            if self.sign_in_url is not None:
+                task.cancel()  # it waits for the user, not for the shutdown
             try:
                 await asyncio.wait_for(task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
@@ -619,6 +829,9 @@ class MCPClient:
         resources, so the listing tool can join across N servers
         without each having to support resources.
         """
+        if not self._on_own_loop():
+            return await self._on_session_loop(self.list_resources)
+        await self._wake()
         if self._session is None:
             raise self._connection_failure()
         try:
@@ -676,6 +889,10 @@ class MCPClient:
         nothing, or the same a second time. One without an answer in time
         (``limit`` seconds of silence) never is.
         """
+        if not self._on_own_loop():
+            return await self._on_session_loop(lambda: self._run_with_reconnect(
+                op_fn, repeatable=repeatable, limit=limit, heard=heard))
+        await self._wake()
         limit = float(self.config.timeout_seconds if limit is None else limit)
         for attempt in range(2):
             if self.error_kind == "circuit_open":
@@ -768,6 +985,9 @@ class MCPClient:
 
         Returns ``[]`` for servers without prompt support.
         """
+        if not self._on_own_loop():
+            return await self._on_session_loop(self.list_prompts)
+        await self._wake()
         if self._session is None:
             raise self._connection_failure()
         try:
@@ -777,8 +997,9 @@ class MCPClient:
             )
         except Exception:  # noqa: BLE001
             return []
-        return [p.model_dump(mode="json", exclude_none=True)
-                for p in prompts]
+        self.prompts = [p.model_dump(mode="json", exclude_none=True)
+                        for p in prompts]
+        return list(self.prompts)
 
     async def get_prompt(self, name: str,
                          arguments: Optional[dict] = None) -> dict:
@@ -834,14 +1055,27 @@ class MCPClient:
         The server may take ``tool_timeout_seconds`` between two signs of
         life; a progress notification is one. A call whose connection ended
         is sent again only when the server declares the tool as read-only or
-        idempotent. ``on_progress`` hears every notification.
+        idempotent. ``on_progress`` hears every notification, on the loop
+        that called. A tool that runs only as a task is followed to its end.
         """
         heard: list[float] = []
+        caller = asyncio.get_running_loop()
 
         async def progressed(progress: float, total: float | None, message: str | None) -> None:
             heard[:] = [time.monotonic()]
-            if on_progress is not None:
+            if on_progress is None:
+                return
+            if caller is asyncio.get_running_loop():
                 await on_progress(progress, total, message)
+            elif caller.is_running():
+                asyncio.run_coroutine_threadsafe(on_progress(progress, total, message), caller)
+
+        if self.task_support(self._tool(tool_name)) == "required":
+            async def said(_status: str, message: str | None) -> None:
+                if message:
+                    await progressed(0, None, message)
+
+            return await self.call_tool_task(tool_name, arguments, timeout_s=math.inf, on_status=said)
 
         return await self._run_with_reconnect(
             lambda session: session.call_tool(
@@ -851,9 +1085,11 @@ class MCPClient:
             heard=heard,
         )
 
+    def _tool(self, tool_name: str) -> Optional[Tool]:
+        return next((tool for tool in self.tools if tool.name == tool_name), None)
+
     def _declared_repeatable(self, tool_name: str) -> bool:
-        annotations = next((getattr(tool, "annotations", None) for tool in self.tools
-                            if tool.name == tool_name), None)
+        annotations = getattr(self._tool(tool_name), "annotations", None)
         return (getattr(annotations, "readOnlyHint", None) is True
                 or getattr(annotations, "idempotentHint", None) is True)
 
@@ -869,34 +1105,94 @@ class MCPClient:
 
     async def get_task(self, task_id: str) -> Any:
         """Fetch current MCP 2025-11-25 task status (``tasks/get``)."""
-        from mcp.types import ClientRequest, GetTaskRequest, GetTaskRequestParams, GetTaskResult
-
         req = ClientRequest(GetTaskRequest(params=GetTaskRequestParams(taskId=str(task_id))))
-        return await self._run_with_reconnect(
-            lambda session: session.send_request(req, GetTaskResult),
-        )
+        return await self._ask_of_task(task_id, lambda session: session.send_request(req, GetTaskResult))
+
+    async def _ask_of_task(self, task_id: str, op_fn: Callable[[ClientSession], Any],
+                           limit: float | None = None) -> Any:
+        """One request about a task, in the session it is asked in at present."""
+        kept = self._task_sessions.get(task_id)
+        if kept is None:
+            return await self._run_with_reconnect(op_fn, limit=limit)
+        try:
+            return await self._answer(kept, op_fn, float(limit or self.config.timeout_seconds), [])
+        except Exception as exc:  # noqa: BLE001
+            kind = _failure_kind(exc)
+            if kind == _REFUSED and isinstance(exc, McpError):
+                raise RuntimeError("the server has ended the session this task belongs to") from None
+            if kind == _ANSWERED and not isinstance(exc, httpx.HTTPError):
+                raise RuntimeError(_supervisor_error(self.config, exc)) from None
+            raise MCPCallUnanswered("the server gave no answer about the task") from None
 
     async def list_tasks(self, cursor: Optional[str] = None) -> Any:
         """List MCP 2025-11-25 server tasks visible to this session (``tasks/list``)."""
-        from mcp.types import ClientRequest, ListTasksRequest, ListTasksResult, PaginatedRequestParams
-
         params = PaginatedRequestParams(cursor=cursor) if cursor is not None else None
         req = ClientRequest(ListTasksRequest(params=params))
         return await self._run_with_reconnect(
             lambda session: session.send_request(req, ListTasksResult),
         )
 
-    async def cancel_task(self, task_id: str) -> Any:
-        """Cancel an active MCP 2025-11-25 task (``tasks/cancel``)."""
-        from mcp.types import CancelTaskRequest, CancelTaskRequestParams, CancelTaskResult, ClientRequest
-
+    async def cancel_task(self, task_id: str, *, session_id: str | None = None) -> Any:
+        """Cancel an active MCP 2025-11-25 task (``tasks/cancel``), created in ``session_id``."""
         req = ClientRequest(CancelTaskRequest(params=CancelTaskRequestParams(taskId=str(task_id))))
-        return await self._run_with_reconnect(
-            lambda session: session.send_request(req, CancelTaskResult),
-        )
 
-    async def get_task_result(self, task_id: str) -> CallToolResult:
-        """Retrieve completed tool call payload for an MCP task (``tasks/result``)."""
+        async def cancel() -> Any:
+            return await self._ask_of_task(task_id, lambda session: session.send_request(req, CancelTaskResult))
+
+        try:
+            return await cancel()
+        except Exception as exc:  # noqa: BLE001
+            if unreachable(exc) or not self._is_former_session(session_id) or task_id in self._task_sessions:
+                raise
+        async with self._in_former_session(task_id, session_id):
+            return await cancel()
+
+    @property
+    def session_id(self) -> str | None:
+        """The id the server gave this connection's session; None without one."""
+        return self._get_session_id() if self._get_session_id is not None and self._session is not None else None
+
+    def _is_former_session(self, session_id: str | None) -> bool:
+        return bool(session_id) and self._http_request_auth is not None and session_id != self.session_id
+
+    @contextlib.asynccontextmanager
+    async def _in_former_session(self, task_id: str, session_id: str):
+        """Ask for ``task_id`` in the session that created it.
+
+        A server without accounts tells its clients apart by their session,
+        and a task is known in its own session alone. That session goes on at
+        the server when a connection ends, and its id continues it.
+
+        What the block raises leaves as it is. A failure of the connection is
+        :class:`MCPCallUnanswered`: the transport reports it in an exception
+        group, with the server's whole address in the text.
+        """
+        headers, auth = self._http_request_auth
+        factory = self._managed_http_client_factory()
+        managed = factory(
+            headers={**headers, "Mcp-Session-Id": session_id,
+                     "Mcp-Protocol-Version": str(self._protocol_version or LATEST_PROTOCOL_VERSION)},
+            auth=auth, timeout=self.config.timeout_seconds)
+        raised: Exception | None = None
+        try:
+            async with (managed, _modern_streamable_http_client(self.config.url, http_client=managed) as (read, write, _id),
+                        ClientSession(read, write) as session):
+                self._task_sessions[task_id] = session
+                try:
+                    yield
+                except Exception as exc:
+                    raised = exc
+                    raise
+                finally:
+                    del self._task_sessions[task_id]
+        except Exception:  # noqa: BLE001
+            if raised is not None:
+                raise raised from None
+            raise MCPCallUnanswered("the server gave no answer about the task") from None
+
+    async def get_task_result(self, task_id: str, *, limit: float | None = None) -> CallToolResult:
+        """The tool result of an MCP task (``tasks/result``); the server answers
+        once the task has ended, within ``limit`` seconds."""
         from mcp.types import (
             ClientRequest,
             GetTaskPayloadRequest,
@@ -905,9 +1201,8 @@ class MCPClient:
         )
 
         req = ClientRequest(GetTaskPayloadRequest(params=GetTaskPayloadRequestParams(taskId=str(task_id))))
-        raw = await self._run_with_reconnect(
-            lambda session: session.send_request(req, GetTaskPayloadResult),
-        )
+        raw = await self._ask_of_task(
+            task_id, lambda session: session.send_request(req, GetTaskPayloadResult), limit)
         dumped = raw.model_dump(by_alias=True, mode="json", exclude_none=True)
         return CallToolResult.model_validate(dumped)
 
@@ -919,15 +1214,31 @@ class MCPClient:
         ttl_ms: Optional[int] = None,
         poll_interval_s: float = 0.5,
         timeout_s: Optional[float] = None,
+        on_created: Optional[Callable[[str], None]] = None,
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]] = None,
     ) -> CallToolResult:
-        """Invoke a tool as an MCP 2025-11-25 durable task and poll until terminal."""
+        """Invoke a tool as an MCP 2025-11-25 durable task and poll until terminal.
+
+        ``on_created`` is given the task's id, by which :meth:`follow_task`
+        finds it again; ``on_status`` hears each state and its message.
+        """
+        created = await self.start_tool_task(tool_name, arguments, ttl_ms=ttl_ms)
+        if on_created is not None:
+            on_created(created.taskId)
+        return await self.follow_task(
+            created.taskId, first=created, poll_interval_s=poll_interval_s, on_status=on_status,
+            timeout_s=timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
+
+    async def start_tool_task(
+        self, tool_name: str, arguments: Optional[dict] = None, *, ttl_ms: Optional[int] = None,
+    ) -> Any:
+        """Have the server run a tool as a task; the task as it was created."""
         from mcp.types import (
             CallToolRequest,
             CallToolRequestParams,
             ClientRequest,
             CreateTaskResult,
             TaskMetadata,
-            TextContent,
         )
 
         req = ClientRequest(
@@ -935,7 +1246,7 @@ class MCPClient:
                 params=CallToolRequestParams(
                     name=tool_name,
                     arguments=arguments or {},
-                    task=TaskMetadata(ttl=ttl_ms),
+                    task=TaskMetadata(ttl=_TASK_TTL_MS if ttl_ms is None else ttl_ms),
                 )
             )
         )
@@ -945,26 +1256,75 @@ class MCPClient:
                 CreateTaskResult,
             ),
             repeatable=self._declared_repeatable(tool_name),
+            limit=self.config.call_limit_seconds,
         )
-        task_info = created.task
-        task_id = task_info.taskId
-        eff_timeout = float(timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
-        deadline = time.monotonic() + eff_timeout
-        status = task_info.status
-        poll_ms = task_info.pollInterval
-        status_msg = task_info.statusMessage
+        return created.task
 
-        while status in ("working", "input_required"):
+    async def follow_task(
+        self,
+        task_id: str,
+        *,
+        first: Any = None,
+        poll_interval_s: float = 0.5,
+        timeout_s: float = math.inf,
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]] = None,
+        unreachable_s: float = _TASK_UNREACHABLE_SECONDS,
+        session_id: str | None = None,
+    ) -> CallToolResult:
+        """Poll the task ``task_id`` until it ends and give its result.
+
+        ``first`` is what is known of it already. A server out of reach is
+        asked again for ``unreachable_s``: the task goes on there. One that
+        does not know the task in this connection's session is asked in
+        ``session_id``, which created it.
+        """
+        self._followed_tasks += 1
+        try:
+            if first is None and self._is_former_session(session_id):
+                try:
+                    first = await self.get_task(task_id)
+                except Exception as exc:  # noqa: BLE001
+                    if unreachable(exc):
+                        raise
+                    async with self._in_former_session(task_id, session_id):
+                        return await self._until_task_ends(
+                            task_id, None, poll_interval_s, float(timeout_s), on_status, unreachable_s)
+            return await self._until_task_ends(
+                task_id, first, poll_interval_s, float(timeout_s), on_status, unreachable_s)
+        finally:
+            self._followed_tasks -= 1
+
+    async def _until_task_ends(
+        self, task_id: str, first: Any, poll_interval_s: float, timeout_s: float,
+        on_status: Optional[Callable[[str, Optional[str]], Awaitable[None]]], unreachable_s: float,
+    ) -> CallToolResult:
+        from mcp.types import TextContent
+
+        deadline = time.monotonic() + timeout_s
+        latest = first if first is not None else await self.get_task(task_id)
+        unreachable_since: float | None = None
+        while True:
+            status, status_msg = latest.status, latest.statusMessage
+            if on_status is not None:
+                await on_status(status, status_msg)
+            if status not in ("working", "input_required"):
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"MCP task {task_id} timed out in state {status}")
-            interval = (float(poll_ms) / 1000.0) if poll_ms else float(poll_interval_s)
-            sleep_s = min(remaining, min(5.0, max(0.1, interval)))
-            await asyncio.sleep(sleep_s)
-            latest = await self.get_task(task_id)
-            status = latest.status
-            poll_ms = latest.pollInterval
-            status_msg = latest.statusMessage
+            if status == "input_required":
+                # The server asks its question while somebody waits for the result.
+                return await self.get_task_result(task_id, limit=min(remaining, 24 * 3600.0))
+            interval = (float(latest.pollInterval) / 1000.0) if latest.pollInterval else float(poll_interval_s)
+            await asyncio.sleep(min(remaining, min(5.0, max(0.1, interval))))
+            try:
+                latest = await self.get_task(task_id)
+                unreachable_since = None
+            except Exception as exc:  # noqa: BLE001
+                now = time.monotonic()
+                unreachable_since = now if unreachable_since is None else unreachable_since
+                if not unreachable(exc) or now - unreachable_since >= unreachable_s:
+                    raise
 
         if status == "cancelled":
             raise RuntimeError(f"MCP task {task_id} was cancelled: {status_msg or ''}".strip())
@@ -1015,8 +1375,9 @@ class MCPClient:
                 and (after_generation is None or self._session_generation > after_generation)
             ):
                 return
-            if self.error_kind in ("needs_reauth", "fatal"):
-                raise self._connection_failure()
+            if self.error_kind in ("needs_reauth", "fatal") or (
+                    self._shutdown.is_set() and not self._starts_on_request):
+                raise self._connection_failure()  # nobody makes this connection again
             rem = deadline - time.monotonic()
             if rem <= 0:
                 raise self._connection_failure("timeout")
@@ -1064,6 +1425,7 @@ class MCPClient:
         except Exception:  # noqa: BLE001
             _REAUTH_ERRORS = ()
 
+        first_generation = self._session_generation
         backoff = self._reconnect_backoff_s
         attempt = 0
         max_transient_attempts = 6     # ~63s cumulative across the back-offs
@@ -1125,7 +1487,7 @@ class MCPClient:
                     return
                 self.error_detail = status_detail(self.config, exc)
                 self._end_known.set()
-                if (self._ready.is_set() and self._session is not None) or self._session_generation > 0:
+                if (self._ready.is_set() and self._session is not None) or self._session_generation > first_generation:
                     ever_healthy = True
                 self._session = None
                 if time.monotonic() - self._connected_at >= _STABLE_SECONDS:
@@ -1230,7 +1592,8 @@ class MCPClient:
         from openprogram.host.sandbox.network_policy import parse_domains
         from openprogram.host.sandbox.network_runner import DomainProxy
 
-        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else self.config.sandbox
+        forced = self.force_sandbox and sandbox.unavailable_reason() is None
+        eff_mode = SANDBOX_REQUIRED if forced else self.config.sandbox
         proxy: DomainProxy | None = None
         proxy_port: int | None = None
         proxy_url: str | None = None
@@ -1317,13 +1680,25 @@ class MCPClient:
         """
         exe = str(cmd[0]) if cmd else ""
         if os.sep in exe or (os.altsep and os.altsep in exe):
-            path = exe if os.path.isabs(exe) else os.path.join(self.sandbox_cwd or os.getcwd(), exe)
+            path = exe if os.path.isabs(exe) else os.path.join(self._folder or os.getcwd(), exe)
             found = os.path.isfile(path) and os.access(path, os.X_OK)
         else:
             search = (self.config.env or {}).get("PATH") or os.environ.get("PATH")
             found = bool(exe) and shutil.which(exe, path=search) is not None
         if not found:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), exe)
+
+    @property
+    def _folder(self) -> str | None:
+        """The folder a local server starts in; None is this process's own."""
+        return self.sandbox_cwd or self.config.cwd or None
+
+    def _log_launch(self, sandbox: str) -> None:
+        """Note a start. The arguments stay out: one can be a key, a token or a
+        password, and no rule tells which."""
+        program, *arguments = self.config.command
+        _log.info("'%s' local launch program=%s arguments=%d env_keys=%s sandbox=%s",
+                  self.config.name, os.path.basename(program), len(arguments), sorted(self.config.env), sandbox)
 
     def _unsandboxed_local_parameters(self, sandbox_mod: Any) -> StdioServerParameters:
         cmd = self.config.command
@@ -1342,7 +1717,7 @@ class MCPClient:
             command=cmd[0],
             args=cmd[1:],
             env={**safe_base_env, **safe_cfg_env},
-            cwd=self.sandbox_cwd,
+            cwd=self._folder,
         )
 
     def _local_parameters(
@@ -1356,14 +1731,15 @@ class MCPClient:
         from openprogram.host.sandbox.network_policy import parse_domains
 
         cmd = self.config.command
+        if self._folder and not os.path.isdir(self._folder):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), self._folder)
         self._require_executable(cmd)
-        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else self.config.sandbox
+        # A test runs in the sandbox where this computer has one, and otherwise as the saved server will.
+        forced = self.force_sandbox and sandbox.unavailable_reason() is None
+        eff_mode = SANDBOX_REQUIRED if forced else self.config.sandbox
         if eff_mode == SANDBOX_OFF and not self.config.network_domains:
             params = self._unsandboxed_local_parameters(sandbox)
-            _log.info(
-                "'%s' local launch argv=%r env_keys=%s sandbox=off",
-                self.config.name, cmd, sorted(self.config.env),
-            )
+            self._log_launch("off")
             return params
 
         parsed_domains = (
@@ -1371,7 +1747,7 @@ class MCPClient:
             if self.config.network_domains
             else None
         )
-        eff_cwd = self.sandbox_cwd or os.getcwd()
+        eff_cwd = self._folder or os.getcwd()
         extra_roots = list(self.config.writable_roots)
         if self.sandbox_cwd and self.sandbox_cwd not in extra_roots:
             extra_roots.append(self.sandbox_cwd)
@@ -1383,11 +1759,9 @@ class MCPClient:
         try:
             reason = sandbox.unavailable_reason()
             if reason is not None:
-                if self.force_sandbox:
-                    raise sandbox.SandboxUnavailable(f"a one-shot MCP test runs only in the sandbox: {reason}")
                 raise sandbox.SandboxUnavailable(f"MCP sandbox unavailable: {reason}")
 
-            if self.force_sandbox:
+            if forced:
                 base_policy = sandbox.resolve_policy(session_enabled=True) or sandbox.SandboxPolicy()
                 merged_roots = tuple(dict.fromkeys([*base_policy.writable_roots, *extra_roots]))
                 policy = replace(
@@ -1443,7 +1817,7 @@ class MCPClient:
                 self.config.env,
                 block_proxy_keys=bool(proxy_env),
             )
-            if self.force_sandbox:
+            if forced:
                 # A one-shot test gets only the variables the session's policy
                 # lets any sandboxed child have: no credentials from the form.
                 safe_config_env = sandbox.child_env(policy, safe_config_env)
@@ -1452,17 +1826,13 @@ class MCPClient:
                 command=args[0],
                 args=args[1:],
                 env=merged_env,
-                cwd=self.sandbox_cwd,
+                cwd=self._folder,
             )
-            _log.info(
-                "'%s' local launch argv=%r env_keys=%s sandbox=%s",
-                self.config.name, cmd, sorted(self.config.env),
-                "forced" if self.force_sandbox else eff_mode,
-            )
+            self._log_launch("forced" if forced else eff_mode)
             return params
         except sandbox.SandboxUnavailable as exc:
             self._last_local_used_proxy = False
-            if self.force_sandbox or eff_mode == SANDBOX_REQUIRED or parsed_domains is not None:
+            if eff_mode == SANDBOX_REQUIRED or parsed_domains is not None:
                 raise
             if not self._warned_sandbox_fallback:
                 self._warned_sandbox_fallback = True
@@ -1474,6 +1844,7 @@ class MCPClient:
 
     async def _run_http(self) -> None:
         headers, auth = await self._build_remote_auth()
+        self._http_request_auth = (headers, auth) if _modern_streamable_http_client is not None else None
         factory = self._managed_http_client_factory()
         if _modern_streamable_http_client is not None:
             managed = factory(
@@ -1485,7 +1856,7 @@ class MCPClient:
                 async with _modern_streamable_http_client(
                     self.config.url,
                     http_client=managed,
-                ) as (read, write, _get_session_id):
+                ) as (read, write, self._get_session_id):
                     await self._run_session(read, write)
             return
 
@@ -1632,6 +2003,8 @@ class MCPClient:
                 initialized = await session.initialize()
                 tools = await _every_page(session.list_tools, "tools")
             self.instructions = str(getattr(initialized, "instructions", None) or "").strip()
+            self.serves_tasks = _serves_task_calls(getattr(initialized, "capabilities", None))
+            self._protocol_version = getattr(initialized, "protocolVersion", None)
             ended = getattr(session, "ended", None) or asyncio.Event()
             self._session_ended = ended
             self._connected_at = time.monotonic()
@@ -1758,10 +2131,13 @@ class MCPClient:
         if self.config.auth_kind == AUTH_OAUTH:
             from mcp.shared.auth import OAuthClientMetadata
 
-            from .oauth_flow import LocalhostCallback, _make_redirect_handler
+            from .oauth_flow import LocalhostCallback, _make_redirect_handler, unattended
             from .token_storage import (
                 FileTokenStorage,
                 PersistentOAuthProvider,
+                SignInEnded,
+                SignInNeeded,
+                sign_in_identity,
             )
 
             oauth_cfg = self.config.oauth
@@ -1773,11 +2149,14 @@ class MCPClient:
             requested_port = (oauth_cfg.redirect_port if oauth_cfg
                               else 0)
             scope = oauth_cfg.scope if oauth_cfg else None
-            cimd_url = str(getattr(oauth_cfg, "client_metadata_url", None) or "").strip() if oauth_cfg else ""
-            raw_cid = str(oauth_cfg.client_id or "").strip() if (oauth_cfg and oauth_cfg.client_id) else ""
-            client_id = cimd_url if (cimd_url.startswith("https://") and not raw_cid) else (raw_cid or None)
+            # A client ID can be the https address of a client's metadata document.
+            client_id = (str(oauth_cfg.client_id or "").strip() or None) if oauth_cfg else None
 
             storage = FileTokenStorage(self.config.name)
+            if unattended.get():
+                # Nobody finishes a sign-in now: the one from before it is used.
+                await asyncio.to_thread(storage.put_back)
+            await asyncio.to_thread(storage.keep_only_for, *sign_in_identity(self.config))
 
             # Resolve the callback port ONCE per supervisor lifetime.
             # The SDK reads redirect_uris[0] from client_metadata when
@@ -1798,7 +2177,8 @@ class MCPClient:
             if not port:
                 from .oauth_flow import _pick_free_port
                 port = _pick_free_port("127.0.0.1")
-            redirect_uri = f"http://127.0.0.1:{port}/callback"
+            host = oauth_cfg.redirect_host if oauth_cfg else "127.0.0.1"
+            redirect_uri = f"http://{host}:{port}/callback"
 
             client_metadata = OAuthClientMetadata(
                 client_name=client_name,
@@ -1818,41 +2198,88 @@ class MCPClient:
             # Awaited (not fire-and-forget) — the provider reads
             # storage on its first request, which can race a pending
             # task and dynamically register a client we already have.
-            if client_id and await storage.get_client_info() is None:
+            if client_id:
                 from mcp.shared.auth import OAuthClientInformationFull
                 is_cimd = str(client_id).startswith("https://")
-                await storage.set_client_info(
-                    OAuthClientInformationFull(
-                        client_id=client_id,
-                        client_secret=(
-                            None if is_cimd else (oauth_cfg.client_secret if oauth_cfg else None)
-                        ),
-                        redirect_uris=[redirect_uri],
+                secret = None if is_cimd or oauth_cfg is None else oauth_cfg.client_secret
+                known = await storage.get_client_info()
+                # Also when the user entered another secret or port.
+                if known is None or (known.client_secret, [str(uri) for uri in known.redirect_uris or ()]) != (
+                        secret, [redirect_uri]):
+                    await storage.set_client_info(
+                        OAuthClientInformationFull(
+                            client_id=client_id,
+                            client_secret=secret,
+                            token_endpoint_auth_method="client_secret_post" if secret else "none",
+                            redirect_uris=[redirect_uri],
+                        )
                     )
-                )
+
+            sign_in_seconds = max(_SIGN_IN_SECONDS, self.config.timeout_seconds * 2 + 60)
+            open_page = _make_redirect_handler(port)
+
+            waited_state: list[str | None] = [None]
+
+            async def _redirect_handler(url: str) -> None:
+                if unattended.get() or not self._starting:
+                    # A tool call, a reconnect or OpenProgram's own start: nobody waits for a page.
+                    raise SignInNeeded(SignInNeeded.shown_reason)
+                url = authorization_address(url)
+                waited_state[0] = parse_qs(urlsplit(url).query).get("state", [None])[0]
+                await open_page(url)
+                self._sign_in_over = asyncio.Event()
+                self.sign_in_url = url.strip()
+                self._announce()
 
             async def _callback_handler() -> tuple[str, Optional[str]]:
-                cb = LocalhostCallback(
-                    port=port,
-                    timeout=self.config.timeout_seconds * 2 + 60,
-                )
-                await cb.start()
+                cb = LocalhostCallback(port=port, timeout=sign_in_seconds)
+                cb.expected_state = waited_state[0]
+                self._sign_in_answer = cb
                 try:
+                    await cb.start()
                     return await cb.wait()
+                except (OSError, RuntimeError) as exc:
+                    # Refused, or not finished in time. Not a connection failure:
+                    # a retry would open the browser again by itself.
+                    raise SignInEnded(exc) from exc
                 finally:
+                    self.sign_in_url = self._sign_in_answer = None
+                    if self._sign_in_over is not None:
+                        self._sign_in_over.set()
                     await cb.close()
 
             provider = PersistentOAuthProvider(
                 server_url=self.config.url,
                 client_metadata=client_metadata,
                 storage=storage,
-                redirect_handler=_make_redirect_handler(port),
+                redirect_handler=_redirect_handler,
                 callback_handler=_callback_handler,
-                timeout=self.config.timeout_seconds * 2 + 60,
+                timeout=sign_in_seconds,
+                send_elsewhere=self._send_sign_in_request,
+                sign_in_first=bool(client_id),
             )
             return headers, provider
 
         return headers, None
+
+    async def _send_sign_in_request(self, request: httpx.Request) -> httpx.Response:
+        """One request of the sign-in to an authorization server of another origin.
+
+        The transport reaches the MCP server's origin alone. Another host has
+        to be a public one with HTTPS: the server names it, not the owner.
+        """
+        from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
+
+        url, timeout = str(request.url), self.config.timeout_seconds
+        if request.url.host == httpx.URL(self.config.url).host:
+            transport = "sse" if self.config.type == "sse" else "http"
+            consumer = f"mcp.configured.{transport}"
+            exception = OwnerURLException(consumer=consumer, origin=normalize_origin(url))
+            client = safe_http.configured_safe_async_client(consumer, url, owner_exception=exception, timeout=timeout)
+        else:
+            client = safe_http.safe_async_client("mcp.oauth.sign_in", timeout=timeout)
+        async with client:
+            return await client.request(request.method, url, headers=request.headers, content=request.content)
 
     # -- diagnostics --------------------------------------------------
     def auth_status(self) -> dict[str, Any]:

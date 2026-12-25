@@ -19,7 +19,8 @@ def test_ssh_hosts_come_from_the_config_and_its_includes_without_patterns(tmp_pa
     home = tmp_path / "home"
     ssh = home / ".ssh"
     (ssh / "conf.d").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
     (ssh / "config").write_text(
         "Include conf.d/*\n"
         "Host lab gpu-*\n  HostName 10.0.0.5\n"
@@ -34,7 +35,8 @@ def test_ssh_hosts_come_from_the_config_and_its_includes_without_patterns(tmp_pa
 
 
 def test_no_ssh_config_means_no_hosts(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
     assert config_hosts() == []
 
 
@@ -142,5 +144,47 @@ def test_same_wifi_reuses_primary_wildcard_bind_without_duplicate_socket(wifi):
         finally:
             holder.close()
             await lan_listener.stop(None)
+
+    asyncio.run(scenario())
+
+
+def test_a_new_address_of_this_computer_is_noticed_and_told_while_the_server_runs(wifi, monkeypatch):
+    """The computer joins another network, and later the owner edits the config file: nobody opens the settings."""
+    from openprogram.host.security import remote_access
+    from openprogram.host.security.ways_in import Way
+    from openprogram.interfaces.server.routes.identity import remote_access as routes
+    from openprogram.state.user.config import update_config
+
+    monkeypatch.setattr(routes, "WATCH", 0.01)
+    monkeypatch.setattr(remote_access.anywhere, "status", lambda: {"state": "off"})
+    monkeypatch.setattr(remote_access.anywhere, "address", lambda: "")
+    monkeypatch.setattr(lan_listener, "_refused", "")
+
+    class _RunningAuth(_Auth):
+        bind_host = "0.0.0.0"  # already listens on every address, as a loopback alias cannot be bound here
+        own_origins = frozenset()
+
+    async def scenario():
+        auth, told = _RunningAuth(18100), asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        wifi.state.owner_auth = auth
+        wifi.state.ways_changed = lambda now: loop.call_soon_threadsafe(told.put_nowait, now)
+        lan_listener.remember(True)
+        stopping = asyncio.Event()
+        address = ["192.168.1.20"]
+        monkeypatch.setattr(remote_access, "lan_address", lambda: address[0])
+        following = asyncio.create_task(routes.follow_ways(wifi, stopping))
+        first, second = "http://192.168.1.20:18100", "http://10.0.0.7:18100"
+        assert await asyncio.wait_for(told.get(), 30) == [Way("wifi", first)]
+        address[0] = "10.0.0.7"
+        assert await asyncio.wait_for(told.get(), 30) == [Way("wifi", second)]
+        assert second in auth.effective_origins and first not in auth.effective_origins
+        own = "https://agent.example.com"
+        update_config(lambda config: config["web"].update(allowed_origins=[own]))
+        assert await asyncio.wait_for(told.get(), 30) == [Way("wifi", second), Way("own", own)]
+        assert own in auth.effective_origins
+        stopping.set()
+        await following
+        await lan_listener.stop(auth)
 
     asyncio.run(scenario())

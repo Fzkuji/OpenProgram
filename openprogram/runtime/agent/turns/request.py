@@ -180,7 +180,9 @@ class TurnRequest:
     # Why a turn nobody typed started; ``"handoff"`` marks a turn of a handoff
     # chain, ``"live_control"`` a Live Control task handoff, ``"reminder"`` a
     # reminder's wake, ``"automatic_goal"`` what an automatic Goal's turn
-    # started for itself. Written on its user message. Kept in the admitted
+    # started for itself, ``"project_board"`` a task of a project's board,
+    # ``"event"`` a scheduled task's run that an event started.
+    # Written on its user message. Kept in the admitted
     # input, so its continuations stay marked.
     automation: Optional[str] = None
     # The turn's end leaves the unread dot alone (a failure still sets
@@ -259,6 +261,23 @@ class TurnRequest:
     # The message sets a Goal (``/goal <objective>``): written on the turn's
     # user message as ``starts_goal``, which the chat labels Goal.
     starts_goal: bool = False
+    # The turn that goes on by itself after a usage limit reset
+    # (``conversation/limit_continuation.py``): ``{"message_id", "count"}``,
+    # the continuation's own user message and how many ran in a row. It
+    # counts only while ``message_id`` is this turn's: a later turn may be
+    # admitted from a copy of this request.
+    limit_continuation: Optional[dict[str, Any]] = None
+    # What Auto chose for this message, while the turn runs
+    # (``session_model.settle_auto_model``): ``{"tier", "why", "backups"}``.
+    # Not a setting a caller gives: a request taken up again chooses again.
+    auto_choice: Optional[dict[str, Any]] = None
+    # The models that failed before the reply started and the one that
+    # answered instead, ``{"tried": [{"model", "reason"}], "answered"}``.
+    model_switch: Optional[dict[str, Any]] = None
+    # One model of a comparison (``conversation/comparison.py``): ``{"id"}``,
+    # the message of its first column. The model named answers or fails: no
+    # fallback model answers in its place.
+    compare: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.profile_snapshot is not None:

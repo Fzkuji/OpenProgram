@@ -1,0 +1,87 @@
+<title>Storage</title>
+<meta name="description" content="See what OpenProgram keeps on the disk, clear what may go, find the largest conversations, and learn what happens when the disk is full.">
+<meta name="covers" content="openprogram/operations/storage openprogram/interfaces/server/routes/settings/storage.py openprogram/interfaces/cli/commands/maintenance/storage.py openprogram/interfaces/cli/commands/maintenance/uninstall.py openprogram/state/disk_room.py">
+<h1>Storage</h1>
+
+<h2 id="see">See what uses the disk</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">What it shows</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>Settings → Storage</strong>, in the App, a browser or a phone</th><td>The free space, the size of each kind of data, and the conversations by size. The first visit measures by itself; later the last sizes are there at once, and sizes older than a day are measured again. <strong>Cancel</strong> ends a measurement and keeps the last one</td></tr>
+<tr><th scope="row"><code translate="no">/storage</code> in the <a href="../interfaces/tui.html">terminal chat</a></th><td>The same, with clearing and the conversations</td></tr>
+<tr><th scope="row"><code translate="no">openprogram storage</code><span class="arg"><code translate="no">--measure</code> measures now</span><span class="arg"><code translate="no">--json</code></span></th><td>The same as a table</td></tr>
+<tr><th scope="row"><code translate="no">openprogram storage conversations</code><span class="arg"><code translate="no">--limit N</code>, default 20</span></th><td>The largest conversations. <code translate="no">openprogram sessions delete ID</code> deletes one</td></tr>
+<tr><th scope="row"><code translate="no">openprogram storage recordings</code><span class="arg"><code translate="no">--unused</code></span></th><td>The <a href="#recordings">tasks you recorded</a>. <code translate="no">delete ID</code> behind it deletes one</td></tr>
+</tbody>
+</table>
+<p class="note">A process of its own measures and reads only names and sizes, so OpenProgram stays usable. Each command acts on the active <a href="../install/profiles.html">profile</a>. The page is for the owner of the computer. The iOS app has no page of its own for this: open <strong>Settings → Storage</strong> in the browser of the phone.</p>
+
+<h2 id="clear">Clear</h2>
+<p><strong>Clear</strong> on the page, or <code translate="no">openprogram storage clear NAME</code>. A question says how much is freed and what is lost; <code translate="no">--yes</code> skips it. Afterwards you see how much was freed and how many parts stayed because they are in use.</p>
+<table class="grid">
+<thead><tr><th scope="col">Name</th><th scope="col">What goes</th><th scope="col">What is lost</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">caches</code></th><td>Preview pictures, code search indexes, downloads for building updates and for MCP servers</td><td>Nothing. They are made or downloaded again</td></tr>
+<tr><th scope="row"><code translate="no">logs</code></th><td>The logs of OpenProgram and its background service</td><td>A problem report can no longer say what happened before. The security audit log stays</td></tr>
+<tr><th scope="row"><code translate="no">trash</code></th><td>Files that agents and the Files page deleted, files Git ignored in worktrees that were merged or discarded, and deleted sessions of other agents. The last ten minutes stay</td><td>They can no longer be restored</td></tr>
+<tr><th scope="row"><code translate="no">snapshots</code></th><td>The <a href="backup.html#project-snapshots">copies of project folders</a> around commands</td><td>Rewind can no longer restore what commands and agents changed until now</td></tr>
+<tr><th scope="row"><code translate="no">backups</code></th><td>Automatic <a href="backup.html">backups</a> and those from before a restore, except the newest one</td><td>Those archives. Backups you made or added stay</td></tr>
+<tr><th scope="row"><code translate="no">browser</code></th><td>The screen and sound recordings of agents</td><td>Those recordings. Sign-ins, history and drafts stay; the App clears them in <strong>Settings → Browser</strong></td></tr>
+<tr><th scope="row"><code translate="no">former</code></th><td>The files of conversations from before their conversion to the present form</td><td>Only an earlier version could still open them. Refused while a conversation waits for its conversion</td></tr>
+</tbody>
+</table>
+<p>Not cleared here, because it is your work or has its own page: conversations and their files, Memory and settings, installed programs, skills and plugins, optional features (<strong>Settings → Features</strong>), kept versions, and the Git worktrees of agents, whose changes may be nowhere else (<code translate="no">openprogram worktrees</code>).</p>
+
+<h2 id="conversations">Conversations by size</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Title</th><td>Opens the conversation</td></tr>
+<tr><th scope="row">Archive</th><td>Hides it from the list. Frees no space and can be taken back</td></tr>
+<tr><th scope="row">Delete</th><td>After a question, removes its messages, files and recorded tasks and stops what runs in it. It cannot be brought back</td></tr>
+</tbody>
+</table>
+
+<h2 id="recordings">Recordings of tasks</h2>
+<p>What you recorded with <a href="../capabilities/routines.html#show-once">Show a task once</a> or <a href="../capabilities/workflows/recording.html">Record a workflow</a>, newest first, with the conversations that show it. In the terminal chat: <code translate="no">/storage</code>, <strong>Recordings of tasks</strong>.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row">Date</th><td>Opens the steps with their pictures, on the computer that recorded them</td></tr>
+<tr><th scope="row">Use in a new chat</th><td>The recording waits in a new conversation, to be sent. In the terminal it goes with your next message</td></tr>
+<tr><th scope="row">Delete</th><td>After a question, removes its steps and pictures. A conversation that shows it keeps its text</td></tr>
+</tbody>
+</table>
+<p>A recording is deleted with the last conversation that shows it. One that was never sent stays until you delete it; the <strong>Routines</strong> tab lists those too. Recordings sent with version 1.15.15 or earlier are listed as unused, because it was not noted then which conversation shows them.</p>
+
+<h2 id="limits">Automatic limits</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Data</th><th scope="col">Kept</th></tr></thead>
+<tbody>
+<tr><th scope="row">Trash</th><td>30 days (<code translate="no">execution.trash_retention_days</code>) and 5 GB (<code translate="no">execution.trash_max_mb</code>)</td></tr>
+<tr><th scope="row">Project snapshots</th><td>30 days and 5 GB</td></tr>
+<tr><th scope="row">Automatic backups</th><td>The newest five</td></tr>
+<tr><th scope="row">Versions of OpenProgram</th><td>The one in use and the last five</td></tr>
+<tr><th scope="row">Logs</th><td>16 MB each, then a new file; the former one stays until the next change</td></tr>
+<tr><th scope="row">Preview pictures</th><td>200 MB, the oldest go first</td></tr>
+<tr><th scope="row">Code search indexes</th><td>90 days after the last change</td></tr>
+</tbody>
+</table>
+
+<h2 id="full">When the disk is almost full</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Free space</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Less than 2 GB</th><td>The App, the browser and the terminal chat warn you. <code translate="no">storage.warn_free_gb</code> changes the size; 0 turns the warning off</td></tr>
+<tr><th scope="row">Less than 50 MB</th><td>No message is sent, from no client, channel or scheduled task, because the reply might not fit. The message says so and stays with you: free some space, then send it again. Nothing of it is written before</td></tr>
+<tr><th scope="row">Less than 20 MB during a reply</th><td>The reply ends before its next model call, while that can still be saved, and says why. What it had done stays; ask it to go on once there is space</td></tr>
+<tr><th scope="row">Another change cannot be saved</th><td>The client says that the disk is full. The change is not made</td></tr>
+<tr><th scope="row">None at all</th><td>Deleting a conversation, emptying the trash and clearing still work, on the page and with the commands</td></tr>
+</tbody>
+</table>
+<p class="note">Deletions are noted before anything goes, and OpenProgram keeps 4 MB for these notes (<code translate="no">disk-reserve</code> in its folder). Should even that be gone, a conversation is moved out of the way in one step, and its own space takes the note. A conversation is deleted whole or not at all.</p>
+
+<h2 id="uninstall">Uninstall</h2>
+<p><code translate="no">openprogram uninstall</code> asks whether to keep your data and names its folder. See <a href="../install/install.html#data-and-removal">Remove</a>.</p>
+
+<p class="next"><a href="backup.html">Backup and restore</a></p>

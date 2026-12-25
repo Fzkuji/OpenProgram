@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from functools import wraps
 
 import openprogram.programs.tools.planning.goal as goals
+from openprogram.host._platform.language import tr
 from openprogram.programs._authoring import guides
 from openprogram.runtime.conversation.run_control.priority import (
     USER_TURN_GRACE_S,
@@ -573,7 +574,7 @@ def update(session_id: str, status: str, *, expected: dict | None) -> dict:
 def resume(session_id: str, expected: dict | None = None) -> dict:
     goal = goals.load_goal(session_id)
     if not goal or goal.get("status") not in goals.RESUMABLE_STATUSES:
-        raise ValueError("No resumable Goal")
+        raise ValueError(tr("No resumable Goal", "没有可以继续的 Goal"))
     goals.check_goal_preconditions(goal, expected)
     goals.require_goal_execution_finished(goal, session_id)
     goals.checkpoint_active_elapsed(goal, stop=True)
@@ -582,11 +583,11 @@ def resume(session_id: str, expected: dict | None = None) -> dict:
         if goal.get("usage_pending_until") is not None:
             raise goals.GoalStateUnavailable("Interrupted Goal usage is still unavailable; retry after the ledger recovers.")
     if goals.budget_exhausted(goal):
-        raise ValueError("Goal budget is exhausted; increase its limit before resuming")
+        raise ValueError(tr("Goal budget is exhausted; increase its limit before resuming", "Goal 的预算已用尽，请提高上限后再继续"))
     observed = goals.goal_execution_state(goal, session_id)
     controls = goals.goal_control_state(goal, session_id, observed)
     if not controls["can_resume"]:
-        raise goals.GoalConflictError("Cannot resume Goal: " + controls["reasons"]["resume"])
+        raise goals.GoalConflictError(tr("Cannot resume Goal: ", "无法继续 Goal：") + controls["reasons"]["resume"])
     if observed.get("can_start_new_turn") and not observed.get("finished"):
         from openprogram.runtime.execution import default_control_service
         default_control_service().close_interrupted_chat(
@@ -811,7 +812,8 @@ def _apply_outside_signal(sid: str, goal: dict, signal: tuple[str, float | None,
     elif status == "complete":
         goal.update(status="paused_recoverable", phase="paused", pause_reason="completion_reported",
                     last_reason=OUTSIDE_COMPLETE_REASON)
-        goals._emit_goal_notice(sid, f"[goal] {OUTSIDE_COMPLETE_REASON}")
+        goals._emit_goal_notice(sid, f"[goal] {OUTSIDE_COMPLETE_REASON}",
+                                "[goal] Agent 报告目标已完成。请检查结果，然后清除 Goal；如果还有工作，请继续它。")
 
 
 #: Turns without a task tool call, and since the last reminder, before the
@@ -1185,7 +1187,8 @@ def after_terminal(store, execution):
             if idle >= goals.IDLE_ROUND_LIMIT and (goal.get("verification") or {}).get("status") != "pending":
                 goal.update(status="stalled", phase="paused", pause_reason="idle",
                             last_reason=f"{idle} consecutive automatic turns called no tool")
-                goals._emit_goal_notice(sid, f"[goal] {goals._TERMINAL_LABELS['stalled']}：{goal['last_reason']}")
+                goals._emit_goal_notice(sid, f"[goal] Stalled: {goal['last_reason']}",
+                                        f"[goal] 已因无进展暂停：连续 {idle} 个自动轮次没有调用任何工具")
         # A rest the turn asked for takes the place of the next turn. A completion
         # candidate, or a turn that ran since (a message of the person's), ends it.
         resting = (goal.get("status") == "active" and not request.get("goal_verification")
@@ -1442,6 +1445,13 @@ def _resume_failed(session_id: str, execution_id: str, count: int) -> dict | Non
     if (not continues_after_failure(session_id, goal) or goal.get("execution_id") != execution_id
             or int(goal.get("automatic_resumes") or 0) != count):
         return None
+    return _resume_counted(session_id, execution_id, goal, count)
+
+
+def _resume_counted(session_id: str, execution_id: str, goal: dict, count: int) -> dict | None:
+    """Resume the Goal whose turn failed as its next resume in a row; its
+    identity for the next turn, None when it cannot go on. A failed
+    verification turn has its completion candidate submitted again."""
     candidate = goal.get("verification") or {}
     verifying = candidate.get("status") == "pending" and candidate.get("execution_id") == execution_id
     goal = resume(session_id)
@@ -1507,6 +1517,50 @@ def continue_after_failure(session_id: str, goal: dict | None = None) -> bool:
             _continuing.discard(session_id)
             _waiting.pop(session_id, None)
         return False
+    return True
+
+
+def _waits_for_limit(goal: dict | None, execution_id: str) -> bool:
+    """A Goal paused because this turn of its met a usage limit. One nobody
+    typed is restarted by its Agent's wake, under the Agent's daily budget."""
+    from openprogram.programs.tools.planning.goal.standing import UNATTENDED_GOAL_ORIGINS
+    return bool(goal and goal.get("execution_mode") == "chat" and goal.get("status") == "paused_recoverable"
+                and goal.get("origin") not in UNATTENDED_GOAL_ORIGINS
+                and goal.get("pause_reason") == "execution_failed" and goal.get("execution_id") == execution_id
+                and ((goal.get("failure") or {}).get("cause") == "quota_exhausted"
+                     or (goal.get("failure") or {}).get("reason") == "rate_limit"))
+
+
+def limit_attempts(session_id: str, execution_id: str) -> int | None:
+    """How many times in a row the Goal whose turn met a usage limit went on
+    by itself; None when no Goal waits on that turn."""
+    goal = goals.load_goal(session_id)
+    return int(goal.get("automatic_resumes") or 0) if _waits_for_limit(goal, execution_id) else None
+
+
+@serialized
+def _resume_after_limit(session_id: str, execution_id: str) -> dict | None:
+    """Under the lock: the resumed Goal's identity for its next turn, or None."""
+    goal = goals.load_goal(session_id)
+    if not _waits_for_limit(goal, execution_id):
+        return None
+    return _resume_counted(session_id, execution_id, goal, int(goal.get("automatic_resumes") or 0))
+
+
+def continue_after_limit(session_id: str, execution_id: str, changed: dict | None = None) -> bool:
+    """Go on with the Goal whose turn a usage limit ended, now that the limit
+    has reset (``conversation/limit_continuation.py`` counts and waits).
+    ``changed`` is what the person chose for the branch meanwhile
+    (``branch_config.changed_choices``): the next turn takes it over.
+    False when that Goal was continued, edited, ended or spent meanwhile."""
+    from openprogram.runtime.execution import default_store
+    try:
+        expected = _resume_after_limit(session_id, execution_id)
+    except ValueError:
+        return False
+    if expected is None:
+        return False
+    start_next(default_store(), execution_id, expected=expected, **({"changed": changed} if changed else {}))
     return True
 
 
@@ -1642,7 +1696,8 @@ def _continuation_ready(store, session_id: str, previous_execution_id: str, expe
         return True
 
 
-def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id: str) -> bool:
+def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id: str,
+                   changed: dict | None = None) -> bool:
     """Wait off-thread for a queued user message; True when this call must stop.
 
     The user's turn supersedes the continuation through admission (it moves
@@ -1655,7 +1710,7 @@ def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id
     def retry():
         time.sleep(0.5)
         try:
-            start_next(store, previous_execution_id, expected=expected)
+            start_next(store, previous_execution_id, expected=expected, changed=changed)
         except Exception:
             logging.getLogger(__name__).exception("Deferred Goal continuation failed")
     threading.Thread(target=retry, daemon=True, name="goal-chat-yield").start()
@@ -1686,8 +1741,9 @@ def _free_run_slot(session_id: str, owner: str, admission) -> None:
     run_slot.finish(session_id, owner, execution_id=admission.execution_id)
 
 
-def start_next(store, previous_execution_id: str, *, expected: dict):
-    """Use the original trusted chat envelope; never elevate its authority."""
+def start_next(store, previous_execution_id: str, *, expected: dict, changed: dict | None = None):
+    """Use the original trusted chat envelope; never elevate its authority.
+    ``changed`` holds settings the person chose for the branch since."""
     import asyncio
     import threading
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
@@ -1700,8 +1756,11 @@ def start_next(store, previous_execution_id: str, *, expected: dict):
     sid = source.session_id
     if not _continuation_ready(store, sid, previous_execution_id, expected):
         return
-    if _yield_to_user(store, previous_execution_id, expected, sid):
+    if _yield_to_user(store, previous_execution_id, expected, sid, changed):
         return
+    if changed:
+        from openprogram.runtime.conversation.session_settings.branch_config import with_choices
+        request = with_choices(request, changed)
     key = "goal:" + json.dumps([previous_execution_id, expected], sort_keys=True)
     from . import verification
     with locked(sid):

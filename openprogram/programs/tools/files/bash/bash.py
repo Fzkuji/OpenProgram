@@ -7,7 +7,6 @@ this function's signature + docstring.
 from __future__ import annotations
 
 import json
-import sys
 
 from openprogram.host.machines import get_active_backend
 from openprogram.programs._host.runtime import function
@@ -65,8 +64,10 @@ def bash(command: str,
         justification: With require_escalated, one sentence telling the user
             why the command needs to leave the sandbox; shown on the approval.
     """
+    from openprogram.host.backend import keeps_own_files
     from openprogram.host.processes import current_owner
     from openprogram.state.store.snapshot.checkpoint.helpers import (
+        note_unrecorded_changes,
         prepare_bash_checkpoint,
         record_bash_mutations,
     )
@@ -97,9 +98,13 @@ def bash(command: str,
             base_wd = current_worktree_path() or os.getcwd()
             eff_wd = os.path.abspath(os.path.join(str(base_wd), str(eff_wd)))
         chk_dir = str(eff_wd)
-        pre_state = prepare_bash_checkpoint(chk_dir)
+        pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
+    elif prepared is not None:
+        # A container has folders of this computer mounted, and its commands change them like local ones.
+        chk_dir = backend.host_folder(prepared[2])
+        pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
 
-    still_running = False
+    left: str | None = None
     try:
         try:
             current_owner()
@@ -110,10 +115,14 @@ def bash(command: str,
         if not getattr(backend, "spawns", True):
             return _run_once(command, workdir, tty=tty, prepared=prepared)
         res = _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update, prepared=prepared)
-        still_running = bool((getattr(res, "details", None) or {}).get("running"))
+        details = getattr(res, "details", None) or {}
+        left = details.get("session_id") if details.get("running") else None
         return res
     finally:
-        record_bash_mutations(chk_dir, pre_state, still_running=still_running)
+        if keeps_own_files(backend):
+            note_unrecorded_changes("other_machine")
+        else:
+            record_bash_mutations(chk_dir, pre_state, still_running=left is not None, command=left)
 
 
 def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):
@@ -164,8 +173,8 @@ def session_result(reply):
     denial = sandbox_denial(reply)
     if denial:
         text += "\n" + denial
-        details["sandbox"] = {"kind": "denied",
-                              "backend": "seatbelt" if sys.platform == "darwin" else "bubblewrap"}
+        from openprogram.host.sandbox import denial_backend
+        details["sandbox"] = {"kind": "denied", "backend": denial_backend()}
         if denial.startswith("sandbox blocked network"):
             details["sandbox"]["rule"] = "network"
         elif denial.startswith("sandbox blocked macOS system/GUI/GPU"):
@@ -245,7 +254,9 @@ def _run_once(command, workdir, *, tty=False, on_update=None, prepared=None):
         parts.append(f"--- stderr ---\n{result.stderr.rstrip()}")
     text = "\n".join(parts)
     if result.sandbox_error == "denied":
-        from openprogram.host.sandbox import host_service_denial_text, named_denial_text, network_denial_text
+        from openprogram.host.sandbox import (
+            denial_backend, host_service_denial_text, named_denial_text, network_denial_text,
+        )
         if result.sandbox_rule == "network":
             denial_msg = network_denial_text()
         elif result.sandbox_rule == "host_services":
@@ -255,8 +266,7 @@ def _run_once(command, workdir, *, tty=False, on_update=None, prepared=None):
         text = text + "\n" + denial_msg
         sandbox = {
             "kind": result.sandbox_error,
-            "backend": "seatbelt" if sys.platform == "darwin"
-            else "bubblewrap",
+            "backend": denial_backend(),
         }
         if result.sandbox_path:
             sandbox["path"] = result.sandbox_path

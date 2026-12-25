@@ -597,7 +597,7 @@ def create(store: Any, item: Item, news: News, reading: Reading, session_id: str
 
     def into(bringing: _Bringing) -> None:
         store.create_session(
-            session_id, agent_id, title=news.title or AGENT_LABELS[item.agent], source=source or item.agent, created_at=created,
+            session_id, agent_id, title=news.title or AGENT_LABELS.get(item.agent, item.agent), source=source or item.agent, created_at=created,
             imported_from={"agent": item.agent, "source_id": item.id, "path": news.path, "cwd": news.cwd,
                            "imported_at": time.time(), "title": news.title or "", "placed": settled},
             **({"project_id": project_id} if project_id else {}))

@@ -34,7 +34,7 @@ async def handle_search_session(ws, cmd: dict) -> None:
 _SEARCH_QUERY_MAX = 500
 
 
-def _superseded(ws, cmd: dict) -> bool:
+def superseded(ws, cmd: dict) -> bool:
     """Whether a newer query of the same field arrived (``websocket_dispatch._note_search``)."""
     latest = getattr(ws, "_latest_searches", None)
     scope = cmd.get("search_scope")
@@ -91,13 +91,13 @@ async def handle_search_messages(ws, cmd: dict):
 
     stopped = False
 
-    def superseded() -> bool:
+    def replaced() -> bool:
         """Asked while the search runs; it stops once this is true."""
         nonlocal stopped
-        stopped = stopped or _superseded(ws, cmd)
+        stopped = stopped or superseded(ws, cmd)
         return stopped
 
-    if not query or superseded():
+    if not query or replaced():
         await ws.send_text(json.dumps({
             "type": "search_results",
             "data": {
@@ -124,8 +124,8 @@ async def handle_search_messages(ws, cmd: dict):
         scope = {"agent_id": agent_id_filter, "session_ids": allowed_ids, "include_archived": include_archived}
         hits, index_pending = [], 0
         try:
-            hits = (db.search_sessions(query, cancelled=superseded, **scope) if group_by_session
-                    else db.search_messages(query, cancelled=superseded, limit=offset + limit + 1, **scope))
+            hits = (db.search_sessions(query, cancelled=replaced, **scope) if group_by_session
+                    else db.search_messages(query, cancelled=replaced, limit=offset + limit + 1, **scope))
             index_pending = db.unindexed_count(**scope)
         except Exception as e:
             _s._log(f"[search] failed: {e}")

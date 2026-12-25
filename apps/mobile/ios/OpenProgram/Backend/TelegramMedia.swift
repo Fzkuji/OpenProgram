@@ -590,16 +590,21 @@ final class TelegramFiles {
         self.unwritten = nil
     }
 
-    /// Writes what waits, and nothing after it: a computer that is forgotten
-    /// has its folder deleted next.
-    func close() {
+    /// Waits until what is known is written.
+    func finish() {
         guard let url = self.url else {
             return
         }
-        self.url = nil
         self.writing.sync {
             self.write(to: url)
         }
+    }
+
+    /// Writes what waits, and nothing after it: a computer that is forgotten
+    /// has its folder deleted next.
+    func close() {
+        self.finish()
+        self.url = nil
     }
 
     // MARK: What Telegram is told of a file

@@ -3,6 +3,7 @@ import { Box, Text, useInput } from '../runtime/index';
 import { useColors } from '../theme/ThemeProvider.js';
 import { tailCells } from '../theme/paint.js';
 import { usePanelWidth, useTerminalHeight } from '../utils/useTerminalWidth.js';
+import { tr } from '../i18n.js';
 
 /** One resolved setting, matching `openprogram.state.settings.get_settings()`. */
 export interface SettingRow {
@@ -12,8 +13,14 @@ export interface SettingRow {
   widget: 'number' | 'text' | 'toggle' | 'enum' | 'status';
   apply: 'live' | 'next_start';
   help?: string;
+  /** The Worker's Chinese words for the row. */
+  group_zh?: string;
+  label_zh?: string;
+  help_zh?: string;
   value?: unknown;
   choices?: string[];
+  /** What a choice is called, where its value does not say it. */
+  choice_labels?: Record<string, { en: string; zh: string }>;
   set?: boolean;
   /** For read-only `status` rows: the slash command to run on enter. */
   action?: string;
@@ -22,9 +29,16 @@ export interface SettingRow {
   source?: string;
 }
 
+const labelOf = (row: SettingRow) => tr(row.label, row.label_zh || row.label);
+const choiceName = (row: SettingRow) => {
+  const named = row.choice_labels?.[String(row.value)];
+  return named ? tr(named.en, named.zh) : String(row.value);
+};
+const groupOf = (row: SettingRow) => tr(row.group, row.group_zh || row.group);
+
 export const resourceSettingSuffix = (row: SettingRow): string =>
   row.group === 'Agent resources' && row.source
-    ? `effective ${String(row.effective ?? 'unlimited')} · ${row.source}`
+    ? tr(`effective ${String(row.effective ?? 'unlimited')} · ${row.source}`, `实际 ${String(row.effective ?? '不限')} · ${row.source}`)
     : '';
 
 /** A row that, instead of editing a value, launches an existing flow
@@ -71,7 +85,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const fl = filter.toLowerCase();
   const hit = (label: string, group?: string) =>
     !fl || label.toLowerCase().includes(fl) || (group ?? '').toLowerCase().includes(fl);
-  const vSettings = rows.filter((r) => hit(r.label, r.group));
+  // The English words find a row in either language.
+  const vSettings = rows.filter((r) => hit(r.label, r.group) || hit(labelOf(r), groupOf(r)));
   const vActions = actions.filter((a) => hit(a.label));
 
   const total = vSettings.length + vActions.length;
@@ -91,14 +106,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   vSettings.forEach((row, i) => {
     if (row.group !== last) {
       if (lines.length > 0) lines.push({ kind: 'spacer' });
-      lines.push({ kind: 'header', label: row.group });
+      lines.push({ kind: 'header', label: groupOf(row) });
       last = row.group;
     }
     lines.push({ kind: 'setting', row, i });
   });
   if (vActions.length) {
     if (lines.length > 0) lines.push({ kind: 'spacer' });
-    lines.push({ kind: 'header', label: 'More' });
+    lines.push({ kind: 'header', label: tr('More', '更多') });
     vActions.forEach((row, j) => lines.push({ kind: 'action', row, i: vSettings.length + j }));
   }
 
@@ -138,8 +153,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       if (key.backspace || key.delete) { setBuffer((b) => b.slice(0, -1)); return; }
       if (curSetting?.widget === 'number') {
         if (/^[0-9]$/.test(input)) setBuffer((b) => (b + input).slice(0, 5));
-      } else if (input && input.length === 1 && !key.ctrl && !key.meta) {
-        // text: accept any printable character, modest length cap.
+      } else if (input && !key.ctrl && !key.meta && !/[\u0000-\u001f\u007f]/.test(input)) {
+        // text: accept printable characters, modest length cap. An input method enters several at once.
         setBuffer((b) => (b + input).slice(0, 120));
       }
       return;
@@ -179,7 +194,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
     // Type-to-filter (space is reserved for toggling).
     if (key.backspace || key.delete) { setFilter((f) => f.slice(0, -1)); setIndex(0); return; }
-    if (input && input.length === 1 && !key.ctrl && !key.meta && /[\w.\-]/.test(input)) {
+    if (input && !key.ctrl && !key.meta && /^[\p{L}\p{N}_.\-]+$/u.test(input)) {
       setFilter((f) => f + input); setIndex(0);
     }
   });
@@ -197,27 +212,27 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
     if (row.widget === 'status') {
       const ok = !!row.value;
-      return <Text color={ok ? colors.success : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{ok ? '✓ set' : '○ not set'}</Text>;
+      return <Text color={ok ? colors.success : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{ok ? tr('✓ set', '✓ 已设置') : tr('○ not set', '○ 未设置')}</Text>;
     }
     if (row.widget === 'toggle') {
       const on = !!row.value;
-      return <Text color={on ? colors.success : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{on ? '● on' : '○ off'}</Text>;
+      return <Text color={on ? colors.success : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{on ? tr('● on', '● 开') : tr('○ off', '○ 关')}</Text>;
     }
     if (row.widget === 'enum') {
-      return <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">‹ {String(row.value)} ›</Text>;
+      return <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">‹ {choiceName(row)} ›</Text>;
     }
     return <Text color={selected ? colors.text : colors.muted} backgroundColor={rowBg} wrap="truncate-end">{String(row.value ?? '')}</Text>;
   };
 
   const footer = editKey !== null
     ? (curSetting?.widget === 'number'
-        ? 'type digits · enter save · esc cancel'
-        : 'type · enter save · esc cancel')
-    : curAction ? '↑↓ · enter open · type filter · esc'
-    : curSetting?.widget === 'status' ? '↑↓ · enter configure · type filter · esc'
-    : curSetting?.widget === 'toggle' ? '↑↓ · space toggle · type filter · esc'
-    : curSetting?.widget === 'enum' ? '↑↓ · ←→ change · type filter · esc'
-    : '↑↓ · enter edit · type filter · esc';
+        ? tr('type digits · enter save · esc cancel', '输入数字 · enter 保存 · esc 取消')
+        : tr('type · enter save · esc cancel', '输入 · enter 保存 · esc 取消'))
+    : curAction ? tr('↑↓ · enter open · type filter · esc', '↑↓ · enter 打开 · 输入筛选 · esc')
+    : curSetting?.widget === 'status' ? tr('↑↓ · enter configure · type filter · esc', '↑↓ · enter 配置 · 输入筛选 · esc')
+    : curSetting?.widget === 'toggle' ? tr('↑↓ · space toggle · type filter · esc', '↑↓ · space 切换 · 输入筛选 · esc')
+    : curSetting?.widget === 'enum' ? tr('↑↓ · ←→ change · type filter · esc', '↑↓ · ←→ 更改 · 输入筛选 · esc')
+    : tr('↑↓ · enter edit · type filter · esc', '↑↓ · enter 编辑 · 输入筛选 · esc');
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={colors.primary}
@@ -225,7 +240,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       <Box justifyContent="space-between">
         <Box flexShrink={0}>
           <Text bold color={colors.primary}>
-            Settings{filter ? <Text color={colors.text}> /{filter}</Text> : null}
+            {tr('Settings', '设置')}{filter ? <Text color={colors.text}> /{filter}</Text> : null}
           </Text>
         </Box>
         <Box flexShrink={1} marginLeft={1}>
@@ -235,8 +250,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       <Text color={colors.markdown.hr}>{'─'.repeat(innerW)}</Text>
 
       <Box marginTop={1} flexDirection="column">
-        {moreAbove > 0 ? <Text color={colors.muted}>  ↑ {moreAbove} more</Text> : null}
-        {total === 0 ? <Text color={colors.muted}>  no settings match “{filter}”</Text> : null}
+        {moreAbove > 0 ? <Text color={colors.muted}>  ↑ {moreAbove}{tr(' more', ' 项')}</Text> : null}
+        {total === 0 ? <Text color={colors.muted}>{tr('  no settings match “', '  没有匹配的设置“')}{filter}”</Text> : null}
         {windowed.map((ln, li) => {
           if (ln.kind === 'spacer') {
             return li === 0 ? null : <Text key={`s-${li}`}> </Text>;
@@ -276,7 +291,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </Box>
               <Box width={labelW} flexShrink={0}>
                 <Text color={colors.text} backgroundColor={rowBg} bold={selected} wrap="truncate-end">
-                  {ln.row.label}
+                  {labelOf(ln.row)}
                 </Text>
               </Box>
               <Box width={valueW} flexShrink={0}>
@@ -285,7 +300,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               {next || resourceSuffix ? (
                 <Box flexShrink={1}>
                   <Text color={colors.muted} backgroundColor={rowBg} wrap="truncate-end">
-                    {next ? '· next start' : ''}
+                    {next ? tr('· next start', '· 下次启动生效') : ''}
                     {next && resourceSuffix ? ' ' : ''}
                     {resourceSuffix ? `· ${resourceSuffix}` : ''}
                   </Text>
@@ -294,13 +309,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             </Box>
           );
         })}
-        {moreBelow > 0 ? <Text color={colors.muted}>  ↓ {moreBelow} more</Text> : null}
+        {moreBelow > 0 ? <Text color={colors.muted}>  ↓ {moreBelow}{tr(' more', ' 项')}</Text> : null}
       </Box>
 
       {curSetting?.help ? (
         <Box marginTop={1} flexDirection="column">
           <Text color={colors.markdown.hr}>{'─'.repeat(innerW)}</Text>
-          <Text color={colors.muted} wrap="truncate-end">{curSetting.help}</Text>
+          <Text color={colors.muted} wrap="truncate-end">{tr(curSetting.help, curSetting.help_zh || curSetting.help)}</Text>
         </Box>
       ) : null}
     </Box>

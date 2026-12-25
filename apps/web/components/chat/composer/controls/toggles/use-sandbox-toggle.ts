@@ -22,6 +22,7 @@ interface SandboxState {
   sandbox?: boolean;
   sandbox_available?: boolean;
   sandbox_unavailable_reason?: string | null;
+  sandbox_limits_writing_only?: boolean;
   error?: string;
 }
 
@@ -40,6 +41,7 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
   const seeded = readSeededSandboxState(sessionId, branchId);
   const [available, setAvailable] = useState(() => seeded?.available ?? true);
   const [reason, setReason] = useState<string | null>(() => seeded?.reason ?? null);
+  const [writesOnly, setWritesOnly] = useState(() => seeded?.writesOnly === true);
   const operation = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const rawSandboxRef = useRef(rawSandbox);
@@ -50,6 +52,7 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
   useEffect(() => subscribeSeededSandboxState(sessionId, branchId, (state) => {
     setAvailable(state.available);
     setReason(state.reason);
+    setWritesOnly(state.writesOnly === true);
   }), [sessionId, branchId]);
 
   const apply = useCallback((d: SandboxState | null) => {
@@ -57,6 +60,7 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     if (sessionId && !showsBranch(sessionId, branchId)) return true;
     setAvailable(d.sandbox_available !== false);
     setReason(d.sandbox_unavailable_reason ?? null);
+    setWritesOnly(d.sandbox_limits_writing_only === true);
     patchSettings({ sandbox: d.sandbox });
     if (sessionId) {
       seedSandboxState(sessionId, branchId, d);
@@ -73,6 +77,7 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     const hit = readSeededSandboxState(sessionId, branchId);
     setAvailable(hit?.available ?? true);
     setReason(hit?.reason ?? null);
+    setWritesOnly(hit?.writesOnly === true);
     // Provisional drafts already own a local choice; a seeded saved session already
     // received its authoritative sandbox flag and availability inside session_loaded.
     const maybeRequest = () => {
@@ -119,5 +124,5 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     });
   }, [available, sandbox, sessionId, branchId, apply]);
 
-  return { sandbox, sandboxAvailable: available, sandboxReason: reason, toggleSandbox };
+  return { sandbox, sandboxAvailable: available, sandboxReason: reason, sandboxWritesOnly: writesOnly, toggleSandbox };
 }

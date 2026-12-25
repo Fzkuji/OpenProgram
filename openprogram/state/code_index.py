@@ -701,6 +701,9 @@ class DenseCodeEmbeddingClient:
     def _embed_uncached_batch(self, batch: list[str]) -> list[list[float]]:
         if not batch:
             return []
+        from openprogram.state.secrets.removal import found_removed
+        # A vector needs no key or password of the file, and the service reads what it is sent.
+        batch = [found_removed(text) for text in batch]
         if self.fmt == "ollama":
             data = self._post_json(self.endpoint_url, {"model": self.model, "input": batch})
             raw_vecs = data.get("embeddings")

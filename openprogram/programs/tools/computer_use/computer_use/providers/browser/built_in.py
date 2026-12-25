@@ -25,8 +25,9 @@ from typing import Any
 
 from openprogram.host.machines import Machine
 from openprogram.runtime.agent.tool_execution import ToolReturn
+from openprogram.runtime.permissions.site_rules import Site
 
-from ... import errors
+from ... import errors, site_access
 from ...routing import locks, registry
 from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
@@ -181,8 +182,14 @@ class BuiltInBrowser(Provider):
         """One step through the tab driver: its text, images and data, and whether it failed without a code."""
         if action == "close_tab" and not str(args.get("tab") or "").strip():
             raise errors.BadArgument("close_tab closes only a tab the call names: pass tab (or top-level title), an id from list_tabs.")
-        result = self.browser.tabs.driver().run(action, args, call.conversation, agent=call.agent)
+        driver = self.browser.tabs.driver()
+        if call.sites is not None:
+            site_access.before(call.sites, action, args, lambda forms: driver.address(
+                args.get("tab"), call.conversation, call.agent, forms=forms))
+        result = driver.run(action, args, call.conversation, agent=call.agent)
         images = result.pop("_images", [])
+        if call.sites is not None:
+            site_access.after(call.sites, action, result.get("url"))
         if result.get("ok") is False:
             coded = failure(result, render)
             if coded is not None:
@@ -198,6 +205,9 @@ class BuiltInBrowser(Provider):
         if any(action == "upload_file" for action, _ in steps):
             return Approval(_UPLOAD)
         return None
+
+    def page_address(self, tab: str, conversation: str, agent: str) -> Site:
+        return Site(*self.browser.tabs.driver().seen_address(tab, conversation, agent))
 
     def authority(self, steps: Steps, code: bool) -> str:
         return "process.exec" if code else "browser.control"

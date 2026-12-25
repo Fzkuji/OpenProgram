@@ -21,15 +21,12 @@ import {
 } from "@/lib/tabs/center-tab-groups";
 import { topLevelTabs } from "@/lib/browser/web-tab/web-page-management";
 import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
-import { buildTransferPayload, desktopBridge } from "@/lib/desktop/desktop-bridge";
-import { dragCoordinator } from "@/lib/tabs/transfer/tab-drag-coordinator";
+import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import { activeThemeId } from "@/lib/prefs/appearance/theme-pref";
-import {
-  cancelCoordinator,
-  menuDragSubject,
-  removeReleaseListener,
-} from "./tab-drag-subject";
+import { useSmallWindowAction } from "@/lib/desktop/small-window";
+import { prepareTabMove } from "./small-window";
+import { menuDragSubject } from "./tab-drag-subject";
 
 export interface TabMenuState {
   tabId: string;
@@ -74,6 +71,7 @@ export function useTabMenu({
     );
   }, [splitPickerTabId]);
   const canMoveToNewWindow = Boolean(desktopBridge());
+  const smallWindow = useSmallWindowAction();
   // Desktop shell: the tab context menu is a top-layer overlay (see
   // openTabMenu). The subject tab and the dispatcher live in refs so the
   // once-registered onAction listener always sees the current render's
@@ -109,6 +107,9 @@ export function useTabMenu({
         break;
       case "new-window":
         moveMenuTabToNewWindow(tabId);
+        break;
+      case "small-window":
+        openMenuTabSmall(tabId);
         break;
     }
   };
@@ -211,6 +212,13 @@ export function useTabMenu({
             label: text("Move to new window", "移至新窗口"),
             disabled: !canMoveToNewWindow,
           },
+          ...(smallWindow ? [{
+            id: "tabmenu:small-window",
+            glyph: "pip-2" as const,
+            keys: "tabs.smallWindow",
+            label: smallWindow.label,
+            disabled: !tabConversation(tabId),
+          }] : []),
         ],
       });
       return;
@@ -310,23 +318,11 @@ export function useTabMenu({
     const subject = menuDragSubject(tabId);
     const bridge = desktopBridge();
     if (!subject || !bridge) return;
-    removeReleaseListener();
-    cancelCoordinator();
-    const payload = buildTransferPayload(subject, bridge.windowId);
-    const token = (payload && bridge.tabTransfer.prepare(payload)) || null;
+    const token = prepareTabMove(subject, bridge);
     if (!token) {
       finishMenuAction(tabId, text("Tab move cancelled", "标签移动已取消"));
       return;
     }
-    dragCoordinator.prepare({
-      subject,
-      transferToken: token,
-      started: false,
-      cancelled: false,
-      committed: false,
-    });
-    dragCoordinator.start();
-    dragCoordinator.clear();
     clearDragState();
     setTabMenu(null);
     setFocusedTabId(tabId);
@@ -341,6 +337,18 @@ export function useTabMenu({
       () =>
         setDragAnnouncement(text("Tab move cancelled", "标签移动已取消")),
     );
+  }
+
+  function tabConversation(tabId: string) {
+    const tab = useCenterTabs.getState().tabs.find((candidate) => candidate.id === tabId);
+    return tab?.kind === "session" ? tab.sessionId ?? null : null;
+  }
+
+  function openMenuTabSmall(tabId: string) {
+    setTabMenu(null);
+    // In a small window the row moves the open conversation back.
+    if (smallWindow?.small && useCenterTabs.getState().activeId !== tabId) useCenterTabs.getState().setActive(tabId);
+    smallWindow?.run(tabConversation(tabId));
   }
 
   function tabsForEntry(tabId: string): CenterTab[] {

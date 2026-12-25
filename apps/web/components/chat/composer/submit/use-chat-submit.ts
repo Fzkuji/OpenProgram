@@ -28,6 +28,7 @@ import { sendExecutionCancel, sendRequestCancel } from "@/lib/execution/cancel-e
 import { getPendingUserRequestId, type SendRejection } from "@/lib/chat/send/pending-user-text";
 import { useCallback, useEffect } from "react";
 
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { stopOverlay } from "@/lib/chat/transcript/model/apply-transcript-update";
 import { getSocket } from "@/lib/net/ws/socket";
@@ -36,7 +37,7 @@ import { showToast } from "@/lib/format-utils/toast";
 import { awaitingAdmission } from "@/lib/chat/send/chat-admission";
 import { captureSendBranch, enqueueMessage, selectedSendBranch, holdDrainAfterStop, holdSteeringForStop, settleDeliveredDrafts, stopPending, useSendQueue } from "@/lib/chat/send/send-queue";
 import { observeSteerTarget, steerQueuedMessage } from "@/lib/chat/send/steer-message";
-import { openDecisionFor, sendWaitAnswer } from "@/lib/chat/decisions/answer-wait";
+import { openDecisionFor, protectedFormOpen, sendWaitAnswer } from "@/lib/chat/decisions/answer-wait";
 import { translateText } from "@/lib/i18n";
 import { sendRefusalNotice } from "@/lib/chat/send/send-refusal-notice";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -57,7 +58,10 @@ import type { SubmittedAttachments, useComposerAttachments } from "../attach/use
 import type { useSlashMenu } from "../slash/use-slash-menu";
 import type { FunctionDispatcher } from "../modes/fn-form/use-function-dispatch";
 import { isSettled } from "@/lib/chat/transcript/model/row-status";
+import { chosenComparison, closeCompare, compareCode, loadCompareCode, toggleCompare } from "@/lib/chat/compare/compare-state";
+import type { CompareRequest } from "@/lib/chat/compare/comparison-facts";
 import { operationCancelCommand } from "@/lib/chat/run/run-operation";
+import { beginsReply } from "@/lib/research/command";
 
 type Attachments = ReturnType<typeof useComposerAttachments>;
 
@@ -85,6 +89,8 @@ export interface ChatSubmitOptions {
   dispatchFunction: FunctionDispatcher;
   /** Where `@path` mentions resolve: this chat's working directory. */
   mentionScope?: MentionScope | null;
+  /** `/voice`: start or end the voice conversation of a chat. */
+  toggleVoice?: (chat: string) => void;
 }
 
 /** Where a message typed during a run goes: `steer` adds it to the current
@@ -96,6 +102,7 @@ export type RunningSendMode = "queue" | "steer";
  *  is, and the draft, attachments and recording there stay as they are. */
 export interface SubmitPayload {
   text: string;
+  images?: Attachments["pendingImages"];
 }
 
 // Preparation belongs to the draft owner across focused and bound composers.
@@ -111,12 +118,6 @@ function socketOpen(): boolean {
 export function draftOf(owner: string | null): string {
   const drafts = useSessionStore.getState().composerDrafts;
   return (owner ? drafts[owner] : drafts.__new__) ?? "";
-}
-
-/** Put `text` in `owner`'s draft, after what is typed there. */
-export function addToDraft(owner: string | null, text: string): void {
-  const draft = draftOf(owner);
-  useSessionStore.getState().setComposerInputFor(owner, draft.trim() ? `${draft}\n\n${text}` : text);
 }
 
 /** A command given while a turn runs goes beside it, outside the wait of an
@@ -136,12 +137,13 @@ function sendCommandBesideTurn(owner: string | null, text: string): boolean {
 
 /** The settings a composer's send carries. A resend under other settings is
  *  another request. */
-function sendSettings(owner: string | null, controls: { thinking: string; webSearchEnabled: boolean; serviceTier: string }): SendSettings {
+function sendSettings(owner: string | null, controls: { thinking: string; webSearchEnabled: boolean; serviceTier: string }, compare?: CompareRequest): SendSettings {
   const stored = useSessionStore.getState().composerSettingsBySession[owner ?? "__new__"];
   return {
     thinking: controls.thinking, webSearch: controls.webSearchEnabled, serviceTier: controls.serviceTier,
     permission: stored?.permission_mode || null, sandbox: stored?.sandbox ?? null,
     agent: stored?.agentInvocation ? JSON.stringify(stored.agentInvocation) : null,
+    compare: compare ? JSON.stringify(compare) : null,
   };
 }
 
@@ -168,6 +170,7 @@ export function useChatSubmit({
   fastSupported,
   dispatchFunction,
   mentionScope = null,
+  toggleVoice,
 }: ChatSubmitOptions) {
   const owner = activeChatKey ?? currentSessionId;
   // Lets the server's answer to a returned send take its copy out again.
@@ -291,6 +294,8 @@ export function useChatSubmit({
       busy: isRunning || Boolean(openDecisionFor(owner)),
       sendChat: sendSlashChat,
       sendCommand: sendSlashCommand,
+      toggleVoice: () => { if (owner) toggleVoice?.(owner); },
+      toggleCompare: (keep) => { if (owner) toggleCompare(owner, keep); },
       ...(own ? { setInput: (value: string) => addToDraft(owner, value) } : {}),
     });
     if (!outcome) return false;
@@ -302,18 +307,20 @@ export function useChatSubmit({
     if (outcome === "ran" || outcome === "filled") setHistoryIndex(-1);
     slash.close();
     return true;
-  }, [activeChatKey, currentSessionId, slash, isRunning, sendSlashChat, sendSlashCommand, setComposerInputFor, setHistoryIndex]);
+  }, [activeChatKey, currentSessionId, slash, isRunning, sendSlashChat, sendSlashCommand, setComposerInputFor, setHistoryIndex, toggleVoice]);
 
   /** Send the draft, or `own` in its place. False when nothing was sent and
    *  `own` is still the caller's to keep; the draft then stays in its box. */
   const submit = useCallback(async (runningMode: RunningSendMode = "steer", own?: SubmitPayload): Promise<boolean> => {
     const submitOwnerKey = activeChatKey ?? currentSessionId;
     const input = own ? own.text : draftInput;
-    const pendingImages = own ? [] : draftImages;
+    const pendingImages = own ? own.images ?? [] : draftImages;
     const pendingDocs = own ? [] : draftDocs;
     // `own` can follow another send within one render.
     const running = isRunning || Boolean(own && submitOwnerKey && useSessionStore.getState().runningTasks[submitOwnerKey]);
-    const settings = sendSettings(submitOwnerKey, { thinking, webSearchEnabled, serviceTier });
+    // The models chosen above the box are for the draft; text sent for it goes to one.
+    const compare = own ? undefined : chosenComparison(submitOwnerKey);
+    const settings = sendSettings(submitOwnerKey, { thinking, webSearchEnabled, serviceTier }, compare);
     const submitted: ReturnedDraft = {
       text: input,
       fileIds: [...pendingImages, ...pendingDocs].map(({ id }) => id),
@@ -369,7 +376,20 @@ export function useChatSubmit({
     // message that merely starts with `/` still goes out as a normal turn.
     // It comes before the run and request checks below: `/compact 5000`
     // typed during a run is still a command, not text for the model.
-    if (trimmed.startsWith("/") && runSlash(trimmed, Boolean(own))) return true;
+    // The question of a research goes the way of a message, with its pasted
+    // text and its files, and waits in the queue while a turn runs. The
+    // Worker runs the command.
+    const asMessage = beginsReply(trimmed);
+    if (trimmed.startsWith("/") && !asMessage && runSlash(trimmed, Boolean(own))) return true;
+    // What is typed here goes to the agent, and while a protected form is open
+    // it may be the password. The run is still going then, so this comes
+    // before the queue as well.
+    if (!own && protectedFormOpen(submitOwnerKey)) {
+      showToast(translateText(
+        "Text typed here goes to the agent. Fill in the protected form above, or cancel it first.",
+        "在这里输入的内容会交给 Agent。请填写上方的受保护表单，或先取消它。"), { tone: "error" });
+      return false;
+    }
     // A run that waits on a request in this conversation takes what is typed
     // here as the reply to it (the card's "tell the agent instead"): a new
     // turn would leave that run waiting behind it.
@@ -377,7 +397,7 @@ export function useChatSubmit({
     // A second submit in that gap has its own place in the FIFO.
     const awaitingRelease = Boolean(submitOwnerKey
       && (stopPending(submitOwnerKey) || (!running && awaitingAdmission(submitOwnerKey))));
-    const waiting = !running && !awaitingRelease ? openDecisionFor(submitOwnerKey) : null;
+    const waiting = !running && !awaitingRelease && !asMessage ? openDecisionFor(submitOwnerKey) : null;
     if (waiting && submitOwnerKey) {
       if (mayBeRunning(repeats)) {
         showToast(translateText(
@@ -417,6 +437,7 @@ export function useChatSubmit({
       }
       return Boolean(sent);
     }
+    if (compare && compareCode()?.comparisonReady(submitOwnerKey, pendingImages.length > 0) === false) return false;
     const branch = captureSendBranch(submitOwnerKey);
     if (branch() === undefined) {
       showToast(translateText("Wait for this branch’s settings to load before sending.", "请等当前分支的设置加载后再发送。"));
@@ -431,7 +452,8 @@ export function useChatSubmit({
     // until the Worker said whether it recognises a repeat. `own` text always
     // takes a row: one that is refused or gets no answer stays in the queue,
     // and the composer keeps its draft.
-    const waits = !socketOpen() || awaitsRepeatSupport(repeats) || Boolean(own);
+    const waits = !socketOpen() || awaitsRepeatSupport(repeats) || Boolean(own)
+      || (asMessage && Boolean(openDecisionFor(submitOwnerKey)));
     if (running || awaitingRelease || waits) {
       if (submitted.recording) {
         showToast(running || awaitingRelease
@@ -458,7 +480,8 @@ export function useChatSubmit({
         return false;
       }
       const preparationToken = Symbol("queue preparation");
-      const steer = running && !awaitingRelease && runningMode === "steer" && !mayBeRunning(repeats);
+      // Several models answer a message of their own, not one added to this turn.
+      const steer = running && !awaitingRelease && !compare && runningMode === "steer" && !asMessage && !mayBeRunning(repeats);
       const observed = steer
         ? observeSteerTarget(submitOwnerKey, useSessionStore.getState().runningTasks[submitOwnerKey] ?? null)
         : null;
@@ -474,7 +497,7 @@ export function useChatSubmit({
           /* network blip — queue the raw text */
         }
         const pasted = takePastedSpans(body);
-        const textElements = elementsForBody(pasted.text, pasted.spans);
+        const textElements = asMessage && pendingImages.length + pendingDocs.length > 0 ? [] : elementsForBody(pasted.text, pasted.spans);
         const queuedId = enqueueMessage(submitOwnerKey, {
           branchId: branch(),
           text: pasted.text,
@@ -489,8 +512,10 @@ export function useChatSubmit({
           ...(observed?.replaced ? { steerError: "ended" as const } : {}),
           ...(steer && preparation.stopped ? { steerError: "cancelled" as const } : {}),
           ...(repeats ? { request: repeats } : {}),
+          ...(compare ? { compare } : {}),
         }, pendingImages.length + pendingDocs.length);
         if (!queuedId) return false;
+        if (compare && submitOwnerKey) closeCompare(submitOwnerKey);
         if (!own) {
           forgetReturnedDrafts(submitOwnerKey, branch());
           clearAttachmentsAfterSubmit(submitOwnerKey, {
@@ -553,7 +578,7 @@ export function useChatSubmit({
     if (missingPasteIds(trimmed).size > 0) return false;
     const intent = JSON.stringify({ input, branch: branch(),
       images: pendingImages.map(({ id, order, sourcePath }) => ({ id, order, sourcePath })),
-      docs: pendingDocs.map(({ id, order, sourcePath }) => ({ id, order, sourcePath })), thinking,
+      docs: pendingDocs.map(({ id, order, sourcePath }) => ({ id, order, sourcePath })), thinking, compare,
       webSearchEnabled, fastEnabled, fastSupported });
     const previous = preparingSends.get(submitOwnerKey);
     if (previous) {
@@ -587,7 +612,8 @@ export function useChatSubmit({
       expanded = pasted.text;
       // Measured on the body: attachment markers are prepended below, and
       // the records count from the end of the message.
-      const textElements = elementsForBody(expanded, pasted.spans);
+      // Behind the command of a research its files stand at the end instead.
+      const textElements = asMessage && pendingImages.length + pendingDocs.length > 0 ? [] : elementsForBody(expanded, pasted.spans);
       // Attached docs are referenced by PATH, never inlined. Electron files
       // use the original native path captured at drop/pick time. Plain-browser
       // files have no source path, so their bytes ride as a document attachment
@@ -619,7 +645,7 @@ export function useChatSubmit({
         enqueueMessage(sessionId, {
           branchId, recording: demonstration, text: pasted.text, textElements, images: pendingImages, docs: pendingDocs,
           thinking, webSearchEnabled, background: bound !== null,
-          serviceTier, request, deliveryError: true,
+          serviceTier, request, deliveryError: true, ...(compare ? { compare } : {}),
           deliveryReason: code === "request_conflict" ? code : request?.outcome === "unanswered" ? "unconfirmed" : undefined,
         });
         submittedAttachments?.release();
@@ -638,6 +664,7 @@ export function useChatSubmit({
         webSearchEnabled,
         serviceTier,
         request: repeats,
+        ...(compare ? { compare } : {}),
         // Native path-only docs have no inline WS attachment payload, but they
         // still belong to this attachment turn for run_active handling.
         hasAttachments: hasSubmittedAttachments,
@@ -664,6 +691,7 @@ export function useChatSubmit({
           if (!preparation.preserveDraft && currentDraft === originalDraft) {
             setComposerInputFor(submitOwnerKey, "");
           }
+          if (compare && submitOwnerKey) closeCompare(submitOwnerKey);
         },
         onReject: ({ code, request, leaving } = {}) => {
           if (code === "session_deleted") {
@@ -684,6 +712,7 @@ export function useChatSubmit({
             return;
           }
           submittedAttachments?.restore();
+          if (compare && submitOwnerKey && !leaving) compareCode()?.openCompare(submitOwnerKey, compare);
           if (!draftOf(submitOwnerKey)) setComposerInputFor(submitOwnerKey, text);
           // Its "Not sent" row, which keeps it beside newer text, ends with the page.
           else if (leaving) addToDraft(submitOwnerKey, text);
@@ -735,6 +764,8 @@ export function useChatSubmit({
       activeChatKey,
     );
     if (!targetSessionId) return;
+    // One message, one Stop: the other models that answer it stop too.
+    void loadCompareCode().then((models) => models.stopComparisonOf(targetSessionId));
     stopSession(targetSessionId, send);
   }
 

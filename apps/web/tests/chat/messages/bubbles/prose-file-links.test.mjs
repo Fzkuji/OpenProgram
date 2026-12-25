@@ -46,10 +46,14 @@ test("a settled reply links the files the worker confirmed, and only those", asy
   assert.deepEqual(asked.sort(), ["/work/repo/notes.md", "exports/plan.pptx", "gone.pdf"], "one question per path-shaped string; app links, commands and code blocks are not asked about");
   const links = [...view.container.querySelectorAll(".md-file-link")];
   assert.deepEqual(links.map(link => link.dataset.filePath), ["/work/repo/exports/plan.pptx", "/work/repo/notes.md"]);
+  assert.deepEqual(links.map(link => link.dataset.fileLine), [undefined, "4"], "the line the link names is kept for the editor");
   assert.ok(links.every(link => !link.hasAttribute("href") && link.getAttribute("role") === "link"));
   assert.equal(links[0].querySelector("code")?.textContent, "exports/plan.pptx", "the code span keeps its look inside the link");
   assert.equal(view.container.querySelector('a[href="/s/s-1#m-2"]')?.className ?? "", "", "a link to a page of the app stays a link");
 
+  links[1].click();
+  assert.deepEqual(globalThis.__opened.at(-1).slice(0, 2), ["/work/repo/notes.md", "s1"]);
+  assert.equal(globalThis.__opened.at(-1)[4], "L4", "the viewer opens at the line");
   links[0].querySelector("code").click();
   assert.deepEqual(globalThis.__opened.at(-1).slice(0, 2), ["/work/repo/exports/plan.pptx", "s1"]);
   await view.unmount();
@@ -195,5 +199,22 @@ test("markdown file:// links normalize to root-relative paths for ProseFileLinks
   const links = [...view.container.querySelectorAll("a.md-file-link")];
   assert.deepEqual(links.map((a) => a.dataset.filePath), ["/work/repo/messages.py", "/work/repo/my dir/writer.py"]);
   assert.ok(links.every((a) => !a.hasAttribute("href")));
+  await view.unmount();
+});
+
+test("a passage's link opens its document at the page, the sheet or the slide", async () => {
+  resetFilePathLookup(async (url) => {
+    const paths = new URL(url, "http://worker").searchParams.getAll("path");
+    return new Response(JSON.stringify({ files: Object.fromEntries(paths.map(p => [p, p])) }));
+  });
+  const view = await render(createElement(ProseFileLinks, { sessionId: "s9", settled: true },
+    createElement("div", { dangerouslySetInnerHTML: { __html: '<span class="md-rendered">'
+      + '<a href="/work/repo/manual.pdf#page=12">manual</a> <a href="/work/repo/costs.xlsx#sheet=Kosten%202026&amp;row=5">costs</a>'
+      + ' <a href="/work/repo/deck.pptx#slide=3">deck</a></span>' } })));
+  await view.act(settle);
+  const opened = [...view.container.querySelectorAll(".md-file-link")].map(link => { link.click(); return globalThis.__opened.at(-1); });
+  assert.deepEqual(opened.map(call => [call[0], call[4]]), [
+    ["/work/repo/manual.pdf", "page=12"], ["/work/repo/costs.xlsx", "sheet=Kosten%202026&row=5"], ["/work/repo/deck.pptx", "slide=3"],
+  ]);
   await view.unmount();
 });

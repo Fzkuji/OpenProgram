@@ -1,4 +1,5 @@
 """Claude plan sign-in from the local settings API."""
+import os
 import time
 
 from fastapi import FastAPI, Request
@@ -10,6 +11,7 @@ from openprogram.interfaces.server.routes.execution import harnesses
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
 from openprogram.runtime.harnesses import models
 from openprogram.runtime.harnesses.claude_code import client, sign_in
+from tests.support.started_command import python_command
 
 URL = "/api/harnesses/claude-code/sign-in"
 
@@ -20,14 +22,12 @@ def host(monkeypatch, tmp_path):
         if request.headers.get("x-test-owner") != "yes":
             raise ProjectionAccessError("owner authentication required")
 
-    binary = tmp_path / "claude"
-    binary.write_text(
-        "#!/bin/sh\n"
-        "[ \"$*\" = 'auth login --claudeai' ] || exit 2\n"
-        "[ -z \"${CLAUDECODE:-}\" ] || exit 3\n"
-        "printf '%s' \"$*\" > \"$CLAUDE_CONFIG_DIR/ran\"\n"
-    )
-    binary.chmod(0o755)
+    binary = python_command(tmp_path, "claude", (
+        "import os, pathlib, sys\n"
+        "said = ' '.join(sys.argv[1:])\n"
+        "if said != 'auth login --claudeai': sys.exit(2)\n"
+        "if os.environ.get('CLAUDECODE'): sys.exit(3)\n"
+        "pathlib.Path(os.environ['CLAUDE_CONFIG_DIR'], 'ran').write_text(said)\n"))
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("OPENPROGRAM_CLAUDE_BINARY", str(binary))
@@ -54,17 +54,17 @@ def test_owner_signs_in_using_the_installed_cli(host):
 
 def test_sign_in_uses_the_harness_command_launcher(host, monkeypatch):
     app, ran, _frames = host
-    launched = []
+    launched, command = [], client.command
 
     def launcher(binary):
         launched.append(binary)
-        return ["/bin/sh", binary]
+        return command(binary)
 
     monkeypatch.setattr(client, "command", launcher)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345)) as web:
         response = web.post(URL, headers={"x-test-owner": "yes"})
     assert response.status_code == 200
-    assert launched == [str(ran.with_name("claude"))]
+    assert launched == [os.environ["OPENPROGRAM_CLAUDE_BINARY"]]
 
 
 @pytest.mark.parametrize(("address", "headers"), [
@@ -95,13 +95,12 @@ def test_missing_cli_is_reported(host, monkeypatch):
 
 def test_timed_out_login_stops_the_cli_child(host, monkeypatch):
     app, ran, frames = host
-    binary = ran.with_name("claude")
-    binary.write_text(
-        '#!/bin/sh\n'
-        'touch "$CLAUDE_CONFIG_DIR/started"\n'
-        '(sleep 4; touch "$CLAUDE_CONFIG_DIR/ran") &\n'
-        'wait\n'
-    )
+    late = "import pathlib, sys, time; time.sleep(4); pathlib.Path(sys.argv[1], 'ran').touch()"
+    python_command(ran.parent, "claude", (
+        "import os, pathlib, subprocess, sys\n"
+        "folder = os.environ['CLAUDE_CONFIG_DIR']\n"
+        "pathlib.Path(folder, 'started').touch()\n"
+        f"subprocess.run([sys.executable, '-c', {late!r}, folder])\n"))
     # generous against a loaded machine: the shell must start inside the
     # timeout, and the child it left must be gone before it would write
     monkeypatch.setattr(sign_in, "SIGN_IN_TIMEOUT_SECONDS", 2.5)

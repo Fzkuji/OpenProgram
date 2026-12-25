@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,10 +115,11 @@ def test_one_unreadable_agent_file_leaves_the_others(tmp_path):
 
 def test_plugin_commands_and_output_styles_are_read_the_same_way(tmp_path):
     from openprogram.extensions.plugins import loader
-    from openprogram.state.user import output_style
+    from openprogram.state import output_style
 
     _files(tmp_path)
-    assert {row["name"]: row["prompt"] for row in loader._md_commands(tmp_path)} == dict.fromkeys(ENCODINGS, RULE)
+    plugin = SimpleNamespace(name="p", manifest=SimpleNamespace(root=tmp_path))
+    assert {row["name"]: row["prompt"] for row in loader._md_commands(plugin, ".")} == dict.fromkeys(ENCODINGS, RULE)
     assert {path.stem: output_style._body(text) for path, text in output_style._style_files(tmp_path)} \
         == dict.fromkeys(ENCODINGS, RULE)
 

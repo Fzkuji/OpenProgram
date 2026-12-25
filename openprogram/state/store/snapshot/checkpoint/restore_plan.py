@@ -2,19 +2,22 @@
 from __future__ import annotations
 
 import os
+import stat
 import time
 from pathlib import Path
 
-from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
-from .paths import one_row_per_file, path_key
+from .paths import is_elsewhere, one_row_per_file, path_key
 from .prompt_checkpoints import PromptCheckpoints, writers_after
 from .store import text_lines
 
 STATS_BUDGET_SECONDS = 3.0
 STATS_MAX_BYTES = 1024 * 1024
+#: Contents of snapshots a plan reads to count lines.
+STATS_MAX_TOTAL = 16 * STATS_MAX_BYTES
 # Facts a target carries for planning; a restore does not act on them.
-_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "root", "folder_modes"}
+_PLANNING_KEYS = {"captured_sequence", "changed_since_edit", "folder_modes", "permissions", "root"}
 
 
 def written_by_another_session(path: str, session: str, origin: dict, since: int) -> bool:
@@ -84,13 +87,16 @@ def first_writes(records: list[dict]) -> dict[str, int]:
     return {path: sequence for path, sequence in first.items() if path not in unknown}
 
 
-def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | None:
+def _line_counts(current: dict, target: dict, path: str, contents: dict[str, bytes]) -> tuple[int, int] | None:
     import difflib
 
     def read(state: dict, source: str | None) -> list[str] | None:
         if state.get("kind") in {"absent", "mesh_absent"}:
             return []
-        if not source or str(source).startswith("mesh://"):
+        if state is target and target.get("snapshot"):
+            data = contents.get(str(target.get("digest")))
+            return None if data is None or b"\0" in data else text_lines(data)
+        if not source or is_elsewhere(source):
             return None
         source = filesystem_path(source)
         if int(state.get("size") or os.path.getsize(source)) > STATS_MAX_BYTES:
@@ -117,6 +123,26 @@ def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | No
     return additions, deletions
 
 
+def _in_the_way(path: str) -> dict | None:
+    """What has the place of the file at ``path`` or of one of its folders: ``{"blocker", "blocker_kind"}``.
+
+    A restore does not follow a link, and it removes nothing that it has no
+    record of, so only the user can move that away.
+    """
+    target = Path(path)
+    for place in (*reversed(target.parents), target):
+        try:
+            info = os.lstat(filesystem_path(place))
+        except OSError:
+            return None
+        folder = stat.S_ISDIR(info.st_mode)
+        if is_link_metadata(info):
+            return {"blocker": str(place), "blocker_kind": "link"}
+        if folder == (place == target):
+            return {"blocker": str(place), "blocker_kind": "folder" if folder else "file"}
+    return None
+
+
 def build_restore_plan(
     journal,
     targets: dict[str, dict],
@@ -124,18 +150,22 @@ def build_restore_plan(
     capture_current: bool,
     with_stats: bool = True,
     turn_ids_by_path: dict[str, list[str]] | None = None,
+    contents: dict[str, bytes] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Return ``(actions, rows)``.
 
     Rows name what a rewind does to each file: ``restore``, ``delete`` or
-    ``skip`` with a reason. A target's ``captured_sequence`` says when it was
+    ``skip`` with a reason; for ``in_the_way`` also ``blocker``, the path of a
+    link, file or folder that has the place, and ``blocker_kind``. A target's ``captured_sequence`` says when it was
     read, so writes by other sessions after that point are left alone; its
-    ``changed_since_edit`` flag marks a file that no longer matches the journal;
+    ``changed_since_edit`` flag marks a file that no longer matches the journal,
+    ``permissions`` one whose permission bits the turns changed;
     ``root`` is the folder below which folders that are gone are made again, with
     the access rights in ``folder_modes``.
     Actions are the transaction's input, one for every
     non-skipped row. With ``capture_current`` the present content is saved so
     the transaction can roll back; without it this function writes nothing.
+    ``contents`` are those of targets stored in snapshots, by digest, for the line counts.
     """
     checkpoints = PromptCheckpoints(journal.session_dir)
     session = journal.session_dir.name
@@ -146,14 +176,15 @@ def build_restore_plan(
     paths_turns = turn_ids_by_path or {}
 
     def skip(path: str, reason: str) -> None:
+        blocker = _in_the_way(path) if reason == "unsafe_path" and not is_elsewhere(path) else None
         rows.append({
-            "path": path, "action": "skip", "reason": reason,
-            "additions": 0, "deletions": 0, "turn_ids": paths_turns.get(path, []),
+            "path": path, "action": "skip", "reason": "in_the_way" if blocker else reason,
+            "additions": 0, "deletions": 0, "turn_ids": paths_turns.get(path, []), **(blocker or {}),
         })
 
     for path in sorted(targets):
         target = targets[path]
-        is_mesh = str(path).startswith("mesh://") or target.get("kind") in {"mesh_file", "mesh_absent"}
+        is_mesh = is_elsewhere(path) or target.get("kind") in {"mesh_file", "mesh_absent"}
         current = journal._inspect_state(path)
         kind = current.get("kind")
         target_kind = target.get("kind")
@@ -166,7 +197,8 @@ def build_restore_plan(
         if kind not in {"regular", "absent", "mesh_file", "mesh_absent"}:
             skip(path, "unsafe_path")
             continue
-        if journal._state_matches(current, target):
+        if journal._state_matches(current, target) and not (
+                target.get("permissions") and current.get("mode") != target.get("mode")):
             continue
         if written_by_another_session(path, session, origin, int(target.get("captured_sequence") or 0)):
             skip(path, "other_session")
@@ -228,7 +260,7 @@ def build_restore_plan(
         })
         counts = None
         if with_stats and not is_mesh and time.monotonic() < deadline:
-            counts = _line_counts(current, target, path)
+            counts = _line_counts(current, target, path, contents or {})
         rows.append({
             "path": path,
             "action": "delete" if target_kind in {"absent", "mesh_absent"} else "restore",

@@ -1,6 +1,6 @@
 // Keyboard tab switching, as in a browser: Cmd+1…8 picks the strip entry at
 // that position, Cmd+9 the last one, Cmd+Shift+[ / ] the previous / next one
-// (wrapping), Cmd+Shift+T reopens the last closed tab, Cmd+, opens Settings. A split is one strip
+// (wrapping), Cmd+Shift+T reopens the last closed tab or window, Cmd+, opens Settings. A split is one strip
 // entry and lands on its focused pane. Cmd+Option+U switches the sidebar list
 // to Activity and back, as Codex's sidebar bell does. Those are the defaults:
 // the keys come from the shortcut table (lib/keybindings), and the person can
@@ -15,7 +15,9 @@ type Strip = Pick<CenterTabsState, "tabs" | "groups" | "activeId">;
 
 export type TabShortcut =
   | { action: "new-chat" }
+  | { action: "new-private-chat" }
   | { action: "reopen-tab" }
+  | { action: "small-window" }
   | { action: "open-settings" }
   | { action: "toggle-activity" }
   | { action: "next-tab" }
@@ -57,7 +59,9 @@ export function tabForShortcut(s: Strip, shortcut: TabShortcut): string | null {
 /** The shared table's action for each tab shortcut. */
 export const TAB_SHORTCUT_ACTIONS: Readonly<Record<string, TabShortcut>> = {
   "app.newChat": { action: "new-chat" },
+  "app.newPrivateChat": { action: "new-private-chat" },
   "tabs.reopen": { action: "reopen-tab" },
+  "tabs.smallWindow": { action: "small-window" },
   "app.openSettings": { action: "open-settings" },
   "app.toggleActivity": { action: "toggle-activity" },
   "tabs.next": { action: "next-tab" },

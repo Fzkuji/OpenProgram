@@ -17,6 +17,29 @@ def _ensure_default_agent():
     return ensure_default_agent()
 
 
+def run_view_section() -> int:
+    """Ask what OpenProgram is mainly for; the answer picks the simple or the full view."""
+    from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
+    from openprogram.state.settings import set_setting, setting_value
+
+    options = {
+        "Everyday tasks: writing, files, research": "simple",
+        "Writing code": "full",
+        "Both": "full",
+    }
+    current = next(label for label, view in options.items() if view == setting_value("interface.view"))
+    picked = _choose_one("What do you mainly use OpenProgram for?", list(options), current)
+    if picked is None:
+        print("Cancelled.")
+        return 1
+    result = set_setting("interface.view", options[picked])
+    if result.get("error"):
+        print(f"Not saved: {result['error']}")
+        return 1
+    print(f"View: {result['value']}. Change it any time with /simple-view or in Settings > General.")
+    return 0
+
+
 def run_providers_section() -> int:
     """Provider setup — always interactive. Imports CLI logins, OAuth, or
     pasted API keys. QuickStart can't skip — at least one provider required.
@@ -304,8 +327,6 @@ def run_tts_section() -> int:
         "none",
         "openai",
         "elevenlabs",
-        "edge-tts",
-        "playht",
     ]
     picked = _choose_one("TTS provider:", providers, cur_prov)
     if picked is None:
@@ -314,11 +335,10 @@ def run_tts_section() -> int:
 
     entry: dict[str, Any] = {"provider": picked}
     prompted_key: tuple[str, str] | None = None
-    if picked in ("openai", "elevenlabs", "playht"):
+    if picked in ("openai", "elevenlabs"):
         env_map = {
             "openai": "OPENAI_API_KEY",
             "elevenlabs": "ELEVENLABS_API_KEY",
-            "playht": "PLAYHT_API_KEY",
         }
         entry["api_key_env"] = env_map[picked]
         from openprogram.models.auth.services import key_for_env_var
@@ -337,6 +357,6 @@ def run_tts_section() -> int:
     update_config(update)
     print(f"TTS: {picked}")
     if picked != "none":
-        print("[info] Runtime hookup for spoken replies is not wired yet; "
-              "the choice is stored for when it lands.")
+        print("The terminal's plain chat reads each reply aloud with it. In the App and the browser, the speaker "
+              "button under a reply does.")
     return 0

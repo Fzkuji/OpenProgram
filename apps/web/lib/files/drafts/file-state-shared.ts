@@ -5,6 +5,8 @@ export interface Project {
   name: string;
   path: string;
   is_default: boolean;
+  /** The machine its folder is on; absent or "local" for this computer. */
+  machine_id?: string | null;
 }
 
 const FILE_OWNER_KEYS = [

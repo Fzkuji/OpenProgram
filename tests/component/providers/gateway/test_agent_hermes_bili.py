@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from .conftest import HERMES_FOLDER
+
 MODELS = [{"id": "deepseek/pro", "name": "Pro", "provider": "deepseek"}]
 
 
@@ -15,6 +17,7 @@ MODELS = [{"id": "deepseek/pro", "name": "Pro", "provider": "deepseek"}]
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     for name in ("HERMES_HOME", "LOCALAPPDATA", "APPDATA"):
         monkeypatch.delenv(name, raising=False)
     from openprogram.models.gateway import address, agents, conversion
@@ -40,7 +43,7 @@ def test_bili_lane() -> None:
 def test_a_lane_to_an_old_port_follows_the_gateway(home) -> None:
     from openprogram.models.gateway.agents import engine, hermes
     folder, port = home
-    path = folder / ".hermes" / "config.yaml"
+    path = folder / HERMES_FOLDER / "config.yaml"
     path.parent.mkdir(parents=True)
     path.write_text("model:\n  default: kimi\n  provider: moonshot\n")
     engine.connect("hermes", {"model": "deepseek/pro"})

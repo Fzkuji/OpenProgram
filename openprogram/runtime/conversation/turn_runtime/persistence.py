@@ -75,6 +75,10 @@ def persist_assistant_message(
     external = usage.get("external_provider")
     if external:
         provider_id = external
+    switch = getattr(req, "model_switch", None) if not external else None
+    if switch:
+        # The row names the model that answered, not the one that failed.
+        provider_id, model_id = switch["answered"].split("/", 1)
     has_usage = bool(usage.get("input_tokens") or usage.get("output_tokens"))
     # Fallback for Anthropic-family models when the upstream proxy
     # (meridian / claude-max-api-proxy) doesn't forward usage chunks. Hit
@@ -143,6 +147,12 @@ def persist_assistant_message(
         # "Switched to Work: Personal hit its rate limit": the chat's line
         # over this reply, still there after a reload.
         assistant_msg["credential_notices"] = list(usage["credential_notices"])
+    # A chosen model that failed in one round and wrote the reply in a later one is not among those passed over.
+    if switch and (passed := [item for item in switch["tried"] if item["model"] != switch["answered"]]):
+        assistant_msg["model_switch"] = passed
+    if not external and (choice := getattr(req, "auto_choice", None)):
+        from openprogram.models.listing.auto_model import answered_choice
+        assistant_msg["auto_choice"] = answered_choice(choice, switch["answered"] if switch else None)
     if external or usage.get("service_tiers"):
         assistant_msg["usage"] = {k: v for k, v in usage.items() if k != "credential_notices"}
     if req.structured_output_mode is not None:

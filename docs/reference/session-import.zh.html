@@ -1,5 +1,5 @@
 <title>会话导入</title>
-<meta name="description" content="把 Claude Code 和 Codex 的对话导入 OpenProgram；再次导入只添加新内容。">
+<meta name="description" content="把其他应用的对话、MCP 服务器、技能、插件、hook、指令、记忆和设置导入 OpenProgram；可以预览、更新和撤销导入。">
 <h1>会话导入</h1>
 
 <figure>
@@ -21,12 +21,28 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">入口</th><th scope="col">操作</th></tr></thead>
 <tbody>
-<tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入对话</strong>：每个 agent 一个列表，每行有<strong>导入</strong>或<strong>更新</strong></td></tr>
+<tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入</strong>：每个 Agent 一个列表，每行有<strong>导入</strong>或<strong>更新</strong></td></tr>
 <tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions import</code><span class="arg"><code translate="no">--from all|claude-code|codex</code>，默认 <code translate="no">all</code></span><span class="arg"><code translate="no">--since DAYS</code></span><span class="arg"><code translate="no">--dry-run</code>：按导入时的判断显示会新建或追加的对话，不导入</span><span class="arg"><code translate="no">--list</code>：找到的所有对话及其状态</span><span class="arg"><code translate="no">PATH ...</code>：只导入这些对话文件</span></td></tr>
 <tr><th scope="row">HTTP</th><td><code translate="no">GET /api/sessions/import/candidates</code>、<code translate="no">POST /api/sessions/import</code></td></tr>
 </tbody>
 </table>
 <p class="note">设置了 <code translate="no">$CLAUDE_CONFIG_DIR</code> 时从那里读 Claude Code，设置了 <code translate="no">$CODEX_HOME</code> 时从那里读 Codex。</p>
+
+<h2 id="acp">ACP Agent 的对话</h2>
+<p>OpenCode、GitHub Copilot CLI、Goose、Grok Build、Pi 和<a href="../models/third-party-harnesses.zh.html">你添加的 Agent </a>自己列出并重放它们的对话；OpenProgram 不读取它们的文件。只有你要求时才启动 Agent，不向模型发送任何内容。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入</strong>：在该 Agent 旁选<strong>查找对话</strong>，再选某一行的<strong>导入</strong>或<strong>导入新对话</strong>。<strong>停止</strong>会结束较长的导入，已导入的保留</td></tr>
+<tr><th scope="row">终端聊天</th><td><code translate="no">/harness import opencode</code>：列出新对话<span class="arg"><code translate="no">/harness import opencode all</code>，或会话 ID：导入它们</span></td></tr>
+<tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions import --from opencode</code><span class="arg"><code translate="no">--list</code>、<code translate="no">--dry-run</code>、<code translate="no">--since DAYS</code> 与上面相同</span><span class="arg"><code translate="no">ID ...</code>：只导入该 Agent 的这些会话</span></td></tr>
+<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/harnesses/{id}/sessions</code>、<code translate="no">POST /api/harnesses/{id}/sessions/import</code>，仅限所有者</td></tr>
+<tr><th scope="row">不提供此功能的 Agent</th><td>Agent 需要支持 Agent Client Protocol 的 <code translate="no">session/list</code> 和 <code translate="no">session/load</code>。不支持的 Agent 会在查找时说明</td></tr>
+<tr><th scope="row">时间</th><td>协议不提供每条消息的时间，所以所有消息都显示对话最后活动的时间</td></tr>
+<tr><th scope="row">不提供时间的 Agent</th><td>只有读取后才知道对话是否有新内容。这类对话列为 <code translate="no">unchecked</code>；选<strong>更新</strong>，或在终端执行同一导入命令，会重新读取它并添加新内容</td></tr>
+<tr><th scope="row">从 OpenProgram 启动的会话</th><td>在这里的对话中运行过的会话显示为已导入</td></tr>
+</tbody>
+</table>
 
 <h2>导入哪些内容</h2>
 <table class="stack fixed">
@@ -55,8 +71,53 @@
 </tbody>
 </table>
 
+<h2 id="setup">其他应用的配置</h2>
+<p>一次导入 Claude Code、Claude Desktop、Codex、Cursor、Antigravity 和 Hermes 的 MCP 服务器、技能、命令、插件、hook、指令、记忆和设置，以及你的项目文件夹里供它们使用的内容。只复制，其他应用的文件只读取、不改动。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">入口</th><th scope="col">操作</th></tr></thead>
+<tbody>
+<tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入</strong> › <strong>其他应用的配置</strong>：新内容和有改动的内容默认勾选；展开应用或项目逐项选择，用<strong>预览</strong>查看一项的内容，再点<strong>导入所选</strong>。该应用中尚未导入的对话也可以在这里勾选。下面的<strong>导入记录</strong>列出最近 20 次导入，每次都可以<strong>撤销</strong></td></tr>
+<tr><th scope="row">CLI</th><td><code translate="no">openprogram import</code>：列出内容、询问、复制<span class="arg"><code translate="no">--from claude-code|claude-desktop|codex|cursor|antigravity|hermes|projects</code></span><span class="arg"><code translate="no">--only mcp|skill|command|plugin|hook|instructions|rule_file|memory|setting</code></span><span class="arg"><code translate="no">--list</code>、<code translate="no">--yes</code>、<code translate="no">--json</code></span><span class="arg"><code translate="no">--with-secrets</code></span><span class="arg"><code translate="no">ID ...</code>：只导入这些项</span><span class="arg"><code translate="no">--show ID</code>：一项会带入的内容，更新时显示差异</span><span class="arg"><code translate="no">--history</code>、<code translate="no">--undo [IMPORT]</code>：不写时撤销最近一次导入</span></td></tr>
+<tr><th scope="row">终端聊天</th><td><code translate="no">/import</code>：新内容已勾选；只有选择复制时才复制密钥</td></tr>
+<tr><th scope="row">任意对话</th><td><code translate="no">/import all</code>、<code translate="no">/import claude-code</code>、<code translate="no">/import history</code>、<code translate="no">/import undo</code>：导入默认勾选的内容，不含密钥</td></tr>
+<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/app-import</code>、<code translate="no">POST /api/app-import</code>、<code translate="no">POST /api/app-import/preview</code>、<code translate="no">GET /api/app-import/history</code>、<code translate="no">POST /api/app-import/undo</code>，仅限所有者</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">部分</th><th scope="col">读取位置</th><th scope="col">存放位置</th></tr></thead>
+<tbody>
+<tr><th scope="row">MCP 服务器</th><td><code translate="no">~/.claude.json</code>、<code translate="no">claude_desktop_config.json</code> 和 Claude Desktop 中安装的扩展、<code translate="no">~/.codex/config.toml</code>、<code translate="no">~/.cursor/mcp.json</code>、Antigravity 的 <code translate="no">mcp_config.json</code>、Hermes 的 <code translate="no">config.yaml</code></td><td>MCP 页面。没有密钥的远程服务器以 OAuth 登录方式添加：要求登录的服务器在导入后显示<strong>登录</strong>按钮</td></tr>
+<tr><th scope="row">技能</th><td>各应用的 <code translate="no">skills</code> 文件夹、<code translate="no">~/.agents/skills</code></td><td><code translate="no">~/.openprogram/skills</code></td></tr>
+<tr><th scope="row">命令</th><td><code translate="no">~/.claude/commands</code>、<code translate="no">~/.codex/prompts</code>、<code translate="no">~/.cursor/commands</code>、Antigravity 的全局工作流</td><td><code translate="no">~/.openprogram/commands</code></td></tr>
+<tr><th scope="row">插件</th><td>Claude Code（先取用户级安装）和 Codex 已安装的插件</td><td>一个已安装的<a href="../capabilities/plugins.zh.html">插件</a>，包含它的技能、命令、Agent、hook 和服务器。原来停用的在这里也停用，原来启用的在这里的信任级别为 <a href="../capabilities/plugins.zh.html"><code translate="no">verified</code></a>。会运行程序的默认不勾选</td></tr>
+<tr><th scope="row">Hook</th><td><code translate="no">~/.claude/settings.json</code> 中的 <code translate="no">hooks</code>、<code translate="no">~/.codex/hooks.json</code> 和 <code translate="no">config.toml</code>、<code translate="no">~/.cursor/hooks.json</code></td><td><a href="../capabilities/hooks.zh.html">设置 › Hook</a>，保留适用的工具和条件。默认不勾选：hook 会在每个对话中运行程序</td></tr>
+<tr><th scope="row">指令</th><td><code translate="no">~/.claude/CLAUDE.md</code> 及其规则、<code translate="no">~/.codex/AGENTS.md</code>、Cursor 的 User Rules、<code translate="no">~/.gemini/GEMINI.md</code>、Hermes 的 <code translate="no">SOUL.md</code>（默认不勾选）</td><td>各占 <a href="../capabilities/agents-md.zh.html"><code translate="no">~/.openprogram/AGENTS.md</code></a> 中一个带标记的块</td></tr>
+<tr><th scope="row">记忆</th><td>Claude Code 各项目的笔记、<code translate="no">~/.codex/memories</code>、Antigravity 的知识摘要、Hermes 的 <code translate="no">MEMORY.md</code> 和 <code translate="no">USER.md</code></td><td>文件夹在这里是项目时存入该项目的<a href="../capabilities/memory.zh.html">记忆</a>，否则存入个人记忆</td></tr>
+<tr><th scope="row">设置</th><td>Claude Code 的输出风格和当前风格、Vim 模式（Cursor CLI 也支持）、权限规则和权限模式、模型；Codex 的 <code translate="no">rules/*.rules</code> 和模型</td><td>含义相同的设置。无需询问即可运行的规则和权限模式默认不勾选。模型在这里已启用时才列出</td></tr>
+<tr><th scope="row">项目文件夹</th><td><code translate="no">.mcp.json</code>、<code translate="no">.cursor/mcp.json</code>、<code translate="no">.codex/config.toml</code> 中的服务器，以及 Claude Code 中只用于某个文件夹的服务器；<a href="../capabilities/agents-md.zh.html#rule-files">规则文件</a></td><td>只用于该项目，默认不勾选：它们可能由其他人写入</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">密钥或令牌</th><td>只列出名称，不显示值，勾选后才复制（<code translate="no">--with-secrets</code>）。不复制时，服务器以停用状态添加，文本中标为 <code translate="no">[secret removed]</code>。记忆从不带入密钥</td></tr>
+<tr><th scope="row">变量在这台电脑上没有值</th><td>列出名称；服务器以停用状态添加。Claude Desktop 为扩展加密保存的值也是如此</td></tr>
+<tr><th scope="row">名称已被另一项占用</th><td>保留你的那一项；副本以 <code translate="no">name-claude-code</code> 添加</td></tr>
+<tr><th scope="row">OpenProgram 自己使用这个名称，或列表中另一项已使用</th><td>Codex 中名为 <code translate="no">/review</code> 的命令或技能以 <code translate="no">/review-codex</code> 添加，因为 <code translate="no">/review</code> 运行的是 OpenProgram 自己的命令。插件中的命令或技能改为 <code translate="no">/plugin:review</code>，与这里的 Agent 同名的 Agent 改称 <code translate="no">plugin-name</code>。导入前列表显示新名称，导入后在导入结果和<strong>导入记录</strong>中显示</td></tr>
+<tr><th scope="row">无法查找其他应用的内容</th><td>页面和终端中的 <code translate="no">/import</code> 会说明原因，并提供<strong>重试</strong></td></tr>
+<tr><th scope="row">以前导入过</th><td>显示为已在这里，你修改过副本时也一样。新增的记忆单独列出</td></tr>
+<tr><th scope="row">之后在原应用中有改动</th><td>作为同一副本的<strong>更新</strong>列出：技能、命令、输出风格、插件、hook、服务器和指令。服务器保留你在这里设置的值、登录和启用状态。你修改过的副本默认不勾选</td></tr>
+<tr><th scope="row">在这里移除过，或撤销了那次导入</th><td>再次列出，默认不勾选</td></tr>
+<tr><th scope="row">撤销</th><td>移除这次导入添加的内容，恢复它替换的内容，并删除它带入的对话。之后在这里改动过的内容会保留，并列出名称；自己加了 <code translate="no">.git</code> 仓库的技能或插件也会保留</td></tr>
+<tr><th scope="row">导入过程中 OpenProgram 停止</th><td>已复制的内容列在<strong>导入记录</strong>中，可以撤销；再次导入即可补齐其余内容</td></tr>
+<tr><th scope="row">设置已有其他值</th><td>默认不勾选，并显示当前值</td></tr>
+</tbody>
+</table>
+<p class="note">只计数、不列出：使用 OpenProgram 没有的事件的 hook，例如 Claude Code 的 <code translate="no">SessionEnd</code> 或 Cursor 中关于输入建议的事件，以及类型为 <code translate="no">agent</code> 或 <code translate="no">mcp_tool</code> 的 hook；在这里会放行更多操作的权限规则。</p>
+<p class="note">不读取：快捷键，两边的操作不同；项目的 <code translate="no">.claude/settings.json</code> 中的 hook，它们会对打开该仓库的任何人运行；应用保存在云端的记忆。项目的 <code translate="no">AGENTS.md</code> 或 <code translate="no">CLAUDE.md</code> 和 <code translate="no">.claude/agents</code> 里的子 Agent 在<a href="../capabilities/folder-trust.zh.html">你信任它们</a>之后，会在原位置直接读取；与内置 Agent 同名的用它的 id 调用，例如 <code translate="no">md:explorer</code>。</p>
+
 <h2>其他 App 里的对话</h2>
-<p>Codex App 和 Codex CLI、Claude App 的 Code 标签页、DeepSeek Harness、Antigravity（App 和 <code translate="no">agy</code>）、Cursor（编辑器里的智能体对话和 <code translate="no">cursor-agent</code>）、Hermes Agent 里的对话不用导入。</p>
+<p>Codex App 和 Codex CLI、Claude App 的 Code 标签页、DeepSeek Harness、Antigravity（App 和 <code translate="no">agy</code>）、Cursor（编辑器里的 Agent 对话和 <code translate="no">cursor-agent</code>）、Hermes Agent 里的对话不用导入。</p>
 <p>它们自己出现在侧边栏和历史页里（“来源”筛选可只看一个 App）。Codex 的对话行尾带 Codex 标。</p>
 <p>启用“同步其他应用里的对话”后，OpenProgram 跟踪本机应用的记录文件，每秒检查近期活跃的文件，每分钟核对一次列表。文件写入、应用忙碌或重新扫描都可能导致延迟。</p>
 <p>外部应用归档或删除的对话在这里会归档。Codex 压缩记录文件不会归档对话。“归档时同步外部 Harness 对话”单独控制反向同步，支持 Codex、Claude Desktop 的 Code 标签页、Antigravity App 和 DeepSeek Harness 桌面版。关闭前一个开关不会关闭后一个。</p>

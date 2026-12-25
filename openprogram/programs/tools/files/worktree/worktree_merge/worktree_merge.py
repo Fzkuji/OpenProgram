@@ -6,6 +6,7 @@ from openprogram.programs.tools.files.worktree.shared import (
     _current_session_id,
     clear_binding_if_no_active,
 )
+from openprogram.state.worktree import results
 from openprogram.state.worktree.manager import WorktreeError, get_manager
 
 
@@ -13,7 +14,8 @@ from openprogram.state.worktree.manager import WorktreeError, get_manager
     name="worktree_merge",
     description=(
         "Merge a worktree's branch back into its source repo and "
-        "remove the worktree directory. The worktree must be clean "
+        "remove the worktree directory; files Git ignores in it are not "
+        "merged and go to the trash. The worktree must be clean "
         "(no uncommitted / untracked changes) — if dirty, use bash "
         "to commit / stash first.\n"
         "\n"
@@ -58,4 +60,5 @@ def worktree_merge(
         f"[worktree_merge] id={wt.id} merged_into={wt.source_repo} "
         f"strategy={strategy} files_changed={wt.files_changed} "
         f"merge_sha={wt.merge_sha or 'n/a'}"
+        + (f"\n{said}" if (said := results.told(wt)) else "")
     )

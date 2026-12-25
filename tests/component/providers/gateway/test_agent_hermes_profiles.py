@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from .conftest import HERMES_FOLDER
+
 MODELS = [
     {"id": "deepseek/pro", "name": "Pro", "provider": "deepseek"},
     {"id": "deepseek/flash", "name": "flash", "provider": "deepseek"},
@@ -18,6 +20,7 @@ MODELS = [
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     for name in ("HERMES_HOME", "LOCALAPPDATA", "APPDATA"):
         monkeypatch.delenv(name, raising=False)
     from openprogram.models.gateway import address, agents, conversion
@@ -42,7 +45,7 @@ def load(path: Path) -> dict:
 
 def test_rows(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import base, hermes
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     write(root / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
     write(root / "profiles" / "coder" / "config.yaml", "model:\n  default: gpt-9\n")
     write(root / "profiles" / "coder" / "profile.yaml", "display_name: Coder Bot\n")
@@ -58,7 +61,7 @@ def test_rows(home, monkeypatch) -> None:
 
 def test_a_row_alone(home) -> None:
     from openprogram.models.gateway.agents import engine
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     main = write(root / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
     coder = write(root / "profiles" / "coder" / "config.yaml", "model:\n  default: gpt-9\n  provider: openai\n")
     before = coder.read_text()
@@ -74,7 +77,7 @@ def test_a_row_alone(home) -> None:
 def test_a_row_beside_hermes(home) -> None:
     from openprogram.models.gateway import stash
     from openprogram.models.gateway.agents import engine
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     main = write(root / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
     coder = write(root / "profiles" / "coder" / "config.yaml", "model:\n  default: gpt-9\n  provider: openai\n")
     before = coder.read_text()
@@ -100,7 +103,7 @@ def test_a_row_beside_hermes(home) -> None:
 
 def test_hermes_off_leaves_the_row(home) -> None:
     from openprogram.models.gateway.agents import engine
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     write(root / "config.yaml", "model:\n  default: kimi-k3\n  provider: moonshot\n")
     coder = write(root / "profiles" / "coder" / "config.yaml", "model:\n  default: gpt-9\n  provider: openai\n")
     before = coder.read_text()
@@ -115,7 +118,7 @@ def test_hermes_off_leaves_the_row(home) -> None:
 
 def test_row_notice_after_disconnect(home, monkeypatch) -> None:
     from openprogram.models.gateway.agents import find, running
-    root = home / ".hermes"
+    root = home / HERMES_FOLDER
     write(root / "config.yaml", "model:\n  default: x\n")
     write(root / "profiles" / "coder" / "config.yaml", "model:\n  default: y\n")
     monkeypatch.setattr(running, "any_running", lambda *patterns: True)

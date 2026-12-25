@@ -1,4 +1,4 @@
-const { copyNavigationFields, copyPageHistory } = require("./tab-transfer/page-history.js");
+const { copyNavigationFields, copyPageHistory, copyTerminalFields } = require("./tab-transfer/page-history.js");
 const { Buffer } = require("buffer");
 
 function isPlainObject(value) {
@@ -150,6 +150,7 @@ function validateTransferPayload(ctx, value) {
         boundedString(tab[field], `tab.${field}`, 16 * 1024);
         if (tab[field] !== undefined) normalized[field] = tab[field];
       }
+      copyTerminalFields(tab, normalized, boundedString);
     }
     copyNavigationFields(tab, normalized, boundedString);
     copyPageHistory(tab, normalized, page => {
@@ -160,6 +161,7 @@ function validateTransferPayload(ctx, value) {
           throw new TypeError("Invalid builtin history page");
         }
         const result = { id: page.id, kind: page.kind, title: page.title ?? "", page: page.page };
+        copyTerminalFields(page, result, boundedString);
         copyNavigationFields(page, result, boundedString);
         return result;
       }

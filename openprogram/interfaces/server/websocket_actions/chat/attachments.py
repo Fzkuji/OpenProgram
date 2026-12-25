@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import asyncio
 
+from openprogram.host._platform.disk_space import is_disk_full
+
 from .message_input import MessageRefused
 
 _log = logging.getLogger(__name__)
@@ -18,6 +20,9 @@ def _keep(session_id: str, raw: bytes, name: str, media_type: str | None = None)
     try:
         return hold(default_db()._session_dir(session_id), raw, name=name, type=media_type, attached=True)
     except (OSError, StoreError) as exc:
+        from openprogram.state import disk_room
+        if is_disk_full(exc):
+            raise MessageRefused(disk_room.CODE, f"The disk is full, so {name} cannot be saved") from exc
         raise MessageRefused("attachment_refused", f"Cannot save attachment: {name}") from exc
 
 
@@ -195,7 +200,7 @@ def _attachment_name(d: dict, index: int) -> str:
     return f"{stem}-{index}{ext}"
 
 
-def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
+def _persist_attachments(session_id: str, incoming: list, text: str, *, named_here: bool = True) -> str:
     """Keep base64 attachments in the conversation's ``files/``, so the agent's
     own file tools (``pdf`` / ``read`` / ``bash``) can reach them, and rewrite
     (or append) the ``[attachment: name (type, KB)]`` mention in ``text`` to
@@ -212,6 +217,9 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
     (Files that already live on disk, ``@``-mentions and typed paths, do not
     come here: the frontend emits the absolute path directly, no copy. See
     ``at-mention.ts`` / ``/api/file-resolve``.)
+
+    Without ``named_here`` the files that ``text`` only names stay unread
+    (``files_of_this_computer``).
 
     A save failure rejects the send so the composer can retain the draft.
     """
@@ -251,14 +259,70 @@ def _persist_attachments(session_id: str, incoming: list, text: str) -> str:
                                    source_path=source_path,
                                    saved_version=d.get("type") == "image")
 
-    return new_text
+    return files_of_this_computer(session_id, new_text) if named_here else new_text
+
+
+def files_of_this_computer(session_id: str, text: str) -> str:
+    """``text`` with the files it attaches by their path kept in the conversation, when that works on another machine.
+
+    The desktop App and the terminal attach a file by its place on this
+    computer. The tools of a conversation on an SSH host look on that host, and
+    find what the conversation keeps (``files._remote.kept_here``). A folder, and
+    a file above ``MAX_ATTACH_BYTES``, stays at its place, where those tools read
+    it: the conversation notes the place (``attachments.ATTACHED_HERE``). A WSL
+    distribution reaches this computer's files itself.
+
+    Only for a message of the owner: a limited caller may name a file here, and
+    may not read it.
+    """
+    import os
+    from pathlib import Path
+
+    from openprogram.host._platform.filesystem import filesystem_path
+    from openprogram.host.machines import MachineError, resolve_for_session
+    from openprogram.runtime.conversation.session_settings.workdir import remote_project_folder
+    from openprogram.state.attachments import ATTACHED_HERE, kept_file
+    from openprogram.state.messages import attachment_markers
+
+    markers = attachment_markers.find_markers(text) if "@json" in text else []
+    if not markers:
+        return text
+    try:
+        machine = resolve_for_session(session_id)
+    except MachineError:
+        return text
+    if not machine.remote_files or machine.method == "wsl":
+        return text
+    project = remote_project_folder(session_id)
+    at_their_place: dict[str, bool] = {}
+    for marker, name, path in markers:
+        if project and path.startswith(project.rstrip("/") + "/") or kept_file(path, session_id):
+            continue
+        try:
+            native = filesystem_path(path)
+            if not os.path.isabs(path):
+                continue
+            if os.path.isdir(native) or os.path.isfile(native) and os.path.getsize(native) > MAX_ATTACH_BYTES:
+                at_their_place[path] = True
+                continue
+            if not os.path.isfile(native):
+                continue
+            raw = Path(native).read_bytes()
+        except OSError:
+            continue
+        kept = _keep(session_id, raw, name)
+        text = text.replace(marker, attachment_markers.format_marker(name, kept, len(raw)), 1)
+    if at_their_place:
+        from openprogram.runtime.context.session_database import default_db
+        default_db().update_session_dict(session_id, ATTACHED_HERE, lambda known: {**known, **at_their_place})
+    return text
 
 
 async def _persist_attachments_async(session_id: str, incoming: list,
-                                     text: str) -> str:
+                                     text: str, *, named_here: bool = True) -> str:
     """Persist one attachment batch without blocking or cancelling its IO."""
     task = asyncio.create_task(asyncio.to_thread(
-        _persist_attachments, session_id, incoming, text,
+        _persist_attachments, session_id, incoming, text, named_here=named_here,
     ))
     try:
         return await asyncio.shield(task)

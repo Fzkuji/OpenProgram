@@ -4,6 +4,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { useColors } from '../theme/ThemeProvider.js';
 import { tailCells } from '../theme/paint.js';
 import { usePanelWidth } from '../utils/useTerminalWidth.js';
+import { tr } from '../i18n.js';
 
 export interface LineInputProps {
   /** Label shown above the input box. */
@@ -88,7 +89,7 @@ export const LineInput: React.FC<LineInputProps> = ({
           <Text color={colors.primary} backgroundColor={colors.surface.subtle}>█</Text>
         </Box>
       </Box>
-      <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">enter submit · esc cancel</Text>
+      <Text color={colors.muted} backgroundColor={colors.surface.subtle} wrap="truncate-end">{tr('enter submit · esc cancel', 'enter 提交 · esc 取消')}</Text>
     </Box>
   );
 };

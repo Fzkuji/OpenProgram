@@ -1,9 +1,8 @@
-"""Native OS sandbox isolation backends: Linux Landlock (ABI v1–v5) and Windows Job Object.
+"""Kernel isolation without a container: Linux Landlock (ABI v1–v5), and the Windows Job Object.
 
-Used automatically when stronger container/namespace wrappers (Linux ``bwrap``
-without unprivileged userns, or Windows without WSL2) are unavailable so
-OpenProgram's default ``auto`` sandbox enforces real kernel boundaries out of
-the box without breaking developer workflows.
+Landlock serves where ``bwrap`` cannot create its namespaces. The Job Object
+ends a command's processes together and limits their number, memory and time;
+it limits no file, which on Windows is what ``windows_write_limit`` does.
 """
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ import logging
 import os
 import platform
 import signal
-import subprocess
 import sys
 from typing import Any
 
@@ -239,18 +237,6 @@ def landlock_unavailable_reason() -> str | None:
     return "Linux kernel Landlock LSM is unavailable (requires Linux >= 5.13 with Landlock enabled)"
 
 
-def windows_native_available() -> bool:
-    """Return True on Windows when Win32 Job Object isolation is supported."""
-    return sys.platform == "win32" and hasattr(ctypes, "windll")
-
-
-def windows_native_unavailable_reason() -> str | None:
-    """Return None when native Windows Job Object isolation is available."""
-    if windows_native_available():
-        return None
-    return "Native Windows Job Object isolation requires Windows"
-
-
 def _landlock_masks(abi: int, *, allow_network: bool, restrict_tcp_ports: bool = False) -> tuple[int, int]:
     handled_fs = _FS_READ_EXEC | _FS_WRITE_ALL_V1
     if abi >= 2:
@@ -417,10 +403,9 @@ def landlock_can_enforce_policy(cwd: str, policy: Any) -> tuple[bool, str | None
 
     if not protected_writes.lifted(getattr(policy, "writable_roots", ())):
         trees, names = protected_writes.concrete_paths(real_cwd, rw_roots)
-        for prot in (*trees, *names):
+        # What makes Git run something counts also where it does not exist yet.
+        for prot in (*trees, *names, *protected_writes.repository_git_paths(real_cwd)):
             real_p = os.path.realpath(prot)
-            if not os.path.lexists(real_p):
-                continue
             for rw in rw_roots:
                 if real_p == rw or real_p.startswith(rw + os.sep):
                     return False, (
@@ -603,16 +588,6 @@ def _configured_kernel32() -> Any:
     kernel32.SetInformationJobObject.restype = c_int
     kernel32.AssignProcessToJobObject.argtypes = [c_void_p, c_void_p]
     kernel32.AssignProcessToJobObject.restype = c_int
-    kernel32.CreateToolhelp32Snapshot.argtypes = [c_uint32, c_uint32]
-    kernel32.CreateToolhelp32Snapshot.restype = c_void_p
-    kernel32.Thread32First.argtypes = [c_void_p, c_void_p]
-    kernel32.Thread32First.restype = c_int
-    kernel32.Thread32Next.argtypes = [c_void_p, c_void_p]
-    kernel32.Thread32Next.restype = c_int
-    kernel32.OpenThread.argtypes = [c_uint32, c_int, c_uint32]
-    kernel32.OpenThread.restype = c_void_p
-    kernel32.ResumeThread.argtypes = [c_void_p]
-    kernel32.ResumeThread.restype = c_uint32
     kernel32.CloseHandle.argtypes = [c_void_p]
     kernel32.CloseHandle.restype = c_int
     return kernel32
@@ -621,7 +596,7 @@ def _configured_kernel32() -> Any:
 def _win32_apply_job_object(
     proc_handle: int,
     *,
-    max_processes: int = 64,
+    max_processes: int | None = None,
     max_memory_bytes: int | None = None,
     max_cpu_seconds: int | None = None,
 ) -> int:
@@ -661,9 +636,11 @@ def _win32_apply_job_object(
         _fields_ = [("UIRestrictionsClass", ctypes.c_uint32)]
 
     ext = _EXTENDED_LIMIT()
-    # KILL_ON_JOB_CLOSE (0x2000) | DIE_ON_UNHANDLED_EXCEPTION (0x400) | ACTIVE_PROCESS (0x8)
-    flags = 0x2000 | 0x400 | 0x8
-    ext.BasicLimitInformation.ActiveProcessLimit = max(1, int(max_processes))
+    # KILL_ON_JOB_CLOSE (0x2000) | DIE_ON_UNHANDLED_EXCEPTION (0x400)
+    flags = 0x2000 | 0x400
+    if max_processes is not None:
+        flags |= 0x8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        ext.BasicLimitInformation.ActiveProcessLimit = max(1, int(max_processes))
     if max_memory_bytes is not None and max_memory_bytes > 0:
         flags |= 0x0200  # JOB_OBJECT_LIMIT_JOB_MEMORY
         ext.JobMemoryLimit = int(max_memory_bytes)
@@ -691,111 +668,6 @@ def _win32_apply_job_object(
         raise
 
 
-def _win32_resume_process_threads(pid: int) -> int:
-    """Resume suspended main threads belonging to *pid* after Job Object assignment."""
-    kernel32 = _configured_kernel32()
-    invalid_handle = ctypes.c_void_p(-1).value
-    snap = kernel32.CreateToolhelp32Snapshot(0x00000004, 0)  # TH32CS_SNAPTHREAD
-    if not snap or snap == invalid_handle:
-        return 0
-
-    class _THREADENTRY32(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", ctypes.c_uint32),
-            ("cntUsage", ctypes.c_uint32),
-            ("th32ThreadID", ctypes.c_uint32),
-            ("th32OwnerProcessID", ctypes.c_uint32),
-            ("tpBasePri", ctypes.c_int32),
-            ("tpDeltaPri", ctypes.c_int32),
-            ("dwFlags", ctypes.c_uint32),
-        ]
-
-    entry = _THREADENTRY32()
-    entry.dwSize = ctypes.sizeof(_THREADENTRY32)
-    resumed = 0
-    try:
-        ok = kernel32.Thread32First(ctypes.c_void_p(snap), ctypes.byref(entry))
-        while ok:
-            if int(entry.th32OwnerProcessID) == int(pid):
-                th = kernel32.OpenThread(0x0002, 0, int(entry.th32ThreadID))  # THREAD_SUSPEND_RESUME
-                if th:
-                    try:
-                        kernel32.ResumeThread(ctypes.c_void_p(th))
-                        resumed += 1
-                    finally:
-                        kernel32.CloseHandle(ctypes.c_void_p(th))
-            ok = kernel32.Thread32Next(ctypes.c_void_p(snap), ctypes.byref(entry))
-    finally:
-        kernel32.CloseHandle(ctypes.c_void_p(snap))
-    return resumed
-
-
-def run_windows_native_sandbox(payload: dict[str, Any]) -> int:
-    """Run command under native Windows Job Object isolation with sanitized env."""
-    if not windows_native_available():
-        raise RuntimeError(windows_native_unavailable_reason() or "Windows required")
-    from . import child_env as _sandbox_child_env, policy_from_dict
-    from openprogram.host._platform import command_shell
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
-    from openprogram.host._platform.terminal import git_bash_invocation, powershell_invocation
-
-    policy = policy_from_dict(payload["policy"])
-    quotas = parse_resource_quotas(policy)
-    cwd = os.path.realpath(str(payload["cwd"]))
-    command = str(payload["command"])
-    profile = command_shell.host_shell("win32")
-    env = _sandbox_child_env(policy, os.environ)
-    extra_env = payload.get("extra_env")
-    if isinstance(extra_env, dict):
-        for k, v in extra_env.items():
-            if k in _PROXY_ENV_KEYS and isinstance(v, str):
-                env[k] = v
-    if profile.kind == "git-bash":
-        args, child_env = git_bash_invocation(profile.path, command, env, utf8_console=True)
-        use_shell = False
-    elif profile.is_powershell:
-        args, child_env = powershell_invocation(profile.path, command, env)
-        use_shell = False
-    else:
-        args, use_shell, child_env = command, True, env
-
-    creationflags = no_window_creation_flags() | 0x00000004  # CREATE_SUSPENDED
-    proc = subprocess.Popen(
-        args,
-        shell=use_shell,
-        cwd=cwd,
-        env=child_env,
-        creationflags=creationflags,
-        # Named, because Windows gives a process with no window none of this one's.
-        stdin=0,
-        stdout=1,
-        stderr=2,
-    )
-    job = 0
-    kernel32 = _configured_kernel32()
-    try:
-        proc_handle = int(getattr(proc, "_handle", 0) or 0)
-        if not proc_handle:
-            raise RuntimeError("failed to obtain Win32 process handle for Job Object assignment")
-        job = _win32_apply_job_object(
-            proc_handle,
-            max_processes=quotas.max_processes if quotas.max_processes is not None else 64,
-            max_memory_bytes=quotas.max_memory_bytes,
-            max_cpu_seconds=quotas.max_cpu_seconds,
-        )
-        if _win32_resume_process_threads(proc.pid) == 0:
-            proc.kill()
-            return 1
-        return proc.wait()
-    except BaseException:
-        if proc.poll() is None:
-            proc.kill()
-        raise
-    finally:
-        if job:
-            kernel32.CloseHandle(ctypes.c_void_p(job))
-
-
 @dataclass(frozen=True)
 class NativeIsolationStatus:
     backend: str
@@ -812,8 +684,6 @@ def main() -> int:
         payload = json.loads(sys.argv[1])
         if sys.platform.startswith("linux"):
             return run_linux_landlock_sandbox(payload)
-        if sys.platform == "win32":
-            return run_windows_native_sandbox(payload)
         raise RuntimeError(f"unsupported native_isolation platform: {sys.platform!r}")
     except Exception as exc:
         _log.error("Native sandbox isolation failed: %s: %s", type(exc).__name__, exc)

@@ -17,7 +17,7 @@ FIXTURES = Path(__file__).resolve().parents[3] / "e2e" / "web" / "files" / "fixt
     ("pptx", "pptx"),
     ("odt", "docx"),
     ("ods", "xlsx"),
-    ("odp", "docx"),
+    ("odp", "pptx"),
 ])
 def test_extract_office_preview_from_baseline_fixtures(ext, expected_kind):
     target = FIXTURES / f"office-baseline.{ext}"

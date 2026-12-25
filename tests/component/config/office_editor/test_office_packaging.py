@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -24,7 +25,7 @@ def test_prepare_public_cli_rejects_unpinned_source_and_preserves_ready_pack(tmp
     output.mkdir()
     (output / "previous-ready-bytes").write_bytes(b"keep")
     result = subprocess.run(
-        ["python3", str(PREPARE), "--source", str(source), "--output", str(output)],
+        [sys.executable, str(PREPARE), "--source", str(source), "--output", str(output)],
         capture_output=True,
         text=True,
         check=False,

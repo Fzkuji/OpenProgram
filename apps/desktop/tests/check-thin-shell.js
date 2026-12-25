@@ -655,6 +655,8 @@ function checkRelaunchPaths() {
   assert.equal(store.relaunchOptions({}, ["/opt/app", "--flag"]), undefined, "elsewhere the default relaunch is right");
   assert.deepEqual(store.relaunchOptions({}, ["/opt/app", "--recovery", "--flag"]), { args: ["--flag"] },
     "a restart from the recovery page does not open it again");
+  assert.deepEqual(store.relaunchOptions({}, ["/opt/app", "--open-path=/work", "--flag"]), { args: ["--flag"] },
+    "a folder opened from the Explorer menu is opened once");
   assert.deepEqual(store.relaunchOptions({ APPIMAGE: "/a.AppImage" }, ["/x", "--recovery"]), { execPath: "/a.AppImage", args: [] });
   assert.deepEqual(
     store.relaunchOptions({}, ["/opt/app", "--openprogram-relaunch-pid=123", "--flag"], { relaunchPid: 456 }),

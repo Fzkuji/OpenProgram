@@ -107,7 +107,7 @@ def homepage(homepage_url):
             browser.close()
 
 
-@pytest.mark.parametrize("dismiss", ["Cancel", "Close", "Escape", "outside", "toggle"])
+@pytest.mark.parametrize("dismiss", ["Cancel", "Close", "Cancel by key", "Escape", "outside", "toggle"])
 def test_dismissal_clears_draft_and_preserves_focus(homepage, dismiss):
     from playwright.sync_api import expect
 
@@ -122,6 +122,8 @@ def test_dismissal_clears_draft_and_preserves_focus(homepage, dismiss):
     address.fill("draft.example.com")
     if dismiss in ("Cancel", "Close"):
         editor.get_by_role("button", name=dismiss, exact=True).click()
+    elif dismiss == "Cancel by key":
+        editor.get_by_role("button", name="Cancel", exact=True).press("Enter")
     elif dismiss == "Escape":
         address.press("Escape")
     elif dismiss == "outside":
@@ -131,6 +133,9 @@ def test_dismissal_clears_draft_and_preserves_focus(homepage, dismiss):
     expect(editor).to_have_count(0)
     if dismiss == "outside":
         expect(homepage.locator('[data-home="first"]').get_by_role("textbox", name="Address", exact=True)).to_be_focused()
+    elif dismiss in ("Cancel", "Close"):
+        # Closed with the pointer, the panel leaves no focus ring on its button.
+        expect(trigger).not_to_be_focused()
     else:
         expect(trigger).to_be_focused()
     trigger.click()

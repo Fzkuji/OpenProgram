@@ -163,6 +163,20 @@ def _check_mcp() -> tuple[bool, str, str]:
         return False, "mcp servers", f"{type(e).__name__}: {e}"
 
 
+def _check_disk_space() -> tuple[bool, str, str]:
+    """Whether what a reply writes still fits."""
+    from openprogram.state.free_space import free_space
+
+    left = free_space()
+    if left is None:
+        return True, "disk space", "could not be read"
+    detail = f"{format_byte_size(float(left['free']))} free"
+    if left["level"] == "ok":
+        return True, "disk space", detail
+    why = "no message is sent until some space is free" if left["level"] == "full" else "almost full"
+    return False, "disk space", f"{detail}: {why}; `openprogram storage` shows what uses it"
+
+
 def _check_disk_cache() -> tuple[bool, str, str]:
     state = state_paths.get_state_dir()
     sizes: dict[str, int] = {}
@@ -211,12 +225,14 @@ def _check_command_shell() -> tuple[bool, str, str]:
     if profile.sandboxed and profile.host is not None:
         host = profile.host
         host_name = f"{host.name} {host.edition}" if host.edition else host.name
-        parts.append(f"sandboxed; outside the sandbox {host_name} ({host.path})")
+        from openprogram.host.sandbox import limits_writing_only
+        limited = "sandboxed (writing only)" if limits_writing_only() else "sandboxed"
+        parts.append(f"{limited}; outside the sandbox {host_name} ({host.path})")
     else:
         parts.append("not sandboxed")
         try:
             from openprogram.host import sandbox
-            reason = sandbox.unavailable_reason() if sandbox.resolve_policy() is not None else None
+            reason = sandbox.command_sandbox_reason() if sandbox.resolve_policy() is not None else None
         except Exception:  # noqa: BLE001 - the row still reports the shell
             reason = None
         if reason:
@@ -382,6 +398,7 @@ CHECKS: tuple[Callable[[], tuple[bool, str, str]], ...] = (
     _check_plugin_loader,
     _check_providers,
     _check_mcp,
+    _check_disk_space,
     _check_disk_cache,
     _check_backend_port,
 )

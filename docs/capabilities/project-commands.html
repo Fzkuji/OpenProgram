@@ -1,0 +1,58 @@
+<title>Project commands</title>
+<meta name="description" content="Run a project's start, test and build commands from any chat, let the agent fix a failure, and prepare new worktrees by themselves.">
+<meta name="covers" content="openprogram/host/project_commands.py openprogram/state/store/project/command_settings.py openprogram/interfaces/server/routes/project_folder.py openprogram/interfaces/cli/commands/conversations/project_folder.py apps/web/components/project-commands apps/web/components/projects/commands-section.tsx apps/cli/src/screens/repl/panels/CommandsPanel.tsx">
+<h1>Project commands</h1>
+<p>Start, test and build a project from the chat that works on it, with the state and the output of each run. Nothing has to be set up: OpenProgram reads the commands from the project's own files.</p>
+
+<h2 id="run">Run a command</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><th scope="row">App or browser</th><td><strong>Commands</strong> above the message box, <code translate="no">/run</code>, or <strong>Commands of this project</strong> in the command palette. A click on a command runs it</td></tr>
+<tr><th scope="row">Phone</th><td>The chat's details → <strong>Commands</strong>. While something runs, failed or is still to be prepared, a button stands above the message box too. The iPhone app has no list; use the phone's browser</td></tr>
+<tr><th scope="row"><a href="../interfaces/tui.html">Terminal chat</a></th><td><code translate="no">/run</code> lists them, <code translate="no">/run test</code> runs one, <code translate="no">/run prepare</code> installs the packages. How it ended is written in the chat</td></tr>
+<tr><th scope="row">Command line</th><td><code translate="no">openprogram projects run test</code> in the project's folder shows the output and ends with the command's exit code. Ctrl+C stops it</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Each command shows its last run in this folder: running, passed, failed with the exit code, or stopped. Every chat, window and device shows the same, also after a restart; a day after a run ended its record is removed.</li>
+<li>A command that runs already is not started twice in the same folder. Two worktrees can run it at the same time.</li>
+<li>A command that serves a web page is a <a href="../interfaces/desktop.html#project-preview">preview</a>: started here or there, it is the same server.</li>
+<li>Commands go on when the chat is closed or OpenProgram restarts. <strong>Stop</strong> ends one.</li>
+</ul>
+
+<h2 id="failure">When a command fails</h2>
+<p>Open its output and choose <strong>Ask the Agent About This Failure</strong>. The command, its exit code and the end of the output are put into the message box; add to it or send it as it is. The terminal chat has the same under <code translate="no">/run</code>.</p>
+
+<h2 id="offered">Which commands are offered</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">File</th><th scope="col">Commands</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">package.json</code></th><td>Scripts with a usual name, such as <code translate="no">dev</code>, <code translate="no">start</code>, <code translate="no">test</code>, <code translate="no">build</code>, <code translate="no">lint</code>, run by the package manager the project uses</td></tr>
+<tr><th scope="row"><code translate="no">Makefile</code>, <code translate="no">justfile</code></th><td>Targets and recipes with such a name, when <code translate="no">make</code> or <code translate="no">just</code> is installed</td></tr>
+<tr><th scope="row">Python, Rust, Go, Java, .NET, Swift</th><td>The tests and the build of the language's own tool, when the project has its files and the tool is installed</td></tr>
+</tbody>
+</table>
+<p>When the project's folder has none, the packages in the folders below it are offered.</p>
+<p>Your own commands are added, and offered ones edited or hidden, under <strong>Projects</strong> → the project → <strong>Settings</strong> → <strong>Commands</strong>, or with <code translate="no">openprogram projects commands --add NAME COMMAND</code>. A command can start in a folder below the project's. They belong to the project on this computer and hold in all its worktrees; no file of the project is changed.</p>
+
+<h2 id="prepare">Prepare a new worktree</h2>
+<p>A worktree holds only what is in Git, so installed packages are missing. <strong>Prepare</strong> in the same menu runs what installs them once and shows the output.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Found in the project</th><th scope="col">What is offered</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">.cursor/worktrees.json</code>, <code translate="no">conductor.json</code>, <code translate="no">.codex/environments/</code></th><td>The setup command written there for new worktrees, in a folder opened for the first time once you have <a href="folder-trust.html">agreed to the file</a></td></tr>
+<tr><th scope="row">Lock files and package lists of npm, pnpm, Yarn, Bun, uv, Poetry, pip, Composer, Bundler and Mix; <code translate="no">.gitmodules</code></th><td>The install command of each, one after the other</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Run it in every new worktree</strong> makes it automatic, for worktrees you make, that the agent makes and that sub-agents and board tasks work in. It is off until you choose it.</li>
+<li>What is kept then is the command as you saw it. When the project's file changes later, the command does not; the settings show both.</li>
+<li>When it fails, the worktree stays and can be used. The button says so, the output is one click away, and <strong>Prepare</strong> runs it again. The agent is told that packages may be missing.</li>
+<li>Your own command can be set in the project's settings. It finds the main folder in <code translate="no">OPENPROGRAM_SOURCE_FOLDER</code>.</li>
+<li>Files such as <code translate="no">.env</code> need no command: list them in <code translate="no">.worktreeinclude</code> and they are copied into every new worktree.</li>
+</ul>
+
+<h2 id="limits">Where it does not apply</h2>
+<p>The commands run on the computer OpenProgram runs on. A project on another machine or in a WSL distribution has none; ask the agent to run them there. Only the owner of the computer can run them, not a person with an account of their own or an API key.</p>
+<p class="next"><a href="folder-trust.html">Files a folder brings</a></p>

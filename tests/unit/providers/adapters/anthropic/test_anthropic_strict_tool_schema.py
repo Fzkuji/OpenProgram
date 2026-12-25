@@ -68,7 +68,8 @@ def test_all_builtin_tools_have_no_list_typed_or_untyped_enums_on_anthropic() ->
         ("lsp_call_hierarchy", "direction"),
     ):
         entry = by_name[name]
-        assert entry.get("strict") is True
+        # The event of a scheduled task has open fields, which strict would narrow.
+        assert entry.get("strict") is (None if name in ("cron", "scheduler") else True)
         prop_schema = entry["input_schema"]["properties"][prop]
         assert "anyOf" in prop_schema
         assert {"type": "null"} in prop_schema["anyOf"]

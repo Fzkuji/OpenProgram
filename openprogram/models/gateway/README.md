@@ -93,7 +93,7 @@ See docs/reference/design/integrations/model-gateway.html.
 - **`key_scope.py`** — Whether a model a subagent pick moves a turn to may serve it
 - **`keys.py`** — The gateway key: what a harness config authenticates to ``/gateway/`` with
 - **`launch.py`** — Launch overrides for a harness OpenProgram starts for a chat
-- **`masking.py`** — An agent's request masked before the gateway routes it, with request redaction on
+- **`masking.py`** — An agent's request masked before the gateway routes it, unless request redaction is off
 - **`media.py`** — The gateway's image, video, embedding and rerank models: listed and served
 - **`messages.py`** — Anthropic Messages (``POST /v1/messages``) in and out, for Claude Code
 - **`model_information.py`** — The gateway's model list, with what clients read about each model

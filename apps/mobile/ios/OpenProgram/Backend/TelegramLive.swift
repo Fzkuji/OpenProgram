@@ -197,14 +197,22 @@ extension TelegramServer {
         // How far Telegram has read a row as a whole, as where all chats of
         // it are shown: a chat is read by itself, or with the call above, and
         // the row's number is that of the chats which are unread still.
-        self.on("channels.readHistory") { request in
-            catalogue.recount(catalogue.named(request["channel"]).map { [$0.row] } ?? [])
+        self.on("channels.readHistory") { [weak self] request in
+            self?.readRow(catalogue.named(request["channel"])?.row, upTo: request.int32("max_id"))
             return value(Api.Bool.boolTrue)
         }
-        self.on("messages.readHistory") { request in
-            catalogue.recount(catalogue.named(request["peer"]).map { [$0.row] } ?? [])
+        self.on("messages.readHistory") { [weak self] request in
+            self?.readRow(catalogue.named(request["peer"])?.row, upTo: request.int32("max_id"))
             return value(Api.messages.AffectedMessages.affectedMessages(.init(pts: catalogue.currentPts, ptsCount: 0)))
         }
+    }
+
+    private func readRow(_ row: TelegramCatalogue.Row?, upTo id: Int32) {
+        guard let row else {
+            return
+        }
+        self.readRows[row] = max(self.readRows[row] ?? 0, id)
+        self.catalogue.recount([row])
     }
 
     /// The person has read a chat on one side.
@@ -258,7 +266,7 @@ extension TelegramServer {
     /// The command of the app that `text` is, which opens a screen of the chat.
     private static func command(_ text: String) -> String? {
         let lower = text.lowercased()
-        return ["settings", "changes", "files"].first { lower == "/" + $0 || lower.hasPrefix("/" + $0 + "@") }
+        return ["settings", "changes", "files", "trust", "share", "export"].first { lower == "/" + $0 || lower.hasPrefix("/" + $0 + "@") }
     }
 
     /// Why a message with these files, or as the call has it, is not sent;
@@ -390,6 +398,7 @@ extension TelegramServer {
                         }
                         reply(value(Api.Updates.updates(.init(updates: updates, users: catalogue.users, chats: catalogue.forums(named), date: sent.date, seq: 0))))
                         self.pushTaken(chat, side, place, upTo: last.id)
+                        chat.world.reviewFolder(of: chat)
                         // Where the chat is shown besides, the message is news.
                         self.sync(chat)
                     }
@@ -621,13 +630,13 @@ extension TelegramServer {
             guard let chat = self.catalogue.project(channel: channel).flatMap({ self.catalogue.chats(of: $0).first }) else {
                 return
             }
-            let highest = self.catalogue.highest(beside: chat, .forum)
+            let highest = max(self.catalogue.highest(beside: chat, .forum), self.readRows[row] ?? 0)
             self.push(.updateShort(.init(update: .updateReadChannelInbox(.init(flags: 0, folderId: nil, channelId: channel, maxId: highest, stillUnreadCount: unread, pts: self.catalogue.pts(channel: channel))), date: now())))
         case let .agent(user):
             guard let chat = self.catalogue.agent(user: user).flatMap({ self.catalogue.chats(with: $0).first }) else {
                 return
             }
-            let highest = self.catalogue.highest(beside: chat, .agent)
+            let highest = max(self.catalogue.highest(beside: chat, .agent), self.readRows[row] ?? 0)
             self.push(channel: TelegramIdentity.account) { pts in
                 .updateReadHistoryInbox(.init(flags: 0, folderId: nil, peer: .peerUser(.init(userId: user)), topMsgId: nil, maxId: highest, stillUnreadCount: unread, pts: pts, ptsCount: 1))
             }

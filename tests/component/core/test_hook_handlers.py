@@ -96,6 +96,23 @@ def test_a_prompt_gate_allows_on_ok_on_garbage_and_without_a_model(monkeypatch):
     assert verdict('{"ok": false}') == "denied by hook"
 
 
+def test_a_prompt_gate_can_refuse_what_the_model_did_not_judge(monkeypatch):
+    import time
+
+    import openprogram.models.providers.streaming.background_llm as background
+
+    def failing(_system, _user):
+        raise RuntimeError("no connection")
+
+    gate = subscriber({"type": "prompt", "prompt": "p", "timeout": 1, "fail_closed": True}, "gate")[1]
+    for llm, why in ((None, "no model"), (failing, "no connection"), (lambda s, u: "no idea", "unreadable"),
+                     (lambda s, u: "", "unreadable"), (lambda s, u: time.sleep(3), "within 1 seconds")):
+        monkeypatch.setattr(background, "build_background_llm", lambda llm=llm, **_: llm)
+        assert why in (gate(_event()) or "")
+    monkeypatch.setattr(background, "build_background_llm", lambda **_: lambda s, u: '{"ok": true}')
+    assert gate(_event()) is None
+
+
 def test_entries_that_cannot_subscribe_are_skipped():
     assert subscriber({"type": "prompt", "prompt": "p"}, "notify") is None
     assert subscriber({"type": "http", "url": "file:///etc/passwd"}, "gate") is None

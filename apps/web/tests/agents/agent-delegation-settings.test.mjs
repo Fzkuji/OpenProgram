@@ -154,6 +154,6 @@ test("both settings read in Chinese", async () => {
   try {
     const select = advanced.host.querySelector("#agent-isolation");
     assert.equal(select.closest("label").firstChild.textContent, "被委派时");
-    assert.deepEqual([...select.querySelectorAll("[data-option]")].map(option => option.textContent), ["自动", "同一文件夹", "独立工作树"]);
+    assert.deepEqual([...select.querySelectorAll("[data-option]")].map(option => option.textContent), ["自动", "同一文件夹", "独立 worktree"]);
   } finally { await advanced.close(); }
 });

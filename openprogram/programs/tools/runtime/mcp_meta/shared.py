@@ -14,14 +14,16 @@ def ready_client(server: str):
     """Resolve ``server`` to a ready MCP client.
 
     Returns ``(client, None)`` on success, ``(None, error_string)``
-    when the server is unknown or not ready.
+    when the server is unknown or not ready. A server in standby is
+    ready: the request starts it.
     """
-    from openprogram.extensions.mcp.registry import get_client
+    from openprogram.extensions.mcp.registry import available, get_client
+    from openprogram.extensions.mcp.scope import serves_here
 
     client = get_client(server)
-    if client is None:
+    if client is None or not serves_here(client.config):
         return None, f"Error: no MCP server named {server!r}"
-    if not client.is_ready:
+    if not available(client):
         return None, (f"Error: MCP server {server!r} not ready "
                       f"({client.error or 'no session'})")
     return client, None
@@ -33,7 +35,9 @@ async def list_across_servers(server: Optional[str], method: str) -> str:
     ``server`` field. Servers without support return nothing and are
     skipped silently; per-server failures surface as ``_error`` rows.
     """
-    from openprogram.extensions.mcp.registry import list_clients
+    from openprogram.extensions.mcp.registry import available, list_clients
+    # blocking-ok: the registry has loaded it
+    from openprogram.extensions.mcp.scope import serves_here
 
     if server:
         client, err = ready_client(server)
@@ -44,7 +48,7 @@ async def list_across_servers(server: Optional[str], method: str) -> str:
     else:
         out = []
         for client in list_clients():
-            if not client.is_ready:
+            if not available(client) or not serves_here(client.config):
                 continue
             try:
                 items = await getattr(client, method)()

@@ -149,10 +149,10 @@ def test_one_decision_resolves_the_rule_name_once_and_never_through_app_info(com
     for _ in range(3):
         assert _app().approval({"app": "com.apple.Terminal"}, [("click", {"element": 1})]).rule == "window terminal"
     assert asked == ["com.apple.Terminal"]
-    clock = iter([100.0, 100.0 + desktop._RULE_SECONDS + 1])
-    monkeypatch.setattr(desktop.time, "monotonic", lambda: next(clock))
+    clock = [100.0]  # The whole process reads this clock, so it moves only here.
+    monkeypatch.setattr(desktop.time, "monotonic", lambda: clock[0])
     desktop._rule_names.clear()
-    for _ in range(2):
+    for clock[0] in (100.0, 100.0 + desktop._RULE_SECONDS + 1):
         _app().approval({"app": "com.apple.Terminal"}, [("click", {"element": 1})])
     assert len(asked) == 3
 

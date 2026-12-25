@@ -4,10 +4,11 @@ Design: docs/reference/design/runtime/security/permission-decision.html
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import fnmatch
 from typing import Any
 
-from openprogram.runtime.permissions import identity, refusal, tool_profiles
+from openprogram.runtime.permissions import found_addresses, identity, refusal, site_rules, tool_profiles
 from openprogram.runtime.permissions.modes import auto_review_by_model
 from openprogram.runtime.permissions.refusal import Decision
 
@@ -107,20 +108,25 @@ def rules_for_tool(rules, tool_name: str) -> tuple[tuple[str, str], ...]:
                  for raw in ruleset if _tool_name_matches(parse_rule(raw).tool_name, tool_name))
 
 
-def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None) -> tuple[str | None, str | None]:
+def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None,
+               session_id: str | None = None) -> tuple[str | None, str | None]:
     """The owner's rule that decides this call, as (verdict, rule text), or (None, None).
 
     deny > ask > allow; within each, rules run in the order they were merged.
     ``shell`` is ``"powershell"`` or ``"cmd"`` when an outside agent runs the
     command there, whatever shell OpenProgram's own commands run in.
+    ``session_id`` is the conversation whose own allow rule for a website
+    answers an ask rule for that site (``site_rules``).
     """
     if rules is None:
         return None, None
     from openprogram.runtime.permissions.rule import (
-        parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
+        earlier_rule_keys, parse_command, parse_rule, pattern_matches, rule_aliases, unread_powershell_targets,
     )
     cmd = None  # 惰性求值：只在遇到 per-pattern 规则时解析命令
     aliases: tuple[str, ...] = ()
+    earlier: tuple[str, ...] = ()
+    pages, sites = True, None  # The addresses a page tool's call touches; ``pages`` is False for any other tool.
     # A deny or ask rule for rm, mv or cp meets a PowerShell command it cannot
     # read but that may run one of them: asked about, not refused (as Codex does).
     unread = None
@@ -133,14 +139,22 @@ def match_rule(rules, tool_name: str, args: dict, *, shell: str | None = None) -
                 continue
             if rv.pattern is None:
                 return behavior, raw
+            if pages and site_rules.is_domain(rv.pattern):
+                sites = site_rules.sites_of(tool_name, args) if sites is None else sites
+                pages = sites is not None
+                if sites is not None:
+                    answered = site_rules.allowed_in_conversation(session_id, tool_name) if behavior == "ask" else ()
+                    if site_rules.matches(rv.pattern, sites, every=behavior == "allow", except_for=answered):
+                        return behavior, raw
+                    continue
             if cmd is None:
                 cmd = parse_command(tool_name, args, shell=shell)
                 aliases = rule_aliases(tool_name, args) if cmd is not None else ()
+                earlier = earlier_rule_keys(tool_name, args) if cmd is not None else ()
             if behavior != "allow" and any(pattern_matches(rv.pattern, alias) for alias in aliases):
                 return behavior, raw
-            if cmd is not None and pattern_matches(
-                rv.pattern, cmd, allow=(behavior == "allow"),
-            ):
+            if cmd is not None and any(pattern_matches(rv.pattern, value, allow=(behavior == "allow"))
+                                       for value in (cmd, *earlier)):
                 return behavior, raw
             if behavior != "allow" and unread is None and cmd is not None \
                     and unread_powershell_targets(rv.pattern, cmd):
@@ -431,13 +445,29 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     by_mode = own.layer == "mode"
     if other is None or (own.outcome == "deny" and not by_mode):
         return own
+    # A hook may have rewritten what the call runs; the outer call holds that, and it is what runs.
+    held = args.get(other.held_in)
     what_runs = _decide(
-        other.tool, req, other.arguments,
+        other.tool, req, {**other.arguments, **held} if isinstance(held, Mapping) else other.arguments,
         allowed_by=own.rule if own.outcome == "allow" and not by_mode else None,
     )
     if own.outcome == "ask" and not by_mode and what_runs.outcome != "deny":
         return own
     return what_runs
+
+
+def _reads_for_a_task(name: str, args: Any, req: Any, found: Any) -> bool:
+    """Whether a scheduled ``/research`` searches, or opens an address it found.
+
+    Its owner saved it to do that, and nobody is there to approve page by page. The address must
+    be the whole of one it read, so nothing of the conversation is added to it. In a conversation
+    that holds a secret or suspicious text the firewall's question stays, as do its refusals and all rules."""
+    task = getattr(req, "scheduled_task", None)
+    if not isinstance(task, Mapping) or not task.get("command") or found.rule_id != "taint_untrusted_network_egress_ask":
+        return False
+    if name == "web_search":
+        return found_addresses.unattended(req.session_id)
+    return name == "web_fetch" and isinstance(args, Mapping) and found_addresses.found(req.session_id, str(args.get("url") or ""))
 
 
 def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> Decision:
@@ -587,7 +617,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
             ),
             rule=_fw_decision.rule_id,
         )
-    if _fw_decision.action == "ask" and _effective_mode != "bypass":
+    if _fw_decision.action == "ask" and _effective_mode != "bypass" and not _reads_for_a_task(name, args, req, _fw_decision):
         # Bypass is the person saying not to be asked: what the firewall only asks
         # about runs there (and is audited); what it denies is denied in every mode.
         return _ask_or_nobody(
@@ -622,7 +652,14 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     # 2. The owner's rules: deny > ask > allow.
     from openprogram.runtime.permissions.rule import rule_origin
     from openprogram.runtime import program_host
-    verdict, rule = match_rule(getattr(req, "permission_rules", None), name, args)
+    _rules = getattr(req, "permission_rules", None)
+    verdict, rule = match_rule(_rules, name, args, session_id=_req_sid)
+    _later = tool_profiles.later_call(name, args) if verdict != "deny" else None
+    if _later is not None:
+        # What it sets up runs with nobody asked: a rule against that tool holds now.
+        _its_verdict, _its_rule = match_rule(_rules, *_later, session_id=_req_sid)
+        if _its_verdict == "deny" or _its_verdict == "ask" and verdict != "ask":
+            verdict, rule = _its_verdict, _its_rule
     if verdict == "deny":
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # Plan's read-only promise outranks the owner's ask and allow rules. The
@@ -630,7 +667,11 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> De
     if req.permission_mode == "plan" and "plan" in program_host.host().unsafe_in_for(name):
         return _deny(refusal.plan(name, args))
     if verdict == "ask":
-        return _ask_or_nobody(agent_tool, req, args, "RULE_ASK", "rule", rule)
+        code = "SITE_ASK" if site_rules.asks_about_site(name, rule) else "RULE_ASK"
+        return _ask_or_nobody(agent_tool, req, args, code, "rule", rule)
+    # A sign-in or payment page, when the owner's setting asks about those.
+    if site_rules.sensitive_question(name, args, _rules, _req_sid):
+        return _ask_or_nobody(agent_tool, req, args, "SITE_ASK", "rule")
     if _held_outbound(name, req):
         return _ask_or_nobody(agent_tool, req, args, "RULE_OUTBOUND_HOLD", "rule")
     if verdict is None and allowed_by is not None:

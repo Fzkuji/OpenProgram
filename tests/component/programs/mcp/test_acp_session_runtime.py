@@ -11,6 +11,7 @@ permission request the client cannot answer declines the operation at once;
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 import time
 from pathlib import Path
@@ -177,7 +178,12 @@ def test_tools_run_in_the_cwd_the_client_gave(tmp_db, provider, client, tmp_path
 
     assert (project / "made_by_acp.txt").read_text() == "hi"
     assert not (tmp_path / "process-cwd" / "made_by_acp.txt").exists()
-    assert any(f"Output:\n{project.resolve()}\n" in r for r in fake.tool_results), fake.tool_results
+    here = str(project.resolve())
+    if sys.platform == "win32":
+        from openprogram.host._platform import command_shell
+        if not command_shell.host_shell().is_powershell:
+            here = command_shell.msys_path(here)  # what pwd says in Git Bash
+    assert any(f"Output:\n{here}\n" in r for r in fake.tool_results), fake.tool_results
 
 
 def test_a_model_error_answers_the_prompt_with_an_error(tmp_db, provider, client, tmp_path):

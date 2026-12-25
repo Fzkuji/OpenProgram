@@ -51,6 +51,7 @@ def worker(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(pins, "get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(loader, "_PLUGIN_SKILL_DIRS", {})
+    monkeypatch.setattr(loader, "BUILTIN_DIR", tmp_path / "builtin")
     folders = {name: (tmp_path / name).resolve() for name in ("alpha", "beta", "elsewhere")}
     for name, folder in folders.items():
         write(folder / "skills", f"{name}-only", f"for {name}")

@@ -1,0 +1,78 @@
+<title>简洁视图与隐藏个人信息</title>
+<meta name="description" content="不显示代码、分支和终端地使用 OpenProgram，并在共享屏幕时遮住你的姓名、邮箱地址和电脑名称。">
+<meta name="covers" content="apps/web/lib/interface-view/ apps/web/components/interface-view/ openprogram/runtime/commands/interface_view.py openprogram/interfaces/server/routes/settings/interface_view.py apps/desktop/main/app-interface.js apps/cli/src/utils/interfaceView.ts">
+<h1>简洁视图与隐藏个人信息</h1>
+<svg class="fig-wide" viewBox="0 0 680 170" role="img" aria-label="同一条回复在两种视图里的样子。完整视图：运行了命令，编辑了 letter.md，增加 12 行、删除 3 行，输入框下方有分支和 worktree。简洁视图：在电脑上执行了 1 条命令，修改了 letter.md。一个开关在两者之间切换。">
+<text class="t-soft" x="0" y="16">完整视图</text>
+<rect class="tile" x="0" y="26" width="300" height="130" rx="10"/>
+<text class="t-cmd" x="16" y="54">$ pandoc letter.md -o l.pdf</text>
+<text x="16" y="80">编辑了 letter.md  +12 −3</text>
+<rect class="tone-plain" x="16" y="112" width="70" height="26" rx="8"/><text class="mid" x="51" y="130">main</text>
+<rect class="tone-plain" x="96" y="112" width="90" height="26" rx="8"/><text class="mid" x="141" y="130">worktree</text>
+<line class="ln head" x1="312" y1="91" x2="366" y2="91"/>
+<text class="t-soft" x="380" y="16">简洁视图</text>
+<rect class="tile" x="380" y="26" width="300" height="130" rx="10"/>
+<text x="396" y="60">在电脑上执行了 1 条命令，</text>
+<text x="396" y="82">修改了 letter.md</text>
+<text class="t-soft" x="396" y="130">显示全部细节（完整视图）</text>
+</svg>
+<p>简洁视图适合与代码无关的工作：写作、整理文件、查资料、办公。它只改变界面显示的内容，不改变 Agent 做什么、能做什么。两个设置都属于这次安装，所以所有打开的窗口都会跟着改变：App、浏览器、手机和终端。</p>
+<p>iPhone App 使用自己的界面，不受这两个设置影响；手机浏览器会跟随。</p>
+<p>新安装的 OpenProgram 会问一次你主要用它做什么。选<strong>日常事务</strong>会打开简洁视图；选<strong>编写代码</strong>、<strong>两者都有</strong>或<strong>暂不选择</strong>保持完整视图。<code translate="no">openprogram setup</code> 也会问同样的问题。</p>
+
+<h2>切换视图</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">方法</th></tr></thead>
+<tbody>
+<tr><th scope="row">App、网页、手机</th><td><strong>设置 → 通用 → 视图</strong></td></tr>
+<tr><th scope="row">App 和网页</th><td>左下角你的名字的菜单、对话的 ⋯ 菜单，或命令面板</td></tr>
+<tr><th scope="row">回复下方</th><td>展开步骤，点击<strong>显示全部细节（完整视图）</strong></td></tr>
+<tr><th scope="row">App</th><td><strong>显示 → 简洁视图</strong>，或通知区域、菜单栏图标的菜单</td></tr>
+<tr><th scope="row">任何输入框，包括终端</th><td><code translate="no">/simple-view</code>，或 <code translate="no">/simple-view on</code> 和 <code translate="no">off</code></td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram config set interface.view simple</code>，或 <code translate="no">full</code></td></tr>
+<tr><th scope="row">键盘</th><td>默认没有按键；可以在<a href="keyboard-shortcuts.zh.html">键盘快捷键</a>里给<strong>简洁视图</strong>设置一个</td></tr>
+</tbody>
+</table>
+
+<h2>简洁视图显示什么</h2>
+<table class="stack">
+<thead><tr><th scope="col">部分</th><th scope="col">简洁视图</th></tr></thead>
+<tbody>
+<tr><th scope="row">回复的步骤</th><td>一句话，例如<em>在电脑上执行了 1 条命令，修改了 letter.md</em>，以及有几步没有成功。不显示命令、参数、输出和行数</td></tr>
+<tr><th scope="row">请求许可</th><td>内容完整：命令或各项参数全部显示。前面先说明允许它意味着什么，以及每个回答的有效范围</td></tr>
+<tr><th scope="row">对话</th><td>不显示分支、差异、检查点、token 和上下文数字、原文和运行详情。被修改的文件仍然列出，照常打开</td></tr>
+<tr><th scope="row">输入框</th><td>保留附件、项目、模型和权限模式。不显示 Git 分支、worktree、电脑、沙箱和预览</td></tr>
+<tr><th scope="row">标签页和侧栏</th><td>不提供终端和活动。已经打开的会保留</td></tr>
+<tr><th scope="row"><a href="../capabilities/project-board.zh.html">项目看板</a></th><td>完整显示，不含 worktree 选项和分支名称</td></tr>
+<tr><th scope="row">设置</th><td>其他 Agent、搜索、钩子、功能和键盘快捷键收在<strong>显示全部设置</strong>后面。搜索能找到所有页面</td></tr>
+<tr><th scope="row">终端界面</th><td>步骤是一句话，底栏只有权限模式、Agent 和模型。<code translate="no">Ctrl+O</code> 显示细节，不必离开这个视图</td></tr>
+</tbody>
+</table>
+<p class="note">已经打开的功能始终可见：对话在另一台电脑上、在自己的 worktree 里、在沙箱里运行，或有预览正在运行时，简洁视图里也会显示。命令和快捷键在两种视图里都能用。</p>
+
+<h2 id="hide-personal">隐藏个人信息</h2>
+<p>用于共享屏幕或录屏。你的姓名和头像、邮箱地址、账号标签、主文件夹路径里的用户名，以及你的电脑和已配对设备的名称，在消息、菜单、设置和页面内的窗口标题里都用圆点遮住。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">位置</th><th scope="col">方法</th></tr></thead>
+<tbody>
+<tr><th scope="row">键盘，App 和网页</th><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>，Mac 上是 <kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd></td></tr>
+<tr><th scope="row">App</th><td><strong>显示 → 隐藏个人信息</strong>，或通知区域、菜单栏图标的菜单。窗口关闭时也有效：下一个窗口打开时已经遮住</td></tr>
+<tr><th scope="row">App 和网页</th><td>你的名字的菜单，隐藏后这里会注明；或命令面板</td></tr>
+<tr><th scope="row">App、网页、手机</th><td><strong>设置 → 通用 → 在屏幕上隐藏个人信息</strong></td></tr>
+<tr><th scope="row">任何输入框，包括终端</th><td><code translate="no">/hide-personal</code>，或 <code translate="no">/hide-personal on</code> 和 <code translate="no">off</code></td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram config set interface.hide_personal true</code></td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">复制、发送、导出</th><td>文字完整。只遮住屏幕和 App 的通知；发给模型的内容不变。在终端里，从屏幕上选中的文字按显示的样子复制，带圆点</td></tr>
+<tr><th scope="row"><code translate="no">openprogram tui --no-alt-screen</code></th><td>已经滚出屏幕的行保持原样；请先打开隐藏，或清空终端</td></tr>
+<tr><th scope="row">重启之后</th><td>仍然遮住，从画出的第一个内容开始</td></tr>
+<tr><th scope="row">保存失败</th><td>这个窗口保持遮住，并说明其他窗口还不知道</td></tr>
+<tr><th scope="row">某个名字没有遮住</th><td>名字来自你的电脑，你的模型、聊天频道、GitHub 和 GitLab 账号，Git，以及“设置 → 通用”里的个人资料。别人的名字是普通文字。只有一两个拉丁字母的名字不会遮住</td></tr>
+<tr><th scope="row">不遮住</th><td>浏览器标签页里的网页、HTML 文件的预览、图片、PDF 页面、OpenProgram 里其他程序的窗口、<code translate="no">openprogram</code> 命令在 Shell 里输出的内容、iPhone App、正在输入的文本框里的文字，以及系统在页面之外显示的标题</td></tr>
+<tr><th scope="row">旧浏览器</th><td>不支持 CSS Custom Highlight API 的浏览器只能遮住你的姓名和头像；设置里会说明</td></tr>
+</tbody>
+</table>
+<p class="next"><a href="web.zh.html">网页界面</a></p>

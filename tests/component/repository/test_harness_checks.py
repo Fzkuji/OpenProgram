@@ -6,6 +6,7 @@ from xml.etree import ElementTree
 import pytest
 
 from scripts.testing import harness
+from tests.support.needs import node
 
 
 @pytest.mark.parametrize("event", ["skipped", "failure", "error"])
@@ -24,6 +25,13 @@ def test_empty_file_in_a_nonempty_group_cannot_pass():
     assert not harness.summarize(root, required)["passed"]
     assert harness.summarize(root, {"a.py": "jobs"})["passed"]
     assert not harness.summarize(root, {})["passed"]
+
+
+def test_no_required_check_is_for_one_system_only():
+    """A skipped case stops a deployment, so a test for Windows alone has a file of its own."""
+    for path in harness.required_files():
+        if path.endswith(".py") and not path.endswith("test_harness_checks.py"):
+            assert "skipif(sys.platform" not in (harness.ROOT / path).read_text(encoding="utf-8"), path
 
 
 def test_required_checks_cover_startup_and_provider_placement():
@@ -128,6 +136,10 @@ def test_client_checks_run_after_dependency_staging_and_before_the_runtime_insta
     assert stage < contracts < switch
 
 
+def test_the_files_that_are_handed_out_first_are_among_the_checked_ones():
+    assert set(harness.LONGEST) <= harness.required_files().keys()
+
+
 @pytest.mark.parametrize("outcome", ["pass", "nonzero", "missing", "malformed", "skipped", "failure", "error"])
 def test_real_command_contract_includes_both_clients_and_cannot_ignore_a_runner(
     tmp_path, outcome, monkeypatch, capsys,
@@ -187,13 +199,16 @@ def test_real_command_contract_includes_both_clients_and_cannot_ignore_a_runner(
         return subprocess.CompletedProcess(command, int(outcome == "nonzero" and suite == "web"))
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(harness, "_workers", lambda: 3)
+    monkeypatch.setenv(harness.memory_disk.SWITCH, "off")
     assert harness.main() == int(outcome != "pass")
-    assert launched == ["worker", "cli", "web"]
+    assert sorted(launched) == ["cli", "web", "worker"]
     summary = json.loads(capsys.readouterr().out)
     assert summary["passed"] == (outcome == "pass")
     assert summary["revision"] == "revision"
 
 
+@node
 @pytest.mark.parametrize("second", [
     "// no cases",
     "describe('named empty suite', () => {});",
@@ -225,6 +240,7 @@ def test_an_empty_or_pending_node_file_beside_real_cases_must_block_the_group(tm
         assert result["groups"]["web"]["skipped"] == 1
 
 
+@node
 @pytest.mark.parametrize("body,name,reason", [
     # A stub without a name its module imports fails the file before any case runs.
     ('import { absent } from "node:fs";\ntest("case", () => absent());', "b.test.mjs",

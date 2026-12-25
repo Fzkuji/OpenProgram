@@ -7,10 +7,15 @@ import { hasPendingFirstAck } from "@/lib/chat/send/pending-user-text";
 import { forgetBranchList } from "@/lib/chat/branch-lists";
 import { forgetConversationDetails } from "@/lib/chat/conversation-details";
 import { forgetSessionGoal } from "@/lib/chat/goal-state";
+import { forgetSessionResearch } from "@/lib/research/session-research";
+import { forgetComparisons } from "@/lib/chat/compare/compare-state";
+import { forgetSideQuestions } from "@/lib/chat/side-question-state";
 import { forgetQueuedSends, parkQueuedSends } from "@/lib/chat/send/send-queue";
 import { releaseSubAgentTranscripts } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { isPrivateChat, setPrivateChat } from "@/lib/chat/private-chats";
+import { privateChatTitle } from "@/lib/session-store/conversation-summary";
 import {
   clearChannelRollback, draftChannelChoiceHost, dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
@@ -37,7 +42,7 @@ export function openSession(sessionId: string, options?: { newTab?: boolean }): 
 export function isReusableDraft(tab: CenterTab | undefined): boolean {
   if (tab?.kind !== "session" || !tab.draft || !tab.sessionId || tab.navigationRoute) return false;
   const id = tab.sessionId;
-  return !sessionWasSent(id) && !hasPendingFirstAck(id)
+  return !isPrivateChat(id) && !sessionWasSent(id) && !hasPendingFirstAck(id)
     && !(useSessionStore.getState().messageOrder[id]?.length);
 }
 
@@ -72,6 +77,14 @@ export function openNewChat(options?: { fresh?: boolean; draft?: string | null }
     draftId = s.openDraftSessionTab();
   }
   newSession(draftId);
+  return draftId;
+}
+
+/** A new private chat, in a tab of its own (lib/chat/private-chats.ts). */
+export function openNewPrivateChat(): string {
+  const draftId = openNewChat({ fresh: true });
+  setPrivateChat(draftId, true);
+  useCenterTabs.getState().renameSessionTab(draftId, privateChatTitle());
   return draftId;
 }
 
@@ -110,6 +123,9 @@ export function forgetSessionAndRefocus(sessionId: string, options?: { alreadyRe
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
+  forgetSessionResearch(sessionId);
+  forgetSideQuestions(sessionId);
+  forgetComparisons(sessionId);
   // Before the store changes, so nothing queued is sent to it. The chat may
   // be missing from the loaded part of the list and still have state here.
   if (!options?.alreadyRemoved) {
@@ -150,6 +166,7 @@ export function forgetMissingSession(sessionId: string): void {
   forgetConversationDetails(sessionId);
   forgetBranchList(sessionId);
   forgetSessionGoal(sessionId);
+  forgetSessionResearch(sessionId);
   const store = useSessionStore.getState();
   const draft = store.composerDrafts[sessionId];
   store.removeConversation(sessionId);

@@ -8,7 +8,7 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useHeldFilePanes } from "@/lib/tabs/panes/held-file-panes";
 import styles from "./persistent-file-panes.module.css";
 
-type FilePaneTab = { id: string; kind: string; projectId?: string; path?: string; readOnly?: boolean; fileSessionId?: string; previewOwnerSessionId?: string };
+type FilePaneTab = { id: string; kind: string; projectId?: string; path?: string; readOnly?: boolean; fileSessionId?: string; previewOwnerSessionId?: string; scrollToLine?: number; scrollSequence?: number };
 function documentKey(tab: FilePaneTab): string | null {
   if (tab.kind !== "file" || !tab.path) return null;
   return tab.readOnly && tab.fileSessionId ? `attachment:${tab.fileSessionId}:${tab.path}`
@@ -63,7 +63,7 @@ export function PersistentFilePanes({ tabs: openTabs, activeFileIds, layouts }: 
     return <div key={key} style={{ display: "contents" }}>
       <div {...(leaving.has(tab.id) ? { "data-file-pane-leaving": tab.id } : { "data-file-pane-id": tab.id })} data-page-surface="" className={leaving.has(tab.id) ? "center-canvas-content" : layouts.get(tab.id)?.className}
         style={leaving.has(tab.id) ? { position: "absolute", ...leaving.get(tab.id), minWidth: 0, minHeight: 0, overflow: "hidden", borderRadius: "var(--radius-2xl)", display: "flex", flexDirection: "column", pointerEvents: "none" } : pane(tab.id, active.length > 0)}>
-        <FileTabPane projectId={tab.projectId || ""} path={tab.path} sessionId={tab.fileSessionId} readOnly={tab.readOnly} previewSessionId={tab.previewOwnerSessionId} sectionNavigation={requests[tab.id] ? { request: requests[tab.id], consume: sequence => consume(tab.id, sequence) } : undefined} />
+        <FileTabPane projectId={tab.projectId || ""} path={tab.path} sessionId={tab.fileSessionId} readOnly={tab.readOnly} previewSessionId={tab.previewOwnerSessionId} line={tab.scrollToLine} lineSequence={tab.scrollSequence} sectionNavigation={requests[tab.id] ? { request: requests[tab.id], consume: sequence => consume(tab.id, sequence) } : undefined} />
       </div>
       {active.filter(alias => alias.id !== tab.id).map(alias => <div key={alias.id} data-file-pane-id={alias.id} data-page-surface="" className={layouts.get(alias.id)?.className} style={pane(alias.id, true)}>
         <div className={styles.duplicate}><FileTextIcon size={24} aria-hidden /><span>{text("This file is open in another pane.", "此文件已在另一栏打开。")}</span>

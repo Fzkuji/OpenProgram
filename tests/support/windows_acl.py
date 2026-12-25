@@ -1,6 +1,14 @@
 """What Windows records about who may use a file or folder."""
 from __future__ import annotations
 
+import re
+
+
+def trustees(sddl: str) -> set[str]:
+    """Whom the entries of an access list in SDDL give access: aliases (``BU``) and SIDs."""
+    assert "(" in sddl, "a list without entries, or none at all, which lets everybody in"
+    return {found[1] for found in re.finditer(r"\((?:A|OA|XA);(?:[^;()]*;){4}([^;()]+)", sddl)}
+
 
 def access_list(path) -> str:
     """The access control list of ``path`` in SDDL (Windows only).

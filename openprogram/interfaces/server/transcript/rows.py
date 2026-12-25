@@ -114,8 +114,9 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         "display": "runtime" if row.get("display") == "runtime" else None,
         "status": "done", "timestamp": timestamp, "agentId": row.get("agent_id") or None,
         "source": _string(row.get("source")), "notice": read_notice(row.get("notice")),
-        "trigger": "restart" if row.get("trigger") == "restart" else None,
+        "trigger": row.get("trigger") if row.get("trigger") in ("restart", "limit_reset") else None,
         "startsGoal": True if row.get("starts_goal") is True else None,
+        "compare": _comparison(row.get("compare")),
         "speaker": read_speaker(row), "steering": row.get("steering") is True,
         "calledBy": _string(row.get("predecessor")), "pastedElements": read_pasted_elements(row),
         "spawnedFrom": _present({
@@ -136,6 +137,19 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
     if request:
         drawn["clientRequestId"] = request
     return drawn
+
+
+def _comparison(compare: Any) -> dict | None:
+    """Which comparison a message belongs to; its first message names the columns
+    and the one taken over (``runtime/conversation/comparison.py``)."""
+    if not isinstance(compare, dict) or not isinstance(compare.get("id"), str):
+        return None
+    columns = compare.get("columns")
+    return _present({
+        "id": compare["id"], "taken": compare.get("taken"),
+        "columns": [_present({"model": entry.get("model"), "effort": entry.get("effort")})
+                    for entry in columns if isinstance(entry, dict)] if isinstance(columns, list) else None,
+    })
 
 
 def _runtime_child(row: dict, row_id: str, timestamp: Any, called_by: str, running: bool) -> dict:
@@ -170,6 +184,10 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
         "errorCause": row.get("error_cause") if failed and isinstance(row.get("error_cause"), dict) else None,
         # The provider's credentials that took over before the reply started.
         "credentialNotices": _notices(row.get("credential_notices")),
+        "modelRef": _model_ref(row),
+        # Why Auto chose it, and the models that failed before it answered.
+        "autoChoice": _choice(row.get("auto_choice")),
+        "modelSwitch": _tried(row.get("model_switch")),
         "streamSeq": _number(row.get("stream_seq")),
         "thinking": thinking, "tools": tools or None, "blocks": blocks or None,
         "function": row.get("function") or None,
@@ -203,6 +221,35 @@ def reply_fields(row: dict) -> dict:
     drawn = _assistant_row({**row, "stream_seq": fact_of(row, "stream_seq") or None}, row["id"],
                            row.get("timestamp") or row.get("created_at"), False)
     return {name: value for name, value in drawn.items() if name not in AROUND_FIELDS}
+
+
+def _model_ref(row: dict) -> str | None:
+    """``provider/model`` of the model that wrote a reply; None on a row that names neither."""
+    provider, model = row.get("provider"), row.get("model")
+    return f"{provider}/{model}" if isinstance(provider, str) and provider and isinstance(model, str) and model else None
+
+
+def _stored_json(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
+def _choice(value: Any) -> dict | None:
+    value = _stored_json(value)
+    if not isinstance(value, dict) or not value.get("why"):
+        return None
+    return {"tier": str(value.get("tier") or ""), "why": str(value["why"])}
+
+
+def _tried(value: Any) -> list[dict] | None:
+    value = _stored_json(value)
+    kept = [{"model": str(item["model"]), "reason": str(item.get("reason") or "")}
+            for item in (value if isinstance(value, list) else []) if isinstance(item, dict) and item.get("model")]
+    return kept or None
 
 
 def _notices(value: Any) -> list[dict] | None:

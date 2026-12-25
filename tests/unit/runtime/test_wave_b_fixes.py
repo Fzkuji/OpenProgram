@@ -107,6 +107,21 @@ def test_harness_permission_modes_and_rules(tmp_path, monkeypatch):
     ) == ("ask", "AUTO_HIGH_RISK")
 
 
+@pytest.mark.parametrize("arguments, verdict", [
+    ({"cmd": "rm -rf ~/work"}, "deny"), ({"command": ["bash", "-lc", "rm -rf x"]}, "deny"),
+    ({"command": "rm", "args": ["-rf", "x"]}, "deny"), ({"commandLine": "ls"}, "allow"),
+    ({}, "ask"), ({"command": ""}, "ask"), ({"title": "clean up"}, "ask"),
+])
+def test_a_command_is_read_however_the_agent_names_it(arguments, verdict):
+    """A rule for the shell holds for every spelling; a command that was not sent is asked about."""
+    rules = PermissionRules(deny=["bash(rm:*)"], allow=["bash"])
+    for mode in ("auto", "bypass"):
+        req = SimpleNamespace(permission_mode=mode, permission_rules=rules)
+        assert evaluate_harness_permission(req, tool="Run", arguments=arguments, kind="execute")[0] == verdict
+    plain = SimpleNamespace(permission_mode="bypass", permission_rules=None)
+    assert evaluate_harness_permission(plain, tool="Run", arguments=arguments, kind="execute")[0] == "allow"
+
+
 def test_cursor_and_antigravity_permission_helpers(monkeypatch):
     req_bypass_clean = SimpleNamespace(
         session_id="s1", user_text="hi", attachments=[], permission_mode="bypass", permission_rules=None,

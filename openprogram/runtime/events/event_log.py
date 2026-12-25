@@ -4,7 +4,8 @@ Routing: ``~/.openprogram/conversations/<sid>/events.jsonl`` when the event
 carries a session whose directory already exists (session directories are
 created by the session store, never by the logger — a stray session id in
 metadata must not mint a phantom session directory); the shared
-``~/.openprogram/logs/events.jsonl`` otherwise. Files rotate to ``.1``
+``~/.openprogram/logs/events.jsonl`` otherwise. An event of a conversation that
+was deleted is not written: its text went with the conversation. Files rotate to ``.1``
 (replacing the previous ``.1``) past 5 MB. Gate verdicts land on the same
 line as a ``gate`` field; an observer-phase gate emit is not written first.
 
@@ -32,17 +33,20 @@ _LOG_MAX_BYTES = 5 * 1024 * 1024
 _log_write_lock = threading.Lock()
 
 
-def _event_log_path(ev) -> Path:
+def _event_log_path(ev) -> Path | None:
+    """The file of an event, or None for one of a deleted conversation."""
     from openprogram.state.paths import get_state_dir
     base = Path(get_state_dir())
     sid = ev.metadata.get("session") if isinstance(ev.metadata, dict) else None
     if sid:
         # By its path alone: the process-wide store may belong to another profile.
         from openprogram.state.store.record.record import folder_name
-        from openprogram.state.store.session.files.placement import conversations_of, session_looks_present
+        from openprogram.state.store.session.files.placement import conversations_of, is_deleted, session_looks_present
         folder = conversations_of(base / "projects") / folder_name(str(sid))
         if session_looks_present(folder):
             return folder / "events.jsonl"
+        if is_deleted(base / "projects", str(sid)):
+            return None
     return base / "logs" / "events.jsonl"
 
 
@@ -54,10 +58,23 @@ _atexit_registered = False
 _queue_drop_warned = False
 
 
+#: Gates asked about what another line of the log holds already, and the fields left to that line.
+_ASKED_AGAIN = {
+    "tool.finished": ("args", "result_text"), "tool.finished_with_error": ("args", "error_text"),
+    "turn.before": ("text",),
+}
+
+
 def _serialize_event(ev, gate: dict | None = None) -> tuple[str, str]:
+    payload = ev.payload
+    if ev.type == "tool.after" and isinstance(payload, dict):
+        # The line of the call's tool.before holds its arguments.
+        payload = {key: value for key, value in payload.items() if key != "args"}
+    elif ev.type in _ASKED_AGAIN and isinstance(payload, dict):
+        payload = {key: value for key, value in payload.items() if key not in _ASKED_AGAIN[ev.type]}
     record = {
         "id": ev.id, "ts": ev.ts, "type": ev.type, "origin": ev.origin,
-        "payload": ev.payload, "metadata": ev.metadata,
+        "payload": payload, "metadata": ev.metadata,
     }
     if gate is not None:
         record["gate"] = gate
@@ -77,7 +94,8 @@ def _append_group(sid: str, items: list[tuple[Any, str]]) -> None:
         by_path: dict[Path, list[str]] = {}
         for ev, line in items:
             path = _event_log_path(ev)
-            by_path.setdefault(path, []).append(line)
+            if path is not None:
+                by_path.setdefault(path, []).append(line)
         with _log_write_lock:
             for path, lines in by_path.items():
                 path.parent.mkdir(parents=True, exist_ok=True)

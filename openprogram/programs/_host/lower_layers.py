@@ -192,6 +192,40 @@ def _goal_command(session_ctx: dict, raw_args: str):
     return goal_builtin_handler(session_ctx, raw_args)
 
 
+def _import_command(session_ctx: dict, raw_args: str):
+    """``/import``: the setup of the other agents on this computer."""
+    from openprogram.operations.app_import.command import import_command
+
+    return import_command(session_ctx, raw_args)
+
+
+def _pull_requests_command(session_ctx: dict, raw_args: str):
+    """``/pull-requests``: the open pull requests of the conversation's repository."""
+    from openprogram.operations.pull_request_command import pull_requests_command
+
+    return pull_requests_command(session_ctx, raw_args)
+
+
+def _routine_command(session_ctx, raw_args):
+    from openprogram.programs.tools.jobs.routine_command import routine_handler
+
+    return routine_handler(session_ctx, raw_args)
+
+
+def _knowledge_command(session_ctx: dict, raw_args: str):
+    """``/knowledge``: the knowledge collections."""
+    from openprogram.programs.tools.knowledge.collections.command import knowledge_handler
+
+    return knowledge_handler(session_ctx, raw_args)
+
+
+def _research_command(session_ctx: dict, raw_args: str):
+    """``/research``: in-depth research with a written report."""
+    from openprogram.programs.tools.knowledge.research.command import research_command
+
+    return research_command(session_ctx, raw_args)
+
+
 def _register_runtime_moments() -> None:
     from openprogram.host import runtime_facts, system_access
     from openprogram.runtime.agent.loop import hooks as loop_hooks
@@ -224,6 +258,42 @@ def _register_runtime_moments() -> None:
             "start a persistent Goal: it works, rests and continues by itself "
             "until its deadline (24 hours unless a time is given)"),
         argument_hint="[24h] prompt",
+    )
+    commands.register_shared_builtin(
+        "import",
+        handler=_import_command,
+        description="bring over the setup of other agents on this computer, or take an import back",
+        argument_hint="[all | claude-code | claude-desktop | codex | cursor | antigravity | hermes | history | undo]",
+    )
+    commands.register_shared_builtin(
+        "pull-requests",
+        handler=_pull_requests_command,
+        description=(
+            "list the open pull requests of this repository, show one, "
+            "or switch the automatic repair of its failed checks"),
+        argument_hint="[all | mine | review | closed] [words] | number [repair on|off | ready | draft | close | reopen]",
+    )
+    for name in ("research", "deep-research"):
+        commands.register_shared_builtin(
+            name,
+            handler=_research_command,
+            description="research a question in depth: a plan to approve, then a report with numbered sources",
+            argument_hint="[--now] <question> | start | finish | plan … | limits minutes=30 cost=5 sources=60 | "
+                          "report [md|html|pdf|docx] [FILE] | cancel",
+        )
+    commands.register_shared_builtin(
+        "routine",
+        handler=_routine_command,
+        description="save this conversation's work as a routine, or list, run, schedule and share routines",
+        argument_hint="[save [notes] | run NAME [input=value] | show NAME | schedule NAME CRON | undo NAME | "
+                      "export NAME | import FILE | remove NAME]",
+    )
+    commands.register_shared_builtin(
+        "knowledge",
+        handler=_knowledge_command,
+        description="list, search, fill and update the knowledge collections, or choose those of this conversation",
+        argument_hint="[show NAME | add NAME FILE|FOLDER|URL | note NAME [text] | search WORDS | use NAME|none|default | "
+                      "update NAME | stop NAME | remove NAME [SOURCE] | restore NAME]",
     )
     import openprogram.extensions  # noqa: F401 -- fills the runtime's ports for skills and commands
 

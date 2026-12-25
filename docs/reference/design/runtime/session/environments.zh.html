@@ -9,10 +9,11 @@
 <tbody>
 <tr><th scope="row"><code translate="no">local</code></th><td><code translate="no">LocalBackend</code></td><td>本机子进程。macOS 和 Linux：<code translate="no">bash -c</code>，沙箱内外相同（没有 bash 才用 <code translate="no">sh</code>），所以 <code translate="no">echo</code> 原样输出 <code translate="no">\n</code>，<code translate="no">printf</code> 才展开；定时任务的命令同样这样运行。Windows：Git Bash 或 PowerShell，沙箱内是 WSL 的 bash</td><td>本机</td><td>生效</td></tr>
 <tr><th scope="row"><code translate="no">ssh</code></th><td><code translate="no">SshBackend(target, workdir)</code></td><td><code translate="no">ssh … &lt;target&gt; 'cd &lt;dir&gt; &amp;&amp; &lt;cmd&gt;'</code></td><td>远程绝对路径</td><td>关闭；隔离靠远程账户</td></tr>
+<tr><th scope="row"><code translate="no">wsl</code></th><td><code translate="no">WslBackend(distro, workdir)</code></td><td><code translate="no">wsl.exe --distribution &lt;distro&gt; --exec sh -c &lt;login&gt; sh &lt;cmd&gt;</code></td><td>发行版里的路径</td><td>关闭；隔离靠发行版的用户</td></tr>
 <tr><th scope="row"><code translate="no">docker</code></th><td><code translate="no">DockerBackend(image, container, mounts, labels)</code></td><td><code translate="no">docker exec -i [-w cwd] &lt;container&gt; sh -c &lt;cmd&gt;</code></td><td>本机路径，以相同路径挂载</td><td>关闭；隔离靠容器</td></tr>
 </tbody>
 </table>
-<p class="note">命令功能在 <code translate="no">SHELLS</code>（<code translate="no">openprogram/host/backend/__init__.py</code>）里对应能跑命令的连接方式：<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">docker</code>，各带 <code translate="no">backend</code>；Docker 另有 <code translate="no">instance_scope="conversation"</code> 和 <code translate="no">remove_instances</code>。设备层在 <code translate="no">openprogram/host/machines/shells.py</code> 里登记 <code translate="no">ssh</code> 和 <code translate="no">docker</code> 两种方式（设置 schema、<code translate="no">check</code>）。<code translate="no">backend_for(machine, session_id)</code> 按机器的连接方式构造后端，不点名任何方式。</p>
+<p class="note">命令功能在 <code translate="no">SHELLS</code>（<code translate="no">openprogram/host/backend/__init__.py</code>）里对应能跑命令的连接方式：<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">wsl</code>、<code translate="no">docker</code>，各带 <code translate="no">backend</code>；Docker 另有 <code translate="no">instance_scope="conversation"</code> 和 <code translate="no">remove_instances</code>。设备层在 <code translate="no">openprogram/host/machines/shells.py</code> 里登记 <code translate="no">ssh</code>、<code translate="no">docker</code>，在 Windows 上还有 <code translate="no">wsl</code>（设置 schema、<code translate="no">check</code>）。<code translate="no">backend_for(machine, session_id)</code> 按机器的连接方式构造后端，不点名任何方式。</p>
 
 <h2 id="registry">运行环境这个角色</h2>
 <table class="stack fixed">
@@ -42,7 +43,7 @@
 <p><code translate="no">TurnBindings.bind</code> 设置 <code translate="no">_current_environment</code> ContextVar。<code translate="no">current_environment()</code> 先读它，再读当前 session 项目的机器，没有 session 时是这台电脑。<code translate="no">get_active_backend()</code>（同在 <code translate="no">openprogram.host.machines</code>）据此和当前 session 构造后端。</p>
 <p>Shell 不在这台电脑时，<code translate="no">&lt;environment&gt;</code> 块写明机器 id、名称和它的连接方式的描述，并说明对话本身和 OpenProgram 仍在这台电脑；提供 <code translate="no">computer_use</code> 时再说明不带 <code translate="no">device</code> 的调用作用于这台电脑。</p>
 <ul>
-<li>带 <code translate="no">remote_files</code> 的 Shell（SSH）：worktree ContextVar 是项目在主机上的文件夹（<code translate="no">remote_project_folder</code>），命令从那里开始，权限围栏也按它检查。打开项目时文件夹已在主机上转成绝对路径（<code translate="no">cd</code> 后 <code translate="no">pwd -P</code>）。</li>
+<li>带 <code translate="no">remote_files</code> 的 Shell（SSH、WSL）：worktree ContextVar 是项目在主机上的文件夹（<code translate="no">remote_project_folder</code>），命令从那里开始，权限围栏也按它检查。打开项目时文件夹已在主机上转成绝对路径（<code translate="no">cd</code> 后 <code translate="no">pwd -P</code>）。</li>
 <li><code translate="no">remote_workdir</code> 即机器的远程文件夹设置，只是浏览项目文件夹时的起点。相对工具路径用 <code translate="no">posixpath</code> 拼接，不碰本机文件系统。</li>
 </ul>
 
@@ -56,6 +57,18 @@
 <li><code translate="no">%C</code> 对主机、端口、用户取哈希，socket 路径不超过 macOS <code translate="no">sun_path</code> 上限。Windows 跳过 ControlMaster。</li>
 <li>文件夹开头的 <code translate="no">~</code> 不加引号传到远程 shell，在那里展开。</li>
 <li>Windows 上超过 4,000 字节的命令写入客户端的 stdin，参数改为 <code translate="no">eval "$(dd bs=1 count=N)"</code>：Windows 的命令行上限是 32,767 个字符，Git 自带的 <code translate="no">ssh</code> 会把参数截断到约 8,000 个字符。<code translate="no">docker exec</code> 和 <code translate="no">docker run</code> 做法相同。</li>
+</ul>
+</details>
+
+<details>
+<summary>WSL 命令选项</summary>
+<ul>
+<li>发行版列表来自用户注册表键 <code translate="no">Lxss</code>（<code translate="no">windows_wsl_distributions</code>），每次调用前读取。发行版不存在时不启动 <code translate="no">wsl.exe</code>：没有发行版时它可能一直等待交互式安装。<code translate="no">machines</code> 快照在 <code translate="no">wsl</code> 里列出还没有机器对应的发行版。</li>
+<li><code translate="no">&lt;login&gt;</code> 用 <code translate="no">bash -lc</code> 运行命令，没有 bash 时用 <code translate="no">sh -lc</code>。<code translate="no">run_bytes</code> 用 <code translate="no">sh -c</code>：profile 打印的内容会混进文件。</li>
+<li>文件夹由命令开头的 <code translate="no">cd</code> 进入，不用 <code translate="no">--cd</code>，旧版 <code translate="no">wsl.exe</code> 没有它。超过 4,000 字节的命令和 SSH 一样写入 stdin。</li>
+<li><code translate="no">WSL_UTF8=1</code> 让 <code translate="no">wsl.exe</code> 用 UTF-8 输出自己的消息。它的退出码 -1 转成 255，即连接失败的退出码。</li>
+<li><code translate="no">check</code> 先问 <code translate="no">--list --running</code>：已停止的发行版算作已连接，并保持停止。</li>
+<li>App 的终端页把发行版名称和 Linux 文件夹一起发出；命令行由主进程自己拼出（<code translate="no">resolveWslTerminalCommand</code>）。</li>
 </ul>
 </details>
 
@@ -83,23 +96,39 @@
 </details>
 
 <h2 id="file-tools">远程文件工具</h2>
-<p><code translate="no">read</code>、<code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code>、<code translate="no">glob</code>、<code translate="no">grep</code>、<code translate="no">list</code> 调用 <code translate="no">remote_target()</code>。Shell 类型带 <code translate="no">remote_files</code> 的机器（SSH）得到 <code translate="no">RemoteFS</code>（<code translate="no">host/machines/remote.py</code>），交给 <code translate="no">programs/tools/files/_remote.py</code>，输出格式与本地工具相同；结果用机器 id 指明位置（<code translate="no">devbox:/path</code>）。</p>
+<p><code translate="no">read</code>、<code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code>、<code translate="no">glob</code>、<code translate="no">grep</code>、<code translate="no">list</code> 调用 <code translate="no">remote_target()</code>。Shell 类型带 <code translate="no">remote_files</code> 的机器（SSH、WSL、已配对的电脑）得到 <code translate="no">RemoteFS</code>（<code translate="no">host/machines/remote.py</code>），交给 <code translate="no">programs/tools/files/_remote.py</code>，输出格式与本地工具相同；结果用机器 id 指明位置（<code translate="no">devbox:/path</code>）。</p>
 <p>Docker 和本机得到 <code translate="no">None</code>，走本地路径。机器用不了的对话得到 <code translate="no">RefusedFS</code>：每个操作都抛带原因的 <code translate="no">ConnectionError</code>，工具报告它，绝不读本机磁盘。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">做法</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">stat</code></th><td>一条 <code translate="no">test</code> 命令：存在、目录、大小</td></tr>
-<tr><th scope="row"><code translate="no">read_bytes</code></th><td><code translate="no">cat</code>，上限 32 MiB</td></tr>
-<tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>，在同一文件夹写临时文件，再 <code translate="no">mv</code> 覆盖目标</td></tr>
-<tr><th scope="row">退出码 255</th><td>ssh 自身失败：<code translate="no">ConnectionError</code>，作为错误报告，不当文件内容</td></tr>
+<tr><th scope="row"><code translate="no">read_bytes</code></th><td><code translate="no">cat</code>，上限 64 MiB</td></tr>
+<tr><th scope="row"><code translate="no">write_bytes</code></th><td><code translate="no">mkdir -p</code>，在同一文件夹写临时文件，权限与被替换的文件相同，检查大小，再 <code translate="no">mv</code> 覆盖目标。连接提前结束时大小不符，目标保持原样；符号链接仍指向原来的位置</td></tr>
+<tr><th scope="row">比较并写入</th><td>给出 <code translate="no">expected</code>（SHA-256，或 <code translate="no">absent</code>）时，写入的那条命令同时比较：在 <code translate="no">mv</code> 之前用 <code translate="no">sha256sum</code>、<code translate="no">shasum</code> 或 <code translate="no">openssl</code> 计算，必须是新文件的用硬链接。<code translate="no">ChangedThere</code> 表示文件已是另一个版本；文件面板、文档查看器和 agent 的工具都这样写入。没有这些程序的机器，由这里提前一条命令比较字节</td></tr>
+<tr><th scope="row"><code translate="no">put</code></th><td>分段发送一个文件（<code translate="no">Backend.feed</code>）：<code translate="no">cat</code> 到目标文件夹里的临时文件，检查大小，再用绝不替换已有名称的硬链接命名。连接提前结束时大小不符，shell 删除临时文件。<code translate="no">POST /api/files/upload</code> 收到一段就转交一段</td></tr>
+<tr><th scope="row">已配对的电脑</th><td>它的 <code translate="no">exec</code> 路由把一条命令作为一个参数接收，在 Linux 上最多 131,072 字节，返回的输出也最多 131,072 字节。<code translate="no">host/backend/mesh_transfer.py</code> 把更长的输入和输出按 90,000 字节分段，以 base64 传输。每次应答都写明输出的总长度，途中被截断或改动的应答因此是错误。那台电脑的命令记录不保存这些字节</td></tr>
+<tr><th scope="row">编码</th><td><code translate="no">state/files/text_encoding.py</code>，和本地文件一样：字节顺序标记、UTF-8，或 Windows 上的 ANSI 代码页。编辑保留编码、标记和换行符</td></tr>
+<tr><th scope="row">撤销</th><td>改动前后的字节以 <code translate="no">machine://&lt;id&gt;/&lt;path&gt;</code> 存入本轮的检查点；撤销前先检查那台机器上的文件，之后又变化过的文件不恢复。那里的 shell 命令和第三方 agent 的改动不记录：它们在 <code translate="no">shell_gaps</code> 里留下原因 <code translate="no">other_machine</code> 或 <code translate="no">third_party_agent</code>，由回退对话框说明</td></tr>
+<tr><th scope="row">停止</th><td><code translate="no">Backend.marked</code> 给受管命令的环境加一个标记，并给出结束带该标记进程的启动参数。命令被停止或中断时，监督进程执行它，并结束客户端</td></tr>
+<tr><th scope="row">WSL 里的 Windows 路径</th><td>由 <code translate="no">wslpath</code> 给出发行版挂载磁盘的位置（<code translate="no">wsl.conf</code> 可以更改）；每个发行版只问一次</td></tr>
+<tr><th scope="row">退出码 255</th><td>ssh 或 wsl.exe 自身失败：<code translate="no">ConnectionError</code>，作为错误报告，不当文件内容</td></tr>
 <tr><th scope="row"><code translate="no">glob</code></th><td>在远端 <code translate="no">find</code>，再用由 glob 转换的正则过滤。GNU <code translate="no">-printf</code> 取 mtime，BSD <code translate="no">stat</code> 兜底</td></tr>
 <tr><th scope="row"><code translate="no">grep</code></th><td>有 <code translate="no">rg</code> 就用它，否则 <code translate="no">grep -rE</code>，用 <code translate="no">head</code> 截断</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>Shell 循环</td></tr>
 <tr><th scope="row">读 PDF</th><td>字节复制到本地临时文件，用本地读取器</td></tr>
 <tr><th scope="row">先读后改</th><td>按（session、机器、路径）记 sha256，存在分支上，键为 <code translate="no">machine:&lt;id&gt;</code>。覆盖文件的 <code translate="no">write</code>、<code translate="no">edit</code>、<code translate="no">apply_patch</code> 在未读过或已变化时拒绝</td></tr>
-<tr><th scope="row"><code translate="no">write</code> 的 <code translate="no">source_path</code></th><td>SSH 下拒绝：它会悄悄跨机器</td></tr>
+<tr><th scope="row"><code translate="no">write</code> 的 <code translate="no">source_path</code></th><td>附加到对话的文件，或那台机器上的文件</td></tr>
+<tr><th scope="row">附件</th><td><code translate="no">kept_here</code> 找到附加的内容：对话保存的文件，或留在这台电脑原处的文件夹和超过 32 MiB 的文件，后者由对话记录在 <code translate="no">attached_here</code> 中，只有从客户端发送的消息会增加它。<code translate="no">read</code>、<code translate="no">list</code>、<code translate="no">glob</code> 和 <code translate="no">grep</code> 随后读取这台电脑</td></tr>
 </tbody>
 </table>
+
+<h2 id="outside-agents">第三方 agent</h2>
+<p>引擎用 <code translate="no">harnesses.machine.of_turn</code> 查对话的文件夹在哪里。在 WSL 发行版里或 SSH 主机上时，它通过 <code translate="no">Backend.program_client</code> 给出的客户端，以 <code translate="no">Program</code>（<code translate="no">host/backend/program.py</code>）在那里启动 agent。程序的标准输入和输出就是 <code translate="no">wsl.exe</code> 或 <code translate="no">ssh</code> 的，文件夹和环境变量在那台机器上设置，环境里带一个标记。</p>
+<p>停止时先结束带这个标记的所有进程，再断开连接。如何查找 agent、登录和路由，见 <a href="../../integrations/harness-engines.zh.html#machines">Harness 引擎</a>。</p>
+
+<h2 id="remote-git">Git 标签</h2>
+<p><code translate="no">git_folder_status</code> 和 <code translate="no">git_switch_branch</code> 可带 <code translate="no">machine_id</code>。<code translate="no">folder_git.on_machine</code> 随后把每条 <code translate="no">git</code> 和 <code translate="no">gh</code> 命令交给 <code translate="no">RemoteFS.run</code>，由那台机器上的程序读取文件夹、在那里的仓库旁边创建工作树，并用那里的登录创建 PR。</p>
+<p>审阅使用同一条连接：<code translate="no">turn_files.machine_folder.MachineFolder</code> 表示由所在机器的 Git 读取的文件夹。机器不响应按 git 未完成处理，不当作没有仓库的文件夹。</p>
 
 <h2 id="composer">输入框</h2>
 <table class="stack fixed">
@@ -112,12 +141,14 @@
 <p class="note">胶囊是输入框设置 channel 的唯一位置。菜单和胶囊共用 <code translate="no">channel-choices.ts</code>，跟随输入框所在窗格（<code translate="no">useBoundChat</code>）。<code translate="no">channelHealth</code> 是独立的 store 切片。</p>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已实现：运行环境作为机器注册表上的角色，由项目决定；<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">docker</code> 三种方式的 Shell；<code translate="no">openprogram machines</code>、向导步骤、设置 → 设备、WebSocket 动作；远程文件工具；按对话的 Docker 容器，按标签删除。</p>
+<p>已实现：运行环境作为机器注册表上的角色，由项目决定；<code translate="no">local</code>、<code translate="no">ssh</code>、<code translate="no">wsl</code>、<code translate="no">docker</code> 四种方式的 Shell；<code translate="no">openprogram machines</code>、向导步骤、设置 → 设备、WebSocket 动作；带撤销的远程文件工具；远程机器上的第三方 agent、git 标签、审阅、工作树和 PR；按对话的 Docker 容器，按标签删除。</p>
 <p>未实现：</p>
 <ul>
-<li>WSL 和云环境</li>
+<li>云环境</li>
+<li>反向隧道：SSH 主机上的 agent 借它访问 OpenProgram 的模型</li>
+<li>用真实发行版检查 <code translate="no">wsl</code> 方式：测试在 <code translate="no">wsl.exe</code> 处用替身</li>
 <li>密码或交互式 SSH 登录</li>
-<li>远程文件的检查点或撤销；revert 不恢复它们</li>
+<li>撤销 shell 命令或第三方 agent 在 SSH 主机上或 WSL 发行版里的改动</li>
 <li>把项目移到另一台机器</li>
 <li>机器被删除或关闭时，等 worker 重启后仍在运行的受监督进程结束再删实例；重启之后它们不计数</li>
 </ul>

@@ -134,6 +134,7 @@ def _cmd_plugins_update(all_flag: bool, name: str | None) -> int:
     npm-source plugin."""
     from openprogram.extensions.plugins.loader import list_plugins
     from openprogram.extensions.plugins.installer import install
+    from openprogram.extensions.plugins.paths import npm_package
 
     targets: list = []
     if all_flag:
@@ -155,7 +156,7 @@ def _cmd_plugins_update(all_flag: bool, name: str | None) -> int:
             print(f"  skipped {p.name}: source {src!r} cannot be auto-updated")
             continue
         try:
-            r = install(src, p.name, upgrade=True)
+            r = install(src, npm_package(p.manifest.root), upgrade=True)
             if r.get("success"):
                 print(f"  updated {p.name}")
                 updated += 1

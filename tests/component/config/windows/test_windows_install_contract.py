@@ -390,6 +390,85 @@ def test_hook_exit_codes_reach_the_installer_under_a_restricted_policy(tmp_path:
     assert done.stdout == "0"
 
 
+def test_the_users_data_goes_only_after_two_questions_that_name_its_folder() -> None:
+    hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
+    keeps, _, deletes, _ = (line.strip() for line in hook.splitlines() if "IDYES keep_data" in line or "IDNO keep_data" in line)
+    # Enter keeps the data in both, and so does a silent uninstall.
+    assert "MB_DEFBUTTON" not in keeps and keeps.endswith("/SD IDYES IDYES keep_data") and "Yes keeps it" in keeps
+    assert "MB_YESNO|MB_DEFBUTTON2" in deletes and deletes.endswith("/SD IDNO IDNO keep_data")
+    for question in (keeps, deletes):
+        assert r"$PROFILE\.openprogram" in question and len(question.split('"')[1]) + 2 * 260 < 1024
+    for data in ("conversations", "Memory", "settings", "credentials", "backups"):
+        assert data in keeps, data
+    order = [hook.index(part) for part in ("${ifNot} ${isUpdated}", "StrCpy $2 $0", "another OpenProgram install uses it",
+                                           keeps, deletes, "-Action delete-data", "keep_data:")]
+    assert order == sorted(order)
+
+
+def test_every_question_of_the_uninstaller_is_asked_in_chinese_too() -> None:
+    hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
+    boxes = [line.strip() for line in hook.splitlines() if line.strip().startswith("MessageBox")]
+    english, chinese = boxes[::2], boxes[1::2]
+    assert len(english) == len(chinese) >= 5
+    for one, other in zip(english, chinese):
+        # The same buttons, default, silent answer and label, and the same folders.
+        before, said, after = one.split('"')
+        assert [before, after] == other.split('"')[::2] and said.isascii()
+        text = other.split('"')[1]
+        assert any("\u4e00" <= char <= "\u9fff" for char in text) and len(text) + 2 * 260 < 1024
+        for part in (r"$PROFILE\.openprogram", r"$APPDATA\openprogram-desktop", "$1"):
+            assert (part in said) == (part in text)
+    maker = ROOT / "node_modules" / "app-builder-lib" / "out" / "targets" / "nsis" / "NsisTarget.js"
+    if maker.is_file():
+        assert '"-INPUTCHARSET", "UTF8"' in maker.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer contract")
+@pytest.mark.parametrize("record, code, said", [
+    ('{"claude_desktop": {"files": {}}, "~takeout": {}, "hermes#bots": {"x": 1}}', 3, "claude_desktop"),
+    ("{broken", 3, "harness-stash.json"), ('{"~takeout": {}, "hermes#bots": {"x": 1}}', 0, ""), ("{}", 0, ""),
+])
+def test_the_data_stays_while_it_holds_what_connected_apps_had_before(tmp_path: Path, record, code, said) -> None:
+    from openprogram.models.gateway import stash
+
+    powershell = shutil.which("powershell.exe")
+    assert powershell
+    state = tmp_path / ".openprogram"
+    (state / "gateway").mkdir(parents=True)
+    (state / "gateway" / stash.NAME).write_text(record, encoding="utf-8")
+    hook, env = _hook_command(powershell, "runtime-users.ps1", "-Action delete-data -StateDir $env:OPENPROGRAM_TEST_STATE")
+    done = subprocess.run(hook, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, **env, "OPENPROGRAM_INSTALL_ROOT": str(tmp_path / "App"),
+                               "OPENPROGRAM_TEST_STATE": str(state)},
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == code, done.stderr or done.stdout
+    assert state.exists() == bool(code) and said in done.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer contract")
+def test_deleting_the_data_enters_no_junction_and_reaches_long_paths(tmp_path: Path) -> None:
+    powershell = shutil.which("powershell.exe")
+    assert powershell
+    state = tmp_path / "with space & 100% [x]" / ".openprogram"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mine.txt").write_text("mine", encoding="utf-8")
+    deep = "\\\\?\\" + str(state / ("d" * 80) / ("e" * 80) / ("f" * 80))
+    os.makedirs(deep)
+    with open(deep + "\\file.txt", "w", encoding="utf-8") as file:
+        file.write("x")
+    os.chmod(deep + "\\file.txt", 0o444)
+    import _winapi
+    _winapi.CreateJunction(str(outside), str(state / "link"))
+    hook, env = _hook_command(powershell, "runtime-users.ps1", "-Action delete-data -StateDir $env:OPENPROGRAM_TEST_STATE")
+    environment = {**os.environ, **env, "OPENPROGRAM_INSTALL_ROOT": str(tmp_path / "App"),
+                   "OPENPROGRAM_TEST_STATE": str(state)}
+    done = subprocess.run(hook, capture_output=True, text=True, timeout=120, env=environment,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == 0, done.stderr or done.stdout
+    assert not state.exists() and (outside / "mine.txt").read_text(encoding="utf-8") == "mine"
+
+
 def test_uninstalling_removes_the_link_scheme_of_this_install_only() -> None:
     hook = _macro(INSTALLER.read_text(encoding="utf-8"), "customUnInstall")
     read = hook.index(r'ReadRegStr $0 HKCU "Software\Classes\openprogram\shell\open\command" ""')
@@ -398,6 +477,28 @@ def test_uninstalling_removes_the_link_scheme_of_this_install_only() -> None:
     # Not when an upgrade replaces the App, and only for a command in this folder.
     assert hook.index("${ifNot} ${isUpdated}") < read < own < delete < hook.index("${endif}", own)
     assert hook.count("DeleteRegKey") == 1
+
+
+def test_the_explorer_menu_entries_are_the_users_and_go_with_this_install() -> None:
+    source = INSTALLER.read_text(encoding="utf-8")
+    entry = _macro(source, "openProgramMenuEntry")
+    # Paths with spaces stay one argument, and nothing is written for the whole computer.
+    assert """'"$INSTDIR\\OpenProgram.exe" "--open-path=${PATH}"'""" in entry
+    assert "HKLM" not in source and "SHCTX" not in source and "SHELL_CONTEXT" not in source
+
+    added = [line.split('"')[1] for line in _macro(source, "customInstall").splitlines()
+             if "!insertmacro openProgramMenuEntry" in line]
+    assert added == [rf"Software\Classes\{kind}\shell\OpenProgram"
+                     for kind in ("*", "Directory", r"Directory\Background", "Drive")]
+    hook = _macro(source, "customUnInstall")
+    removed = [line.split('"')[1] for line in hook.splitlines() if "!insertmacro openProgramForgetMenuEntry" in line]
+    assert removed == added
+    assert hook.index("${ifNot} ${isUpdated}") < hook.index("openProgramForgetMenuEntry") < hook.index("openProgramForgetSignIn")
+
+    for name, deletion in (("openProgramForgetMenuEntry", 'DeleteRegKey HKCU "${KEY}"'),
+                           ("openProgramForgetSignIn", "DeleteRegValue HKCU")):
+        body = _macro(source, name)
+        assert body.index("openProgramCommandFolder") < body.index('${if} $1 == "$INSTDIR\\"') < body.index(deletion)
 
 
 def test_uninstalling_offers_to_delete_the_apps_own_data_with_no_as_the_default() -> None:
@@ -426,6 +527,6 @@ def test_the_question_about_the_apps_own_data_names_what_only_that_folder_holds(
             assert data in text, data
     # The App's preferences are in that folder; the settings kept are those of ~/.openprogram.
     kept = question.split(r"$\r$\n")[-1]
-    assert r"provider settings and credentials in $PROFILE\.openprogram are kept" in kept
+    assert r"provider settings and credentials in $PROFILE\.openprogram are a separate question" in kept
     # NSIS cuts a string at 1024 characters, and $APPDATA and $PROFILE are up to 260 each.
     assert len(question.split('"')[1]) + 2 * 260 < 1024

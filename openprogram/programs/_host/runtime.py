@@ -60,6 +60,7 @@ count.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import copy
 import difflib
@@ -740,15 +741,33 @@ def function(
             else DEFAULT_STREAM_CAPACITY_CHARS
         )
         if accepts_on_update:
-            def _on_update(text: str) -> None:
-                accumulator.push(text)
+            loop = asyncio.get_running_loop()
+
+            def _tell(update: str | AgentToolResult) -> None:
+                try:
+                    on_update_cb(update)
+                except Exception:
+                    # The caller's progress callback must not break the running tool.
+                    _log.debug("tool on_update callback failed", exc_info=True)
+
+            def _on_update(text: str | AgentToolResult) -> None:
+                # A result with ``details["progress"]`` says how far the call is; that is no output.
+                if isinstance(text, str):
+                    accumulator.push(text)
                 record_current_job_activity("tool_progress")
-                if on_update_cb is not None:
-                    try:
-                        on_update_cb(text)
-                    except Exception:
-                        # The caller's progress callback must not break the running tool.
-                        _log.debug("tool on_update callback failed", exc_info=True)
+                if on_update_cb is None:
+                    return
+                try:
+                    here = asyncio.get_running_loop() is loop
+                except RuntimeError:
+                    here = False
+                if here:
+                    _tell(text)
+                    return
+                # A synchronous tool runs in a thread, and the callback feeds an asyncio queue,
+                # which wakes its reader only from the loop's own thread.
+                with contextlib.suppress(RuntimeError):  # the loop is closed: nobody listens any more
+                    loop.call_soon_threadsafe(_tell, text)
             passable_kwargs["on_update"] = _on_update
 
         # LLM-controllable timeout — clamp into [timeout_min, timeout_max]

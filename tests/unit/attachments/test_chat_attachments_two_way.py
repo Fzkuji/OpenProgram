@@ -192,10 +192,15 @@ def test_a_folder_beside_the_project_is_shown_to_its_own_chat_and_never_sent(sta
     save_session_run_config("s1", additional_working_dirs=[home.anchor])
     assert not shown(note, "s1")
 
-    # A project on another machine has its other folders there too.
+    # A project on another machine has its other folders there too, and a
+    # folder of the same path here is not the project's.
     save_session_run_config("s1", additional_working_dirs=[str(folder)])
+    own = work / "report.md"
+    own.write_text("local")
+    assert shown(own, "s1") and att.resolve_within(own, att.sendable_roots("s1")) is not None
     monkeypatch.setattr(project_store, "folder_is_here", lambda _project: False)
-    assert not shown(note, "s1")
+    assert not shown(note, "s1") and not shown(own, "s1")
+    assert att.resolve_within(own, att.sendable_roots("s1")) is None
 
 
 def test_resolve_within_accepts_a_path_inside_a_root(state):
@@ -616,6 +621,22 @@ def test_channel_uploads_the_file_and_drops_the_marker(monkeypatch):
         "telegram", "default", "42", reply, attached_files=["/w/chart.png"])
     assert calls == [("telegram", "42", "/w/chart.png")]
     assert out == "Here is the chart."
+
+
+def test_a_file_the_conversation_keeps_is_sent_under_its_own_name(monkeypatch, tmp_path):
+    from openprogram.interfaces.channels.inbound import _conversation
+    from openprogram.interfaces.channels.delivery import _transport
+    from openprogram.state.store.record.files import stored_name
+    kept = tmp_path / stored_name(hashlib.sha256(b"report").hexdigest(), "Trams.docx")
+    kept.write_bytes(b"report")
+    sent = []
+    monkeypatch.setattr(_transport, "post_file", lambda ch, acct, target, path, caption="":
+                        sent.append((path, Path(path).name, Path(path).read_bytes())) or _transport.SendResult.success("m1"))
+    out = _conversation._deliver_outbound_files(
+        "telegram", "default", "42", "Done.\n\n" + lexicon.format_marker("Trams 1/2.docx", str(kept), 6), attached_files=[str(kept)])
+    [(path, name, content)] = sent
+    assert (out, name.endswith("2.docx"), content) == ("Done.", True, b"report")
+    assert not Path(path).exists() and kept.exists()
 
 
 def test_channel_without_file_upload_says_so_in_words(monkeypatch):

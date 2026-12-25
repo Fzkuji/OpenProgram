@@ -77,6 +77,11 @@ _OUTSIDE_HARNESSES = frozenset({
     "antigravity",
     "hermes",
     "cursor",
+    "grok",
+    "opencode",
+    "pi",
+    "goose",
+    "copilot",
 })
 _HARNESS_ALIASES = {
     "claude_code": "claude-code",
@@ -101,6 +106,8 @@ def _harness_provider(session: dict, meta: dict | None = None) -> str:
         return norm if norm.endswith("-harness") else f"{norm}-harness"
     if norm.endswith("-harness") and norm[:-8] in _OUTSIDE_HARNESSES:
         return norm
+    if norm.startswith("acp-"):  # an agent the person added (runtime/harnesses/acp)
+        return norm if norm.endswith("-harness") else f"{norm}-harness"
     return ""
 
 

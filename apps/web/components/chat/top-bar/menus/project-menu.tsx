@@ -39,6 +39,7 @@ import {
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { machineNamePrefixes } from "@/lib/projects/duplicate-names";
@@ -50,6 +51,7 @@ import { cn } from "@/lib/utils";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 import { GitChip } from "../chips/git-chip";
 import { FOLDER_PILL } from "../chips/folder-pill";
+import { FolderEditorMenu } from "@/components/files/open-in-editor";
 import {
   LOCAL_ID,
   ensureMachines,
@@ -480,15 +482,20 @@ export function ProjectBadge({
   sessionId,
   chatKey: activeChatKey,
   folderHere,
+  gitMachine,
   onAddFolder,
 }: {
   project: Project | undefined;
   sessionId: string | null;
   chatKey: string | null;
   folderHere: boolean;
+  /** The machine that keeps the folder and whose git reads it. */
+  gitMachine?: string;
   onAddFolder: (path: string) => void;
 }) {
   const { text } = useTranslation();
+  // The simple view reads no Git state for the folder.
+  const simple = useSimpleView();
   const [open, setOpen] = useState(false);
   const setPendingProject = useSessionStore((s) => s.setPendingProject);
   const { openOn, pickFolder, dialogs, dialogOpen } = useOpenFolderOn();
@@ -519,6 +526,7 @@ export function ProjectBadge({
 
   return (
     <>
+    <FolderEditorMenu path={folderHere && !missing ? project?.path : null}>
     <span
       className={
         FOLDER_PILL +
@@ -590,9 +598,9 @@ export function ProjectBadge({
       </PopoverContent>
     </Popover>
     <GitChip
-      // Git runs on this computer's folders: a project on a machine that
-      // keeps its own files has no git pill or worktrees here.
-      path={folderHere ? gitPath : null}
+      // Git runs where the folder is: here, or on the machine that keeps it.
+      path={!simple && (folderHere || gitMachine) ? gitPath : null}
+      machineId={gitMachine}
       order={0}
       onUseFolder={moveOntoWorktree}
       useFolderLabel={sessionId ? {
@@ -601,6 +609,7 @@ export function ProjectBadge({
       } : undefined}
     />
     </span>
+    </FolderEditorMenu>
     {dialogs}
     </>
   );
@@ -613,7 +622,8 @@ export function ProjectBadge({
       return;
     }
     const created = await wsRequest<{ ok: boolean; project?: Project | null; error?: string | null }>(
-      "create_project", { path, session_id: "" }, "project_created",
+      "create_project", { path, session_id: "", ...(gitMachine ? { machine_id: gitMachine } : {}) }, "project_created",
+      undefined, 30_000,
     );
     if (!created?.ok || !created.project?.id) {
       throw new Error(created?.error ?? text("Couldn't open this worktree as a project.", "无法把该 worktree 作为项目打开。"));

@@ -15,12 +15,13 @@ import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
-import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
+import { agentName, gatewayModel, listedModel } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
+import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
-import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
+import { readCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
 import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 import { readAheadOfOpening } from "@/lib/tabs/navigation/preload-session";
 import { MovesOn } from "../moves";
@@ -165,7 +166,7 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
   // Subscribe to the visible conversation only. A click can point to its
   // row before the route catches up. A new chat falls back to the last one.
   const id = useSessionStore((s) => [pointed, s.currentSessionId, s.lastSessionId].find((each) => each && s.conversations[each])
-    ?? newest(Object.values(s.conversations)));
+    ?? newest(conversationRows(s.conversations)));
   const low = useSyncExternalStore(watchLow, isLow, () => false);
   const folded = useSyncExternalStore(watchFolded, readFolded, () => false) || low;
   useEffect(() => { void ensureMachines(); }, []);
@@ -207,13 +208,16 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const running = useSyncExternalStore(subscribeRunningConversations, isRunning, isRunning);
   const state = conv ? activityState(conv, running) : null;
   // What the list knows shows at once; the rest follows, and is kept for the next look.
+  // A page that has just loaded draws the kept list before it is connected: it asks once it is.
+  const connected = useSessionStore((s) => s.wsStatus === "open");
   const { data } = useQuery({
     queryKey: ["session-glance", id, conv?.updated_at, state],
     queryFn: () => wsRequest<Glance>("get_session_glance", { session_id: id }, "session_glance",
       (reply) => reply.session_id === id, 8000, { requestId: true }),
     placeholderData: (previous, query) => query?.queryKey[1] === id ? keepPreviousData(previous) : undefined,
     refetchInterval: running ? REFRESH_MS : false,
-    staleTime: running ? 0 : 60_000,
+    enabled: connected,
+    staleTime: (query) => running || !query.state.data ? 0 : 60_000,
     retry: false,
   });
   const model = useModelName(conv);
@@ -309,21 +313,11 @@ const Who = ({ children }: { children: ReactNode }) => <span className="mr-[6px]
 
 /** The chat's model as the model chip names it, or nothing for an agent's own default. */
 function useModelName(conv: LegacyConv | undefined): string | null {
-  const { data: harnesses } = useQuery({
-    queryKey: harnessQueryKey(null), staleTime: 5 * 60_000, enabled: !!conv?.harness,
-    initialData: () => readCachedLocalHarnesses(),
-    // Loaded with the card only when uncached: the listing reaches the Worker, which a cached one avoids.
-    queryFn: async () => {
-      const listing = await import("@/lib/models/harness-listing");
-      const rows = await listing.listHarnesses(null);
-      writeCachedLocalHarnesses(rows);
-      return rows;
-    },
-  });
   if (!conv?.model) return null;
   // DeepSeek Harness names a model with its provider (`deepseek-official:deepseek-flash`).
   const raw = gatewayModel(conv.model)?.model ?? conv.model;
   const named = conv.harness === "deepseek-harness" ? raw.split(":").pop() ?? raw : raw;
   if (named.toLowerCase() === "default") return null;
-  return listedModel(harnesses?.find((harness) => harness.id === conv.harness), raw)?.label ?? named;
+  // As last read: a look at the card starts no agent.
+  return listedModel(readCachedLocalHarnesses()?.find((harness) => harness.id === conv.harness), raw)?.label ?? named;
 }

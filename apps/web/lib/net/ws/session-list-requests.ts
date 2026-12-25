@@ -2,6 +2,14 @@ import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 
 /** What the page asks or tells the Worker about its conversation list. */
+
+/** The fields of a row the page reads (`frames/session-list.ts`, `app-activity.ts`); the Worker sends no other. */
+export const SESSION_LIST_FIELDS = [
+  "id", "title", "created_at", "updated_at", "sort_at", "sort_since", "channel", "harness", "model", "account_id",
+  "peer", "peer_display", "source", "origin", "agent_id", "preview", "pinned", "archived", "group", "status", "unread",
+  "project", "machine_id", "not_converted", "app_activity",
+] as const;
+
 /** Request the next page of sessions (Telegram-style cursor pagination) or load archived rows on demand. */
 export function requestMoreSessions(opts?: {
   includeArchived?: boolean;
@@ -16,6 +24,7 @@ export function requestMoreSessions(opts?: {
     sock.send(JSON.stringify({
       action: "list_sessions",
       history_version: 3,
+      fields: SESSION_LIST_FIELDS,
       include_archived: true,
     }));
     return true;
@@ -32,6 +41,7 @@ export function requestMoreSessions(opts?: {
     sock.send(JSON.stringify({
       action: "list_sessions",
       history_version: 3,
+      fields: SESSION_LIST_FIELDS,
       include_archived: store.archivedLoaded,
       project_id: opts.projectId,
       limit: opts.limit ?? 50,
@@ -50,6 +60,7 @@ export function requestMoreSessions(opts?: {
   sock.send(JSON.stringify({
     action: "list_sessions",
     history_version: 3,
+    fields: SESSION_LIST_FIELDS,
     include_archived: store.archivedLoaded,
     limit: opts?.limit ?? 100,
     before_ts: beforeTs,

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.host._platform.filesystem import container_path
 from openprogram.host.sandbox import recoverable_delete as rd
 from openprogram.host.sandbox import remote_delete, trash_retention
 
@@ -310,7 +311,7 @@ def test_ssh_and_docker_commands_carry_the_prelude_only_with_agent_work(settings
     assert 'export OPENPROGRAM_RECOVERABLE_TRASH="$_op_base/s1/e1"' in remote
     assert '"machine": "me@devbox"' in remote
     trash = str(rd.container_trash_dir("openprogram-box-s1"))
-    assert f"_op_base={shlex.quote(trash)}" in inside
+    assert f"_op_base={shlex.quote(container_path(trash))}" in inside
     assert inside.endswith("\nrm x")
 
 
@@ -329,7 +330,7 @@ def test_the_container_mounts_its_trash_folder_at_its_own_path(settings, monkeyp
     assert backend._ensure_container() is None
     created = next(argv for argv in calls if argv[1] == "run")
     trash = backend.trash_dir
-    assert f"{trash}:{trash}" in created and os.path.isdir(trash)
+    assert f"{trash}:{container_path(trash)}" in created and os.path.isdir(trash)
     assert backend.mount_key != docker._mount_hash("alpine:3", ("/w",))
 
 
@@ -360,7 +361,7 @@ class _Listing:
         from openprogram.host.backend.base import RunResult
 
         self.commands.append(command)
-        if command.startswith("_op_base="):
+        if command.startswith("exec sh -c ") and "_op_base=" in command:
             return RunResult(0, self.output, "")
         return RunResult(self.restore_code, "", "")
 
@@ -391,3 +392,29 @@ def test_the_settings_default_to_the_trash_with_a_bounded_keep(settings):
     assert setting_value("execution.native_delete") is False
     assert setting_value("execution.trash_retention_days") == 30
     assert setting_value("execution.trash_max_mb") == 5120
+
+
+def test_a_containers_deletion_is_listed_and_restored_from_its_mounted_folder(tmp_path, monkeypatch):
+    """The container writes its own path of the item: below ``/mnt/c`` for a folder of Windows."""
+    run = tmp_path / "trash" / rd.CONTAINERS_DIR / "box" / "s1" / "e1"
+    (run / "items").mkdir(parents=True)
+    kept = run / "items" / "1-notes.txt"
+    kept.write_text("mine")
+    inside = container_path(str(run))
+    (run / "manifest.jsonl").write_text(json.dumps({
+        "id": "d1", "original_path": "/w/notes.txt", "trash_path": f"{inside}/items/1-notes.txt", "deleted_at": 1}) + "\n")
+    [listed] = rd.list_deleted(trash_base=tmp_path / "trash")
+    assert (listed["status"], listed["where"]) == ("available", "container:box")
+    assert Path(listed["trash_path"]) == kept
+
+    ran = []
+
+    def docker(argv, **_options):
+        ran.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="true", stderr="")
+
+    monkeypatch.setattr(remote_delete.subprocess, "run", docker)
+    rd.restore_deleted_anywhere("d1", trash_base=tmp_path / "trash")
+    script = ran[-1][-1]
+    assert f"mv -- {shlex.quote(inside + '/items/1-notes.txt')} /w/notes.txt" in script
+    assert f">> {shlex.quote(inside + '/manifest.jsonl')}" in script

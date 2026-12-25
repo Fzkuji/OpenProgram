@@ -83,6 +83,9 @@ WS_READ_ACTIONS = frozenset({
     "replay_frames",
     "attach_session",
     "changes_since",
+    "client_language",
+    "compare_options",
+    "compare_state",
     "computer_use_apps",
     "detach_session",
     "embedded_windows",
@@ -98,6 +101,10 @@ WS_READ_ACTIONS = frozenset({
     "get_worktree",
     "git_folder_pull_request",
     "git_folder_status",
+    "git_pull_request",
+    "git_pull_request_changes",
+    "git_pull_request_prepare",
+    "git_pull_requests",
     "list_agents",
     "list_branches",
     "list_channel_accounts",
@@ -119,11 +126,13 @@ WS_READ_ACTIONS = frozenset({
     "list_worktrees",
     "load_session",
     "load_sub_agent_transcript",
+    "my_devices_view",
     "predict_next_prompt",
     "project_file_info",
     "project_file_operation_status",
     "project_file_read",
     "project_file_search",
+    "project_text_search",
     "project_file_tree",
     "project_folder_size",
     "review_file_diff",
@@ -183,6 +192,9 @@ WS_CHAT_WRITE_ACTIONS = frozenset({
     "branch_session",
     "checkout_branch",
     "close_view",
+    "compare_retry",
+    "compare_stop",
+    "compare_take",
     "delete_branch",
     "delete_branch_name",
     "delete_nodes",
@@ -191,6 +203,7 @@ WS_CHAT_WRITE_ACTIONS = frozenset({
     "mark_sessions_read",
     "merge_branches",
     "move_session_to_project",
+    "private_chats_open",
     "reapply_turn",
     "reminder_shown",
     "rename_branch",
@@ -217,6 +230,7 @@ WS_CHAT_WRITE_ACTIONS = frozenset({
     "set_message_chapter",
     "set_session_project",
     "set_window_hidden",
+    "side_question",
     "spawn_agent",
     "switch_model",
     "update_session_flags",
@@ -230,6 +244,15 @@ WS_FILE_WRITE_ACTIONS = frozenset({
     "discard_worktree",
     "git_create_pr",
     "git_create_worktree",
+    "git_pull_request_comment",
+    "git_pull_request_edit",
+    "git_pull_request_merge",
+    "git_pull_request_ready",
+    "git_pull_request_repair",
+    "git_pull_request_review",
+    "git_pull_request_state",
+    "git_pull_request_thread",
+    "git_pull_request_update",
     "git_switch_branch",
     "keep_worktree",
     "merge_worktree",
@@ -264,11 +287,16 @@ WS_ADMIN_ACTIONS = frozenset({
     "add_permission_rule",
     "apply_permission_preset",
     "set_sandbox",
+    "set_site_rule",
     "set_working_dirs",
     "save_machine",
     "delete_machine",
     "connect_openprogram",
+    "merge_machines",
+    "my_devices",
+    "my_devices_edit",
     "update_harness",
+    "check_harness",
     "delete_session",
     "clear_sessions",
     "add_agent",
@@ -904,7 +932,8 @@ def limited_access(scope: Any) -> bool:
 
     The owner's token, cookie and paired devices have all of it. An API key
     and the other scoped identities do not, whatever their scopes, nor does a
-    connection bound to one conversation, nor a request without an authority:
+    speaker of a kind not known here, whatever its tier, nor a connection
+    bound to one conversation, nor a request without an authority:
     it came in by a public path or by a token of its own that the route checks.
     """
     state = scope.get("state") if isinstance(scope, dict) else None
@@ -913,9 +942,26 @@ def limited_access(scope: Any) -> bool:
         return True
     return bool(
         state.get("session_id")
+        or authority.get("speaker_kind") != "owner"
         or is_scoped_principal(authority)
         or ("scopes" in authority and "*" not in (authority.get("scopes") or ()))
     )
+
+
+def caller_tenant(actor: Any) -> tuple[str, str | None, bool, str]:
+    """``(workspace, organization, unrestricted, principal)`` of a route's caller.
+
+    Unrestricted, so served what is of other workspaces too, are the owner and
+    a key with every scope.
+    """
+    actor = actor if isinstance(actor, dict) else {}
+
+    def text(field: str) -> str | None:
+        value = actor.get(field)
+        return value.strip() or None if isinstance(value, str) else None
+
+    unrestricted = actor.get("speaker_kind") == "owner" or "*" in (actor.get("scopes") or ())
+    return text("workspace_id") or "default", text("org_id"), unrestricted, str(actor.get("principal_id") or "")
 
 
 def authorize_route_actor(
@@ -1030,6 +1076,147 @@ _WS_UNSCOPED_TENANT_MUTATIONS = frozenset({
 })
 
 
+#: What a limited caller is never answered: a turn of the owner waits for
+#: ``follow_up_answer``, and ``merge_branches`` starts one; ``compare_retry``, ``compare_stop`` and ``compare_take``
+#: repeat, end or continue answers the owner asked for, and ``side_question`` asks a model outside every turn;
+#: ``git_pull_request*`` use the owner's sign-in at GitHub or GitLab; the others tell of, or change, the whole
+#: computer whatever their frame names.
+_WS_OWNER_ACTIONS = frozenset({
+    "clear_sessions",
+    "compare_retry",
+    "compare_stop",
+    "compare_take",
+    "computer_use_apps",
+    "detach_session",
+    "embedded_windows",
+    "follow_up_answer",
+    "git_create_worktree",
+    "git_folder_pull_request",
+    "git_folder_status",
+    "git_pull_request",
+    "git_pull_request_changes",
+    "git_pull_request_comment",
+    "git_pull_request_edit",
+    "git_pull_request_merge",
+    "git_pull_request_prepare",
+    "git_pull_request_ready",
+    "git_pull_request_repair",
+    "git_pull_request_review",
+    "git_pull_request_state",
+    "git_pull_request_thread",
+    "git_pull_request_update",
+    "git_pull_requests",
+    "git_switch_branch",
+    "list_channel_accounts",
+    "list_channel_bindings",
+    "list_machine_folder",
+    "list_machines",
+    "list_projects",
+    "list_session_aliases",
+    "list_ssh_hosts",
+    "merge_branches",
+    "my_devices_edit",
+    "my_devices_view",
+    "side_question",
+    "stats",
+})
+
+#: What a limited caller has to name in these, which else answer for every
+#: conversation of this computer or for a folder at any path.
+_WS_NAMED_BY = {
+    "archive_project_chats": "project_id",
+    "archive_stale_sessions": "project_id",
+    "git_create_pr": "worktree_id",
+    "list_jobs": "session_id",
+    "list_security_audit_events": "session_id",
+    "list_sessions": "project_id",
+    "list_worktrees": "session_id",
+    "search_messages": "project_id",
+}
+
+#: What a limited caller may ask without naming a project or a conversation:
+#: what is the same for everyone, what is about the connection itself, a
+#: message that starts a conversation, and what its handler checks by the run
+#: or the revision it names.
+_WS_NAMES_NOTHING = frozenset({
+    "acknowledge_user_error",
+    "changes_since",
+    "chat",
+    "client_language",
+    "close_view",
+    "execution.cancel",
+    "execution.continue",
+    "execution.fork",
+    "execution.pause",
+    "execution.replay",
+    "execution.retry",
+    "execution.steer",
+    "execution.step",
+    "execution.wait.answer",
+    "execution.wait.decline",
+    "get_running_sessions",
+    "get_security_posture",
+    "get_settings",
+    "list_agents",
+    "list_harnesses",
+    "list_models",
+    "list_permission_presets",
+    "list_user_errors",
+    "mark_session_read",
+    "mark_sessions_read",
+    "ping",
+    "private_chats_open",
+    "reminder_shown",
+    "replay_frames",
+    "review_agent_cancel",
+    "review_agent_wait",
+    "revision.approve",
+    "revision.draft.create",
+    "revision.draft.discard",
+    "revision.draft.get",
+    "revision.draft.replace",
+    "revision.publish",
+    "revision.validate",
+    "set_window_hidden",
+    "subscribe_sessions",
+}) | WS_CHANNEL_MANAGE_ACTIONS | WS_ADMIN_ACTIONS
+
+#: The actions on the files of a project (``websocket_actions/files``). They
+#: keep to the project's folder, which for the home project is the whole home.
+WS_PROJECT_FILE_ACTIONS = frozenset({
+    "project_file_copy",
+    "project_file_create",
+    "project_file_delete",
+    "project_file_info",
+    "project_file_operation_status",
+    "project_file_read",
+    "project_file_rename",
+    "project_file_reveal",
+    "project_file_search",
+    "project_file_tree",
+    "project_file_write",
+    "project_folder_size",
+    "project_text_search",
+})
+
+
+def _limited_refusal(act: str, cmd: Any, target_sids: list[str]) -> str | None:
+    """Why a limited caller is not answered this command, or ``None``."""
+    if act in _WS_OWNER_ACTIONS:
+        return f"forbidden: {act} is for the owner of this computer"
+    if act in _WS_NAMES_NOTHING:
+        return None
+    field = _WS_NAMED_BY.get(act)
+    value = cmd.get(field or "project_id")
+    named = isinstance(value, str) and bool(value.strip()) or field is None and bool(target_sids)
+    # These two look at the name only when the frame says so.
+    if act == "list_worktrees" and cmd.get("scope") not in (None, "", "session"):
+        named = False
+    if act == "git_create_pr" and not cmd.get("verified"):
+        named = False
+    return None if named else f"forbidden: {act} must name a project or a conversation"
+
+
 def authorize_session_tenant(
     authority: Any,
     session_id: str,
@@ -1041,7 +1228,7 @@ def authorize_session_tenant(
     """Verify scoped actor is authorized to access *session_id* across bound_session, collab, and workspace."""
     if not isinstance(authority, dict):
         return False, "missing authority"
-    if authority.get("speaker_kind") not in SCOPED_SPEAKER_KINDS and "*" in (authority.get("scopes") or ()):
+    if authority.get("speaker_kind") == "owner" and "*" in (authority.get("scopes") or ()):
         return True, None
     sid = str(session_id or "").strip()
     if not sid:
@@ -1078,7 +1265,7 @@ def authorize_session_tenant(
     has_ws_ids = isinstance(actor_ws_ids, (list, tuple, set, frozenset)) and bool(actor_ws_ids)
     has_sess_ids = isinstance(auth_sessions, (list, tuple, set, frozenset)) and bool(auth_sessions)
     if (
-        authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+        authority.get("speaker_kind") != "owner"
         and actor_ws is None
         and actor_org is None
         and not has_ws_ids
@@ -1138,17 +1325,22 @@ def authorize_ws_action(
     *,
     cmd: Any = None,
 ) -> tuple[bool, str | None]:
-    """Authorize a single WebSocket command frame against ``opk_``/OIDC/SAML RBAC scopes and tenant ownership."""
-    from collections.abc import Mapping
-    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+    """Authorize a single WebSocket command frame.
 
+    The owner may send any. A limited caller (``limited_access``) needs the
+    scope of the action and, with ``cmd``, the right to what the frame names;
+    an action that would tell of the whole computer has to name a project or
+    a conversation. A paired computer's frames were checked against what the
+    owner lets it do (``relay_rpc.dispatch_mesh_ws_action``) and need no name.
+    """
+    from collections.abc import Mapping
+
+    if not limited_access(ws_scope):
+        return True, None
     state = ws_scope.get("state") if isinstance(ws_scope, dict) else None
     authority = state.get("authority") if isinstance(state, dict) else None
-    if not isinstance(authority, dict) or (
-        authority.get("speaker_kind") not in SCOPED_SPEAKER_KINDS
-        and ("scopes" not in authority or "*" in (authority.get("scopes") or ()))
-    ):
-        return True, None
+    if not isinstance(authority, dict) or not authority:
+        return False, "unauthorized"
     act = str(action or "").strip()
     if act in WS_READ_ACTIONS:
         req = "chat:read"
@@ -1170,7 +1362,7 @@ def authorize_ws_action(
     if req != "*" and not authority_has_scope(authority, req):
         return False, f"missing scope {req}"
 
-    if isinstance(cmd, Mapping) and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+    if isinstance(cmd, Mapping):
         raw_bound = state.get("session_id") if isinstance(state, dict) else None
         bound_session = raw_bound if isinstance(raw_bound, str) and raw_bound else None
 
@@ -1202,6 +1394,11 @@ def authorize_ws_action(
 
                 if not _has_org_hierarchy_store() or not workspace_belongs_to_org(eff_ws, actor_org):
                     return False, "forbidden: cross-org project"
+            if act in WS_PROJECT_FILE_ACTIONS:
+                from openprogram.interfaces.server.routes.files.limited_callers import is_home_project
+
+                if is_home_project(target_pid.strip()):
+                    return False, "forbidden: the files of the home project are for the owner of this computer"
 
         target_sids = named_session_ids(cmd)
 
@@ -1219,8 +1416,21 @@ def authorize_ws_action(
                 _log.debug("worktree lookup failed during ws auth for %s", raw_wt, exc_info=True)
                 return False, "forbidden: worktree tenant unresolved"
 
+        raw_job = cmd.get("job_id")
+        if act == "get_job" and isinstance(raw_job, str) and raw_job.strip():
+            from openprogram.runtime.jobs import get_runner
+
+            job = get_runner().get_job(raw_job.strip())
+            if job is None:
+                return False, "forbidden: job tenant unresolved"
+            target_sids.append(job.parent_session_id)
+
         if act in _WS_UNSCOPED_TENANT_MUTATIONS and not has_ws and not has_pid and not target_sids:
             return False, f"forbidden: {act} requires tenant scope"
+        if authority.get("speaker_kind") != "mesh_peer":
+            refusal = _limited_refusal(act, cmd, target_sids)
+            if refusal is not None:
+                return False, refusal
 
         for sid in target_sids:
             ok_sess, err_sess = authorize_session_tenant(
@@ -1254,8 +1464,14 @@ def authorize_session_request(
     request: Request,
     session_id: str,
     required_scope: str,
+    *,
+    owner_only: bool = False,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-    """Authenticate route caller and enforce multi-tenant ownership of *session_id*."""
+    """Authenticate route caller and enforce multi-tenant ownership of *session_id*.
+
+    With ``owner_only`` a limited caller is refused also in a conversation it
+    may write in: the request acts on what a turn of the owner does.
+    """
     actor, bound_session, auth_err = require_route_scope(request, required_scope)
     if auth_err is not None:
         return None, auth_err
@@ -1266,7 +1482,7 @@ def authorize_session_request(
         bound_session=bound_session,
         require_session_id=True,
     )
-    if not ok_sess:
+    if not ok_sess or (owner_only and limited_access(request.scope)):
         return None, JSONResponse({"error": "forbidden"}, status_code=403)
     return actor, None
 
@@ -1299,6 +1515,7 @@ __all__ = [
     "authorize_session_request",
     "authorize_session_tenant",
     "authorize_ws_action",
+    "caller_tenant",
     "get_api_key_store",
     "limited_access",
     "named_session_ids",

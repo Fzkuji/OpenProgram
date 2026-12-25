@@ -25,6 +25,26 @@ def _make_pack(root: Path) -> None:
     assets = {
         "office-host.html": b'<iframe src="/child.html"></iframe><iframe src="/web-apps/apps/documenteditor/main/index.html"></iframe>',
         "web-apps/apps/documenteditor/main/index.html": b"""<h1 id="result"></h1><script>document.getElementById('result').textContent = new Function("return 'Native ready'")();</script><button onclick="document.getElementById('result').textContent='Clicked'">Native action</button>""",
+        # The frames of the real pack: the host page, the editor in it, and the plugin the editor starts.
+        "plugin-host.html": b"""<iframe name="frameEditor" src="/plugin-editor.html"></iframe><script>
+            window.told = [];
+            const protocol = 'onlyoffice-browser-plugin/v1';
+            addEventListener('message', ({ data, source, origin }) => {
+                if (origin !== location.origin || data.protocol !== protocol) return;
+                window.told.push(data);
+                if (data.type === 'READY') source.postMessage({ protocol, type: 'INVOKE', pluginGuid: data.pluginGuid,
+                    pluginInstanceId: data.pluginInstanceId, requestId: 'r1', payload: { editor: 'word' } }, location.origin);
+            });</script>""",
+        "plugin-editor.html": b"""<p>The editor</p><script>
+            const paragraph = (words) => ({ GetText: () => words, GetInternalId: () => words });
+            const all = ['One', 'Two', 'Three'].map(paragraph);
+            window.Asc = { editor: { pluginMethod_GetSelectedText: () => 'Two', pluginMethod_GetSelectionType: () => 'text' } };
+            window.AscBuilder = { Word: { Api: { GetDocument: () => ({ GetAllParagraphs: () => all, GetRangeBySelect: () => ({ GetAllParagraphs: () => [all[1]] }) }) } } };
+            fetch('/internal/openprogram-selection/config.json').then((answer) => answer.json()).then((config) => {
+                const frame = document.createElement('iframe');
+                frame.src = '/internal/openprogram-selection/' + config.variations[0].url + '?lang=en&theme-type=light';
+                document.body.appendChild(frame);
+            });</script>""",
         "child.html": b"<h1>Nested document ready</h1>",
         "reset.html": b"",
         "sw.js": b"self.addEventListener('fetch', () => {});",
@@ -125,4 +145,17 @@ def test_verified_native_entry_runs_inline_templates_and_handlers(office_browser
     expect(native.locator("h1")).to_have_text("Native ready")
     native.get_by_role("button", name="Native action").click()
     expect(native.locator("h1")).to_have_text("Clicked")
+    assert errors == []
+
+
+def test_the_selection_plugin_answers_through_the_frames_of_the_editor(office_browser):
+    page, host, errors = office_browser
+    page.evaluate("(url) => { const frame = document.createElement('iframe'); frame.src = url; document.body.appendChild(frame); }", f"{host}/plugin-host.html")
+    page.wait_for_function("() => document.querySelectorAll('iframe').length === 2")
+    page.wait_for_timeout(200)
+    outer = next(frame for frame in page.frames if frame.url == f"{host}/plugin-host.html")
+    outer.wait_for_function("() => window.told.length >= 2", timeout=10000)
+    ready, result = outer.evaluate("() => window.told")
+    assert ready["type"] == "READY" and result["type"] == "RESULT" and result["requestId"] == "r1" and result["ok"]
+    assert result["result"] == {"touched": True, "kind": "text", "text": "Two", "paragraphs": ["Two"], "before": ["One"], "after": ["Three"]}
     assert errors == []

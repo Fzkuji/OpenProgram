@@ -21,6 +21,7 @@ from openprogram.programs.tools.system.self_update import (
 )
 from openprogram.programs.tools.system import self_update as self_update_module
 from tests.support.copies import copy_checkouts, prepared
+from tests.support.needs import macos_source_update
 
 
 @pytest.fixture(autouse=True)
@@ -146,6 +147,7 @@ def test_public_status_does_not_create_an_absent_store(
     assert not store.root.exists(), "A status query must not create the update directory or lock"
 
 
+@macos_source_update
 def test_public_status_projects_verified_runtime_not_unbound_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -182,6 +184,7 @@ def test_public_status_projects_verified_runtime_not_unbound_detail(
     assert list(status)[0] == "progress"
 
 
+@macos_source_update
 @pytest.mark.parametrize("mode", [0o600, 0o644])
 def test_public_status_requires_private_verifier_config(tmp_path, monkeypatch, mode):
     worktree, _, candidate_sha = _candidate(tmp_path)
@@ -206,6 +209,7 @@ def test_public_status_requires_private_verifier_config(tmp_path, monkeypatch, m
     assert (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode) == before
 
 
+@macos_source_update
 def test_prepare_pins_git_derived_candidate_and_never_executes_it(tmp_path: Path) -> None:
     worktree, base_sha, candidate_sha = _candidate(tmp_path)
     marker = Path(worktree.worktree_path) / "executed"
@@ -268,6 +272,7 @@ def test_prepare_body_rejects_anyone_but_the_owner(
         )
 
 
+@macos_source_update
 @pytest.mark.parametrize(
     ("source", "overrides"),
     [
@@ -330,6 +335,7 @@ def test_prepare_rejects_symlinked_registered_worktree(tmp_path: Path) -> None:
         _prepare(forged, candidate_sha, SelfUpdateStore(tmp_path / "state"))
 
 
+@macos_source_update
 def test_prepare_disables_repository_fsmonitor_hook(tmp_path: Path) -> None:
     worktree, _base_sha, candidate_sha = _candidate(tmp_path)
     candidate = Path(worktree.worktree_path)
@@ -347,6 +353,7 @@ def test_prepare_disables_repository_fsmonitor_hook(tmp_path: Path) -> None:
     assert marker.exists() is False
 
 
+@macos_source_update
 def test_prepare_aborts_if_head_changes_during_persistence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,6 +411,7 @@ def test_prepare_rejects_malformed_acceptance_contract(
         )
 
 
+@macos_source_update
 def test_prepare_atomically_rejects_second_active_update(tmp_path: Path) -> None:
     worktree, _base_sha, candidate_sha = _candidate(tmp_path)
     store = SelfUpdateStore(tmp_path / "state")
@@ -413,6 +421,7 @@ def test_prepare_atomically_rejects_second_active_update(tmp_path: Path) -> None
         _prepare(worktree, candidate_sha, store)
 
 
+@macos_source_update
 def test_prepare_aborts_request_when_supervisor_submission_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -433,6 +442,7 @@ def test_prepare_aborts_request_when_supervisor_submission_fails(
     assert store.load(update_dirs[0].name).state.phase is UpdatePhase.ABORTED
 
 
+@macos_source_update
 def test_status_and_cancel_work_from_any_conversation_of_the_owner(tmp_path: Path) -> None:
     worktree, _base_sha, candidate_sha = _candidate(tmp_path)
     store = SelfUpdateStore(tmp_path / "state")
@@ -455,6 +465,7 @@ def test_status_and_cancel_work_from_any_conversation_of_the_owner(tmp_path: Pat
     assert store.load(prepared["update_id"]).state.phase is UpdatePhase.ABORTED
 
 
+@macos_source_update
 def test_prepare_publishes_bound_verifier_config_before_launch(tmp_path, monkeypatch):
     from openprogram.operations.self_update.verification.verifier_config import load_verifier_config
     from openprogram.operations.self_update.verification.verifier_config import config_evidence
@@ -473,6 +484,7 @@ def test_prepare_publishes_bound_verifier_config_before_launch(tmp_path, monkeyp
     assert seen == [result["update_id"]]
 
 
+@macos_source_update
 def test_a_config_frozen_with_another_fallback_still_loads(tmp_path, monkeypatch):
     from openprogram.operations.self_update.verification import verifier_config
     worktree, _, candidate_sha = _candidate(tmp_path)
@@ -488,6 +500,7 @@ def test_a_config_frozen_with_another_fallback_still_loads(tmp_path, monkeypatch
     assert config["response_format"]["fallback"] == "auto"
 
 
+@macos_source_update
 def test_a_config_frozen_without_the_evidence_pattern_still_loads(tmp_path, monkeypatch):
     from copy import deepcopy
     from openprogram.operations.self_update.verification import verifier_config
@@ -507,6 +520,7 @@ def test_a_config_frozen_without_the_evidence_pattern_still_loads(tmp_path, monk
     verifier_config.load_verifier_config(store, store.load(result["update_id"]))
 
 
+@macos_source_update
 def test_a_verdict_citing_a_file_instead_of_an_observation_fails_the_schema(tmp_path):
     from openprogram.models.providers.structured_output import normalize_response_format, parse_and_validate_json
     from openprogram.operations.self_update.verification import verifier_config
@@ -525,6 +539,7 @@ def test_a_verdict_citing_a_file_instead_of_an_observation_fails_the_schema(tmp_
         parse_and_validate_json(verdict(observed, "/Applications/OpenProgram.app/page.html:80"), output)
 
 
+@macos_source_update
 def test_snapshot_write_failure_does_not_publish_partial_update(tmp_path, monkeypatch):
     worktree, _, candidate_sha = _candidate(tmp_path)
     store = SelfUpdateStore(tmp_path / "state")

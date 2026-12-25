@@ -385,6 +385,18 @@ class AdaptiveModelRouter:
             except Exception:
                 _log.debug("failed persisting shared prefix pin", exc_info=True)
 
+    def forget_prefix_affinity(self, prefix_key: str) -> None:
+        """Drop the pin of ``prefix_key``: its model is no longer preferred."""
+        pkey = str(prefix_key or "").strip()
+        with self._lock:
+            self._prefix_pins.pop(pkey, None)
+        kv = self._shared_kv()
+        if kv is not None and pkey:
+            try:
+                kv.delete(_ROUTER_PINS_NS, pkey)
+            except Exception:
+                _log.debug("failed removing shared prefix pin", exc_info=True)
+
     def get_pinned_route(self, prefix_key: str) -> tuple[str, str] | None:
         """Return active ``(provider, model_id)`` pinned to ``prefix_key``, or None if missing/expired."""
         pkey = str(prefix_key or "").strip()

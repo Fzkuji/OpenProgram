@@ -70,6 +70,8 @@ class ReplyDelivery:
         stream are not sent as text: the attempt that ends the turn settles
         every marker from ``reply_text``, when the recorded files are known.
         """
+        from openprogram.host._platform.language import speaking
+        from openprogram.interfaces.channels.inbound import _language
         from openprogram.interfaces.channels.inbound._conversation import (
             _deliver_outbound_files,
         )
@@ -84,10 +86,12 @@ class ReplyDelivery:
         else:
             unsent = streamer.unsent_part(body) if body else ""
         if unsent.strip():
-            text = _deliver_outbound_files(
-                self.channel, self.account_id, self.peer_id, unsent,
-                attached_files=attached_files, thread_id=self.thread_id,
-            )
+            # What is said about a file that was not sent.
+            with speaking(_language.of_chat(self.channel, self.account_id, self.peer_id)):
+                text = _deliver_outbound_files(
+                    self.channel, self.account_id, self.peer_id, unsent,
+                    attached_files=attached_files, thread_id=self.thread_id,
+                )
             if text.strip() and text != "(empty reply)":
                 streamer.send(text)
         return list(streamer.failures)

@@ -20,6 +20,7 @@ import { RunningGlow } from "./running-glow";
 import { StatusMarker } from "./status-marker";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
+import type { ExportFormat } from "@/lib/chat/export-conversation";
 import type { ActivityState } from "./activity";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { agentName } from "@/lib/models/harnesses";
@@ -58,6 +59,8 @@ function ConvItem({
   dragProps,
   onCopyLink,
   onExport,
+  onShare,
+  onSaveRoutine,
   onDelete,
   activity,
   machineId,
@@ -86,7 +89,10 @@ function ConvItem({
   /** Pointer handlers that let the row be dragged onto a project. */
   dragProps?: ChatRowProps;
   onCopyLink: () => void;
-  onExport: (format: "md" | "html") => void;
+  onExport: (format: ExportFormat) => void;
+  onShare?: () => void;
+  /** Ask the chat to write its work down as a routine. */
+  onSaveRoutine?: () => void;
   onDelete: () => void;
   /** Set on Activity rows (the bell's list). */
   activity?: ConvRowActivity;
@@ -245,10 +251,13 @@ function ConvItem({
           }]
         : []),
       { id: "copy", label: t("sidebar.copy_link"), separatorBefore: true, onSelect: onCopyLink },
+      ...(onShare ? [{ id: "share", label: t("sidebar.share"), onSelect: onShare }] : []),
       { id: "export", label: t("sidebar.export"), children: [
         { id: "export-md", label: t("sidebar.export_markdown"), onSelect: () => onExport("md") },
         { id: "export-html", label: t("sidebar.export_html"), onSelect: () => onExport("html") },
+        { id: "export-pdf", label: t("sidebar.export_pdf"), onSelect: () => onExport("pdf") },
       ] },
+      ...(onSaveRoutine ? [{ id: "routine", label: t("sidebar.save_routine"), onSelect: onSaveRoutine }] : []),
       { id: "archive", label: t(conv.archived ? "sidebar.unarchive" : "sidebar.archive"), separatorBefore: true, onSelect: onToggleArchive },
       { id: "delete", label: t("sidebar.delete"), onSelect: onDelete },
     ]);
@@ -467,6 +476,8 @@ function ConvItem({
           onMoveToProject={onMoveToProject}
           onCopyLink={onCopyLink}
           onExport={onExport}
+          onShare={onShare}
+          onSaveRoutine={onSaveRoutine}
           onDelete={onDelete}
           onClose={menu.close}
         />}

@@ -10,6 +10,8 @@ response bodies (HTTP hooks):
 - ``systemMessage``: supervisor/system guidance injected alongside the result
 - ``continue`` (bool) & ``stopReason``: halt loop/tool cleanly when ``False``
 - ``suppressOutput`` (bool): mask normal tool output when ``True``
+- ``hookSpecificOutput.updatedToolOutput`` (``updatedMCPToolOutput``): after a tool ran, the
+  text the model reads instead of its result
 """
 from __future__ import annotations
 
@@ -48,6 +50,20 @@ class HookDirective:
     stop_reason: str | None = None
     suppress_output: bool = False
     hook_name: str = ""
+    updated_output: str | None = None
+
+
+def _output_text(raw: Any) -> str | None:
+    """A replaced tool result as text: a string, content blocks, or a command's ``stdout`` and ``stderr``."""
+    if raw is None or isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        blocks = [block for block in raw if isinstance(block, dict) and isinstance(block.get("text"), str)]
+        if len(blocks) == len(raw):
+            return "\n".join(block["text"] for block in blocks)
+    if isinstance(raw, dict) and isinstance(raw.get("stdout"), str):
+        return "\n".join(part for part in (raw["stdout"], raw.get("stderr")) if isinstance(part, str) and part)
+    return json.dumps(raw, ensure_ascii=False)
 
 
 def _bounded_str(raw: Any, limit: int = MAX_HOOK_CONTEXT_CHARS) -> str | None:
@@ -140,6 +156,8 @@ def parse_hook_json_output(raw: str, *, hook_name: str = "") -> HookDirective | 
         continue_run = False
     stop_reason = _bounded_str(data.get("stopReason"), limit=2000)
     suppress_output = bool(data.get("suppressOutput") is True)
+    updated_output = _output_text(
+        specific_dict.get("updatedToolOutput", specific_dict.get("updatedMCPToolOutput")))
 
     return HookDirective(
         decision=decision,
@@ -151,6 +169,7 @@ def parse_hook_json_output(raw: str, *, hook_name: str = "") -> HookDirective | 
         stop_reason=stop_reason,
         suppress_output=suppress_output,
         hook_name=str(hook_name or ""),
+        updated_output=updated_output,
     )
 
 
@@ -229,6 +248,7 @@ def merge_hook_directives(directives: Sequence[HookDirective]) -> HookDirective:
         stop_reason=stop_reason,
         suppress_output=suppress_output,
         hook_name=", ".join(dict.fromkeys(names)),
+        updated_output=next((d.updated_output for d in reversed(directives) if d.updated_output is not None), None),
     )
 
 

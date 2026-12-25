@@ -13,7 +13,9 @@ One storage form: the user node's ``turn_context`` list, each entry
   the application window the message was typed in says it is about
   (``application``), what an MCP App view in the conversation last said it
   shows (``view_context``, ``conversation.view_context``), the guide the tool
-  call the message asks for requires (``tool_guide``). Whether the
+  call the message asks for requires (``tool_guide``), what the person's hooks
+  answered (``session_hooks``, ``message_hooks``,
+  ``conversation.turn_runtime.hook_context``). Whether the
   date, the plan-mode note, the Goal note and the todo reminder
   go is decided from what the request's rendered history shows of earlier
   ones (:func:`turn_view`), so a compaction that drops them brings them
@@ -73,8 +75,11 @@ MOVABLE_SECTIONS = ("environment", "chat_surface", "agents_md", "memory", "open_
 #: their calls are refused) come after the Pages. The deferred-tool catalog
 #: (``deferred_catalog``) comes last, after the memory section, so a change
 #: of one never moves the other. The devices computer_use can operate
-#: (``devices``) come before it.
-BESIDE_ONLY_SECTIONS = ("pages", "tool_availability", "devices", "deferred_catalog")
+#: (``devices``) come before it. The knowledge collections the conversation
+#: uses (``knowledge``) come after the tools it cannot use.
+BESIDE_ONLY_SECTIONS = ("pages", "tool_availability", "knowledge", "devices", "deferred_catalog")
+#: On a user node: why the ``session.context`` hooks were asked with it.
+SESSION_HOOKS_ASKED = "session_hooks_asked"
 #: The section that lists the tools this turn cannot use.
 TOOL_AVAILABILITY = "tool_availability"
 #: The deferred-tool catalog section. Its note is the whole catalog on a
@@ -96,6 +101,7 @@ LISTS = (CATALOG, DEVICES)
 # same bytes.
 _ATTACHMENT_RANK = {"date": 0, "interrupted": 5, "rewind": 10, "plan_mode": 60, "goal": 65,
                    "todo_reminder": 70, "application": 75, "view_context": 77, "tool_guide": 78,
+                   "session_hooks": 55, "message_hooks": 79,
                    "memory_prefetch": 80, "run_note": 90}
 _SECTION_RANK = 50
 _SECTION_ORDER = (*MOVABLE_SECTIONS, *BESIDE_ONLY_SECTIONS)
@@ -319,9 +325,15 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
       ``turns_since`` and ``sent_since_exit`` (notes after the last exit);
     - ``todo``: ``turns_since_use`` (turns since a ``task_*`` call, counting
       every turn in view when there was none) and ``turns_since_reminder``
-      (None when no reminder is in view).
+      (None when no reminder is in view);
+    - ``turns``, ``compacted`` (a compaction's summary is in view) and
+      ``session_hooks`` (the ``session.context`` hooks were asked with a turn
+      in view).
     """
+    from openprogram.state.store.session.reading.summaries import is_summary
+
     turns = 0
+    compacted = hooks_asked = False
     date = None
     goal_full = None
     plan_last, plan_turn, plan_sent = None, 0, 0
@@ -335,6 +347,7 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
                 todo_turn = turns
             continue
         if not node.is_user():
+            compacted = compacted or is_summary(node)
             continue
         output = node.output
         md = node.metadata or {}
@@ -345,6 +358,7 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
         ):
             continue
         turns += 1
+        hooks_asked = hooks_asked or bool(md.get(SESSION_HOOKS_ASKED))
         for entry in entries(node.metadata):
             ident = entry.get("id")
             if ident == "date":
@@ -365,6 +379,7 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
                       "sent_since_exit": plan_sent},
         "todo": {"turns_since_use": now - todo_turn,
                  "turns_since_reminder": None if reminder_turn is None else now - reminder_turn},
+        "turns": turns, "compacted": compacted, "session_hooks": hooks_asked,
     }
 
 
@@ -390,6 +405,9 @@ class Section:
 _LEADS = {
     "pages": ("These are the browser Pages open now. This replaces any earlier list of open Pages.",
               "No browser Pages are open now. Any earlier list of open Pages no longer applies."),
+    "knowledge": (
+        "These are the knowledge collections of this conversation. This replaces any earlier list of them.",
+        "This conversation uses no knowledge collection now. Any earlier list of them no longer applies."),
     TOOL_AVAILABILITY: (
         "These tools stay listed but cannot be used now; a call of one is refused. "
         "This replaces any earlier list of unavailable tools.",

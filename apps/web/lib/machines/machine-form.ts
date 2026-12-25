@@ -64,6 +64,16 @@ export interface MachineInfo {
   /** Left out while the computer has not said. */
   system?: MachineSystem;
   enabled: boolean;
+  /** The permanent id of the OpenProgram it is, once it has said. */
+  host_id?: string;
+  /** That OpenProgram's profile; left out for the usual one. */
+  host_profile?: string;
+  /** Ids of entries that became part of this one: what was stored under them is this machine's. */
+  also?: string[];
+  /** This data folder was copied from that computer, whose pairing with this machine it still uses. */
+  copy_of?: string;
+  /** Another OpenProgram: whether it is the person's own computer; left out while nobody has said. */
+  mine?: boolean;
   discovered?: boolean;
   /** Its connection state, checked by the worker behind each listing. */
   status?: MachineStatus;
@@ -115,9 +125,17 @@ export interface KindInfo {
   paired?: boolean;
 }
 
+/** The WSL distribution a machine is, or null for a machine reached another way. */
+export function wslDistribution(machine: MachineInfo | null | undefined): string | null {
+  const distro = machine?.connection?.kind === "wsl" ? machine.connection.distro : null;
+  return typeof distro === "string" && distro ? distro : null;
+}
+
 export interface MachinesSnapshot {
   items: MachineInfo[];
   kinds: KindInfo[];
+  /** Installed WSL distributions no machine reaches yet, the default one first. */
+  wsl?: string[];
 }
 
 export function isSecretMarker(value: unknown): boolean {

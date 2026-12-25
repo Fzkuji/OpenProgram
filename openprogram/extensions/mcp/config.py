@@ -63,6 +63,8 @@ _log = logging.getLogger(__name__)
 
 
 CONFIG_FILENAME = "mcp_servers.json"
+#: Signalled when the stored servers changed; ``mcp`` is about the running ones.
+CONFIG_TOPIC = "mcp.configuration"
 
 LOCAL = "local"
 HTTP = "http"
@@ -91,6 +93,13 @@ _KNOWN_QUOTA_KEYS = (
 #: start may take.
 DEFAULT_CALL_SECONDS = 300.0
 
+#: A local server that nothing used for this long is stopped, unless its entry
+#: says otherwise (``idle_minutes``, ``keep_running``).
+DEFAULT_IDLE_MINUTES = 30.0
+
+#: Where a browser sign-in returns to.
+LOOPBACK = "127.0.0.1"
+
 
 @dataclass
 class OAuthSettings:
@@ -109,6 +118,9 @@ class OAuthSettings:
     # 0 = pick a free port at runtime. Pin to a specific port only if
     # the server's allowlist requires a fixed redirect_uri.
     redirect_port: int = 0
+    # The name of this computer in the redirect address. Some makers accept
+    # http only for ``localhost`` (Slack, Microsoft).
+    redirect_host: str = LOOPBACK
 
     def to_storage_dict(self) -> dict:
         """Full values — for the on-disk config file only."""
@@ -122,6 +134,8 @@ class OAuthSettings:
             out["client_secret"] = self.client_secret
         if self.scope:
             out["scope"] = self.scope
+        if self.redirect_host != LOOPBACK:
+            out["redirect_host"] = self.redirect_host
         return out
 
     @classmethod
@@ -132,7 +146,14 @@ class OAuthSettings:
             scope=_opt_str(raw.get("scope")),
             client_name=str(raw.get("client_name") or "OpenProgram"),
             redirect_port=int(raw.get("redirect_port") or 0),
+            redirect_host="localhost" if raw.get("redirect_host") == "localhost" else LOOPBACK,
         )
+
+    @property
+    def redirect_address(self) -> str:
+        """The redirect address to register with a client of one's own; ``""``
+        while the port is chosen at each sign-in."""
+        return f"http://{self.redirect_host}:{self.redirect_port}/callback" if self.redirect_port else ""
 
 
 @dataclass
@@ -189,6 +210,19 @@ class MCPServerConfig:
     # Per-tool ``_meta['anthropic/alwaysLoad'] == true`` overrides
     # server policy for individual tools (matches claude-code semantics).
     always_load: bool = False
+    # A local server whose tools are known starts at its first request and is
+    # stopped when nothing used it for a while. True starts it with
+    # OpenProgram and keeps it running: for one that works on its own or
+    # holds state between calls, such as an open browser.
+    keep_running: bool = False
+    # The projects whose conversations may use it, by id; none stands for
+    # every conversation (``scope.py``).
+    projects: list[str] = field(default_factory=list)
+    # The folder a local server starts in; "" is the worker's own.
+    cwd: str = ""
+    # How long a local server may stay unused before it is stopped. None takes
+    # ``DEFAULT_IDLE_MINUTES``.
+    idle_minutes: Optional[float] = None
 
     def __post_init__(self) -> None:
         if not self.sandbox:
@@ -219,6 +253,12 @@ class MCPServerConfig:
             "timeout_seconds": self.timeout_seconds,
             "always_load": self.always_load,
         }
+        if self.keep_running:
+            out["keep_running"] = True
+        if self.idle_minutes is not None:
+            out["idle_minutes"] = self.idle_minutes
+        if self.projects:
+            out["projects"] = list(self.projects)
         if self.tool_timeout_seconds is not None:
             out["tool_timeout_seconds"] = self.tool_timeout_seconds
         if self.source_catalog_url:
@@ -227,6 +267,8 @@ class MCPServerConfig:
             out["source_entry_hash"] = self.source_entry_hash
         if self.type == LOCAL:
             out["command"] = list(self.command)
+            if self.cwd:
+                out["cwd"] = self.cwd
             # Only a choice is stored; the default stays free to change.
             if self.sandbox != self._default_sandbox():
                 out["sandbox"] = self.sandbox
@@ -281,6 +323,8 @@ class MCPServerConfig:
             if self.auth_kind == AUTH_OAUTH and self.oauth is not None:
                 auth_obj["client_name"] = self.oauth.client_name
                 auth_obj["redirect_port"] = int(self.oauth.redirect_port)
+                if self.oauth.redirect_address:
+                    auth_obj["redirect_address"] = self.oauth.redirect_address
                 if self.oauth.scope:
                     auth_obj["scope"] = self.oauth.scope
                 if self.oauth.client_id:
@@ -489,6 +533,9 @@ def save_configs_revision(
     result = _private_atomic_update(
         path, update, root=root, expected_revision=expected_revision
     )
+    from openprogram.host._platform import changes
+
+    changes.signal(CONFIG_TOPIC)
     return result.revision
 
 
@@ -535,8 +582,8 @@ def _write_private_json(path: Path, payload: dict) -> None:
     )
 
 
-def _tool_timeout(name: str, value: Any) -> Optional[float]:
-    """The configured limit; the default for one no call could keep."""
+def _above_zero(name: str, field_name: str, value: Any) -> Optional[float]:
+    """The configured amount; None, the default, for one that is no amount."""
     if not value:
         return None
     try:
@@ -545,7 +592,7 @@ def _tool_timeout(name: str, value: Any) -> Optional[float]:
         seconds = 0.0
     if 0 < seconds < float("inf"):
         return seconds
-    _log.warning("server '%s': tool_timeout_seconds must be a number above 0, using the default", name)
+    _log.warning("server '%s': %s must be a number above 0, using the default", name, field_name)
     return None
 
 
@@ -562,8 +609,12 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
 
     enabled = bool(entry.get("enabled", True))
     timeout = float(entry.get("timeout_seconds", 30.0))
-    tool_timeout = _tool_timeout(name, entry.get("tool_timeout_seconds"))
+    tool_timeout = _above_zero(name, "tool_timeout_seconds", entry.get("tool_timeout_seconds"))
+    idle_minutes = _above_zero(name, "idle_minutes", entry.get("idle_minutes"))
     always_load = bool(entry.get("always_load", False))
+    keep_running = bool(entry.get("keep_running", False))
+    projects = [p for p in entry.get("projects") or () if isinstance(p, str) and p] \
+        if isinstance(entry.get("projects"), list) else []
     source_catalog_url = entry.get("source_catalog_url")
     source_entry_hash = entry.get("source_entry_hash")
     if not isinstance(source_catalog_url, str):
@@ -620,6 +671,10 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
             timeout_seconds=timeout,
             tool_timeout_seconds=tool_timeout,
             always_load=always_load,
+            keep_running=keep_running,
+            projects=projects,
+            cwd=_opt_str(entry.get("cwd")) or "",
+            idle_minutes=idle_minutes,
             source_catalog_url=source_catalog_url,
             source_entry_hash=source_entry_hash,
         )
@@ -668,6 +723,9 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
         timeout_seconds=timeout,
         tool_timeout_seconds=tool_timeout,
         always_load=always_load,
+        keep_running=keep_running,
+        projects=projects,
+        idle_minutes=idle_minutes,
         source_catalog_url=source_catalog_url,
         source_entry_hash=source_entry_hash,
     )
@@ -685,7 +743,7 @@ def _opt_str(v: Any) -> Optional[str]:
 # To detect "the upstream catalog changed this server's config", we
 # hash only the *config-relevant* keys — everything else (UI hints
 # like description / tags / homepage, plus the user-local toggles
-# ``enabled`` / ``always_load`` / ``source_*``) is excluded so a
+# ``enabled`` / ``always_load`` / ``keep_running`` / ``idle_minutes`` / ``source_*``) is excluded so a
 # user enabling/disabling a local copy never makes it look outdated.
 
 _CATALOG_HASHED_KEYS: tuple[str, ...] = (
@@ -724,8 +782,8 @@ def catalog_entry_hash(entry: dict) -> str:
 def config_to_catalog_dict(cfg: "MCPServerConfig") -> dict:
     """Render a local config in the same shape catalogs use, so
     :func:`catalog_entry_hash` produces the same digest on both
-    sides. Drops local-only state (enabled / always_load /
-    source_*) — they aren't part of the catalog identity.
+    sides. Drops local-only state (enabled / always_load / keep_running /
+    idle_minutes / source_*) — they aren't part of the catalog identity.
 
     Hashes the *storage* form: the digest has to change when a secret
     changes, and it never leaves the process (only the hex digest is
@@ -734,6 +792,9 @@ def config_to_catalog_dict(cfg: "MCPServerConfig") -> dict:
     out = cfg.to_storage_dict()
     out.pop("enabled", None)
     out.pop("always_load", None)
+    out.pop("keep_running", None)
+    out.pop("idle_minutes", None)
+    out.pop("projects", None)
     out.pop("source_catalog_url", None)
     out.pop("source_entry_hash", None)
     return out

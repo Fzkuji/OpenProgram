@@ -386,7 +386,7 @@ def message_body(model: Model, message: AssistantMessage, message_id: str | None
             content.append(_thinking_block(model, block))
         elif isinstance(block, ToolCall):
             content.append({"type": "tool_use", "id": cv.client_tool_call_id(model, block.id, prefix="toolu_", max_len=64),
-                            "name": block.name, "input": block.arguments or {}})
+                            "name": block.name, "input": cv.object_arguments(block)})
         elif web_search.renders(block):
             content.append({"type": "server_tool_use", "id": web_search.server_id(block), "name": "web_search",
                             "input": web_search.query_of(block)})
@@ -471,7 +471,7 @@ async def stream_events(call) -> AsyncIterator[bytes]:
                     "name": call_block.name,
                     "input": {},
                 })
-                out.append(delta({"type": "input_json_delta", "partial_json": cv.arguments_json(call_block)}))
+                out.append(delta({"type": "input_json_delta", "partial_json": cv.object_arguments_json(call_block)}))
                 out += close()
             elif kind == "servertool_end" and web_search.renders(event.server_tool):
                 found: ServerToolUse = event.server_tool

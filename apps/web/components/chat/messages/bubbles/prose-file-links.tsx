@@ -21,8 +21,9 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { FilePathMenuContent } from "@/components/files/file-path-menu";
 import { absRawFileUrl, useCurrentProject } from "@/lib/files/files-shared";
 import { lookupFilePaths } from "@/lib/files/file-path-lookup";
+import { placeEnd } from "@/lib/files/file-place";
 import { openLocalFile } from "@/lib/files/open-local-file";
-import { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref } from "@/lib/files/prose-file-paths";
+import { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref, locationLine } from "@/lib/files/prose-file-paths";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 
@@ -32,7 +33,13 @@ const CHECKED = "fileChecked";
 /** Path-shaped strings asked about per scan; a reply rarely names more. */
 const MAX_CANDIDATES = 64;
 
-interface Candidate { element: HTMLElement; path: string }
+interface Candidate { element: HTMLElement; path: string; line?: number; section?: string }
+
+/** The place a link names in its file: `page=12`, or `L40` for an editor location. */
+function placeOf(link: string): string | undefined {
+  const line = locationLine(link);
+  return placeEnd(link) ?? (line ? `L${line}` : undefined);
+}
 
 /** Code spans, links, and local images of the rendered prose not looked at yet. */
 export function proseCandidates(root: ParentNode): Candidate[] {
@@ -43,15 +50,17 @@ export function proseCandidates(root: ParentNode): Candidate[] {
     element.dataset[CHECKED] = "1";
     if (element.tagName === "CODE") {
       if (element.closest("pre, a")) continue;
-      const path = codeSpanPath(element.textContent ?? "");
-      if (path) found.push({ element, path });
+      const span = element.textContent ?? "";
+      const path = codeSpanPath(span);
+      if (path) found.push({ element, path, line: locationLine(span), section: placeOf(span) });
     } else if (element.tagName === "IMG") {
       const raw = element.getAttribute("data-local-src") ?? element.getAttribute("src") ?? "";
       const path = imageSrcPath(raw);
       if (path) found.push({ element, path });
     } else {
-      const path = linkHrefPath(element.getAttribute("href") ?? "");
-      if (path) found.push({ element, path });
+      const href = element.getAttribute("href") ?? "";
+      const path = linkHrefPath(href);
+      if (path) found.push({ element, path, line: locationLine(href), section: placeOf(href) });
     }
   }
   return found;
@@ -59,8 +68,9 @@ export function proseCandidates(root: ParentNode): Candidate[] {
 
 /** Turn a confirmed candidate into a file link. A markdown link keeps its
  *  text and loses its address, so no path of it reaches the browser; a
- *  code span is wrapped, keeping its code look. */
-export function markFileLink(element: HTMLElement, absolutePath: string): void {
+ *  code span is wrapped, keeping its code look. `line` is where an editor
+ *  opens the file, `section` what the viewer shows of it. */
+export function markFileLink(element: HTMLElement, absolutePath: string, line?: number, section?: string): void {
   const link = element.tagName === "A" ? element : element.ownerDocument.createElement("a");
   if (link !== element) {
     element.replaceWith(link);
@@ -69,6 +79,8 @@ export function markFileLink(element: HTMLElement, absolutePath: string): void {
   link.removeAttribute("href");
   link.classList.add(LINK);
   link.dataset.filePath = absolutePath;
+  if (line) link.dataset.fileLine = String(line);
+  if (section) link.dataset.fileSection = section;
   link.setAttribute("role", "link");
   link.tabIndex = 0;
 }
@@ -98,6 +110,8 @@ export function ProseFileLinks({ sessionId, settled, children }: {
   const project = useCurrentProject({ sessionId: sessionId ?? null, chatKey: null });
   const ref = useRef<HTMLElement>(null);
   const [menuPath, setMenuPath] = useState<string | null>(null);
+  const [menuLine, setMenuLine] = useState<number | undefined>(undefined);
+  const [menuSection, setMenuSection] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     const root = ref.current;
@@ -110,7 +124,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
       if (!found.length) return;
       void lookupFilePaths(sessionId, found.map(item => item.path)).then(answers => {
         if (!live) return;
-        for (const { element, path } of found) {
+        for (const { element, path, line, section } of found) {
           const file = answers.get(path);
           if (!element.isConnected) continue;
           if (element.tagName === "IMG") {
@@ -123,7 +137,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
               img.replaceWith(fallback);
             }
           } else if (file) {
-            markFileLink(element, file);
+            markFileLink(element, file, line, section);
           }
         }
       });
@@ -136,25 +150,26 @@ export function ProseFileLinks({ sessionId, settled, children }: {
     return () => { live = false; observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
   }, [settled, sessionId]);
 
-  const open = (path: string) => { if (sessionId) openLocalFile(path, sessionId, project); };
+  const open = (path: string, section?: string) => { if (sessionId) openLocalFile(path, sessionId, project, false, section); };
 
   const onClick = (event: MouseEvent) => {
     const link = fileLinkAt(event.target);
     if (link) {
       event.preventDefault();
-      open(link.dataset.filePath!);
+      open(link.dataset.filePath!, link.dataset.fileSection);
       return;
     }
     const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>(".md-rendered a[href]") : null;
     // Only a link that can name nothing but a local file is held back; a
     // bare one (`docs.example.ai`) not confirmed as a file stays a link.
-    const path = anchor ? localPathHref(anchor.getAttribute("href") ?? "") : null;
+    const href = anchor?.getAttribute("href") ?? "";
+    const path = anchor ? localPathHref(href) : null;
     if (!anchor || !path) return;
     event.preventDefault();
     if (!sessionId) return;
     void lookupFilePaths(sessionId, [path]).then(answers => {
       const file = answers.get(path);
-      if (file) open(file);
+      if (file) open(file, placeOf(href));
       else showToast(text("This file isn't available.", "该文件不可用。"), { tone: "error" });
     });
   };
@@ -162,17 +177,23 @@ export function ProseFileLinks({ sessionId, settled, children }: {
     const link = event.key === "Enter" ? fileLinkAt(event.target) : null;
     if (!link) return;
     event.preventDefault();
-    open(link.dataset.filePath!);
+    open(link.dataset.filePath!, link.dataset.fileSection);
   };
   // The menu is enabled only for a right-click (or the menu key) on a
   // file link, so everywhere else the reply keeps the browser's own menu
   // and a file card inside it keeps its own.
+  const showMenuFor = (target: EventTarget | null) => {
+    const link = fileLinkAt(target);
+    setMenuPath(link?.dataset.filePath ?? null);
+    setMenuLine(Number(link?.dataset.fileLine) || undefined);
+    setMenuSection(link?.dataset.fileSection);
+  };
   const onPointerDownCapture = (event: PointerEvent) => {
-    if (event.button === 2 || event.ctrlKey) setMenuPath(fileLinkAt(event.target)?.dataset.filePath ?? null);
+    if (event.button === 2 || event.ctrlKey) showMenuFor(event.target);
   };
   const onKeyDownCapture = (event: KeyboardEvent) => {
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-      setMenuPath(fileLinkAt(event.target)?.dataset.filePath ?? null);
+      showMenuFor(event.target);
     }
   };
 
@@ -190,7 +211,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
         {children}
       </ContextMenuTrigger>
       {menuPath ? (
-        <FilePathMenuContent path={menuPath} sessionId={sessionId} project={project} onOpen={() => open(menuPath)} />
+        <FilePathMenuContent path={menuPath} line={menuLine} sessionId={sessionId} project={project} onOpen={() => open(menuPath, menuSection)} />
       ) : null}
     </ContextMenu>
   );

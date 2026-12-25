@@ -85,10 +85,13 @@
 <tr><th scope="row">Open preview</th><td>The click's action; left out on a card whose file nothing here can show</td></tr>
 <tr><th scope="row">Copy ›</th><td>Absolute path, Relative path (to the chat's project; disabled outside it), Filename</td></tr>
 <tr><th scope="row">Reveal in Finder</th><td>File Explorer or File Manager by platform, through <code translate="no">POST /api/file-reveal</code>; only when the worker runs on this machine</td></tr>
-<tr><th scope="row">Open in default app</th><td>The desktop app's <code translate="no">files:open-default</code>: the system opens the file as a double-click would, so a deck opens in Keynote or PowerPoint. Refuses a folder, an executable and anything the system would run (scripts, apps, installers, shortcuts; on Windows also Python and Java archives, help and console files, Office add-ins, compiled Access files, disk images and alternate data streams). Absent in a browser or on another machine</td></tr>
+<tr><th scope="row">Open in <em>editor</em></th><td>The code editor in use, at the line the reply names (<code translate="no">app.py:12</code>). The desktop app looks for the installed ones (VS Code and editors built on it, Zed, JetBrains IDEs, Visual Studio, Sublime Text, Notepad++ and others) in their install folders and on <code translate="no">PATH</code>. The page sends an editor's id, never a program or arguments; the program starts without a shell, so a script is shown and not run</td></tr>
+<tr><th scope="row">Open in another editor ›</th><td>With more than one installed. The one picked is the editor in use from then on, kept in <code translate="no">editor-prefs.json</code> in the desktop app's data folder</td></tr>
+<tr><th scope="row">Open in default app</th><td>The desktop app's <code translate="no">files:open-default</code>: the system opens the file as a double-click would, so a deck opens in Keynote or PowerPoint. Refuses a folder, an executable and anything the system would run (scripts, apps, installers, shortcuts; on Windows also Python and Java archives, help and console files, Office add-ins, compiled Access files, disk images and alternate data streams); such a file opens in the code editor when it is text. Absent in a browser or on another machine</td></tr>
 <tr><th scope="row">Attach as context</th><td>Adds an <code translate="no">@</code> mention of the file to the chat's message box</td></tr>
 </tbody>
 </table>
+<p>The same editor rows are in the file tree's menu and in the menus of a project and of a folder above the message box; the file viewer and the Review pane have a button. Review opens the first change of the file, or of a hunk; the file viewer opens the line that holds the cursor or the selection, after saving your edits.</p>
 <p class="note">Right-click elsewhere in a reply keeps the browser's own menu, and a card inside a reply keeps its own. A deleted file in the changed-files card has no menu.</p>
 
 <h2 id="now-out">Outbound</h2>
@@ -339,7 +342,7 @@
 <dt>Routes</dt><dd><code translate="no">openprogram/interfaces/server/routes/files/file_search.py</code>, <code translate="no">archives.py</code></dd>
 <dt>Reading markers</dt><dd><code translate="no">apps/web/lib/chat/transcript/message-attachments.ts</code></dd>
 <dt>Chips, cards</dt><dd><code translate="no">apps/web/components/chat/messages/attachments/</code></dd>
-<dt>Paths in a reply, file menu</dt><dd><code translate="no">apps/web/components/chat/messages/bubbles/prose-file-links.tsx</code>, <code translate="no">apps/web/lib/files/prose-file-paths.ts</code>, <code translate="no">file-path-lookup.ts</code>, <code translate="no">apps/web/components/files/file-path-menu.tsx</code>, <code translate="no">apps/desktop/main/files/open-default.js</code></dd>
+<dt>Paths in a reply, file menu</dt><dd><code translate="no">apps/web/components/chat/messages/bubbles/prose-file-links.tsx</code>, <code translate="no">apps/web/lib/files/prose-file-paths.ts</code>, <code translate="no">file-path-lookup.ts</code>, <code translate="no">apps/web/components/files/file-path-menu.tsx</code>, <code translate="no">apps/desktop/main/files/open-default.js</code>, <code translate="no">open-in-editor.js</code>, <code translate="no">apps/web/lib/files/code-editors.ts</code>, <code translate="no">apps/web/components/files/open-in-editor.tsx</code></dd>
 <dt>Viewer</dt><dd><code translate="no">apps/web/components/files/file-viewer.tsx</code>, <code translate="no">preview/archive-preview.tsx</code></dd>
 </dl>
 </details>

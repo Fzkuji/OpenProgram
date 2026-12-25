@@ -1,5 +1,5 @@
 <title>Event triggers</title>
-<meta name="description" content="Watch and webhook triggers for Scheduler tasks: what starts a run, what the HTTP route answers, and how the outside text reaches the run.">
+<meta name="description" content="Event, watch and webhook triggers for Scheduler tasks: what starts a run, what the HTTP route answers, and how the outside text reaches the run.">
 <h1>Event triggers</h1>
 
 <table class="stack">
@@ -10,6 +10,28 @@
 <tr><th scope="row">Event source</th><td><code translate="no">watch</code></td><td><code translate="no">webhook</code></td></tr>
 <tr><th scope="row">Event text</th><td>Command and unified diff, at most 6,000 characters</td><td>Body (pretty-printed when JSON), prefixed with <code translate="no">X-GitHub-Event</code> when present, at most 8,000 characters</td></tr>
 <tr><th scope="row">Trust</th><td colspan="2">Both reuse the task's signed execution spec. Event text is untrusted data.</td></tr>
+</tbody>
+</table>
+
+<h2>Event tasks</h2>
+<p>A task of type <code translate="no">event</code> carries a signed <code translate="no">event</code>: its <code translate="no">kind</code> and what that kind reads. <code translate="no">event_sources</code> has one module for each kind, which returns the entries of a look; <code translate="no">event_tasks</code> decides what comes of them.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Look</th><td><code translate="no">_tick</code> finds a task due by its cron or by a missed look, and starts <code translate="no">event_tasks.look</code> on a thread. One look per task at a time, across processes, by a file lock. The scheduler wakes for the next due look only; without event tasks nothing runs</td></tr>
+<tr><th scope="row">Known entries</th><td>The first look is the baseline. Later looks compare with it: the UID for mail; path, size and time for a folder, for each drive its path was on; lines for a page; ids for the rest. In a repository's list, what is below the last known entry of a full page is older, not new. Pausing, or another place to look, begins again</td></tr>
+<tr><th scope="row">Waiting events</th><td>New entries go to <code translate="no">&lt;id&gt;.waiting.json</code>, and a run takes up to 20 of them, at most 24,000 characters. They stay while the previous run goes on, past the hourly limit, or when a run was refused. At most 50</td></tr>
+<tr><th scope="row">Chat</th><td><code translate="no">Channel._tell_event_tasks</code> hands over a message after the channel's access check; nothing is asked at intervals</td></tr>
+<tr><th scope="row">Connected service</th><td>A tool is called only when it declares <code translate="no">readOnlyHint</code> or its name says that it reads. <code translate="no">{now}</code>, <code translate="no">{now+24h}</code> and <code translate="no">{today}</code> in its arguments become the time of the call</td></tr>
+<tr><th scope="row">Rules for that tool</th><td>Saving a task, <code translate="no">try</code> and each look ask <code translate="no">event_sources.refuse_denied</code>: a deny rule that names the tool, by the name agents call it, stops them; so do rules that cannot be read. The <code translate="no">scheduler</code> tool names it through <code translate="no">ToolProfile.later_call</code>, so deny and ask rules decide on that call before the permission mode does</td></tr>
+<tr><th scope="row">Files saved by tasks</th><td><code translate="no">task_files.saved_by_tasks</code> compares the new files with the changes that the runs of all tasks recorded since the last look, also a run that goes on or was stopped, the agents it started, and the turns of a waking reminder. A file changed after that record is somebody else's. With <code translate="no">task_files</code> in the event, files of tasks that neither an event nor a <code translate="no">watch</code> starts count; these cannot form a circle</td></tr>
+<tr><th scope="row">Runs that start each other unseen</th><td>A command that writes elsewhere leaves no record. For folders and repositories <code translate="no">_chain_after</code> counts runs that each found only what came during the one before, all by one person. That run is the task's own or, by <code translate="no">_linked</code>, one of another event task of the same kind, whose count goes on here. A task that only feeds another never counts past one. From the third on <code translate="no">_chain_pause</code> holds the next run 5, 10, 20, 40, then 60 minutes. <strong>Check now</strong> ignores the pause</td></tr>
+<tr><th scope="row">Permissions</th><td>The turn carries <code translate="no">automation="event"</code>, so <code translate="no">identity.outside_text</code> refuses destructive deletes and page scripts, also in its sub-agents. <code translate="no">note_outside_text</code> records the event in the conversation's taint record, which Auto mode reads. The watched folder is one of the turn's working folders</td></tr>
+<tr><th scope="row">Older versions</th><td>The interval is kept as <code translate="no">look_cron</code>: a version from before event tasks runs any entry with <code translate="no">cron</code>, so after a return to it the task rests</td></tr>
+<tr><th scope="row">Failures</th><td>Each has an English and a Chinese sentence. The third in a row goes through the notice of failed runs; the looks then move apart, up to an hour</td></tr>
+<tr><th scope="row">Accounts</th><td><code translate="no">state/event_accounts.py</code>: an encrypted file; the API returns no secret. Adding one signs in first. A kept secret is not sent to a server it was not entered for</td></tr>
+<tr><th scope="row">State</th><td><code translate="no">&lt;schedule dir&gt;/events/</code>: <code translate="no">&lt;id&gt;.json</code> (last look, list of the newest 60), <code translate="no">&lt;id&gt;.seen.json</code>, <code translate="no">&lt;id&gt;.waiting.json</code>; removed with the task</td></tr>
+<tr><th scope="row">API</th><td>Owner only: <code translate="no">/api/scheduler/event-sources</code>, <code translate="no">/event-sources/try</code>, <code translate="no">/tasks/{id}/events</code>, <code translate="no">/check</code>, <code translate="no">/run</code>, <code translate="no">/event-accounts</code></td></tr>
 </tbody>
 </table>
 
@@ -51,7 +73,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Body kind</th><th scope="col">Delivery</th></tr></thead>
 <tbody>
-<tr><th scope="row">prompt</th><td><code translate="no">event_note</code> appends the text inside <code translate="no">&lt;event source="…" trust="untrusted"&gt;</code>, with <code translate="no">&lt;/event&gt;</code> escaped, and a line saying it is data. Usual non-interactive scheduler turn (<code translate="no">source="scheduler"</code>, the conversation's permission mode): a call needing approval is denied.</td></tr>
+<tr><th scope="row">prompt</th><td><code translate="no">event_note</code> appends the text inside <code translate="no">&lt;event source="…" trust="untrusted"&gt;</code>, with <code translate="no">&lt;/event&gt;</code> escaped, and a line saying it is data. Usual non-interactive scheduler turn (<code translate="no">source="scheduler"</code>, the conversation's permission mode): a call needing approval is denied. A prompt that begins with <code translate="no">/research</code> runs as <a href="../runtime/programs/research.html#unattended">unattended research</a>.</td></tr>
 <tr><th scope="row">reminder</th><td><code translate="no">reminders.fire</code> adds <code translate="no">event</code> to <code translate="no">reminder.fired</code>. A waking reminder names the source and carries the same note; <code translate="no">_wake</code> calls <code translate="no">start_owner_turn</code>, and approvals wait in that conversation.</td></tr>
 <tr><th scope="row">command</th><td>Environment: <code translate="no">OPENPROGRAM_EVENT</code>, <code translate="no">OPENPROGRAM_EVENT_SOURCE</code></td></tr>
 </tbody>
@@ -66,6 +88,7 @@
 <tr><th scope="row">Task types, <code translate="no">watch</code>, hook key</th><td><code translate="no">openprogram/runtime/scheduler/service.py</code></td></tr>
 <tr><th scope="row">Signed spec</th><td><code translate="no">openprogram/programs/tools/jobs/cron/cron.py</code></td></tr>
 <tr><th scope="row">Checks, delivery</th><td><code translate="no">openprogram/runtime/scheduler/worker.py</code></td></tr>
+<tr><th scope="row">Event tasks</th><td><code translate="no">openprogram/runtime/scheduler/event_tasks.py</code>, <code translate="no">openprogram/runtime/scheduler/task_files.py</code>, <code translate="no">openprogram/runtime/scheduler/event_sources/</code>, <code translate="no">openprogram/state/event_accounts.py</code>, <code translate="no">openprogram/interfaces/server/routes/execution/event_tasks.py</code>, <code translate="no">apps/web/components/scheduler/event-task-*.ts(x)</code></td></tr>
 <tr><th scope="row">Webhook verification, rate limit</th><td><code translate="no">openprogram/runtime/scheduler/hooks.py</code></td></tr>
 <tr><th scope="row">Route</th><td><code translate="no">openprogram/interfaces/server/routes/execution/scheduler.py</code></td></tr>
 <tr><th scope="row">Login exemption</th><td><code translate="no">openprogram/interfaces/server/owner_auth.py</code></td></tr>

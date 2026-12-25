@@ -81,6 +81,7 @@ const TSX_EXEMPT = new Set([
   "components/settings/devices/add-device-dialog.tsx min-h-8", // one way-in row, not a control
   "components/projects/computer-use-apps-section.tsx size-8", // app icon tile
   "components/sidebar/nav-classes.ts h-[20px]", // icon slot
+  "components/chat/composer/side-question/side-question-panel.tsx h-9", // the side question card's top line
   "components/sidebar/nav-classes.ts size-[20px]", // icon slot
   "components/sidebar/sessions/sessions-list.tsx h-[24px]", // group header row
   "components/agents/agent-overview.tsx size-[32px]", // Agent avatar tile

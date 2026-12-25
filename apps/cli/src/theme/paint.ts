@@ -40,6 +40,9 @@ export function fitCells(s: string, w: number, padRight = true): string {
   return padRight && used < w ? out + ' '.repeat(w - used) : out;
 }
 
+/** Fill `s` up to `w` terminal cells; a Chinese character takes two. Never shortens it. */
+export const padCells = (s: string, w: number): string => s + ' '.repeat(Math.max(0, w - stringWidth(s)));
+
 /**
  * Keep the visible tail of a single-line input within `w` terminal display cells
  * (CJK/emoji safe), prepending `…` when truncated.

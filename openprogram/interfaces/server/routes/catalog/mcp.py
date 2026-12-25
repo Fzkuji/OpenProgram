@@ -16,6 +16,8 @@ Endpoints
 ``POST   /api/mcp/servers/{name}/restart``  stop + respawn one server
 ``POST   /api/mcp/servers/{name}/enable``   shortcut: set enabled=true + restart
 ``POST   /api/mcp/servers/{name}/disable``  shortcut: set enabled=false + stop
+``POST   /api/mcp/servers/{name}/auth/callback``  finish a sign-in with the address the browser ended on
+``POST   /api/mcp/servers/{name}/auth/cancel``    stop waiting for a connection or its sign-in
 ``POST   /api/mcp/test``                  spawn a config in a sandbox without persisting
 
 All write endpoints persist to ``<state>/mcp_servers.json`` so the
@@ -24,18 +26,21 @@ server set survives worker restarts.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib
 import logging
 import re
 import sys
 import tempfile
 import threading
+import uuid
 from types import ModuleType
 from typing import Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.caller import authority_of
 from openprogram.models.auth.credentials import is_redacted_value as _is_redacted
 from openprogram.extensions.mcp.config import (
     MCPServerConfig,
@@ -44,7 +49,8 @@ from openprogram.extensions.mcp.config import (
     parse_entry,
     save_configs_revision,
 )
-from openprogram.extensions.mcp.disclosure import is_masked_address, shown_address, stored_command
+from openprogram.extensions.mcp.connectors import CONNECTORS, own_client_maker
+from openprogram.extensions.mcp.disclosure import is_masked_address, origin, shown_address, stored_command
 from openprogram.state.files.private import PrivateAtomicWriteError
 
 
@@ -144,6 +150,8 @@ async def _resync_server_from_disk(name: str) -> tuple[int, dict[str, str]] | No
     resync_failed = False
     try:
         await restart_server(name, new_cfg=match)
+    except KeyError:
+        return None  # a later request changed or removed it, and brings it in line
     except (asyncio.CancelledError, Exception):  # noqa: BLE001
         resync_failed = True
     if not resync_failed:
@@ -188,6 +196,11 @@ async def _restart_then_publish(
     rollback_failed = False
     try:
         status = await restart_server(name, new_cfg=updated)
+    except KeyError:
+        # Cancel does this during a sign-in: it is not started again, and what
+        # the later request saved stays.
+        raise HTTPException(status_code=409,
+                            detail=f"server '{name}' was changed or removed while it connected") from None
     except Exception:  # noqa: BLE001
         restart_failed = True
         try:
@@ -487,6 +500,32 @@ def _clear_tokens(name: str):
     return FileTokenStorage(name).clear()
 
 
+def _set_sign_in_aside(stored: MCPServerConfig, updated: MCPServerConfig) -> bool:
+    """Whether the sign-in of ``stored`` does not belong to ``updated``. It is
+    then kept only until the change is saved, for one that is cancelled."""
+    from openprogram.extensions.mcp.token_storage import FileTokenStorage, sign_in_identity
+
+    if not stored.is_remote:
+        return False
+    before, after = sign_in_identity(stored), sign_in_identity(updated)
+    if before[0] == after[0] and (updated.auth_kind != "oauth" or before == after):
+        return False
+    FileTokenStorage(stored.name).set_aside(*before, moved_to=after)
+    return True
+
+
+def _forget_former_sign_in(name: str) -> None:
+    from openprogram.extensions.mcp.token_storage import FileTokenStorage
+
+    FileTokenStorage(name).forget_former()
+
+
+def _forget_tools(name: str) -> None:
+    from openprogram.extensions.mcp import tool_cache
+
+    tool_cache.forget(name)
+
+
 async def _require_conversation(session_id: str) -> None:
     def known() -> bool:
         from openprogram.runtime.context.session_database import default_db
@@ -536,6 +575,7 @@ def _register_server_routes(app: FastAPI) -> None:
              "enabled": true,
              "timeout_seconds": 30}
         """
+        await asyncio.to_thread(_fill_in_shared_client, body, body.get("url"))
         cfg = _parse_body(body)
 
         def with_it(configs: list[MCPServerConfig]) -> list[MCPServerConfig]:
@@ -546,14 +586,18 @@ def _register_server_routes(app: FastAPI) -> None:
 
         await _loaded_registry()  # nothing may come between the file and the start
         await asyncio.to_thread(_change_config, with_it)
-        status = await add_server(cfg)
+        try:
+            status = await add_server(cfg, newly_added=True)
+        except KeyError:
+            raise HTTPException(status_code=409,
+                                detail=f"server '{cfg.name}' was removed while it connected") from None
         return JSONResponse(content=status, status_code=201)
 
     @app.patch("/api/mcp/servers/{name}")
     async def patch_one(name: str, body: dict):
         """Body may include any of ``command`` / ``env`` / ``enabled``
-        / ``timeout_seconds`` / ``tool_timeout_seconds`` / ``type``. The server is restarted with
-        the new config.
+        / ``timeout_seconds`` / ``tool_timeout_seconds`` / ``keep_running`` / ``idle_minutes`` / ``type``. The
+        server is restarted with the new config. Its sign-in belongs to its address and is forgotten with it.
 
         Secret-bearing fields (``env`` and ``headers`` values, the
         bearer token, the OAuth client secret) follow preserve /
@@ -568,9 +612,11 @@ def _register_server_routes(app: FastAPI) -> None:
         if match is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not in config")
+        await asyncio.to_thread(_fill_in_shared_client, body, body.get("url") or match.url)
         new_cfg = parse_entry(name, _merged_entry(match, body))
         if new_cfg is None:
             raise HTTPException(status_code=400, detail="invalid config")
+        moved = await asyncio.to_thread(_set_sign_in_aside, match, new_cfg)
         new_list = [c if c.name != name else new_cfg for c in all_cfgs]
         status = await _restart_then_publish(
             name,
@@ -579,6 +625,8 @@ def _register_server_routes(app: FastAPI) -> None:
             configs=new_list,
             expected_revision=revision,
         )
+        if moved:
+            await asyncio.to_thread(_forget_former_sign_in, name)
         return JSONResponse(content=status)
 
     @app.delete("/api/mcp/servers/{name}")
@@ -593,6 +641,9 @@ def _register_server_routes(app: FastAPI) -> None:
         await _loaded_registry()  # nothing may come between the file and the stop
         await asyncio.to_thread(_change_config, without_it)
         await remove_server(name)
+        # Also those of a sign-in from before its authentication was changed.
+        await asyncio.to_thread(_clear_tokens, name)
+        await asyncio.to_thread(_forget_tools, name)
         return JSONResponse(content={"removed": name})
 
     @app.post("/api/mcp/servers/{name}/restart")
@@ -627,19 +678,19 @@ def _register_server_routes(app: FastAPI) -> None:
 
     @app.post("/api/mcp/servers/{name}/auth/reauth")
     async def reauth_one(name: str):
-        """Tear down stored tokens + restart so a fresh OAuth flow runs.
+        """Sign in anew: after a sign-in the server does not accept any more
+        ("Re-authenticate"), or with another account ("Sign in again").
 
-        Shortcut wired to the "Re-authenticate" button in the server
-        detail panel when ``error_kind == 'needs_reauth'``. Same effect
-        as POST /auth/clear (which is kept around for backwards
-        compatibility with anyone scripting the older endpoint).
+        A connected server goes back to its present sign-in when the new one
+        is cancelled or refused; ``sign_in_error`` then says why.
         """
-        await asyncio.to_thread(_clear_tokens, name)
         try:
-            status = await restart_server(name)
+            status = await (await _loaded_registry()).sign_in_again(name)
         except KeyError:
+            if get_server(name) is not None:
+                raise HTTPException(status_code=409, detail=f"the sign-in to '{name}' was cancelled") from None
             raise HTTPException(status_code=404,
-                                detail=f"server '{name}' not loaded")
+                                detail=f"server '{name}' not loaded") from None
         return JSONResponse(content=status)
 
 
@@ -785,7 +836,7 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
     async def update_from_catalog(name: str):
         """Re-pull this server's catalog and apply the upstream entry.
 
-        Preserves user-local toggles (``enabled``, ``always_load``)
+        Preserves user-local toggles (``enabled``, ``always_load``, ``keep_running``, ``idle_minutes``)
         while overwriting the connection / auth fields with what the
         catalog now says. Equivalent to PATCH-ing the server with the
         fresh catalog entry's body and restarting.
@@ -842,11 +893,14 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
                                 detail="catalog entry no longer valid")
         new_cfg.enabled = match.enabled
         new_cfg.always_load = match.always_load
+        new_cfg.keep_running = match.keep_running
+        new_cfg.idle_minutes = match.idle_minutes
         new_cfg.source_catalog_url = match.source_catalog_url
         new_cfg.source_entry_hash = catalog_entry_hash(
             config_to_catalog_dict(new_cfg)
         )
 
+        moved = await asyncio.to_thread(_set_sign_in_aside, match, new_cfg)
         new_list = [c if c.name != name else new_cfg for c in all_cfgs]
         status = await _restart_then_publish(
             name,
@@ -855,6 +909,8 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
             configs=new_list,
             expected_revision=revision,
         )
+        if moved:
+            await asyncio.to_thread(_forget_former_sign_in, name)
         return JSONResponse(content=status)
 
 
@@ -870,6 +926,8 @@ def _register_catalog_browse_routes(app: FastAPI) -> None:
         existing ``GET /api/mcp/catalog?url=...`` handler — this list
         just provides starting points."""
         return JSONResponse(content={
+            # Services connected with one button (their makers' own servers).
+            "connectors": list(CONNECTORS),
             "suggested": [
                 {
                     "label": "Official MCP Registry",
@@ -1019,11 +1077,12 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         caller can render ``completion.values`` (the list of
         suggestions) directly.
         """
-        client = (await _loaded_registry()).get_client(name)
+        registry = await _loaded_registry()
+        client = registry.get_client(name)
         if client is None:
             raise HTTPException(status_code=404,
                                 detail=f"server '{name}' not loaded")
-        if not client.is_ready:
+        if not registry.available(client):
             raise HTTPException(
                 status_code=409,
                 detail={"code": "mcp_server_unavailable", "kind": "runtime"},
@@ -1054,7 +1113,7 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         return JSONResponse(content=result)
 
     @app.post("/api/mcp/apps/call")
-    async def call_from_app_view(body: dict):
+    async def call_from_app_view(request: Request, body: dict):
         """A tool call an MCP App view in the chat made (``tools/call``).
 
         Body: ``{"session_id", "server", "tool", "arguments"}``. The chat
@@ -1070,7 +1129,8 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="session_id, server and tool required")
         await _require_conversation(session_id)
         try:
-            result = await call_from_app(session_id, server, tool, body.get("arguments"))
+            result = await call_from_app(session_id, server, tool, body.get("arguments"),
+                                         authority=authority_of(request.scope))
         except AppCallRefused as refused:
             return JSONResponse(content={
                 "result": {"content": [{"type": "text", "text": str(refused)}], "isError": True},
@@ -1218,9 +1278,44 @@ def _register_oauth_routes(app: FastAPI) -> None:
         from openprogram.extensions.mcp.oauth_flow import get_all_pending_auth
         items = [
             {"callback_port": port, "url": url}
-            for port, url in get_all_pending_auth().items()
+            for url, port in get_all_pending_auth().items()
         ]
         return JSONResponse(content={"pending": items})
+
+    @app.post("/api/mcp/servers/{name}/auth/callback")
+    async def finish_sign_in(name: str, body: dict):
+        """Finish the waiting sign-in of a server from a browser on another
+        computer or phone. Its redirect goes to 127.0.0.1, where nothing
+        listens there; ``{"address": "http://127.0.0.1:…/callback?code=…"}``
+        is the address that browser shows. The request that connects the
+        server then goes on.
+        """
+        registry = await _loaded_registry()
+        if registry.get_client(name) is None:
+            raise HTTPException(status_code=404, detail=f"server '{name}' not loaded")
+        try:
+            registry.answer_sign_in(name, str(body.get("address") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return JSONResponse(content={"accepted": True})
+
+    @app.post("/api/mcp/servers/{name}/auth/cancel")
+    async def cancel_connection(name: str):
+        """Stop waiting for a connection. A server added for it is removed
+        (``{"removed": name}``); any other goes back to what is configured
+        and its status is returned. The waiting request answers 409.
+        """
+        registry = await _loaded_registry()
+        if registry.cancels_to_removal(name):
+            await asyncio.to_thread(_change_config, lambda configs: [c for c in configs if c.name != name])
+            await registry.remove_server(name)
+            await asyncio.to_thread(_clear_tokens, name)
+            return JSONResponse(content={"removed": name})
+        try:
+            status = await registry.cancel_sign_in(name)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"server '{name}' not loaded") from None
+        return JSONResponse(content=status)
 
     @app.post("/api/mcp/servers/{name}/auth/clear")
     async def clear_auth(name: str):
@@ -1244,13 +1339,16 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
     """Register the one-shot config test and config-path routes."""
     @app.post("/api/mcp/test")
     async def test_config(body: dict, request: Request):
-        """Spawn a config in a one-shot sandbox to verify the command
-        actually starts up and returns a ``tools/list``. Doesn't write
-        to disk and doesn't touch the live registry.
+        """Start a config once, in the sandbox where this computer has one, to
+        verify the command actually starts up and returns a ``tools/list``.
+        Doesn't write to disk and doesn't touch the live registry.
 
         Body: same shape as ``POST /api/mcp/servers``. With ``stored``, the
         name of a configured server, it is a change of that server as PATCH
         takes it, so an edit is tested with the credentials it keeps.
+
+        No browser opens: a server that asks for a sign-in answers
+        ``sign_in_needed``, and the sign-in follows when it is saved.
         """
         _require_local_request(request)
         if body.get("stored"):
@@ -1262,11 +1360,20 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
             if cfg is None:
                 raise HTTPException(status_code=400, detail="invalid config")
         else:
+            match = None
             cfg = _parse_body(body)
         await _loaded_registry()
+        borrowed = await asyncio.to_thread(_without_stored_sign_in, cfg, match)
+        cfg = borrowed or cfg
         folder = await asyncio.to_thread(tempfile.TemporaryDirectory, prefix="openprogram-mcp-test-")
         try:
             client = _one_shot_client(cfg, folder.name)
+            # blocking-ok: the registry has loaded it
+            from openprogram.extensions.mcp.oauth_flow import unattended
+            # blocking-ok: the registry has loaded it
+            from openprogram.extensions.mcp.token_storage import SignInNeeded
+            from openprogram.host import sandbox
+            attended = unattended.set(True)
             try:
                 await client.start()
                 ok = client.is_ready and client.error is None
@@ -1275,11 +1382,13 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
                     "ready": client.is_ready,
                     "error": "mcp_server_unavailable" if client.error else None,
                     "error_detail": client.error_detail if client.error else None,
+                    "sign_in_needed": client.error_detail == SignInNeeded.shown_reason,
                     "tool_count": len(client.tools),
                     "tools": [t.name for t in client.tools],
-                    "sandboxed": cfg.type == "local",
+                    "sandboxed": cfg.type == "local" and sandbox.unavailable_reason() is None,
                 })
             finally:
+                unattended.reset(attended)
                 try:
                     await client.stop()
                 except Exception:  # noqa: BLE001
@@ -1288,13 +1397,28 @@ def _register_test_and_config_path_routes(app: FastAPI) -> None:
                     _log.debug("MCP test client stop failed", exc_info=True)
         finally:
             await asyncio.to_thread(folder.cleanup)
+            if borrowed is not None:
+                await asyncio.to_thread(_clear_tokens, borrowed.name)
+
+
+def _without_stored_sign_in(cfg: MCPServerConfig, stored: MCPServerConfig | None) -> MCPServerConfig | None:
+    """``cfg`` under a name of its own when the sign-in stored under its name
+    belongs to another entry, which a test must not change; else None."""
+    if cfg.auth_kind != "oauth":
+        return None
+    from openprogram.extensions.mcp.token_storage import sign_in_identity
+
+    if stored is not None and sign_in_identity(stored) == sign_in_identity(cfg):
+        return None
+    return dataclasses.replace(cfg, name=f"test-{uuid.uuid4().hex}")
 
 
 def _merged_entry(stored: MCPServerConfig, body: dict) -> dict:
     """The stored entry of a server with a PATCH body applied to it."""
     merged = stored.to_storage_dict()
     for k in ("type", "command", "url",
-              "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load"):
+              "enabled", "timeout_seconds", "tool_timeout_seconds", "always_load", "keep_running",
+              "idle_minutes", "projects", "cwd"):
         if k in body:
             merged[k] = body[k]
     if "url" in body and merged["type"] == "local" and "type" not in body:
@@ -1307,13 +1431,50 @@ def _merged_entry(stored: MCPServerConfig, body: dict) -> dict:
         merged["url"] = stored.url
     if isinstance(body.get("command"), list):
         merged["command"] = _command(body["command"], stored.command)
-    _check_tool_timeout(merged.get("tool_timeout_seconds"))
+    _check_amounts(merged)
+    if stored.is_remote and origin(str(merged.get("url") or "")) != origin(stored.url):
+        _require_new_credentials(merged, body)
     for k in ("env", "headers"):
         if k in body:
             merged[k] = _merge_secret_map(merged.get(k) or {}, body[k])
     if "auth" in body:
         merged["auth"] = _merge_auth(merged.get("auth") or {}, body["auth"])
     return merged
+
+
+def _require_new_credentials(stored: dict, body: dict) -> None:
+    """Take the stored credentials out of ``stored``, whose address is now on
+    another host: they are sent to the host they were entered for alone. Each
+    has to be entered again or deleted."""
+    given = body.get("headers") if isinstance(body.get("headers"), dict) else {}
+    auth = body.get("auth") if isinstance(body.get("auth"), dict) else {}
+    kept = stored.get("auth") or {}
+    missing = [name for name in stored.get("headers") or {} if name not in given]
+    if auth.get("kind", kept.get("kind")) == kept.get("kind"):
+        missing += [label for field, label in (("token", "token"), ("client_secret", "client secret"))
+                    if kept.get(field) and field not in auth]
+    if missing:
+        raise HTTPException(status_code=400, detail=(
+            "stored credentials are not sent to another host; enter them again: " + ", ".join(missing)))
+    stored["headers"] = {}
+
+
+def _fill_in_shared_client(body: dict, url: object) -> None:
+    """Replace ``auth.client_of``, the name of a configured server, with the
+    OAuth client the user registered for it: Google's services take one client."""
+    auth = body.get("auth")
+    if not isinstance(auth, dict) or "client_of" not in auth:
+        return
+    source = next((c for c in load_configs(include_disabled=True) if c.name == auth["client_of"]), None)
+    maker = own_client_maker(str(url or ""))
+    if maker is None or source is None or own_client_maker(source.url) != maker or not (
+            source.oauth and source.oauth.client_id):
+        raise HTTPException(status_code=400, detail="that server has no client for this service")
+    shared = {key: value for key, value in auth.items() if key != "client_of"}
+    shared["client_id"] = source.oauth.client_id
+    if source.oauth.client_secret:
+        shared["client_secret"] = source.oauth.client_secret
+    body["auth"] = shared
 
 
 def _command(submitted: list, stored: list[str]) -> list:
@@ -1323,12 +1484,14 @@ def _command(submitted: list, stored: list[str]) -> list:
         raise HTTPException(status_code=400, detail="enter the whole address: its hidden parts are not kept when it changes") from None
 
 
-def _check_tool_timeout(value: object) -> None:
+def _check_amounts(entry: dict) -> None:
     """None and an empty field mean the default."""
-    if value in (None, ""):
-        return
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
-        raise HTTPException(status_code=400, detail="tool_timeout_seconds must be a number of seconds above 0")
+    for name, unit in (("tool_timeout_seconds", "seconds"), ("idle_minutes", "minutes")):
+        value = entry.get(name)
+        if value in (None, ""):
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+            raise HTTPException(status_code=400, detail=f"{name} must be a number of {unit} above 0")
 
 
 def _merge_secret_map(stored: dict, submitted: object) -> dict:
@@ -1396,7 +1559,7 @@ def _merge_auth(stored: dict, submitted: object) -> dict:
     # Response-shape presence flags are never storage fields.
     for flag in ("has_token", "masked_token",
                  "has_client_secret", "masked_client_secret",
-                 "authenticated"):
+                 "redirect_address", "client_of", "authenticated"):
         out.pop(flag, None)
     return out
 
@@ -1412,6 +1575,9 @@ def _parse_body(body: dict) -> MCPServerConfig:
         "timeout_seconds": body.get("timeout_seconds", 30.0),
         "tool_timeout_seconds": body.get("tool_timeout_seconds"),
         "always_load": body.get("always_load", False),
+        "keep_running": body.get("keep_running", False),
+        "idle_minutes": body.get("idle_minutes"),
+        "projects": body.get("projects"),
     }
     # Catalog provenance — preserved so /api/mcp/catalog/diff can
     # detect upstream changes later. Both fields optional; only set
@@ -1423,6 +1589,7 @@ def _parse_body(body: dict) -> MCPServerConfig:
     if entry["type"] == "local":
         entry["command"] = body.get("command")
         entry["env"] = body.get("env", {})
+        entry["cwd"] = body.get("cwd")
         if "sandbox" in body:
             entry["sandbox"] = body.get("sandbox")
         if "network_domains" in body:
@@ -1435,7 +1602,7 @@ def _parse_body(body: dict) -> MCPServerConfig:
         entry["url"] = body.get("url")
         entry["headers"] = body.get("headers", {})
         entry["auth"] = body.get("auth") or {"kind": "none"}
-    _check_tool_timeout(entry["tool_timeout_seconds"])
+    _check_amounts(entry)
     if is_masked_address(entry.get("url")):
         raise HTTPException(status_code=400, detail="enter the whole address")
     if isinstance(entry.get("command"), list):

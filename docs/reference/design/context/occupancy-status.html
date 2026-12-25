@@ -62,7 +62,7 @@
 <tr><th scope="row">Failed</th><td>Summary-call or pipeline exception; or history kept with a reason: summary too long, no reduction, cancelled, context changed, invalid range, insert returned nothing</td><td><code translate="no">compaction_failed</code>; with a kept history also <code translate="no">no_op: true</code></td></tr>
 </tbody>
 </table>
-<p class="note">Triggers: <code translate="no">/compact</code> or the panel button; budget at 80% before a request; recovery from 413 or <code translate="no">prompt_too_long</code>. A session has at most one active summary. <code translate="no">insert_summary_node</code> retains old turns.</p>
+<p class="note">Triggers: <code translate="no">/compact</code> or the panel button; budget at 80% or 400,000 tokens before a request; recovery from 413 or <code translate="no">prompt_too_long</code>. A session has at most one active summary. <code translate="no">insert_summary_node</code> retains old turns.</p>
 
 <h2 id="ring">Ring and panel</h2>
 <table class="stack fixed">

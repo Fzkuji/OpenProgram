@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import threading
 import time
 from typing import Callable
@@ -39,6 +40,11 @@ _stop = threading.Event()
 _callbacks: list[Callable[[], None]] = []
 
 
+def _roots() -> list[Path]:
+    """What is watched: every source but the built-in skills, whose folder an update of the program must be free to move."""
+    return [root for source, root in _source_dirs() if source != "builtin"]
+
+
 def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]], list[str]]:
     """The ``SKILL.md`` files of every source, and what would show that a
     second walk finds others: each directory's time, each file's time and
@@ -47,7 +53,7 @@ def _walk() -> tuple[dict[str, float], dict[str, int], dict[str, tuple[int, int]
     directories: dict[str, int] = {}
     files: dict[str, tuple[int, int]] = {}
     absent: list[str] = []
-    for _src, root in _source_dirs():
+    for root in _roots():
         if not root.exists():
             absent.append(str(root))
             continue
@@ -105,7 +111,7 @@ def _same(seen: tuple) -> bool:
 def _watch_roots(watched: set[str]) -> set[str]:
     """Watch every source root, including one registered since the last pass."""
     try:
-        roots = {str(root) for _src, root in _source_dirs()}
+        roots = {str(root) for root in _roots()}
         for root in roots - watched:
             changes.watch(root, TOPIC, recursive=True, movable=not in_state_dir(root))
         for root in watched - roots:

@@ -34,6 +34,7 @@ import {
 import { revealExistingWebTab } from "@/lib/browser/web-tab/web-page-management";
 import { desktopBridge, retryRestoreWebTab } from "@/lib/desktop/desktop-bridge";
 import { useSessionResources } from "@/lib/chat/resources/use-session-resources";
+import { writeLocal } from "@/lib/storage/local-storage";
 import { useTranslation } from "@/lib/i18n";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { BackgroundTerminalView, loadXterm, TerminalResourceView } from "./terminal-resources";
@@ -110,9 +111,6 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
       return value && typeof value === "object" && !Array.isArray(value) ? value : {};
     } catch { return {}; }
   });
-  useEffect(() => {
-    try { localStorage.setItem(collapseKey, JSON.stringify(collapsed)); } catch { /* Storage may be unavailable. */ }
-  }, [collapseKey, collapsed]);
   const [selected, setSelected] = useState<SessionResource | null>(null);
   const [, render] = useState(0);
   const viewingProcess = selected?.source === "process" ? selected.sourceId : null;
@@ -270,10 +268,10 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
         const open = loaded && collapsed[group.key] !== true;
         const toggleGroup = () => {
           if (!loaded) return;
-          setCollapsed(value => {
-            const closed = open;
-            return value[group.key] === closed ? value : { ...value, [group.key]: closed };
-          });
+          if (collapsed[group.key] === open) return;
+          const next = { ...collapsed, [group.key]: open };
+          setCollapsed(next);
+          writeLocal(collapseKey, JSON.stringify(next));
         };
         return <div key={group.key} className={`group/sec ${styles.groupBlock} min-w-0`}
           data-resource-group={group.key}>

@@ -102,3 +102,69 @@ test("an edit is tested as a change of the stored server, and the cause of a fai
   assert.match(run.text, /Test failed: HTTP 503 Service Unavailable/);
   assert.match(run.text, /stands for stored credentials/);
 });
+
+test("a test of a server that asks for a sign-in says that saving starts it", async () => {
+  const remote = { transport: "http", url: "https://mcp.example/mcp", authKind: "oauth" };
+  const run = await sent(remote, "Test", { ok: false, sign_in_needed: true, error_detail: "a sign-in in the browser is needed" });
+  assert.match(run.text, /answers and asks for a sign-in\. Save it to sign in\./);
+  assert.doesNotMatch(run.text, /Test failed/);
+});
+
+test("keep running is sent for a local server only", async () => {
+  assert.equal((await sent({ keepRunning: true }, "Save")).requests[0].body.keep_running, true);
+  assert.equal((await sent({ keepRunning: false }, "Save")).requests[0].body.keep_running, false);
+  const remote = await sent({ keepRunning: true, transport: "http", url: "https://mcp.example/mcp" }, "Save");
+  assert.equal(remote.requests[0].body.keep_running, false);
+  assert.doesNotMatch(remote.text, /Keep running/);
+});
+
+test("the time without use is sent in minutes, and an empty field asks for the default", async () => {
+  assert.equal((await sent({ idleMinutes: "5" }, "Save")).requests[0].body.idle_minutes, 5);
+  assert.equal((await sent({}, "Save")).requests[0].body.idle_minutes, null);
+  const wrong = await sent({ idleMinutes: "0" }, "Save");
+  assert.equal(wrong.requests.length, 0);
+  assert.match(wrong.text, /number of minutes above 0/);
+  assert.match((await sent({}, "Save")).text, /Stop after/);
+  assert.doesNotMatch((await sent({ keepRunning: true }, "Save")).text, /Stop after/);
+});
+
+const OAUTH = { transport: "http", url: "https://mcp.example/mcp", authKind: "oauth", oauthClientId: "cid", hasStoredClientSecret: true };
+
+test("emptied OAuth fields are sent, so that the stored ones go", async () => {
+  const kept = await sent({ ...OAUTH, oauthScope: "a" }, "Save");
+  const oauth = { kind: "oauth", client_name: "OpenProgram", redirect_port: 0 };
+  assert.deepEqual(kept.requests[0].body.auth, { ...oauth, scope: "a", client_id: "cid" });
+  const emptied = await sent({ ...OAUTH, oauthClientId: "" }, "Save");
+  assert.deepEqual(emptied.requests[0].body.auth, { ...oauth, scope: "", client_id: "", client_secret: "" });
+});
+
+test("an own client shows the redirect address to register", async () => {
+  assert.match((await sent({ ...OAUTH, oauthRedirectPort: 8123 }, "Save")).text, /http:\/\/127\.0\.0\.1:8123\/callback/);
+  assert.match((await sent(OAUTH, "Save")).text, /Set a redirect port/);
+});
+
+test("a save that waits for a sign-in shows its page, and Cancel stops the wait", async () => {
+  const requests = [];
+  globalThis.fetch = (url, init) => { requests.push([init.method, url]); return url.endsWith("/auth/cancel") ? Promise.resolve(answer({}, 200)) : new Promise(() => {}); };
+  let closed = 0;
+  const waiting = [{ name: "files", type: "http", enabled: true, ready: false, error: null, tools: [], tool_count: 0, sign_in_url: "https://auth.example/authorize" }];
+  const view = await render(createElement(EditDialog, { target: { ...TARGET, ...OAUTH }, servers: waiting, onClose() { closed += 1; }, onSaved() {} }));
+  assert.equal(view.container.querySelector('a[href="https://auth.example/authorize"]'), null, "nothing is saved yet");
+  const press = (label) => view.act(async () => {
+    button(view.container, label).dispatchEvent(new window.Event("click", { bubbles: true }));
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  await press("Save");
+  assert.ok(view.container.querySelector('a[href="https://auth.example/authorize"]'));
+  await press("sidebar.cancel");
+  assert.deepEqual(requests, [["PATCH", "/api/mcp/servers/files"], ["POST", "/api/mcp/servers/files/auth/cancel"]]);
+  assert.equal(closed, 1);
+  await view.unmount();
+});
+
+test("the projects and the start folder are sent as they stand", async () => {
+  const local = (await sent({ projects: [{ id: "p1", name: "api" }], cwd: " /work/api " }, "Save")).requests[0].body;
+  assert.deepEqual([local.projects, local.cwd], [["p1"], "/work/api"]);
+  const remote = (await sent({ transport: "http", url: "https://mcp.example/mcp" }, "Save")).requests[0].body;
+  assert.deepEqual([remote.projects, "cwd" in remote], [[], false]);
+});

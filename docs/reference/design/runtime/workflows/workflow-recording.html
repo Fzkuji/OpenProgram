@@ -7,11 +7,12 @@
 <ol>
 <li>Composer <strong>+ → Record a workflow</strong>. A dialog explains what is recorded and offers a microphone switch and device. <strong>Start</strong>.</li>
 <li>A floating bar stays on top: elapsed time, steps, microphone, <strong>Done</strong>, <strong>Discard</strong>. It warns thirty seconds before the limit.</li>
-<li><strong>Done</strong> returns to the conversation with a chip: “Recorded demonstration · 12 steps · 48.3 s · 9 images”. The user may add a sentence; removing the chip deletes nothing on disk.</li>
+<li><strong>Done</strong> returns to the conversation with a chip: “Recorded demonstration · 12 steps · 48.3 s · 9 images”. The user may add a sentence; removing the chip deletes the recording after a question.</li>
 <li>In the sent message the chip becomes a card that expands into steps with thumbnails.</li>
 <li>With no other request, the agent asks about ambiguity, writes the workflow, runs <code translate="no">openprogram programs check</code>, and summarizes steps, inputs and assumptions.</li>
 </ol>
 <p class="note"><strong>Discard</strong> stops and deletes. Desktop App on macOS only; the menu item appears nowhere else.</p>
+<p><strong>Skills → Routines → Show a task once</strong> records the App's own browser instead, on any system, with purpose <code translate="no">routine</code>. The bar is the same; the App window stays, because the work is done in it. <strong>Done</strong> returns to a new chat that turns the recording into a <a href="../../../../capabilities/routines.html">routine</a>.</p>
 
 <h2 id="capture">Capture</h2>
 <p>The recorder runs in the worker, because macOS grants Accessibility and Screen Recording to the runtime identity, not the App window.</p>
@@ -35,6 +36,20 @@
 <tr><th scope="row">Narration</th><td>The bar records, cuts at pauses and transcribes with the engine in Settings → Voice. Audio is never stored.</td></tr>
 <tr><th scope="row">Privacy</th><td>Secure fields: <code translate="no">type</code> with <code translate="no">secure: true</code> and no text. Event dropping and screenshot exclusion share the same rule (<code translate="no">protected_bundles.hidden_from_capture</code>): OpenProgram, password managers, Keychain Access, system credential prompts, and <code translate="no">computer_use.refused_apps</code> (read once when capture starts; setting changes take effect on the next recording). Limitation: password-manager browser extension popups belong to the browser's windows and cannot be excluded per application. Recordings stay on the computer.</td></tr>
 <tr><th scope="row">Limits</th><td>One at a time, ten minutes; at the limit it stops as if <strong>Done</strong> was pressed</td></tr>
+</tbody>
+</table>
+
+<h2 id="capture-in-the-browser">Capture in the App's browser</h2>
+<p>With source <code translate="no">browser</code> nothing is captured by the worker. The pages report to the App, and the App posts to the worker.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Page (<code translate="no">webtab-recorder-preload.js</code>)</th><td>In the isolated world of every web tab; adds no listener until a recording starts. Only trusted input counts. A click names the control; text is one step per field with its final content; a list or box reports what it was set to; Enter, Escape and shortcuts are keys.</td></tr>
+<tr><th scope="row">App (<code translate="no">webtab-recorder.js</code>)</th><td>Takes the tab in front of the person only, never one an agent works in behind it. Adds addresses (<code translate="no">page</code> opened by the person, <code translate="no">landed</code> reached by a step), tab changes and a JPEG at a click; posts in order, again after a failure, and once more before the bar stops the recording.</td></tr>
+<tr><th scope="row">Worker (<code translate="no">page_events.py</code>)</th><td>Treats the page's report as data: types and cuts each field, removes sign-in parameters and key-shaped values, and adds the <code translate="no">computer_use</code> action that repeats a step.</td></tr>
+<tr><th scope="row">Element</th><td>Role and accessible name as <code translate="no">get_by_role</code> computes them, the dialog, row or form around it, and how many others share the name. No position. A control without such a role, or with a name over 200 characters, is told in words only.</td></tr>
+<tr><th scope="row">Secrets</th><td>Password fields (also after "show password"), one-time codes and card fields, by <code translate="no">type</code>, <code translate="no">autocomplete</code>, name, dots drawn over the text and one box per digit, are reported without a value. No picture is taken while one is readable, nor after work in an embedded page that is still shown, since its content cannot be checked.</td></tr>
+<tr><th scope="row">Embedded pages</th><td>Noted as used, with their address; steps inside are not seen.</td></tr>
 </tbody>
 </table>
 
@@ -70,6 +85,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">workflow</code></th><td>Below</td></tr>
 <tr><th scope="row"><code translate="no">context</code></th><td>Use screen and narration as context for the request; write no workflow unless asked</td></tr>
+<tr><th scope="row"><code translate="no">routine</code></th><td>Save it with <code translate="no">save_routine</code>: values that change become inputs, the recorded actions go into the steps, what the pages showed becomes the checks</td></tr>
 </tbody>
 </table>
 <p class="note">Kept in <code translate="no">session.json</code> and the message block. Recording, storage and composition are identical.</p>
@@ -111,18 +127,21 @@
 <tr><th scope="row">Service</th><td><code translate="no">service.py</code></td><td>All the core reaches: start, lookup, summary, composition, step rows</td></tr>
 <tr><th scope="row">HTTP API</th><td><code translate="no">/api/recordings</code> in <code translate="no">openprogram/interfaces/server</code></td><td>Below</td></tr>
 <tr><th scope="row">Message composition</th><td><code translate="no">describe.py</code>, via the service from the chat WebSocket action</td><td>Text and image blocks</td></tr>
-<tr><th scope="row">Floating bar</th><td>Always-on-top frameless window on <code translate="no">/menu-overlay/recording-bar</code>; the starting window is minimized until it closes</td><td>Timer, steps, microphone, narration upload, Done, Discard</td></tr>
+<tr><th scope="row">Floating bar</th><td>Always-on-top frameless window on <code translate="no">/menu-overlay/recording-bar</code>; the starting window is minimized until it closes, except for source <code translate="no">browser</code></td><td>Timer, steps, microphone, narration upload, Done, Discard</td></tr>
 <tr><th scope="row">Start dialog, chip, card</th><td>Web client</td><td>What the user sees</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead><tr><th scope="col">Request</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">POST /api/recordings</code> <code translate="no">{purpose}</code></th><td><code translate="no">{id, started_at, max_seconds}</code>; refused while another is active or a permission is missing</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/recordings</code> <code translate="no">{purpose, source}</code></th><td><code translate="no">{id, started_at, max_seconds}</code>; refused while another is active or a permission is missing, with <code translate="no">active</code> naming the other one</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/recordings/{id}</code></th><td>State, elapsed, step and image counts</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/stop</code></th><td>Summary for the chip</td></tr>
-<tr><th scope="row"><code translate="no">POST …/{id}/discard</code></th><td>Stops and deletes</td></tr>
+<tr><th scope="row"><code translate="no">POST …/{id}/discard</code></th><td>Stops and deletes; also one that ended, as when it is removed from the composer</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/storage/recordings</code></th><td>All on the disk with the conversations that show each, or with <code translate="no">unused</code> those nobody shows. For the owner, on any device, also while the application is off. See <a href="../reliability/storage.html#recordings">Storage</a></td></tr>
+<tr><th scope="row"><code translate="no">POST /api/storage/recordings/{id}/delete</code></th><td>Deletes one that ended; <code translate="no">409</code> while it goes on</td></tr>
 <tr><th scope="row"><code translate="no">POST …/{id}/narration</code> <code translate="no">{t, text}</code></th><td>Appends <code translate="no">say</code></td></tr>
+<tr><th scope="row"><code translate="no">POST …/{id}/steps</code> <code translate="no">{events, image}</code></th><td>Steps of a <code translate="no">browser</code> recording, at most 100, with a JPEG in Base64</td></tr>
 <tr><th scope="row"><code translate="no">GET …/{id}/steps</code></th><td>Step lines with screenshot names</td></tr>
 <tr><th scope="row"><code translate="no">GET …/{id}/images/{name}</code></th><td>A screenshot</td></tr>
 </tbody>
@@ -133,8 +152,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>Recorder, storage, API, composition, instructions, floating bar, dialog, chip, card, application and service. Narration, off with no speech engine.</td></tr>
+<tr><th scope="row">Implemented</th><td>Recorder, storage, API, composition, instructions, floating bar, dialog, chip, card, application and service. Capture in the App's browser. Narration, off with no speech engine.</td></tr>
 <tr><th scope="row">Partial</th><td>Purpose <code translate="no">context</code>: supported underneath; the dialog offers only <code translate="no">workflow</code></td></tr>
-<tr><th scope="row">Not yet</th><td>Windows and Linux capture</td></tr>
+<tr><th scope="row">Not yet</th><td>Capture of other programs on Windows and Linux; steps inside embedded pages</td></tr>
 </tbody>
 </table>

@@ -362,7 +362,7 @@ def test_any_execution_that_ends_has_its_run_pages_closed(monkeypatch):
     browser = SimpleNamespace(tabs=SimpleNamespace(close_run_tabs_soon=closed.append))
     monkeypatch.setattr(services, "lookup", lambda name: browser if name == "browser" else None)
     monkeypatch.setattr(chat, "after_terminal", lambda executions, execution: None)
-    execution_hooks._settle_terminal(None, SimpleNamespace(execution_id="exec_9", status=ExecutionStatus.CANCELLED))
+    execution_hooks._settle_terminal(None, SimpleNamespace(session_id="", execution_id="exec_9", status=ExecutionStatus.CANCELLED))
     assert closed == ["exec_9"]
 
 
@@ -883,19 +883,38 @@ class _StartingAdapter:
         self.execution = SimpleNamespace(status=ExecutionStatus.FAILED, current_attempt_id=None)
 
 
-def _start(world, monkeypatch, adapter):
+def _start(world, monkeypatch, adapter, *, event=None, waits_for=None):
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.permissions import rule
 
     spec = {"session_id": SESSION, "agent_id": "main", "prompt": "check",
-            "job_authority": {"principal_id": "owner", "authority_tier": "owner"}}
+            "job_authority": {"principal_id": "owner", "authority_tier": "owner"},
+            **({"event": waits_for} if waits_for else {})}
     monkeypatch.setattr(worker, "_verify_execution_spec", lambda value: (value, None))
     monkeypatch.setattr(worker, "_conversation_settings", lambda _session, _branch_id=None: ("ask", None))
     monkeypatch.setattr(worker._sandbox, "resolve_policy", lambda **_keywords: None)
     monkeypatch.setattr(worker._sandbox, "install_policy_snapshot", lambda _snapshot: None)
     monkeypatch.setattr(rule, "load_merged_rules", lambda _session: [])
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", lambda: adapter)
-    return worker._run_prompt_turn(spec, str(world.root / "run.log"), None, "", dict(TASK))
+    return worker._run_prompt_turn(spec, str(world.root / "run.log"), event, "", dict(TASK))
+
+
+def test_a_run_an_event_started_is_work_from_outside_text(world, monkeypatch, tmp_path):
+    from openprogram.runtime.permissions import identity
+    from openprogram.runtime.security import taint
+
+    requests, noted = [], []
+    monkeypatch.setattr(_StartingAdapter, "admit", lambda self, request, **_keywords: (
+        requests.append(request), SimpleNamespace(execution_id="execution-1"))[1])
+    monkeypatch.setattr(taint, "record_taint", lambda session_id, record: noted.append((session_id, record.trust)))
+    event = {"source": "folder", "text": "New file: a.pdf", "folder": str(tmp_path), "advice": "Save elsewhere."}
+    _start(world, monkeypatch, _StartingAdapter(activated=None), event=event, waits_for={"kind": "folder"})
+    [request] = requests
+    # No destructive delete and no page script, and Auto mode reviews what follows; the watched folder is its place to work.
+    assert identity.outside_text(request) and request.automation == "event" and noted == [(SESSION, "untrusted")]
+    assert request.additional_working_dirs == [str(tmp_path)] and request.user_text.endswith("Save elsewhere.")
+    _start(world, monkeypatch, _StartingAdapter(activated=None))
+    assert not identity.outside_text(requests[1]) and not requests[1].additional_working_dirs and len(noted) == 1
 
 
 def test_a_run_that_could_not_be_admitted_is_one_failed_run(world, monkeypatch):

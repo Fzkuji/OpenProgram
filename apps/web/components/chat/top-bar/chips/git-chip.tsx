@@ -21,9 +21,22 @@
  *   * when an in-place switch would overwrite changes, explains which
  *     files and offers the worktree route or carrying the changes over
  *     (stash, switch, pop) instead of showing git's refusal raw,
- *   * creates a pull request with `gh` (push + `gh pr create --fill`),
- *     or hands "commit and open a PR" to the agent when there are
- *     uncommitted changes, or opens the branch's existing PR.
+ *   * opens the window of the repository's pull requests: at the form of a
+ *     new one, at the branch's own one, or at the list
+ *     (../pull-requests/pull-requests-dialog.tsx); or hands "commit and
+ *     open a PR" to the agent when there are uncommitted changes. A
+ *     missing `gh` or sign-in is explained in that window.
+ *
+ * A folder on a machine that keeps its own files (an SSH host, a WSL
+ * distribution) is read by the git there (`machineId`), and its pull
+ * requests are asked of GitHub by the `gh` there. A remote on a GitLab server
+ * has merge requests in the same places, with GitLab's words; for Bitbucket
+ * and Azure DevOps the menu says that they are not supported and opens the
+ * branch's page (`status.host`, lib/git/hosts.ts).
+ *
+ * A repository that git does not open because it belongs to another user,
+ * as on a network share, keeps its segment: the menu then says why and has
+ * the command that allows it, to copy. Nothing here changes git's settings.
  *
  * State is read on demand — on mount, when the menu opens, when a turn
  * ends, when the window regains focus and after any pill's mutation —
@@ -32,22 +45,33 @@
  * the menu does not wait for it. Folders sharing one checkout show a single pill
  * (git-chip-registry).
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent } from "react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { addToDraft } from "@/lib/chat/add-to-draft";
 import { useSessionStore } from "@/lib/session-store";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { folderName } from "@/lib/files/prose-file-paths";
 import { cn } from "@/lib/utils";
 import { useBoundChat } from "../bound-chat";
-import { notifyGitChanged, useGitRepoClaim } from "./git-chip-registry";
+import { notifyGitChanged, useGitRepoClaim, usePullRequestsOpener } from "./git-chip-registry";
 import { GROUP_LABEL, MENU_PANEL, MENU_SEPARATOR, MENU_TAG, itemCls } from "@/components/ui/menu/menu-styles";
 import { checksLabel, fixChecksPrompt, type PrChecks } from "@/lib/git/pr-checks";
+import type { Refusal } from "@/lib/git/github-problems";
+import { openInBrowser } from "@/lib/desktop/open-in-browser";
+import { capital, hostWords, isSupportedHost, type GitHost } from "@/lib/git/hosts";
+import type { PullRequestRepair } from "@/lib/git/pull-requests";
+import { findMachine, useMachines } from "@/lib/machines/store";
+import { shellPart } from "@/components/shell-part";
+import type { PullRequestPlace } from "../pull-requests/pull-requests-view";
+
+const ProblemCard = shellPart(() => import("../pull-requests/problem-card").then((m) => m.ProblemCard));
+const ProblemTitle = shellPart(() => import("../pull-requests/problem-card").then((m) => m.ProblemTitle));
+const PullRequestsDialog = lazy(() => import("../pull-requests/pull-requests-dialog").then((m) => ({ default: m.PullRequestsDialog })));
 
 /** Each folder's git status as last read, so a chip drawn again shows it at once. */
 const gitStatusRead = new Map<string, GitFolderStatus>();
@@ -66,6 +90,30 @@ interface GitMenuError {
 
 type BranchMode = "switch" | "worktree";
 
+/** A row of the menu that does something. A blocked one stays reachable with
+ *  the keyboard, so that its hint can say why. */
+function MenuAction({ className, blocked, ...props }: ComponentProps<"button"> & { blocked?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-disabled={blocked || undefined}
+      className={cn(itemCls(false), "w-full text-left outline-none focus-visible:bg-accent focus-visible:text-text-bright", className)}
+      {...props}
+    />
+  );
+}
+
+/** Up and Down go through the rows and the search field of the menu. */
+function moveInMenu(event: KeyboardEvent<HTMLElement>) {
+  if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || event.nativeEvent.isComposing) return;
+  const stops = [...event.currentTarget.querySelectorAll<HTMLElement>("button, input")];
+  const at = stops.indexOf(event.target as HTMLElement);
+  const next = stops[at + (event.key === "ArrowDown" ? 1 : -1)];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+}
+
 export interface GitWorktree {
   path: string;
   /** This same folder in that worktree; its top where the branch lacks it. */
@@ -79,7 +127,11 @@ export interface GitWorktree {
 export interface GitFolderStatus {
   path: string;
   is_repo: boolean;
+  /** Git did not finish, or with a `code` refuses the repository. */
   error?: string;
+  code?: string;
+  detail?: string;
+  command?: string;
   root?: string;
   repo_name?: string;
   branch?: string | null;
@@ -93,34 +145,39 @@ export interface GitFolderStatus {
     files: number; untracked: number; conflicts: number; insertions: number; deletions: number; outside?: number;
   };
   is_worktree?: boolean;
+  /** Read on another machine. */
+  remote?: boolean;
   /** From here on what only the menu shows: absent until it is read. */
   worktrees?: GitWorktree[];
   default_branch?: string | null;
   has_remote?: boolean;
+  /** The service `origin` is on. */
+  host?: GitHost;
   gh_available?: boolean;
-  /** `gh` would take its token from macOS' keychain: it runs as the person asks only. */
+  /** `gh` or `glab` would take its token from macOS' keychain: it runs as the person asks only. */
   gh_asks_keychain?: boolean;
   branches?: string[];
   pr?: {
     number?: number; url: string; state?: string; title?: string; isDraft?: boolean;
     checks?: PrChecks | null;
+    /** Its automatic repair, where that is on or ended without success. */
+    repair?: PullRequestRepair;
   } | null;
-}
-
-function openUrl(url: string) {
-  const bridge = desktopBridge();
-  if (bridge) bridge.openExternal(url);
-  else window.open(url, "_blank", "noopener,noreferrer");
+  /** Why GitHub could not be asked for `pr`. */
+  pr_problem?: Refusal | null;
 }
 
 export function GitChip({
   path,
+  machineId,
   order,
   onUseFolder,
   useFolderLabel,
 }: {
   /** The folder this pill describes; null renders nothing. */
   path: string | null;
+  /** The machine whose git reads the folder; absent for this computer. */
+  machineId?: string;
   /** Claim order among pills on one checkout: project 0, working folders 1+. */
   order: number;
   /** Move this folder slot onto another worktree path. */
@@ -133,61 +190,69 @@ export function GitChip({
   const { sessionId, chatKey } = useBoundChat();
   const openReviewTab = useCenterTabs((s) => s.openReviewTab);
   const running = useSessionStore((s) => (sessionId ? Boolean(s.runningTasks?.[sessionId]) : false));
-  const [status, setStatus] = useState<GitFolderStatus | null>(() => (path ? gitStatusRead.get(path) ?? null : null));
+  const readKey = machineId ? `${machineId}\u0000${path}` : path ?? "";
+  const place = useMemo(() => (machineId ? { path, machine_id: machineId } : { path }), [machineId, path]);
+  const [status, setStatus] = useState<GitFolderStatus | null>(() => (path ? gitStatusRead.get(readKey) ?? null : null));
   const [open, setOpen] = useState(false);
+  const [pullsOpen, setPullsOpen] = useState<PullRequestPlace | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<GitMenuError | null>(null);
   const [showDetail, setShowDetail] = useState(false);
   const [query, setQuery] = useState("");
   const generation = useRef(0);
+  const searchField = useRef<HTMLInputElement>(null);
 
   /** Take in a new read. What it leaves out stays as read before: the menu's
    *  facts of this repository, and the pull request of this branch. A read
    *  git did not finish leaves all of it. */
   const show = useCallback((read: GitFolderStatus) => {
-    if (read.is_repo && read.error) return;
+    if (read.is_repo && read.error && !read.code) return;
     setStatus((prev) => {
-      const next = prev && prev.root === read.root
-        ? { ...prev, ...read, pr: read.pr ?? (prev.branch === read.branch ? prev.pr : undefined) }
+      const next = prev && read.root && prev.root === read.root
+        ? {
+          ...prev, ...read, pr: read.pr ?? (prev.branch === read.branch ? prev.pr : undefined),
+          pr_problem: prev.branch === read.branch ? prev.pr_problem : null,
+        }
         : read;
-      if (path) gitStatusRead.set(path, next);
+      if (path) gitStatusRead.set(readKey, next);
       return next;
     });
-  }, [path]);
+  }, [path, readKey]);
 
   const readPr = useCallback(async (read: GitFolderStatus, asked: boolean) => {
     if (!path) return;
-    const found = await wsRequest<{ pr: GitFolderStatus["pr"]; asks_keychain?: boolean }>(
-      "git_folder_pull_request", { path, branch: read.branch, ...(asked ? { asked } : {}) }, "git_folder_pull_request",
+    const found = await wsRequest<{ pr: GitFolderStatus["pr"]; asks_keychain?: boolean; problem?: Refusal }>(
+      "git_folder_pull_request", { ...place, branch: read.branch, ...(asked ? { asked } : {}) }, "git_folder_pull_request",
     );
     if (found?.pr === undefined || found.asks_keychain) return;
     setStatus((prev) => {
       if (prev?.path !== read.path || prev.branch !== read.branch) return prev;
-      const next = { ...prev, pr: found.pr };
-      gitStatusRead.set(path, next);
+      // A pull request that could not be looked up may be there all the same.
+      const next = { ...prev, pr: found.problem ? prev.pr : found.pr, pr_problem: found.problem ?? null };
+      gitStatusRead.set(readKey, next);
       return next;
     });
-  }, [path]);
+  }, [path, place, readKey]);
 
   const refresh = useCallback(async (full = false) => {
     if (!path) return;
     const mine = ++generation.current;
     const data = await wsRequest<{ path: string; status: GitFolderStatus }>(
-      "git_folder_status", { path, include_branches: full }, "git_folder_status",
+      "git_folder_status", { ...place, include_branches: full }, "git_folder_status",
     );
     const read = data?.status;
     if (mine !== generation.current || !read) return;
     show(read);
     if (!full || !read.branch || !read.has_remote || !read.gh_available || read.gh_asks_keychain) return;
     await readPr(read, false);
-  }, [path, show, readPr]);
+  }, [path, place, show, readPr]);
 
   // The folder read before (another conversation in it, this chip drawn
   // again) shows at once; the read below brings it up to date.
   useEffect(() => {
-    setStatus(path ? gitStatusRead.get(path) ?? null : null);
+    setStatus(path ? gitStatusRead.get(readKey) ?? null : null);
     void refresh();
-  }, [refresh, path]);
+  }, [refresh, path, readKey]);
 
   // A turn just ended: the agent may have edited, committed or switched.
   const wasRunning = useRef(running);
@@ -219,7 +284,12 @@ export function GitChip({
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
 
-  const visible = useGitRepoClaim(id, status?.is_repo ? status.root ?? null : null, order);
+  const blocked = Boolean(status?.is_repo && status.code);
+  const machineName = useMachines((s) => findMachine(s.items, machineId)?.name || machineId);
+  const visible = useGitRepoClaim(id, status?.is_repo ? status.root ?? null : null, order, machineId);
+  const openPullList = useCallback(() => { setOpen(false); setPullsOpen("list"); }, []);
+  // Until the menu is read it is not known whether there is a remote; the window then says so.
+  usePullRequestsOpener(id, chatKey, order, visible && !blocked && status?.is_repo && status.has_remote !== false && isSupportedHost(status.host) ? openPullList : null);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -247,7 +317,7 @@ export function GitChip({
     setBusy(label);
     setError(null);
     const reply = await wsRequest<T & { path: string }>(
-      action, { path, ...payload }, responseType, (d) => d.path === path, timeoutMs,
+      action, { ...place, ...payload }, responseType, (d) => d.path === path, timeoutMs,
     );
     setBusy(null);
     // It may have changed the checkout all the same: a carried switch whose
@@ -325,36 +395,40 @@ export function GitChip({
     setBusy(null);
   }
 
-  async function createPr() {
-    const reply = await run<{ ok: boolean; error?: string; url?: string }>(
-      "pr", "git_create_pr", {}, "git_pr_created", 180000,
-    );
-    if (reply?.url) {
-      openUrl(reply.url);
-      void refresh(true);
-    }
+  function openPulls(place: PullRequestPlace) {
+    setOpen(false);
+    setPullsOpen(place);
   }
 
-  function askAgentForPr() {
+  /** Put an instruction in the composer (not sent), below what is typed there. */
+  function draft(prompt: string) {
     const store = useSessionStore.getState();
-    const where = status?.repo_name ? ` in ${status.repo_name}` : "";
-    store.setComposerInputFor(
-      chatKey ?? store.activeChatKey,
-      text(
-        `Commit the current changes${where} on a feature branch with a clear message, push it, and open a pull request with gh.`,
-        `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），推送后用 gh 创建 pull request。`,
-      ),
-    );
+    addToDraft(chatKey ?? store.activeChatKey, prompt);
     store.focusComposer();
     setOpen(false);
+    setPullsOpen(null);
+  }
+
+  const { isGitLab, one, many, mark, zh, gap } = hostWords(status?.host);
+  const supported = isSupportedHost(status?.host);
+
+  function askAgentForPr() {
+    const where = status?.repo_name ? ` in ${status.repo_name}` : "";
+    draft(
+      text(
+        isGitLab
+          ? `Commit the current changes${where} on a feature branch with a clear message, and push it with the push options that open a merge request: git push -u origin HEAD -o merge_request.create -o merge_request.title="<title>"${status?.default_branch ? ` -o merge_request.target=${status.default_branch}` : ""}.`
+          : `Commit the current changes${where} on a feature branch with a clear message, push it, and open a pull request with gh.`,
+        isGitLab
+          ? `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），并用会创建合并请求的推送选项推送：git push -u origin HEAD -o merge_request.create -o merge_request.title="<标题>"${status?.default_branch ? ` -o merge_request.target=${status.default_branch}` : ""}。`
+          : `把${status?.repo_name ? ` ${status.repo_name} 中` : ""}当前的修改提交到一个功能分支（写清楚提交信息），推送后用 gh 创建 pull request。`,
+      ),
+    );
   }
 
   /** Ask the agent to fix the pull request's failing checks (not sent). */
   function askAgentToFixChecks(pr: NonNullable<GitFolderStatus["pr"]>) {
-    const store = useSessionStore.getState();
-    store.setComposerInputFor(chatKey ?? store.activeChatKey, fixChecksPrompt(pr, text));
-    store.focusComposer();
-    setOpen(false);
+    draft(fixChecksPrompt(pr, text));
   }
 
   const allBranches = status?.branches ?? (status?.branch ? [status.branch] : []);
@@ -362,6 +436,36 @@ export function GitChip({
   const branches = needle ? allBranches.filter((b) => b.toLowerCase().includes(needle)) : allBranches;
 
   if (!path || !status?.is_repo || !visible) return null;
+
+  if (blocked) {
+    const refusal: Refusal = {
+      error: status.error ?? "", code: status.code, detail: status.detail, command: status.command, ...(machineId ? { machine: machineName } : {}),
+    };
+    const label = text("Git blocked", "Git 已拒绝");
+    return (
+      <>
+        <span className="folder-pill-divider" aria-hidden="true" />
+        <Popover open={open} onOpenChange={onOpenChange}>
+          <HoverTip label={<TipBody title={<ProblemTitle refusal={refusal} />} detail={text("Click to see how to allow it", "点击查看如何允许")} />}>
+            <PopoverTrigger asChild>
+              <button type="button" className="folder-pill-seg git-seg git-seg-blocked" aria-label={label}>
+                <SolarIcon name="git-branch" size={16} fit="fill" className="git-icon" />
+                <span className="git-seg-label">{label}</span>
+              </button>
+            </PopoverTrigger>
+          </HoverTip>
+          <PopoverContent side="top" align="start" sideOffset={10} className="w-[360px] max-w-[calc(100vw-24px)] border-0 bg-transparent p-0 shadow-none">
+            <div className={`${MENU_PANEL} git-menu`}>
+              <ProblemCard refusal={refusal} busy={busy === "read"} onRetry={() => {
+                setBusy("read");
+                void refresh(true).finally(() => setBusy(null));
+              }} />
+            </div>
+          </PopoverContent>
+        </Popover>
+      </>
+    );
+  }
 
   const changes = status.changes ?? { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 };
   const branchLabel = status.branch ?? status.head ?? text("detached", "游离");
@@ -374,8 +478,6 @@ export function GitChip({
   );
   const prBlocked = status.has_remote === undefined
     ? text("Reading the repository…", "正在读取仓库…")
-    : !status.gh_available
-    ? text("Install and sign in to the GitHub CLI (gh) to create pull requests.", "安装并登录 GitHub CLI（gh）后才能创建 PR。")
     : !status.has_remote
       ? text("This repository has no origin remote.", "此仓库没有 origin 远端。")
       : !status.branch
@@ -410,7 +512,7 @@ export function GitChip({
                 {dirty ? null : text("No uncommitted changes", "没有未提交的修改")}
                 {status.is_worktree ? <><br />{text(`Worktree · ${status.root}`, `Worktree · ${status.root}`)}</> : null}
                 <br />
-                {text("Click for branches, worktrees and pull requests", "点击切换分支、worktree 或创建 PR")}
+                {text(`Click for branches, worktrees and ${many}`, `点击切换分支、worktree 或创建${gap}${zh}`)}
               </>
             }
           />
@@ -447,16 +549,23 @@ export function GitChip({
           </button>
         </PopoverTrigger>
       </HoverTip>
-      <PopoverContent side="top" align="start" sideOffset={10} className="w-auto border-0 bg-transparent p-0 shadow-none">
-        <div className={`${MENU_PANEL} git-menu w-[320px]`}>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={10}
+        className="w-auto border-0 bg-transparent p-0 shadow-none"
+        // The search field, though rows come before it.
+        onOpenAutoFocus={(event) => { event.preventDefault(); searchField.current?.focus(); }}
+      >
+        <div className={`${MENU_PANEL} git-menu w-[320px]`} onKeyDown={moveInMenu}>
           <div className={GROUP_LABEL}>
             <span className="min-w-0 flex-1 truncate">{status.repo_name}</span>
             {status.is_worktree ? <span className={MENU_TAG}>{text("worktree", "worktree")}</span> : null}
           </div>
 
           {changes.files ? (
-            <div
-              className={itemCls(false)}
+            <MenuAction
+              blocked={!sessionId}
               data-tip={sessionId ? undefined : text("Send a message first to review changes.", "发送消息后才能审阅修改。")}
               onClick={() => {
                 if (!sessionId) return;
@@ -473,7 +582,7 @@ export function GitChip({
                   <span className="is-del"><span>−</span>{changes.deletions}</span>
                 </span>
               ) : null}
-            </div>
+            </MenuAction>
           ) : null}
           {changedOutside || !dirty ? (
             <div className="git-menu-note">{changedOutside ?? text("No uncommitted changes", "没有未提交的修改")}</div>
@@ -497,9 +606,11 @@ export function GitChip({
             <div className="git-menu-note">{text(useFolderLabel.en, useFolderLabel.zh)}</div>
           ) : null}
           <input
+            ref={searchField}
             className="git-menu-input"
             value={query}
             placeholder={text("Find or create a branch…", "查找或新建分支…")}
+            aria-label={text("Find or create a branch", "查找或新建分支")}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && typed && !busy) {
@@ -527,9 +638,10 @@ export function GitChip({
                     ? text("Opens in a new worktree beside the repository", "在仓库旁边新建 worktree 打开")
                     : text("Switches this folder to the branch", "把这个目录切到此分支");
               return (
-                <div
+                <MenuAction
                   key={b}
-                  className={cn(itemCls(false), current && "cursor-default")}
+                  className={cn(current && "cursor-default")}
+                  aria-current={current || undefined}
                   data-tip={hint}
                   onClick={() => {
                     if (busy || current) return;
@@ -539,73 +651,102 @@ export function GitChip({
                 >
                   <span className="min-w-0 flex-1 truncate">{b}</span>
                   {tag ? <span className={MENU_TAG}>{tag}</span> : null}
-                </div>
+                </MenuAction>
               );
             })}
           </div>
           {typed && !typedExists ? (
-            <div className={itemCls(false)} onClick={() => !busy && goToBranch(typed, true)}>
+            <MenuAction onClick={() => !busy && goToBranch(typed, true)}>
               <SolarIcon name="add-circle" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">
                 {mode === "worktree"
                   ? text(`Create branch “${typed}” in a new worktree`, `在新 worktree 上新建分支“${typed}”`)
                   : text(`Create branch “${typed}”`, `新建分支“${typed}”`)}
               </span>
-            </div>
+            </MenuAction>
           ) : null}
 
           <div className={MENU_SEPARATOR} />
           {openPr ? (
-            <div className={itemCls(false)} data-tip={openPr.title} onClick={() => openUrl(openPr.url)}>
-              <SolarIcon name="square-arrow-right-up" size={16} fit="fill" className="opacity-70" />
+            <MenuAction data-tip={openPr.title} onClick={() => openPulls(openPr.number ?? "list")}>
+              <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">
-                {text(`View pull request #${openPr.number ?? ""}`, `查看 PR #${openPr.number ?? ""}`)}
+                {text(`View ${one} ${mark}${openPr.number ?? ""}`, `查看${gap}${zh} ${mark}${openPr.number ?? ""}`)}
               </span>
-            </div>
-          ) : (
-            <div
-              className={cn(itemCls(false), prBlocked && "pointer-events-auto cursor-default opacity-50")}
-              data-tip={prBlocked ?? text("Pushes this branch and opens a PR from its commits.", "推送当前分支，并用它的提交创建 PR。")}
-              onClick={() => !prBlocked && !busy && void createPr()}
+            </MenuAction>
+          ) : supported ? (
+            <MenuAction
+              className={cn(prBlocked && "pointer-events-auto cursor-default opacity-50")}
+              blocked={Boolean(prBlocked)}
+              data-tip={prBlocked ?? text("Write its title and text; creating it pushes this branch.", "填写标题和说明；创建时会推送当前分支。")}
+              onClick={() => !prBlocked && openPulls("new")}
             >
               <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">{text("Create pull request", "创建 PR")}</span>
-            </div>
+              <span className="min-w-0 flex-1 truncate">{text(`Create ${one}…`, `创建${gap}${zh}…`)}</span>
+            </MenuAction>
+          ) : (
+            <>
+              <MenuAction onClick={() => { setOpen(false); openInBrowser(status.host!.url); }}>
+                <SolarIcon name="square-arrow-right-up" size={16} fit="fill" className="opacity-70" />
+                <span className="min-w-0 flex-1 truncate">{text(`Open the branch on ${status.host!.name}`, `在 ${status.host!.name} 上打开此分支`)}</span>
+              </MenuAction>
+              <div className="git-menu-note">
+                {text(`Pull requests on ${status.host!.name} are not supported here.`, `此处不支持 ${status.host!.name} 上的拉取请求。`)}
+              </div>
+            </>
           )}
           {status.gh_asks_keychain && !prBlocked ? (
             <>
-              <div className={itemCls(false)} onClick={() => !busy && void lookUpPr()}>
+              <MenuAction onClick={() => !busy && void lookUpPr()}>
                 <SolarIcon name="refresh" size={16} fit="fill" className="opacity-70" />
                 <span className="min-w-0 flex-1 truncate">
                   {status.pr === undefined
-                    ? text("Look up this branch's pull request", "查找此分支的 PR")
-                    : text("Look up the pull request again", "重新查找 PR")}
+                    ? text(`Look up this branch's ${one}`, `查找此分支的${gap}${zh}`)
+                    : text(`Look up the ${one} again`, `重新查找${gap}${zh}`)}
                 </span>
-              </div>
+              </MenuAction>
               <div className="git-menu-note">
                 {status.pr === null
-                  ? text("No pull request found for this branch.", "没有找到此分支的 PR。")
-                  : text("The GitHub CLI reads its sign-in from the macOS keychain, so it runs only when you ask.",
-                    "GitHub CLI 会从 macOS 钥匙串读取登录信息，因此只在你要求时运行。")}
+                  ? text(`No ${one} found for this branch.`, `没有找到此分支的${gap}${zh}。`)
+                  : text(`The ${isGitLab ? "GitLab" : "GitHub"} CLI reads its sign-in from the macOS keychain, so it runs only when you ask.`,
+                    `${isGitLab ? "GitLab" : "GitHub"} CLI 会从 macOS 钥匙串读取登录信息，因此只在你要求时运行。`)}
               </div>
             </>
+          ) : null}
+          {status.pr_problem && !prBlocked && supported ? (
+            <div className="git-menu-note">
+              {text(`${capital(one)} not looked up: `, `未能查找${gap}${zh}：`)}<ProblemTitle refusal={status.pr_problem} />{text(".", "。")}
+            </div>
           ) : null}
           {openPr?.checks ? (
             <div className="git-menu-note" aria-live="polite">{checksLabel(openPr.checks, text)}</div>
           ) : null}
+          {openPr?.repair ? (
+            <div className="git-menu-note">
+              {openPr.repair.on
+                ? text(`Automatic repair is on · ${openPr.repair.attempts} of ${openPr.repair.max_attempts} attempts`, `自动修复已开启 · 已尝试 ${openPr.repair.attempts}/${openPr.repair.max_attempts} 次`)
+                : text(`Automatic repair ended after ${openPr.repair.attempts} attempts`, `自动修复在尝试 ${openPr.repair.attempts} 次后已结束`)}
+            </div>
+          ) : null}
           {openPr?.checks?.failed_count ? (
-            <div className={itemCls(false)} onClick={() => askAgentToFixChecks(openPr)}>
+            <MenuAction onClick={() => askAgentToFixChecks(openPr)}>
               <SolarIcon name="chat-round-dots" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">{text("Fix failing checks with the agent…", "让 agent 修复未通过的检查…")}</span>
-            </div>
+            </MenuAction>
           ) : null}
-          {dirty && !openPr ? (
-            <div className={itemCls(false)} onClick={askAgentForPr}>
+          {status.has_remote && supported ? (
+            <MenuAction onClick={() => openPulls("list")}>
+              <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
+              <span className="min-w-0 flex-1 truncate">{text(`All ${many}…`, `所有${gap}${zh}…`)}</span>
+            </MenuAction>
+          ) : null}
+          {dirty && !openPr && supported ? (
+            <MenuAction onClick={askAgentForPr}>
               <SolarIcon name="chat-round-dots" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">{text("Commit & open PR with the agent…", "让 agent 提交并创建 PR…")}</span>
-            </div>
+              <span className="min-w-0 flex-1 truncate">{isGitLab ? text("Commit & open merge request with the agent…", "让 Agent 提交并创建合并请求…") : text("Commit & open PR with the agent…", "让 Agent 提交并创建 PR…")}</span>
+            </MenuAction>
           ) : null}
-          {prBlocked && !openPr ? <div className="git-menu-note">{prBlocked}</div> : null}
+          {prBlocked && !openPr && supported ? <div className="git-menu-note">{prBlocked}</div> : null}
 
           {busy ? <div className="git-menu-note">{text("Working…", "处理中…")}</div> : null}
           {error ? (
@@ -652,6 +793,22 @@ export function GitChip({
         </div>
       </PopoverContent>
     </Popover>
+    {pullsOpen !== null ? (
+      <Suspense fallback={null}>
+        <PullRequestsDialog
+          path={path}
+          machineId={machineId}
+          root={status.root ?? null}
+          start={pullsOpen}
+          branch={status.branch ?? null}
+          host={status.host}
+          sessionId={sessionId ?? null}
+          onDraft={draft}
+          onChanged={() => notifyGitChanged(status.root)}
+          onClose={() => setPullsOpen(null)}
+        />
+      </Suspense>
+    ) : null}
     </>
   );
 }

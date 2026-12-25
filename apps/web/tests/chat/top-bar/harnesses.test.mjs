@@ -52,3 +52,27 @@ test("personalities are offered only for a model that takes one", () => {
   assert.deepEqual(ids("gpt-5.6-sol"), ["default", "profile:fast"]);
   assert.deepEqual(ids("openprogram:deepseek/deepseek-v4"), ["default", "profile:fast"]);
 });
+
+test("an ACP agent pins its own provider; one the person added is told by its form", () => {
+  assert.equal(H.harnessProvider("grok"), "grok-harness");
+  assert.equal(H.harnessOf("copilot-harness"), "copilot");
+  assert.equal(H.agentLogo("grok"), "xai");
+  assert.equal(H.agentName("opencode-harness"), "OpenCode");
+  assert.equal(H.harnessProvider("acp-my-agent"), "acp-my-agent-harness");
+  assert.equal(H.harnessOf("acp-my-agent-harness"), "acp-my-agent");
+  assert.ok(H.isHarnessProvider("acp-my-agent-harness"));
+  assert.equal(H.agentName("acp-my-agent"), "my-agent");
+  assert.equal(H.harnessProvider("opencode-go"), undefined);
+});
+
+test("an ACP agent that is signed out can be picked, and the chat says what it needs", () => {
+  const signIn = { state: "unauthenticated", command: "opencode auth login", then: "" };
+  const opencode = codex({ id: "opencode", signedIn: false, signIn });
+  assert.equal(H.unavailable(opencode), null);
+  assert.equal(H.harnessNeeds(opencode), "sign_in");
+  assert.equal(H.harnessNeeds({ ...opencode, signedIn: true }), null);
+  assert.equal(H.harnessNeeds({ ...opencode, missingEnv: ["KEY"] }), "variables");
+  // Codex cannot be picked signed out, so a chat never shows the notice for it.
+  assert.equal(H.harnessNeeds(codex({ signedIn: false })), null);
+  assert.equal(H.harnessNeeds(undefined), null);
+});

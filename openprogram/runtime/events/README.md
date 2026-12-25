@@ -14,6 +14,7 @@ Everything event-related lives here:
                        decide_tool_gate / ToolGateDenied).
 * ``shell_hooks.py`` — config.json ``hooks`` shell subscribers
                        (install_config_hooks, exit-code protocol).
+* ``claude_hooks.py`` — Claude Code's event names, matchers and hook input.
 * ``event_log.py``   — per-session events.jsonl with 5 MB rotation.
 * ``bridges.py``     — type-B subsystem bridges (auth → bus).
 
@@ -26,6 +27,8 @@ bus does not know webui.
 - **`bridges.py`** — B 类系统事件桥：把子系统已有的信号翻译成统一 Event 进总线。
 - **`bus.py`** — Event bus: the framework-wide event layer
 - **`catalog.py`** — Canonical Webhook/SSE Event Catalog JSON Schema & TypeScript Contract Generator
+- **`claude_hooks.py`** — Claude Code's hook format: its event names, its matchers and the input its commands read
+- **`cursor_hooks.py`** — Cursor's hook format: the events of its ``hooks.json``, the input its commands read and their answers
 - **`event_log.py`** — Event log
 - **`hook_handlers.py`** — Hooks that are not shell commands: an HTTP endpoint or a model judgment
 - **`hook_protocol.py`** — Bidirectional Claude-Code JSON hook protocol helpers

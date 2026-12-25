@@ -25,7 +25,7 @@ CURRENT = "/s/current"
 # Roles whose words are the conversation. Tool calls and results are a
 # turn's machinery; runtime-scheduled turns are nobody's words.
 _ROLES = ("user", "assistant")
-RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit", "scheduler"})
+RUNTIME_SOURCES = frozenset({"job_followup", "merge_turn", "process_exit", "pull_request_checks", "scheduler"})
 
 
 def ref(session_id: str, message_id: str) -> str:

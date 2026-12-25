@@ -597,6 +597,14 @@ def rule_aliases(tool_name: str, args: dict) -> tuple[str, ...]:
     return keyed.rule_aliases(args)
 
 
+def earlier_rule_keys(tool_name: str, args: dict) -> tuple[str, ...]:
+    """The values a call had before a rename, which every rule still holds for, as its tool gives them."""
+    keyed = _rule_keyed(tool_name.lower())
+    if keyed is None or keyed.earlier_rule_keys is None or not isinstance(args, dict):
+        return ()
+    return keyed.earlier_rule_keys(args)
+
+
 def exact_rule_for_call(tool_name: str, args: dict) -> PermissionRuleValue | None:
     """Build the narrow persistent rule for one transparent operation."""
     value = parse_command(tool_name, args)
@@ -1214,13 +1222,26 @@ def nested_commands(command: str) -> list[str]:
     return [found for text in texts for found in _shell_deny_candidates(text) if found != _POWERSHELL_UNKNOWN]
 
 
+def ascii_host(host: str) -> str:
+    """``host`` in lower case, with each label in the ASCII form a browser shows (``xn--...``)."""
+    from openprogram.host.security.url_policy import ascii_hostname
+
+    labels = []
+    for label in host.strip().lower().rstrip(".").split("."):
+        try:
+            labels.append(ascii_hostname(label) if not label.isascii() else label)
+        except UnicodeError:
+            labels.append(label)
+    return ".".join(labels)
+
+
 def _domain_matches(pattern: str, value: str) -> bool:
     """Match ``domain:<host>`` (or ``domain:*.host``) against a normalized URL."""
-    wanted = pattern[len("domain:"):].strip().lower().rstrip(".")
+    wanted = ascii_host(pattern[len("domain:"):])
     if not wanted:
         return False
     try:
-        host = (urllib.parse.urlsplit(value).hostname or "").lower().rstrip(".")
+        host = ascii_host(urllib.parse.urlsplit(value).hostname or "")
     except ValueError:
         return False
     if not host:

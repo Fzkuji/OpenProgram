@@ -53,6 +53,11 @@ describe("stripPreviewMarkdown", () => {
     );
   });
 
+  test("reads a table as its cells", () => {
+    assert.equal(stripPreviewMarkdown("Sales:\n\n| 门店 | 销量 |\n|---|---:|\n| **东店** | 12 |\n\nUp."), "Sales: 门店, 销量 东店, 12 Up.");
+    assert.equal(stripPreviewMarkdown("a | b\n--- | ---\nrun `x | y`"), "a | b run x | y");
+  });
+
   test("preserves snake_case identifiers, bare multiplication, URL query params, and code-span contents", () => {
     assert.equal(stripPreviewMarkdown("Calculate 2 * 3 * 4 + my_var_name"), "Calculate 2 * 3 * 4 + my_var_name");
     assert.equal(

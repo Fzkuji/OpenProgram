@@ -89,6 +89,7 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
     bool_flags = {
         "--standalone", "--include-partial-messages", "--continue", "-c",
         "--no-project-binding", "--no-web", "--no-alt-screen", "--screen-reader",
+        "--private",
     }
     skip_value = False
     for arg in argv:
@@ -376,20 +377,23 @@ def _choose_surface() -> str:
 
     if not (is_tty(sys.stdin) and is_tty(sys.stdout)):
         return "tui"
+    from openprogram.host._platform.language import tr
+
     try:
         import questionary
         ans = questionary.select(
-            "Start OpenProgram in:",
+            tr("Start OpenProgram in:", "用哪种界面启动 OpenProgram："),
             choices=[
-                questionary.Choice("Terminal UI — chat right here", value="tui"),
-                questionary.Choice("Web UI — browser at http://localhost:18100", value="web"),
+                questionary.Choice(tr("Terminal UI — chat right here", "终端界面：直接在这里对话"), value="tui"),
+                questionary.Choice(tr("Web UI — browser at http://localhost:18100", "网页界面：浏览器打开 http://localhost:18100"), value="web"),
             ],
         ).ask()
         return ans if ans in ("tui", "web") else "tui"
     except Exception:
         try:
-            print("Start OpenProgram in:\n  1) Terminal UI (default)\n  2) Web UI (browser)")
-            return "web" if input("Choice [1]: ").strip() == "2" else "tui"
+            print(tr("Start OpenProgram in:\n  1) Terminal UI (default)\n  2) Web UI (browser)",
+                     "用哪种界面启动 OpenProgram：\n  1) 终端界面（默认）\n  2) 网页界面（浏览器）"))
+            return "web" if input(tr("Choice [1]: ", "选择 [1]：")).strip() == "2" else "tui"
         except (EOFError, KeyboardInterrupt):
             return "tui"
 
@@ -430,6 +434,11 @@ def _parse_arguments():
     if getattr(args, "print_at", None) and not (
             getattr(args, "resume", None) or getattr(args, "print_continue", False)):
         parser.error("--at requires --resume or --continue")
+    if args.private:
+        if args.resume or getattr(args, "print_continue", False):
+            parser.error("--private starts a new conversation: not with --resume or --continue")
+        if not printing and args.command not in (None, "tui", "chat"):
+            parser.error("--private is for the terminal chat and --print")
     if getattr(args, "print_model", None):
         from openprogram.interfaces.cli.print_mode.print_turn import parse_model
         try:
@@ -442,7 +451,7 @@ def _parse_arguments():
 
 #: Commands whose ``session_id``, ``--session`` and, for ``subagent``, targets
 #: name stored conversations. ``sessions`` looks its own up, titles included.
-_TAKES_A_SESSION = {"approvals", "goals", "jobs", "permissions", "subagent", "trace", "transcript", "worktrees"}
+_TAKES_A_SESSION = {"approvals", "compare", "goals", "jobs", "permissions", "research", "subagent", "trace", "transcript", "worktrees"}
 
 
 def _expand_short_ids(args) -> None:
@@ -482,7 +491,7 @@ def _prepare_environment(args) -> None:
 
 
 def _dispatch_maintenance_command(args) -> None:
-    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, features, trash, backup and terminal-setup."""
+    """Run rescue, dev, self-update, logs, completion, doctor, diagnostics, performance, features, trash, backup, import and terminal-setup."""
     if args.command == "terminal-setup":
         from openprogram.interfaces.cli.commands.maintenance.terminal_setup import cmd_terminal_setup
         sys.exit(cmd_terminal_setup(args))
@@ -564,6 +573,30 @@ def _dispatch_maintenance_command(args) -> None:
             sys.exit(_cmd_trash_clean())
         _need_subcommand(args._cmd_parser)
 
+    if args.command == "storage":
+        from openprogram.interfaces.cli.commands.maintenance.storage import cmd_storage
+        sys.exit(cmd_storage(args))
+
+    if args.command == "uninstall":
+        from openprogram.interfaces.cli.commands.maintenance.uninstall import cmd_uninstall
+        sys.exit(cmd_uninstall(args))
+
+    if args.command == "import":
+        from openprogram.interfaces.cli.commands.maintenance.app_import import cmd_import
+        sys.exit(cmd_import(args))
+
+    if args.command == "language":
+        from openprogram.interfaces.cli.language import cmd_language
+        sys.exit(cmd_language(args))
+
+    if args.command == "gitlab":
+        from openprogram.interfaces.cli.commands.maintenance.gitlab import cmd_gitlab
+        sys.exit(cmd_gitlab(args))
+
+    if args.command == "redaction":
+        from openprogram.interfaces.cli.commands.maintenance.redaction import cmd_redaction
+        sys.exit(cmd_redaction(args))
+
     if args.command == "backup":
         from openprogram.interfaces.cli.commands.maintenance.backup import (
             _cmd_backup_create, _cmd_backup_list, _cmd_backup_prune,
@@ -608,6 +641,11 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
                                            schema_from_stdin=schema_path == "-")
     except PromptInputError as exc:
         parser.error(str(exc))
+    if not args.resume and not getattr(args, "no_project_binding", False):
+        from openprogram.interfaces.cli.commands.conversations.project_folder import notice
+
+        if left_out := notice(os.getcwd()):
+            print(left_out, file=sys.stderr)
     if schema_path:
         from openprogram.models.providers.structured_output import (
             StructuredOutputError,
@@ -696,7 +734,7 @@ def _print_options(args) -> dict:
                        ("print_permission_mode", "permission_mode"),
                        ("print_continue", "continue_last"), ("print_session_id", "new_session_id"),
                        ("print_at", "at"), ("no_project_binding", "no_project_binding"),
-                       ("no_web", "no_web")):
+                       ("no_web", "no_web"), ("private", "private")):
         if getattr(args, dest, None):
             options[name] = getattr(args, dest)
     return options
@@ -721,7 +759,7 @@ def _run_interactive_chat(args, tui_enabled) -> None:
     # Bare `openprogram` (no surface given) → let the user pick terminal vs web.
     # The explicit `openprogram tui` / `openprogram chat` (here) and
     # `openprogram web` (its own subcommand) skip the prompt and launch directly.
-    if args.command is None and not args.resume and _choose_surface() == "web":
+    if args.command is None and not args.resume and not args.private and _choose_surface() == "web":
         _cmd("_cmd_web")(None, None)
         return
     # Ink takes the terminal next — put stray module noise back in the log.
@@ -733,11 +771,12 @@ def _run_interactive_chat(args, tui_enabled) -> None:
         tui=tui_enabled,
         no_alt_screen=args.no_alt_screen,
         screen_reader=args.screen_reader,
+        **({"private": True} if args.private else {}),
     )
 
 
 def _dispatch_catalog_command(args) -> None:
-    """Run the programs, skills, permissions, references and plugins commands."""
+    """Run the programs, skills, permissions, routines, knowledge, references and plugins commands."""
     if args.command == "programs":
         verb = getattr(args, "programs_verb", None)
         if verb == "list":
@@ -788,6 +827,18 @@ def _dispatch_catalog_command(args) -> None:
     if args.command == "permissions":
         from openprogram.interfaces.cli.commands.conversations.permissions import run
         sys.exit(run(args))
+
+    if args.command == "routines":
+        from openprogram.interfaces.cli.commands.capabilities.routines import run as run_routines
+        sys.exit(run_routines(args))
+
+    if args.command == "knowledge":
+        from openprogram.interfaces.cli.commands.capabilities.knowledge import run as run_knowledge
+        sys.exit(run_knowledge(args))
+
+    if args.command == "chat-link":
+        from openprogram.interfaces.cli.commands.conversations.chat_link import run as run_chat_link
+        sys.exit(run_chat_link(args))
 
     if args.command == "references":
         from openprogram.interfaces.cli.commands.capabilities.references import run as run_references
@@ -1032,6 +1083,10 @@ def _dispatch_execution_command(args) -> None:
                 wait_id=args.wait_id, generation=args.generation,
                 value=args.wait_value,
             ))
+        if verb == "wait-fill":
+            from openprogram.interfaces.cli.commands.conversations.secure_form import fill
+
+            sys.exit(fill(args.session_id, wait_id=args.wait_id))
         if verb == "trajectory":
             sys.exit(_cmd_execution_trajectory(
                 args.execution_id,
@@ -1122,6 +1177,8 @@ def _dispatch_execution_command(args) -> None:
 
 def _dispatch_settings_command(args) -> None:
     """Run the web, ports and config commands."""
+    from openprogram.host._platform.language import tr
+
     if args.command == "web":
         if getattr(args, "web_verb", None) == "auth-url":
             from openprogram.interfaces.cli.commands.background_processes.web import _cmd_web_auth_url
@@ -1130,7 +1187,7 @@ def _dispatch_settings_command(args) -> None:
         if getattr(args, "web_verb", None) == "pair":
             from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_pair
 
-            sys.exit(cmd_web_pair(args.base_url, args.label))
+            sys.exit(cmd_web_pair(args.base_url, args.label, mine=not args.only_this_computer))
         if getattr(args, "web_verb", None) == "devices":
             from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_devices
 
@@ -1148,19 +1205,20 @@ def _dispatch_settings_command(args) -> None:
             return p is None or 1 <= p <= 65535
 
         if not _valid(args.port):
-            print("Port must be in 1–65535.")
+            print(tr("Port must be in 1–65535.", "端口必须在 1–65535 之间。"))
             return
         if args.port is None:
             from openprogram.operations.worker.lifecycle import resolve_worker_port
 
-            print(f"web UI (API + WebSocket + frontend):  {resolve_worker_port()}")
+            print(tr("web UI (API + WebSocket + frontend):  ", "网页界面（API、WebSocket 和前端）：  ") + str(resolve_worker_port()))
             print()
-            print("Change with:  openprogram ports --port <port>")
-            print("Override one run via env:  OPENPROGRAM_WEB_PORT")
+            print(tr("Change with:  openprogram ports --port <port>", "更改：  openprogram ports --port <端口>"))
+            print(tr("Override one run via env:  OPENPROGRAM_WEB_PORT", "只对一次运行生效的环境变量：  OPENPROGRAM_WEB_PORT"))
             return
         prefs = set_ui_ports(web_port=args.port)
-        print("Saved. Takes effect on the next `openprogram web` / `openprogram worker` start.")
-        print(f"  web UI:  {prefs['web_port']}")
+        print(tr("Saved. Takes effect on the next `openprogram web` / `openprogram worker` start.",
+                 "已保存。下次启动 `openprogram web` 或 `openprogram worker` 时生效。"))
+        print(tr("  web UI:  ", "  网页界面：  ") + str(prefs["web_port"]))
         return
 
     if args.command == "config":
@@ -1176,15 +1234,15 @@ def _dispatch_settings_command(args) -> None:
                     group = r["group"]
                     print(f"\n{group}")
                 val = "(set)" if r.get("set") else r.get("value")
-                tag = "  · next start" if r["apply"] == "next_start" else ""
+                tag = tr("  · next start", "  · 下次启动后生效") if r["apply"] == "next_start" else ""
                 print(f"  {r['key']:24} {str(val):>10}{tag}")
-            print("\nChange with:  openprogram config set <key> <value>")
+            print(tr("\nChange with:  openprogram config set <key> <value>", "\n更改：  openprogram config set <设置> <值>"))
             return
 
         if verb == "get":
             r = by_key.get(args.key)
             if r is None:
-                print(f"unknown setting: {args.key}  (see `openprogram config list`)")
+                print(tr(f"unknown setting: {args.key}  (see `openprogram config list`)", f"没有设置 {args.key}（见 `openprogram config list`）"))
                 sys.exit(1)
             print("(set)" if r.get("set") else r.get("value"))
             return
@@ -1333,6 +1391,10 @@ def _dispatch_worker_command(args) -> None:
 
 def _dispatch_integration_command(args) -> None:
     """Run the machines, channels and mcp commands."""
+    if args.command == "computers":
+        from openprogram.interfaces.cli.commands.conversations.computers import dispatch as dispatch_computers
+        sys.exit(dispatch_computers(args))
+
     if args.command == "machines":
         from openprogram.interfaces.cli.commands.conversations.machines import dispatch
         sys.exit(dispatch(args))
@@ -1385,7 +1447,24 @@ def _dispatch_integration_command(args) -> None:
             sys.exit(_cmd("_cmd_mcp_add")(args.name, args.server_command,
                                           env=args.env,
                                           timeout=args.timeout,
-                                          enabled=not args.disabled))
+                                          enabled=not args.disabled,
+                                          **{option: value for option in (
+                                              "token", "no_auth", "sse", "client_id", "client_secret",
+                                              "redirect_port", "scope") if (value := getattr(args, option))}))
+        if verb == "services":
+            sys.exit(_cmd("_cmd_mcp_services")())
+        if verb == "connect":
+            sys.exit(_cmd("_cmd_mcp_connect")(args.name, client_id=args.client_id, client_of=args.client_of))
+        if verb == "finish":
+            sys.exit(_cmd("_cmd_mcp_finish")(args.name))
+        if verb == "signin":
+            sys.exit(_cmd("_cmd_mcp_signin")(args.name))
+        if verb == "cancel":
+            sys.exit(_cmd("_cmd_mcp_cancel")(args.name))
+        if verb == "set":
+            sys.exit(_cmd("_cmd_mcp_set")(args.name, keep_running=args.keep_running,
+                                          idle_minutes=args.idle_minutes, tool_timeout=args.tool_timeout,
+                                          project=args.project, cwd=args.cwd))
         if verb == "rm":
             sys.exit(_cmd("_cmd_mcp_rm")(args.name))
         if verb == "restart":
@@ -1485,6 +1564,7 @@ def _dispatch_setup_command(args) -> None:
         if target:
             # Jump straight to one section.
             handlers = {
+                "view":     _sw.run_view_section,
                 "model":    _sw.run_model_section,
                 "tools":    _sw.run_tools_section,
                 "agent":    _sw.run_agent_section,
@@ -1557,6 +1637,15 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "gateway":
         from openprogram.interfaces.cli.commands.providers.gateway import dispatch_gateway
         sys.exit(dispatch_gateway(args, args._cmd_parser))
+    if args.command == "research":
+        from openprogram.interfaces.cli.commands.conversations.research import dispatch_research
+        sys.exit(dispatch_research(args, args._cmd_parser))
+    if args.command == "compare":
+        from openprogram.interfaces.cli.commands.conversations.compare import dispatch_compare
+        sys.exit(dispatch_compare(args, args._cmd_parser))
+    if args.command == "board":
+        from openprogram.interfaces.cli.commands.conversations.board import dispatch_board
+        sys.exit(dispatch_board(args, args._cmd_parser))
     if args.command == "worktrees":
         from openprogram.interfaces.cli.commands.conversations.worktrees import dispatch_worktrees
         sys.exit(dispatch_worktrees(args, args._cmd_parser))
@@ -1566,9 +1655,18 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "remote-access":
         from openprogram.interfaces.cli.commands.background_processes.remote_access import dispatch_remote_access
         sys.exit(dispatch_remote_access(args, args._cmd_parser))
+    if args.command == "share":
+        from openprogram.interfaces.cli.commands.conversations.shares import dispatch_share
+        sys.exit(dispatch_share(args, args._cmd_parser))
     if args.command == "voice":
         from openprogram.interfaces.cli.commands.capabilities.voice import dispatch_voice
         sys.exit(dispatch_voice(args, args._cmd_parser))
+    if args.command == "translate":
+        from openprogram.interfaces.cli.commands.capabilities.translate import cmd_translate
+        sys.exit(cmd_translate(args))
+    if args.command == "live-control":
+        from openprogram.interfaces.cli.commands.capabilities.live_control import dispatch_live_control
+        sys.exit(dispatch_live_control(args, args._cmd_parser))
     if args.command == "approvals":
         from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_approvals
         sys.exit(dispatch_approvals(args, args._cmd_parser))
@@ -1599,10 +1697,16 @@ _COMMAND_DISPATCH = {
     "mesh": _dispatch_domain_command,
     "usage": _dispatch_domain_command,
     "gateway": _dispatch_domain_command,
+    "board": _dispatch_domain_command,
+    "compare": _dispatch_domain_command,
+    "research": _dispatch_domain_command,
     "worktrees": _dispatch_domain_command,
     "goals": _dispatch_domain_command,
     "remote-access": _dispatch_domain_command,
+    "share": _dispatch_domain_command,
     "voice": _dispatch_domain_command,
+    "translate": _dispatch_domain_command,
+    "live-control": _dispatch_domain_command,
     "approvals": _dispatch_domain_command,
     "analytics": _dispatch_domain_command,
     "compliance": _dispatch_domain_command,
@@ -1625,11 +1729,20 @@ _COMMAND_DISPATCH = {
     "trash": _dispatch_maintenance_command,
     "features": _dispatch_maintenance_command,
     "backup": _dispatch_maintenance_command,
+    "storage": _dispatch_maintenance_command,
+    "uninstall": _dispatch_maintenance_command,
+    "import": _dispatch_maintenance_command,
+    "redaction": _dispatch_maintenance_command,
+    "gitlab": _dispatch_maintenance_command,
+    "language": _dispatch_maintenance_command,
     "programs": _dispatch_catalog_command,
     "skills": _dispatch_catalog_command,
     "permissions": _dispatch_catalog_command,
     "plugins": _dispatch_catalog_command,
     "references": _dispatch_catalog_command,
+    "chat-link": _dispatch_catalog_command,
+    "knowledge": _dispatch_catalog_command,
+    "routines": _dispatch_catalog_command,
     "sessions": _dispatch_sessions_command,
     "execution": _dispatch_execution_command,
     "evals": _dispatch_execution_command,
@@ -1645,6 +1758,7 @@ _COMMAND_DISPATCH = {
     "status": _dispatch_worker_command,
     "worker": _dispatch_worker_command,
     "machines": _dispatch_integration_command,
+    "computers": _dispatch_integration_command,
     "channels": _dispatch_integration_command,
     "mcp": _dispatch_integration_command,
     "acp": _dispatch_agent_command,
@@ -1705,7 +1819,12 @@ def main():
     apply_base_environment()
     use_named_runtime_for_cli()
     _ensure_utf8_stdio()
+    from openprogram.interfaces.cli import language as cli_language
+
+    # Before the words are parsed: their help and what is wrong with them is told in the language too.
+    cli_language.begin(sys.argv[1:], profile=_early_profile_from_argv(sys.argv[1:]))
     parser, args = _parse_arguments()
+    cli_language.end_for_scripts(args)
     _prepare_environment(args)
     from openprogram.host.process_logging import configure_process_logging
 
@@ -1789,6 +1908,12 @@ _LAZY_CMD_EXPORTS: dict[str, str] = {
     "_cmd_mcp_list": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_show": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_add": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_services": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_connect": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_finish": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_signin": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_cancel": "openprogram.interfaces.cli.commands.capabilities.mcp",
+    "_cmd_mcp_set": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_rm": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_restart": "openprogram.interfaces.cli.commands.capabilities.mcp",
     "_cmd_mcp_enable": "openprogram.interfaces.cli.commands.capabilities.mcp",

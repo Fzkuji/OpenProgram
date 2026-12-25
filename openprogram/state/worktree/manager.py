@@ -5,6 +5,7 @@ Implements ``docs/design/runtime/agent-worktree.md`` Part 4 step 2:
   * :meth:`create_worktree` — ``git worktree add`` + persist
   * :meth:`merge_worktree` — ``git merge`` (ff-only / squash / no-ff)
   * :meth:`discard_worktree` — ``git worktree remove --force`` + branch -D
+  * ``results.put_away`` — what Git ignores in it goes to the trash first
   * :meth:`get_worktree` / :meth:`list_worktrees`
 
 Safety: every create call validates that the prospective
@@ -24,8 +25,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.state import paths as state_paths
+from openprogram.state.facts import host as host_facts
 from openprogram.state.worktree.include_sync import sync_include_files
 from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS, keep_long_paths
 from openprogram.state.worktree.pull_request_reference import PrRefError, fetch_pr_branch, parse_pr_ref
@@ -43,6 +46,8 @@ from openprogram.state.worktree.types import (
     is_terminal,
     mint_worktree_id,
 )
+
+results = on_use("openprogram.state.worktree.results")
 
 
 def _broadcast_worktree_status(wt: Worktree) -> None:
@@ -117,6 +122,29 @@ def _run_git(*args: str, cwd: str) -> tuple[int, str, str]:
         return _TIMED_OUT, "", f"git {' '.join(args)} timed out after {_GIT_TIMEOUT_SECS}s"
 
 
+def _stop_commands_in(path: str) -> None:
+    """The project commands that run in ``path`` end before Git removes it."""
+    try:
+        host_facts.leave_folder(path)
+    except Exception:  # noqa: BLE001 - git says itself what it cannot remove
+        logger.warning("commands in %s not stopped", path, exc_info=True)
+
+
+def _forget_snapshots(path: str) -> None:
+    """The project snapshots of a worktree go with its folder. While a turn that works in it runs they stay, and the
+    daily pass over the snapshots removes them."""
+    from openprogram.state.store.snapshot import project_snapshots
+
+    if os.path.lexists(path):
+        return
+    try:
+        project_snapshots.delete(project_snapshots.open_store(path).name)
+    except KeyError:
+        pass    # none were taken in it
+    except (project_snapshots.NoSnapshot, OSError):
+        logger.info("the snapshots of %s are removed later", path, exc_info=True)
+
+
 def _is_git_repo(path: str) -> bool:
     """True iff ``path`` is the working tree (or .git dir) of a real
     git repo. Empty paths / nonexistent paths short-circuit False."""
@@ -127,6 +155,22 @@ def _is_git_repo(path: str) -> bool:
         return False
     rc, _, _ = _run_git("rev-parse", "--git-dir", cwd=str(p))
     return rc == 0
+
+
+def has_commit(repository: str) -> bool:
+    """Whether the repository has a commit a worktree can start from; a new one has none."""
+    try:
+        return _run_git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", cwd=repository)[0] == 0
+    except WorktreeError:
+        return False
+
+
+def _identity(folder: str) -> tuple[str, ...]:
+    """Options that let Git commit where no name and address are set for it;
+    nothing where the person's own are."""
+    if _run_git("var", "GIT_COMMITTER_IDENT", cwd=folder)[0] == 0:
+        return ()
+    return ("-c", "user.name=OpenProgram", "-c", "user.email=agent@openprogram.local")
 
 
 def _slugify(name: str, default: str) -> str:
@@ -151,7 +195,7 @@ def _is_inside_sessions_dir(path: Path) -> bool:
     return any(path.is_relative_to(root.resolve()) for root in _own_storage())
 
 
-def _worktrees_root() -> Path:
+def worktrees_root() -> Path:
     return state_paths.get_state_dir() / "worktrees"
 
 
@@ -165,6 +209,8 @@ class WorktreeManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        #: The worktrees this process merges now.
+        self._merging: set[str] = set()
 
     # Public API
 
@@ -191,7 +237,7 @@ class WorktreeManager:
     ) -> Worktree:
         """Create a new worktree on ``source_repo``.
 
-        ``pr`` (optional): a PR number / ``#number`` / GitHub PR URL.
+        ``pr`` (optional): a PR number / ``#number`` / ``!number`` / PR URL.
         When set, the PR's head branch is fetched into a local branch
         first (same-repo PR: direct fetch; fork PR: GitHub's
         ``pull/<n>/head`` synthetic ref) and the worktree is checked
@@ -287,7 +333,7 @@ class WorktreeManager:
             _validate_ref(base_ref, "base_ref")
             # Final worktree path lives outside both source_repo and
             # the chat store so neither can accidentally pick up its files.
-            path = Path(destination) if destination else _worktrees_root() / f"{wt_id}-{slug}"
+            path = Path(destination) if destination else worktrees_root() / f"{wt_id}-{slug}"
             if _is_inside_sessions_dir(path):
                 raise WorktreeError(
                     "worktree_in_sessions_dir: worktree path would land in "
@@ -425,6 +471,29 @@ class WorktreeManager:
             "exists": True,
         }
 
+    def holds_work(self, wt: Worktree) -> bool:
+        """Whether removing the worktree and its branch would lose something:
+        a commit of its own, on its branch or checked out in it, a change that
+        is not committed, or a result Git ignores. True as well when git does
+        not say, and for the commits of a worktree whose directory is gone."""
+        base = wt.base_sha or wt.base_ref or "HEAD"
+        try:
+            if os.path.isdir(wt.worktree_path or ""):
+                rc, out, _ = _run_git(
+                    "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", cwd=wt.worktree_path)
+                if rc != 0 or out.strip():
+                    return True
+                rc, out, _ = _run_git("rev-list", "--count", f"{base}..HEAD", cwd=wt.worktree_path)
+                if rc != 0 or (out.strip() or "0") != "0" or results.of(wt):
+                    return True
+            branch = f"refs/heads/{wt.branch_name}"
+            rc, out, _ = _run_git("rev-list", "--count", f"{base}..{branch}", "--", cwd=wt.source_repo)
+            if rc != 0:
+                return _run_git("rev-parse", "--verify", "--quiet", branch, cwd=wt.source_repo)[0] == 0
+            return (out.strip() or "0") != "0"
+        except (WorktreeError, OSError):
+            return True
+
     def discard_if_unchanged(self, worktree_id: str) -> Optional[Worktree]:
         """Remove an ephemeral worktree that ended with nothing in it
         (Claude Code's rule for an isolated sub-agent). A worktree with
@@ -434,7 +503,7 @@ class WorktreeManager:
         if wt is None or not wt.ephemeral or wt.status != WorktreeStatus.ACTIVE:
             return None
         summary = self.summarize(wt)
-        if summary["commits"] or summary["files"] or summary["dirty"]:
+        if summary["commits"] or summary["files"] or summary["dirty"] or self.holds_work(wt):
             return None
         # Called once its helper ended (the Job's end, or the caller's wait).
         return self.discard_worktree(worktree_id, force=False, delete_branch=True,
@@ -495,7 +564,9 @@ class WorktreeManager:
         On failure the worktree status returns to ``active`` with an
         ``error`` field populated. On success it moves to ``merged``,
         the worktree directory is removed, and (optionally) the branch
-        is deleted.
+        is deleted. What Git ignores in it, such as the results of an
+        experiment, is not merged: it goes to the trash and is named in
+        ``results`` (``results.put_away``).
         """
         wt = load_worktree(worktree_id)
         if wt is None:
@@ -514,7 +585,7 @@ class WorktreeManager:
         if rc == 0 and out.strip() and commit_pending:
             _run_git("add", "-A", cwd=wt.worktree_path)
             rc_c, out_c, err_c = _run_git(
-                "commit", "-m", (message or "").strip()
+                *_identity(wt.worktree_path), "commit", "-m", (message or "").strip()
                 or f"Work from worktree {wt.id} ({wt.branch_name})",
                 cwd=wt.worktree_path,
             )
@@ -530,8 +601,27 @@ class WorktreeManager:
                 f"--- git status --porcelain ---\n{out.rstrip()}"
             )
 
+        # The agent may have switched to another branch in its worktree: merging the
+        # worktree's own branch would then report a merge and leave the work out.
+        rc, out, _ = _run_git("rev-list", "--count", f"{wt.branch_name}..HEAD", "--", cwd=wt.worktree_path)
+        if rc == 0 and (out.strip() or "0") != "0":
+            _, head, _ = _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt.worktree_path)
+            raise WorktreeError(
+                f"other_branch: the worktree has {head.strip() or 'another commit'} checked out, whose commits are "
+                f"not on its branch {wt.branch_name}. Bring them to that branch, then merge."
+            )
+
+        # A merge the person has begun in the checkout is theirs to finish: Git
+        # would refuse this one, and taking a failed merge back would end it.
+        rc, _, _ = _run_git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", cwd=wt.source_repo)
+        if rc == 0:
+            raise WorktreeError(
+                f"merge_in_progress: a merge is not finished in {wt.source_repo}. Commit or abort it, then merge again."
+            )
+
         # Move to committing — gates concurrent merge attempts.
         self._transition(wt, WorktreeStatus.COMMITTING)
+        self._merging.add(wt.id)
 
         try:
             args: tuple[str, ...]
@@ -553,11 +643,12 @@ class WorktreeManager:
                     f"unknown merge strategy {strategy!r}; "
                     "expected ff-only / squash / no-ff."
                 )
-            rc, out, err = _run_git(*args, cwd=wt.source_repo)
+            own = () if strategy == "ff-only" else _identity(wt.source_repo)
+            rc, out, err = _run_git(*own, *args, cwd=wt.source_repo)
             if strategy == "squash" and rc == 0:
                 # --squash leaves index staged; commit explicitly.
                 rc2, out2, err2 = _run_git(
-                    "commit", "-m",
+                    *own, "commit", "-m",
                     f"squash-merge worktree {wt.id} ({wt.branch_name})",
                     cwd=wt.source_repo,
                 )
@@ -571,10 +662,11 @@ class WorktreeManager:
                     "not_fast_forward" if "not possible" in msg.lower()
                     or "non-fast-forward" in msg.lower() else "merge_failed"
                 )
-                if code == "merge_conflict":
+                if code == "merge_conflict" or strategy == "no-ff":
                     # Leave the source repository as it was: the
                     # conflict is resolved in the worktree, never by
-                    # stranding the user's checkout mid-merge.
+                    # stranding the user's checkout mid-merge. A hook that
+                    # refuses the merge commit leaves one begun as well.
                     _run_git("merge", "--abort", cwd=wt.source_repo)
                     if strategy == "squash":
                         _run_git("reset", "--merge", cwd=wt.source_repo)
@@ -600,16 +692,19 @@ class WorktreeManager:
 
             # Remove the worktree directory itself; safe to do here
             # since we already verified clean above.
-            rc_rm, _, err_rm = _run_git(
-                "worktree", "remove", wt.worktree_path,
-                cwd=wt.source_repo,
-            )
-            if rc_rm != 0:
-                # Force-remove rather than leaving a half-state.
-                _run_git(
-                    "worktree", "remove", "--force", wt.worktree_path,
+            _stop_commands_in(wt.worktree_path)
+            if results.put_away(wt):
+                rc_rm, _, err_rm = _run_git(
+                    "worktree", "remove", wt.worktree_path,
                     cwd=wt.source_repo,
                 )
+                if rc_rm != 0:
+                    # Force-remove rather than leaving a half-state.
+                    _run_git(
+                        "worktree", "remove", "--force", wt.worktree_path,
+                        cwd=wt.source_repo,
+                    )
+                _forget_snapshots(wt.worktree_path)
 
             if delete_branch:
                 _run_git(
@@ -627,6 +722,16 @@ class WorktreeManager:
             wt.error = f"unexpected_failure: {type(e).__name__}: {e}"
             self._transition(wt, WorktreeStatus.ACTIVE)
             raise WorktreeError(wt.error) from e
+        finally:
+            self._merging.discard(wt.id)
+
+    def reopen_interrupted_merge(self, worktree_id: str) -> Optional[Worktree]:
+        """Make a worktree active again whose merge ended with the process that
+        ran it, so that it can be merged again; any other row is returned as it is."""
+        wt = load_worktree(worktree_id)
+        if wt is None or wt.status != WorktreeStatus.COMMITTING or wt.id in self._merging:
+            return wt
+        return self._transition(wt, WorktreeStatus.ACTIVE)
 
     def discard_worktree(
         self,
@@ -635,11 +740,15 @@ class WorktreeManager:
         force: bool = False,
         delete_branch: bool = True,
         owner_done: bool = False,
+        keep_results: bool | None = None,
     ) -> Worktree:
         """Tear down the worktree without merging.
 
         ``force=False`` (default) refuses to discard a dirty worktree;
         the caller has to set ``force=True`` to drop uncommitted work.
+        ``keep_results`` moves what Git ignores in it to the trash, like
+        :meth:`merge_worktree`. It is on unless ``force`` is, and whoever
+        discards for a person turns it on with ``force`` too.
         Refused, forced or not, while the helper Job it belongs to has not
         ended; ``owner_done``: the caller knows it has (its end, a spawn
         that failed to start).
@@ -664,15 +773,18 @@ class WorktreeManager:
                     f"{wt.worktree_path}; pass force=True to drop them."
                 )
 
-        # Run remove. force=True maps to --force on git side too.
-        rm_args: tuple[str, ...] = ("worktree", "remove", wt.worktree_path)
-        if force:
-            rm_args = ("worktree", "remove", "--force", wt.worktree_path)
-        rc, _, err = _run_git(*rm_args, cwd=wt.source_repo)
-        if rc != 0:
-            # If the worktree directory was already gone (user nuked
-            # it manually) git's ``prune`` cleans up — re-run.
-            _run_git("worktree", "prune", cwd=wt.source_repo)
+        _stop_commands_in(wt.worktree_path)
+        if not (not force if keep_results is None else keep_results) or results.put_away(wt):
+            # Run remove. force=True maps to --force on git side too.
+            rm_args: tuple[str, ...] = ("worktree", "remove", wt.worktree_path)
+            if force:
+                rm_args = ("worktree", "remove", "--force", wt.worktree_path)
+            rc, _, err = _run_git(*rm_args, cwd=wt.source_repo)
+            if rc != 0:
+                # If the worktree directory was already gone (user nuked
+                # it manually) git's ``prune`` cleans up — re-run.
+                _run_git("worktree", "prune", cwd=wt.source_repo)
+            _forget_snapshots(wt.worktree_path)
 
         if delete_branch:
             _run_git(
@@ -703,7 +815,10 @@ class WorktreeManager:
         max_age_seconds: float = 86400.0,
         now: float | None = None,
     ) -> list[str]:
-        """Discard stale unowned non-terminal worktrees older than ``max_age_seconds``."""
+        """Discard stale unowned non-terminal worktrees older than ``max_age_seconds``.
+
+        One that holds work (:meth:`holds_work`) stays until a person or an
+        agent merges, keeps or discards it, however long that takes."""
         cutoff_s = max(0.0, float(max_age_seconds))
         current_ts = time.time() if now is None else float(now)
         reclaimed: list[str] = []
@@ -724,7 +839,7 @@ class WorktreeManager:
                     last_ts = max(last_ts, float(wt_path.stat().st_mtime))
                 except OSError:
                     pass
-            if last_ts > 0 and (current_ts - last_ts) >= cutoff_s:
+            if last_ts > 0 and (current_ts - last_ts) >= cutoff_s and not self.holds_work(wt):
                 try:
                     self.discard_worktree(wt.id, delete_branch=True)
                     reclaimed.append(wt.id)
@@ -747,7 +862,8 @@ class WorktreeManager:
         push: bool = True,
         gh_runner: Callable[..., Any] | None = None,
     ) -> dict[str, Any]:
-        """Run optional pre-PR gates, commit/push cleanly, and open a GitHub PR via ``gh``."""
+        """Run optional pre-PR gates, commit/push cleanly, and open a GitHub PR via ``gh``,
+        or a merge request where ``origin`` is on a GitLab server."""
         wt = load_worktree(worktree_id)
         if wt is None:
             raise WorktreeError(f"unknown worktree {worktree_id!r}")
@@ -807,6 +923,21 @@ class WorktreeManager:
             if push_rc != 0:
                 raise WorktreeError(f"git push failed: {push_err}")
 
+        opened = {"opened": True, "blocked_by_gate": False, "worktree_id": wt.id, "branch": wt.branch_name,
+                  "base_branch": base_branch or wt.base_ref, "gate": gate_dict, "body": pr_body}
+        from openprogram.state.worktree import folder_git, git_hosts
+
+        place = git_hosts.of_folder(wt.worktree_path)
+        if gh_runner is None and place.kind == git_hosts.GITLAB:
+            from openprogram.state.worktree import merge_requests
+
+            try:
+                made = merge_requests.open_from_branch(
+                    place, wt.worktree_path, wt.branch_name, base=base_branch, title=title, body=pr_body, draft=draft)
+            except folder_git.FolderGitError as exc:
+                raise WorktreeError(f"the merge request was not created: {exc}") from exc
+            return {**opened, "pr_url": made["url"]}
+
         cmd = ["gh", "pr", "create", "--title", str(title), "--body", pr_body, "--head", wt.branch_name]
         if base_branch:
             cmd += ["--base", str(base_branch)]
@@ -832,16 +963,7 @@ class WorktreeManager:
                 f"gh pr create failed: {(getattr(proc, 'stderr', '') or getattr(proc, 'stdout', '')).strip()}"
             )
         pr_url = (getattr(proc, "stdout", "") or "").strip().splitlines()[-1].strip() if getattr(proc, "stdout", "").strip() else ""
-        return {
-            "opened": True,
-            "blocked_by_gate": False,
-            "worktree_id": wt.id,
-            "branch": wt.branch_name,
-            "base_branch": base_branch or wt.base_ref,
-            "pr_url": pr_url,
-            "gate": gate_dict,
-            "body": pr_body,
-        }
+        return {**opened, "pr_url": pr_url}
 
     # Internals
 
@@ -902,5 +1024,6 @@ __all__ = [
     "WorktreeError",
     "WorktreeManager",
     "get_manager",
+    "worktrees_root",
     "_reset_manager_for_tests",
 ]

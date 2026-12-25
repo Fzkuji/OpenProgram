@@ -156,9 +156,11 @@ def ask_live_questions(
 
 def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
                publish: Callable[[dict], None], cancel_event: Optional[threading.Event],
-               timeout: Optional[float], ended: Optional[Callable[[], bool]] = None):
+               timeout: Optional[float], ended: Optional[Callable[[], bool]] = None,
+               wait_id: Optional[str] = None):
     """Open a live wait on the running attempt, show it, and block until it is settled:
-    its final status and answer. A Stop (``cancel_event``) closes it."""
+    its final status and answer. A Stop (``cancel_event``) closes it. ``wait_id`` is the
+    wait's id where the caller must know it before the card is shown."""
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.store.distributed_wait_bridge import get_distributed_wait_bridge
     from openprogram.runtime.execution.waits import (
@@ -174,7 +176,7 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
             "version": 1, "kind": kind, "mode": "live", "producer_id": owner.producer_id,
             "on_answer": "continue", "on_decline": "continue", "on_timeout": "fail", **policy,
         },
-        expires_at=0 if timeout is None else time.time() + timeout,
+        expires_at=0 if timeout is None else time.time() + timeout, wait_id=wait_id,
     )
     bridge = get_distributed_wait_bridge()
     settled_ev = bridge.register_wait_event(wait.wait_id)

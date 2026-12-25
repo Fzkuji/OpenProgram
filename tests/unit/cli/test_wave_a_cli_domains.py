@@ -94,8 +94,8 @@ def test_cli_harnesses_commands(monkeypatch, capsys):
         "models": [{"id": "flash", "label": "Gemini Flash", "default": True, "efforts": ["low", "high"]}],
         "agents": [],
     }
-    monkeypatch.setattr(hm, "list_harnesses", lambda refresh=False: [sample])
-    monkeypatch.setattr(hm, "read_harness", lambda hid, refresh=False: sample)
+    monkeypatch.setattr(hm, "list_harnesses", lambda refresh=False, machine=None: [sample])
+    monkeypatch.setattr(hm, "read_harness", lambda hid, refresh=False, machine=None: sample)
     monkeypatch.setattr(hm, "update_harness", lambda hid: {"ok": True, "harness": sample})
 
     code, out, _ = _run_cli(["harnesses", "list", "--json"], capsys)
@@ -201,3 +201,68 @@ def test_cli_completion_includes_wave_a_commands(capsys):
     assert code == 0
     for verb in ("projects", "harnesses", "models", "scheduler"):
         assert verb in out
+
+
+def test_cli_adds_changes_and_removes_an_acp_agent(monkeypatch, tmp_path: Path, capsys):
+    from openprogram.runtime.harnesses.acp import agents, client
+
+    monkeypatch.setenv("QWEN_KEY", "secret-value")
+    code, out, _ = _run_cli(["harnesses", "add", "Qwen Code", '"C:\\a b\\qwen.exe" --acp', "--env", "QWEN_KEY", "--json"], capsys)
+    assert code == 0 and "secret-value" not in out
+    added = json.loads(out)
+    assert added["id"] == "acp-qwen-code" and added["command"] == ["C:\\a b\\qwen.exe", "--acp"]
+    try:
+        assert dict(agents.find("acp-qwen-code").env) == {"QWEN_KEY": "secret-value"}
+        code, out, _ = _run_cli(["harnesses", "add", "Qwen Code", "x", "--json"], capsys)
+        assert code == 1 and "harnesses edit" in json.loads(out)["error"]
+        code, out, _ = _run_cli(["harnesses", "add", "Other", "x", "--env", "NOT_SET_HERE", "--json"], capsys)
+        assert code == 1 and "NOT_SET_HERE" in json.loads(out)["error"]
+
+        code, out, _ = _run_cli(["harnesses", "edit", "acp-qwen-code", "--name", "Qwen", "--env", "MODE=fast", "--json"], capsys)
+        assert code == 0 and json.loads(out)["name"] == "Qwen" and json.loads(out)["command"] == added["command"]
+        assert dict(agents.find("acp-qwen-code").env) == {"QWEN_KEY": "secret-value", "MODE": "fast"}
+        code, out, _ = _run_cli(["harnesses", "edit", "acp-qwen-code", "--unset", "MODE", "--json"], capsys)
+        assert json.loads(out)["env"] == ["QWEN_KEY"]
+
+        client.note_status("acp-qwen-code", state="unauthenticated", lists=False,
+                           sign_in={"command": "qwen login", "then": "", "args": ["login"]})
+        monkeypatch.setattr(client, "binary_path", lambda _agent: "qwen")
+        code, out, _ = _run_cli(["harnesses", "show", "acp-qwen-code"], capsys)
+        assert "Signed in:  no" in out and "qwen login" in out
+    finally:
+        code, out, _ = _run_cli(["harnesses", "remove", "acp-qwen-code"], capsys)
+    assert code == 0 and agents.find("acp-qwen-code") is None and client.saved_status("acp-qwen-code") == {}
+    assert _run_cli(["harnesses", "remove", "codex", "--json"], capsys)[0] == 1
+
+
+def test_cli_changes_an_acp_agent_through_the_running_worker(monkeypatch, capsys):
+    """The Worker makes the change, so that its open windows show it at once."""
+    from openprogram.interfaces.cli.commands.conversations import sessions
+    from openprogram.interfaces.server.routes.execution import harnesses as route
+    from openprogram.runtime.harnesses.acp import agents, client
+    asked = []
+
+    def http(_endpoint, method, path, body=None, **_):
+        asked.append((method, path))
+        agent_id = path.removeprefix("/api/harnesses/acp-agents").strip("/")
+        return (route.add_agent(body) if method == "POST" else
+                route.update_agent(agent_id, body) if method == "PUT" else route.remove_agent(agent_id))
+
+    monkeypatch.setattr(client, "check_later", lambda _agent_id: None)
+    monkeypatch.setattr(sessions, "_try_worker_endpoint", lambda: object())
+    monkeypatch.setattr(sessions, "_worker_http", http)
+    try:
+        code, out, _ = _run_cli(["harnesses", "add", "通义", "no-such-qwen --acp", "--env", "KEY=secret-value"], capsys)
+        assert code == 0 and "Added 通义" in out and "was not found" in out and "secret-value" not in out
+        code, _, err = _run_cli(["harnesses", "add", "通义", "x"], capsys)
+        assert code == 1 and "already there" in err
+        # An agent is named by its name as well as by its ID.
+        assert _run_cli(["harnesses", "edit", "通义", "--name", "Qwen"], capsys)[0] == 0
+        [agent] = agents.custom_agents().values()
+        assert agent.label == "Qwen" and dict(agent.env) == {"KEY": "secret-value"}
+        code, _, err = _run_cli(["harnesses", "check", "qwen"], capsys)
+        assert code == 1 and "`no-such-qwen`, was not found" in err
+    finally:
+        assert _run_cli(["harnesses", "remove", "Qwen"], capsys)[0] == 0
+    assert not agents.custom_agents()
+    assert [method for method, _ in asked] == ["POST", "POST", "PUT", "DELETE"]

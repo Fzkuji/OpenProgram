@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">google_gemini_cli</code></th><td>Cloud Code Assist</td><td>OAuth（Google 登录），或 <code translate="no">~/.gemini/oauth_creds.json</code> 里的 CLI 凭据</td><td></td></tr>
 <tr><th scope="row"><code translate="no">gemini_subscription</code></th><td>Cloud Code Assist</td><td>浏览器 PKCE OAuth，或导入 <code translate="no">~/.gemini/oauth_creds.json</code></td><td>别名 <code translate="no">gemini</code>、<code translate="no">gemini-cli</code></td></tr>
 <tr><th scope="row"><code translate="no">amazon_bedrock</code></th><td>Bedrock Converse Stream</td><td>云凭据链，运行时检测</td><td>显式缓存，<code translate="no">cachePoint</code></td></tr>
-<tr><th scope="row"><code translate="no">github_copilot</code></th><td>OpenAI Responses 等</td><td><a href="auth.html">GitHub 设备码或导入 token</a></td><td>不支持思考强度</td></tr>
+<tr><th scope="row"><code translate="no">github_copilot</code></th><td>OpenAI Responses 等</td><td><a href="auth.zh.html">GitHub 设备码或导入 token</a></td><td>不支持思考强度</td></tr>
 <tr><th scope="row"><code translate="no">deepseek</code></th><td>OpenAI Completions</td><td><code translate="no">DEEPSEEK_API_KEY</code></td><td>reasoner 强度不可调</td></tr>
 <tr><th scope="row"><code translate="no">openrouter</code></th><td>OpenAI Completions</td><td><code translate="no">OPENROUTER_API_KEY</code></td><td>网关</td></tr>
 <tr><th scope="row"><code translate="no">vercel_ai_gateway</code></th><td>Anthropic Messages</td><td><code translate="no">AI_GATEWAY_API_KEY</code></td><td>网关</td></tr>
@@ -32,10 +32,10 @@
 <tr><th scope="row"><code translate="no">opencode</code></th><td>OpenAI Completions 等</td><td><code translate="no">OPENCODE_API_KEY</code></td><td></td></tr>
 <tr><th scope="row"><code translate="no">opencode_go</code></th><td>OpenAI Completions</td><td><code translate="no">OPENCODE_API_KEY</code></td><td></td></tr>
 <tr><th scope="row"><code translate="no">atlascloud</code></th><td>OpenAI Completions</td><td><code translate="no">ATLASCLOUD_API_KEY</code></td><td></td></tr>
-<tr><th scope="row"><code translate="no">ollama</code> <code translate="no">lmstudio</code> <code translate="no">vllm</code> <code translate="no">llamacpp</code> <code translate="no">local</code></th><td>OpenAI Completions</td><td>密钥可选</td><td><a href="local-models.html">本地模型</a></td></tr>
+<tr><th scope="row"><code translate="no">ollama</code> <code translate="no">lmstudio</code> <code translate="no">vllm</code> <code translate="no">llamacpp</code> <code translate="no">local</code></th><td>OpenAI Completions</td><td>密钥可选</td><td><a href="local-models.zh.html">本地模型</a></td></tr>
 </tbody>
 </table>
-<p class="note">API 密钥导入凭据库：<a href="auth.html">认证</a>。所有 Provider 都支持流式。多模态按模型决定，以 UI 为准。提示词缓存仅在标注处经代码验证。</p>
+<p class="note">API 密钥导入凭据库：<a href="auth.zh.html">认证</a>。所有 Provider 都支持流式。多模态按模型决定，以 UI 为准。提示词缓存仅在标注处经代码验证。</p>
 <h2>自定义 Provider</h2>
 <p>设置 → 模型服务：必填显示名称和 base URL；不填 id 时由名称生成。<code translate="no">https://api.example.com</code> 解析为 <code translate="no">/v1</code>；明确的路径如 <code translate="no">/compatible-mode/v1</code> 保留。<strong>Fetch models</strong> 浏览端点的 <code translate="no">/models</code>。存为 <code translate="no">providers.&lt;id&gt;</code>，带 <code translate="no">source: "custom"</code>。</p>
 <h2 id="remote-sharing">使用另一台 OpenProgram 的资源</h2>
@@ -77,15 +77,71 @@ openprogram config set model_fallback.models '["anthropic/claude-sonnet-5-5", "o
 </tbody>
 </table>
 <p class="note">只在回复还没有任何文本时切换。认证错误、无效请求、上下文已满和内容策略拒绝不重试。<code translate="no">OPENPROGRAM_FALLBACK_MODELS</code> 覆盖此设置。</p>
+<h2 id="after-a-usage-limit">用量限制之后</h2>
+<p>套餐用量或速率限制中断回复时，卡片会写明限制何时重置，对话到时间后自动继续。模型服务里的模型，以及在对话中运行的 Claude Code、Codex 等 Agent 都适用。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">点卡片上的<strong>取消</strong></th><td>这条回复不再自动继续。点<strong>重置后继续</strong>可以重新开启</td></tr>
+<tr><th scope="row">你自己先继续了</th><td>发送新消息、重新发送这条消息或回退，都会放弃这次自动继续</td></tr>
+<tr><th scope="row">再次遇到限制</th><td>最多连续自动继续三次，之后卡片显示<strong>重置后继续</strong></td></tr>
+<tr><th scope="row">OpenProgram 重启</th><td>自动继续保留。超过重置时间一天以上时，等你点<strong>现在继续</strong></td></tr>
+<tr><th scope="row"><a href="../capabilities/goal.zh.html">Goal</a> 遇到限制</th><td>Goal 以它的下一轮继续。正在核实 Goal 是否完成的那一轮会重新核实</td></tr>
+<tr><th scope="row">期间你换了模型</th><td>继续的一轮使用新选的模型；期间改动的思考强度、Fast、沙箱和权限模式也一样</td></tr>
+<tr><th scope="row"><a href="../capabilities/reminders.zh.html">定时任务</a>遇到限制</th><td>重置后重新运行这一次，除非任务的下一次触发先到，或任务已关闭。任务的运行记录里写明时间</td></tr>
+<tr><th scope="row">子 Agent 或定期检查遇到限制</th><td>不自动继续。启动子 Agent 的 Agent 会收到重置时间；下一次检查会接着处理</td></tr>
+<tr><th scope="row"><code translate="no">openprogram --print</code> 遇到限制</th><td>命令结束，并说明对话是否会在 OpenProgram 里自动继续，否则给出重置时间和接着进行的命令</td></tr>
+<tr><th scope="row">没有给出重置时间，或重置在八天以后</th><td>不会自动继续。余额用完也不会</td></tr>
+</tbody>
+</table>
+<p>终端里，输入框上方的一行显示时间；<code translate="no">/continue cancel</code> 取消，<code translate="no">/continue</code> 重新要求自动继续。<a href="../integrations/channels.zh.html#chat-commands">聊天渠道</a>会在出错消息里写明时间，可用同样两个命令，继续的回复也发到那里；如果 OpenProgram 停止太久、自动继续已关闭或启动失败，那里会收到不再继续的消息。</p>
+<p class="note">除此之外，自动继续的一轮使用中断那一轮的模型、工具和权限。在设置 → 模型服务 → 行为里关闭，或运行 <code translate="no">openprogram config set limits.auto_continue false</code>。</p>
 <h2 id="redacting-secrets-in-requests">请求脱敏</h2>
-<p>默认关闭。设置 → 模型服务 → 行为里的 <strong>Redact secrets in requests</strong>，或 <code translate="no">openprogram config set privacy.redact_requests true</code>。每次请求前，这些内容换成 <code translate="no">[[SECRET_1]]</code>、<code translate="no">[[EMAIL_2]]</code> 这样的占位符：</p>
+<p>默认开启。每次向模型服务商发送请求前，包括通过模型网关接入的 Agent 的请求，这些内容换成 <code translate="no">[[SECRET_3f9a1c2b]]</code> 这样的占位符：</p>
 <ul>
-<li>形状可识别的 API 密钥和 token：Anthropic、OpenAI、GitHub、AWS、Google、Slack、JWT</li>
+<li>形状可识别的 API 密钥和 token：Anthropic、OpenAI、GitHub、GitLab、AWS、Google、Slack、Stripe、Hugging Face、JWT 等</li>
 <li>私钥块</li>
-<li><code translate="no">password=…</code>、<code translate="no">api_key: …</code>、<code translate="no">Authorization: Bearer …</code> 等赋值里的值</li>
-<li>邮箱地址</li>
+<li><code translate="no">DB_PASSWORD=…</code>、<code translate="no">api_key: …</code>、<code translate="no">Authorization: Bearer …</code>、<code translate="no">postgres://user:password@host</code> 等写法里看起来随机的值</li>
 </ul>
-<p class="note">回复及其工具调用先还原真实值，所以用 <code translate="no">[[SECRET_1]]</code> 写的命令会带着真密钥运行。映射只在内存里保留一次请求。自由文本里没有赋值形式的密码会原样发送。</p>
+<p>回复及其工具调用先还原真实值，所以用 <code translate="no">[[SECRET_3f9a1c2b]]</code> 写的命令或编辑使用的是密钥本身，并带有所在位置需要的引号和转义。你的会话和文件里始终是真实值。</p>
+<p>工具调用如果写了没有对应值的占位符，就不会运行，因此占位符不会写进文件；模型会被要求重新读取该值。</p>
+<h3 id="see-and-allow-a-hidden-secret">查看并允许一个被隐去的密钥</h3>
+<p>会话里有内容被隐去后，消息框上方出现<strong>已隐去 1 项</strong>。它按种类、名称和位置列出每个密钥，不显示值。选择服务商收到什么：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选择</th><th scope="col">服务商收到的内容</th></tr></thead>
+<tbody>
+<tr><th scope="row">隐去</th><td>占位符</td></tr>
+<tr><th scope="row">仅在一次回复中可见</th><td>正在进行的回复或下一次回复里是真实值</td></tr>
+<tr><th scope="row">在<em>项目</em>中可见</th><td>这个项目的所有会话里是真实值</td></tr>
+<tr><th scope="row">始终可见</th><td>所有地方都是真实值，包括模型网关上的 Agent</td></tr>
+</tbody>
+</table>
+<p>要收回，重新选择<strong>隐去</strong>，或在设置里点<strong>重新隐去</strong>。在终端里，<code translate="no">/redaction</code> 列出它们，<code translate="no">/redaction show 3f9a1c2b once</code> 允许一个，<code translate="no">/redaction hide 3f9a1c2b</code> 收回。手机上在网页里查看这个列表；iPhone App 只在设置里提供开关。</p>
+<h3 id="hide-something-of-your-own">隐去你自己的内容</h3>
+<p>在会话里选中文字，选择<strong>对服务商隐去</strong>：从下一个请求起，服务商收到的是占位符。提示里有<strong>撤销</strong>。已经发出的请求包含这段文字。</p>
+<p>设置 → 模型服务 → 行为 → <strong>已隐去的密钥</strong>可以添加一个值，例如由普通单词组成的密码，或一种模式，例如 <code translate="no">acme_live_*</code>：<code translate="no">*</code> 代表任意一串字母、数字、<code translate="no">-</code> 和 <code translate="no">_</code>，<code translate="no">?</code> 代表其中一个。</p>
+<p>同一处还显示最近 30 天替换了多少次，以及你允许了哪些。其中的<strong>检查一段文本</strong>显示请求会隐去你粘贴的文本里的哪些内容，不保存任何内容。</p>
+<pre translate="no"><code>openprogram redaction                                # what was hidden, your entries, allowed values
+openprogram redaction add "Moon password"            # asks for the value, without showing it
+openprogram redaction add Acme --pattern 'acme_*'
+openprogram redaction check .env                     # what a request would hide of a file, by line
+openprogram redaction allow 3f9a1c2b --project shop</code></pre>
+<h3 id="what-is-stored">保存了什么</h3>
+<ul>
+<li>你自己的条目，方式与 API key 相同：保存在这个 profile 里，只有你能读取，只有包含凭据的备份才会带上</li>
+<li>对允许的值，保存带密钥的哈希，不保存值</li>
+<li>对列表和计数，保存种类、名称和时间。<a href="../interfaces/web.zh.html#private-chat">私密对话</a>只留下计数</li>
+<li>只有服务商能读的推理内容仍可能引用的值：加密保存，最后一次使用后最多保留 30 天，不进入备份。删除会话，或点这一处的<strong>删除这些值</strong>，就会删掉它们</li>
+</ul>
+<h3 id="what-is-not-hidden">不会隐去的内容</h3>
+<ul>
+<li>自由文本里前面没有名字的密码，以及由普通单词组成的密码。把它添加为你自己的条目</li>
+<li>没有加引号、含有括号或在开头附近含有逗号、分号的密码；像 <code translate="no">.env</code> 文件那样整行只有 <code translate="no">NAME=value</code> 的除外。给它加上引号</li>
+<li>Claude Code、Codex 等 Agent 用自己的登录发送的内容。它们的请求从自己的程序直接到服务商。通过模型网关接入的 Agent 的请求包含在内，Codex 里 ChatGPT 自有模型的请求也包含</li>
+<li>作为文件发送的内容：图片、音频，以及上传到服务商文件存储的文件</li>
+</ul>
+<p class="note">要做嵌入、绘图、朗读或搜索的文字也包含在内。网页搜索、绘图和语音收到的是去掉密钥的文字，因为占位符在那里没有用处。</p>
+<p>要关闭它，使用设置 → 模型服务 → 行为里的 <strong>隐去请求里的密钥</strong>，或 <code translate="no">openprogram config set privacy.redact_requests false</code>。<strong>隐去请求里的邮箱地址</strong>（<code translate="no">privacy.redact_emails</code>）默认关闭，开启后也包含邮箱地址。</p>
 <h2>作为库使用</h2>
 <pre translate="no"><code>from openprogram.runtime.agent.runtime.factory import create_runtime
 

@@ -14,6 +14,7 @@ back from there.
 ## Files in this directory
 
 - **`cron_expression.py`** — Cron expressions: parsing one and finding the times it matches
+- **`event_tasks.py`** — Tasks that start when something happens: their checks, waiting events and limits
 - **`hooks.py`** — Webhook tasks: an outside service starts a Scheduler task with a POST
 - **`reminders.py`** — Reminders: a scheduled moment the user hears about, or the agent acts on
 - **`run_finish.py`** — How a run of a scheduled task comes to its end
@@ -21,8 +22,13 @@ back from there.
 - **`store.py`** — The Scheduler's task store: where tasks are kept, and the signed spec each one runs
 - **`task_activity.py`** — What a conversation's scheduled tasks did, for its Activity panel
 - **`task_branch.py`** — The branch a scheduled task works on
+- **`task_files.py`** — Which new files of a watched folder were saved by runs of scheduled tasks
 - **`task_runs.py`** — What each run of a scheduled task came to
 - **`time_limits.py`** — How long an unattended run may go on before it is stopped
 - **`worker.py`** — Scheduler worker for one-time, recurring, and monitor tasks
+
+## Sub-packages
+
+- **`event_sources/`** — What a task started by events looks at: one module for each kind of event
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

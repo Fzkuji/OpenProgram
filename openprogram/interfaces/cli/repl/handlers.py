@@ -34,7 +34,8 @@ _BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
      "list Programs: tools, applications, your packages and harnesses"),
     ("mcp", (), "[verb]",
      "manage MCP servers: list (default), show <name>, restart <name>, "
-     "enable <name>, disable <name>, rm <name>"),
+     "enable <name>, disable <name>, rm <name>, services, connect <service>, "
+     "signin <name>, finish <name>, cancel <name>"),
     ("session", (), "", "show the current session id + agent"),
     ("jobs", (), "[job_id]", "show canonical resource state for background jobs"),
     ("login", (), "<channel> [--id X]",
@@ -52,12 +53,17 @@ _BUILTIN_SPECS: list[tuple[str, tuple[str, ...], str, str]] = [
      "(bare /goal shows status; clear/stop/off/cancel removes it)"),
     ("compact", (), "[tokens]",
      "compress conversation history (optionally keep this many recent tokens)"),
+    ("btw", (), "<question>", "ask a side question about the conversation; it is not part of it"),
+    ("compare", (), "<message> | take N",
+     "send a message to the models compared last, and go on from reply N; `openprogram compare -h` names others"),
     ("context", (), "", "show token distribution across context window"),
     ("rewind", (), "[n]", "roll back code + conversation to a chosen point"),
     ("sandbox", (), "",
      "toggle system sandbox (restrict bash to cwd writes only)"),
     ("profile", (), "[name]",
      "show or switch active profile (restart required to switch)"),
+    ("run", (), "[name]", "list the commands of this project, or run one: start, test, build, prepare"),
+    ("trust", (), "", "review the files of this folder that instruct the agent or run programs"),
     ("clear", (), "", "clear the screen"),
     ("quit", ("q", "exit"), "", "exit"),
 ]
@@ -140,7 +146,11 @@ def _handle_slash(cmd: str, console, rt,
                 res.raw_args,
             )
             if isinstance(out, dict) and out.get("text"):
-                console.print(str(out["text"]))
+                console.print(str(out["text"]), markup=False)
+            if isinstance(out, dict) and out.get("send_text") and agent is not None and session_id:
+                # The command goes on as a message of the conversation (/research, /routine run).
+                from openprogram.interfaces.cli.repl.turn import _run_turn_with_history
+                _run_turn_with_history(agent, session_id, str(out["send_text"]), console=console)
             return bool(isinstance(out, dict) and out.get("exit"))
         console.print(
             f"[yellow]/{res.command_name} has no local implementation "
@@ -330,10 +340,46 @@ _LOCAL_ACTIONS = {
         args, console, rt, sid,
     ),
     "compact": lambda args, console, rt, agent, sid: _handle_compact(args, console, sid),
+    "btw": lambda args, console, rt, agent, sid: _handle_side_question(args, console, sid),
+    "compare": lambda args, console, rt, agent, sid: _handle_compare(args, console, sid),
     "context": lambda args, console, rt, agent, sid: _handle_context(console, agent, sid),
     "rewind": lambda args, console, rt, agent, sid: _handle_rewind(args, console, sid),
     "sandbox": lambda args, console, rt, agent, sid: _handle_sandbox(console),
+    "run": lambda args, console, rt, agent, sid: _handle_run(args, console, agent, sid),
+    "trust": lambda args, console, rt, agent, sid: _handle_trust(sid),
 }
+
+
+def _handle_trust(session_id: str) -> bool:
+    from openprogram.interfaces.cli.commands.conversations.project_folder import in_chat
+
+    in_chat("trust", str(_project_folder(session_id)), session_id=session_id)
+    return False
+
+
+def _handle_run(args: list[str], console, agent, session_id: str) -> bool:
+    """``/run [name]``; the agent is asked about a failure when the person says so."""
+    from openprogram.host import project_commands
+    from openprogram.interfaces.cli.commands.conversations.project_folder import in_chat
+
+    folder, name = str(_project_folder(session_id)), " ".join(args)
+    in_chat("run", folder, name)
+    if not name or agent is None or not session_id:
+        return False
+    listed = project_commands.listed(folder)
+    runs = {row["name"].lower(): row["run"] for row in listed["commands"]}
+    run = runs.get(name.lower()) or (name.lower() == "prepare" and (listed["prepare"] or {}).get("run")) or None
+    if run is None or run["status"] != "failed":
+        return False
+    try:
+        wanted = console.input("Ask the agent about this failure? [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        console.print()
+        return False
+    if wanted and (question := project_commands.question(folder, run["name"])):
+        from openprogram.interfaces.cli.repl.turn import _run_turn_with_history
+        _run_turn_with_history(agent, session_id, question, console=console)
+    return False
 
 
 
@@ -355,6 +401,52 @@ def _handle_goal(args: list[str], console, rt, session_id: str) -> bool:
         console.print(f"Goal chat started: {result['execution_id']}", markup=False)
     except Exception as e:  # noqa: BLE001 — surface, don't kill the REPL
         console.print(f"\n[red]Goal failed: {type(e).__name__}: {e}[/]")
+    return False
+
+
+_NO_SIDE_ANSWER = {
+    "no_question": "Usage: /btw <question>",
+    "too_long": "The question is too long.",
+    "no_conversation": "There is nothing in this conversation to ask about yet.",
+    "no_model": "No model is available. Choose one with /model first.",
+}
+
+
+def _handle_side_question(args: list[str], console, session_id: str) -> bool:
+    """Answer a question about the conversation without adding it (``side_question.answer``)."""
+    from rich.text import Text
+
+    from openprogram.runtime.conversation.turn_runtime import side_question
+
+    try:
+        with console.status("Answering the side question..."):
+            said = side_question.answer(session_id, " ".join(args))
+    except KeyboardInterrupt:
+        console.print("[yellow]Stopped.[/]")
+    except side_question.SideQuestionError as exc:
+        if exc.code == "failed":
+            console.print(Text(f"{exc.model or 'The model'} gave no answer: {exc.__cause__}", style="red"))
+            return False
+        console.print(f"[yellow]{_NO_SIDE_ANSWER.get(exc.code, 'The model gave no answer. Ask again.')}[/]")
+    except Exception as exc:  # noqa: BLE001 - said here; the chat goes on
+        console.print(Text(f"The model gave no answer: {exc}", style="red"))
+    else:
+        console.print(Text(said))
+    return False
+
+
+def _handle_compare(args: list[str], console, session_id: str) -> bool:
+    """One message to several models, through the Worker (``openprogram compare``)."""
+    from argparse import Namespace
+
+    from openprogram.interfaces.cli.commands.conversations.compare import dispatch_compare
+
+    if not args:
+        console.print("[yellow]Usage: /compare <message>, then /compare take N[/]")
+        return False
+    place = int(args[1]) if len(args) == 2 and args[0].lower() == "take" and args[1].isdigit() else None
+    dispatch_compare(Namespace(message=None if place else " ".join(args), models=None, tools=None, session=session_id,
+                               take=place, again=None, estimate=False, json=False, in_chat=True), None)
     return False
 
 
@@ -478,6 +570,43 @@ def _handle_context(console, agent, session_id: str) -> bool:
     return False
 
 
+_NO_SNAPSHOT = {
+    "no_git": "Snapshots need Git, and none was found on this computer.",
+    "disk_full": "Snapshots need free disk space of twice the project's size.",
+    "no_folder": "The project folder could not be read for a snapshot.",
+    "off": "Snapshots are switched off (openprogram config set execution.file_snapshots snapshots).",
+    "home": "This conversation has no project, so its folder gets no snapshots.",
+    "first_copy": "The first snapshot of this project was not complete yet.",
+}
+
+
+def _rewind_facts(plan: dict) -> list[str]:
+    """What is in the way of a file, why there were no snapshots and who else worked in the folder: a line for each."""
+    kinds = {"link": "a link", "file": "a file"}
+    lines = [
+        f"{row['path']}: {kinds.get(row.get('blocker_kind'), 'a folder')} is now at {row.get('blocker')}. "
+        "Move or rename it, then rewind again."
+        for row in [*(plan.get("skipped") or []), *(plan.get("observed") or [])] if row.get("reason") == "in_the_way"
+    ]
+    if reasons := plan.get("no_snapshots"):
+        limits = plan["snapshot_limits"]
+        large = (f"The project has more than {limits['files']:,} files or {limits['bytes'] >> 30} GB, "
+                 "too many for snapshots.")
+        lines += [large if reason == "too_large" else _NO_SNAPSHOT.get(reason, "A snapshot of the project failed.")
+                  for reason in reasons]
+        lines.append(f"Of what commands and other tools changed, only files up to {limits['scanned_bytes'] >> 10} KB "
+                     "have a copy, 64 for each command.")
+    if left_out := plan.get("snapshot_left_out"):
+        lines.append(f"Changes in {', '.join(left_out)} are not listed: large folders that Git ignores are left out "
+                     "of the project's snapshots.")
+    if beside := plan.get("beside"):
+        names = ", ".join(f'"{one["title"] or "Untitled"}"' if one["session_id"] else "one that is private or deleted"
+                          for one in beside)
+        lines.append(f"Other conversations worked in this folder at the same time: {names}. "
+                     "Some of these changes can be theirs.")
+    return lines
+
+
 def _handle_rewind(args: list[str], console, session_id: str) -> bool:
     """Roll back code + conversation to a chosen point (Claude Code /rewind style)."""
     if not session_id:
@@ -536,8 +665,15 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
             )
             for row in left:
                 console.print(f"  [dim]{row['path']}[/]")
-        if plan.get("shell_gaps"):
+        gaps = plan.get("shell_gaps") or []
+        if "third_party_agent" in gaps:
+            console.print("[dim]A third-party agent worked on another machine. Files it changed there are not restored.[/]")
+        if "other_machine" in gaps:
+            console.print("[dim]Commands ran on another machine. Files they changed there are not restored.[/]")
+        if set(gaps) & {"background", "scan_limit"}:
             console.print("[dim]Commands may have changed other files that were not recorded.[/]")
+        for line in _rewind_facts(plan):
+            console.print(line, style="dim", markup=False)
         confirmed = len(args) > 1 and args[1].lower() == "confirm"
         if not confirmed:
             console.print(
@@ -582,9 +718,9 @@ def _handle_rewind(args: list[str], console, session_id: str) -> bool:
 # --- Sandbox toggle --------------------------------------------------------
 
 def _handle_sandbox(console) -> bool:
-    from openprogram.host.sandbox import is_enabled, set_mode, unavailable_reason
+    from openprogram.host.sandbox import command_sandbox_reason, is_enabled, limits_writing_only, set_mode
     current = is_enabled()
-    reason = unavailable_reason()
+    reason = command_sandbox_reason()
     if not current and reason:
         console.print(f"[yellow]System sandbox not available.[/]  ({reason})")
         return False
@@ -593,7 +729,9 @@ def _handle_sandbox(console) -> bool:
     set_mode(not current)
     console.print(f"[bold]Sandbox:[/] {'ON' if not current else 'OFF'}")
     if not current:
-        console.print("[dim]Bash writes confined to the working directory; "
+        console.print("[dim]Commands write only in the working directory and a temporary folder; "
+                      "reading and the network are not limited.[/]" if limits_writing_only() else
+                      "[dim]Bash writes confined to the working directory; "
                       "credential paths unreadable; no network.[/]")
     return False
 
@@ -698,6 +836,7 @@ def _handle_model(args: list[str], console, agent) -> bool:
     from openprogram.models import listing as mc
     from openprogram.runtime.agent_registry import manager as _A
     from openprogram.runtime.agent_registry import runtime_registry as _R
+    from openprogram.models.auto_ref import AUTO, AUTO_REF
     enabled = mc.list_enabled_models()
     if not args:
         if not enabled:
@@ -717,6 +856,9 @@ def _handle_model(args: list[str], console, agent) -> bool:
         console.print(
             "[bold]Available[/] (use [cyan]/model <id>[/] to switch):"
         )
+        if enabled:
+            console.print(f"  [cyan]{'auto':42}[/]  [dim]one of them is picked for each message[/]"
+                          f"{' ← current' if cur == AUTO_REF else ''}")
         for m in enabled:
             full = f"{m['provider']}/{m['id']}"
             tag = " ← current" if full == cur else ""
@@ -725,6 +867,9 @@ def _handle_model(args: list[str], console, agent) -> bool:
         return False
 
     target = args[0].strip()
+    if target.lower() in (AUTO, AUTO_REF) and enabled:
+        enabled = [{"provider": AUTO, "id": AUTO}]
+        target = AUTO_REF
     matches = [m for m in enabled
                if f"{m['provider']}/{m['id']}" == target]
     if not matches:
@@ -922,6 +1067,7 @@ def _handle_mcp(args: list[str], console) -> bool:
     from openprogram.interfaces.cli.commands.capabilities.mcp import (
         _cmd_mcp_list, _cmd_mcp_show, _cmd_mcp_restart,
         _cmd_mcp_enable, _cmd_mcp_disable, _cmd_mcp_rm,
+        _cmd_mcp_services, _cmd_mcp_connect, _cmd_mcp_signin, _cmd_mcp_finish, _cmd_mcp_cancel,
     )
     verb = args[0].lower() if args else "list"
     rest = args[1:]
@@ -943,10 +1089,26 @@ def _handle_mcp(args: list[str], console) -> bool:
     if verb == "rm" and rest:
         _cmd_mcp_rm(rest[0])
         return False
+    if verb == "services" or (verb == "connect" and not rest):
+        _cmd_mcp_services()
+        return False
+    if verb == "connect":
+        _cmd_mcp_connect(rest[0])
+        return False
+    if verb == "signin" and rest:
+        _cmd_mcp_signin(rest[0])
+        return False
+    if verb == "finish" and rest:
+        _cmd_mcp_finish(rest[0])
+        return False
+    if verb == "cancel" and rest:
+        _cmd_mcp_cancel(rest[0])
+        return False
     console.print(
         "[yellow]Usage: /mcp [list | show <name> | restart <name> | "
-        "enable <name> | disable <name> | rm <name>][/]\n"
-        "[dim]For add/edit/test use `openprogram mcp ...` in a "
+        "enable <name> | disable <name> | rm <name> | services | "
+        "connect <service> | signin <name> | finish <name> | cancel <name>][/]\n"
+        "[dim]For add/set/test use `openprogram mcp ...` in a "
         "separate shell.[/]"
     )
     return False

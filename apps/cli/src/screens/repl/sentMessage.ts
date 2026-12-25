@@ -12,6 +12,7 @@
 import type { ChatCommand } from '../../ws/wire.generated.js';
 import type { PendingAttachment } from '../../utils/attachments.js';
 import type { Activity } from './types.js';
+import { tr } from '../../i18n.js';
 
 export const REPEAT_SEND = 'repeat_send';
 /** How often one message is written to a connection in all. */
@@ -50,20 +51,30 @@ export interface SentMessage {
 }
 
 /** Why a message went back to the input. */
-export const NOT_SENT = 'Not sent: there was no connection. The message is back in the input.';
-export const NOT_RECEIVED = 'Not sent: the connection closed before the Worker had the message. It is back in the input.';
-export const MAY_HAVE_ARRIVED = 'The connection closed before the Worker answered, so this message may have arrived. '
-  + 'It is back in the input and is not sent again by itself.';
-export const FAILED_UNANSWERED = 'The Worker could not finish handling this message, which it may have stored. '
-  + 'It is back in the input and is not sent again by itself.';
-export const NOT_ANSWERED = 'The Worker did not answer within two minutes, so this message may have arrived. '
-  + 'It is back in the input and is not sent again by itself.';
-export const LEFT_UNANSWERED = 'The Worker had not answered this message yet, so it may have arrived. '
-  + 'It is in the input and is not sent again by itself.';
-export const refused = (reason: string): string => `Not sent: ${reason} The message is back in the input.`;
+export const NOT_SENT = () => tr('Not sent: there was no connection. The message is back in the input.', '未发送：没有连接。消息已放回输入框。');
+export const NOT_RECEIVED = () => tr('Not sent: the connection closed before the Worker had the message. It is back in the input.', '未发送：Worker 收到消息之前连接已关闭。消息已放回输入框。');
+export const MAY_HAVE_ARRIVED = () => tr('The connection closed before the Worker answered, so this message may have arrived. ', 'Worker 响应之前连接已关闭，因此此消息可能已送达。')
+  + tr('It is back in the input and is not sent again by itself.', '消息已放回输入框，不会自动重新发送。');
+export const FAILED_UNANSWERED = () => tr('The Worker could not finish handling this message, which it may have stored. ', 'Worker 未能处理完此消息，但可能已保存。')
+  + tr('It is back in the input and is not sent again by itself.', '消息已放回输入框，不会自动重新发送。');
+export const NOT_ANSWERED = () => tr('The Worker did not answer within two minutes, so this message may have arrived. ', 'Worker 在两分钟内没有响应，因此此消息可能已送达。')
+  + tr('It is back in the input and is not sent again by itself.', '消息已放回输入框，不会自动重新发送。');
+export const LEFT_UNANSWERED = () => tr('The Worker had not answered this message yet, so it may have arrived. ', 'Worker 尚未响应此消息，因此它可能已送达。')
+  + tr('It is in the input and is not sent again by itself.', '消息在输入框中，不会自动重新发送。');
+export const refused = (reason: string): string => tr(`Not sent: ${reason} The message is back in the input.`, `未发送：${reason} 消息已放回输入框。`);
 
 const WAITING_VERB = 'Waiting for the Worker';
 const NO_ANSWER_YET = 'no answer to this message yet';
+
+const VERBS: Record<string, string> = {
+  Thinking: '正在思考', Streaming: '正在输出', 'Compacting context': '正在压缩上下文',
+  [WAITING_VERB]: '正在等待 Worker', [NO_ANSWER_YET]: '此消息还没有得到响应',
+};
+/** What the spinner says. An activity keeps its words in English, since they are compared. */
+export const activityText = (words: string): string => {
+  const called = /^Calling (.+)$/.exec(words)?.[1];
+  return called ? tr(words, `正在调用 ${called === 'a tool' ? '工具' : called}`) : tr(words, VERBS[words] ?? words);
+};
 
 /** The spinner of a turn whose message has no answer yet. What another turn
  *  shows there stays. */

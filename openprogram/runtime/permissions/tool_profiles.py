@@ -71,6 +71,12 @@ class ToolProfile:
     #: The other values the same thing is known under (an application's other
     #: names). Deny and ask rules hold for each; an allow rule for none.
     rule_aliases: Callable[[Arguments | None], tuple[str, ...]] | None = None
+    #: ``rule_key`` under the names the same thing had before; every rule holds for each.
+    earlier_rule_keys: Callable[[Arguments | None], tuple[str, ...]] | None = None
+    #: The web addresses a call opens, reads or acts on (objects with ``url``
+    #: and ``form``, as ``site_rules.Site``). A tool that answers it operates
+    #: pages: ``domain:`` rules for it are matched against these addresses.
+    sites: Callable[[Arguments | None], tuple[Any, ...]] | None = None
     #: The card an allowed call shows the user instead of running unseen.
     interaction_manifest: Callable[[dict], dict | None] | None = None
     #: The files a call writes, whose state an approval pins.
@@ -84,6 +90,10 @@ class ToolProfile:
     #: The call of another tool that this one runs, or ``None`` when it runs
     #: none. What holds for a call of either tool holds for this one.
     named_call: Callable[[Arguments], NamedCall | None] | None = None
+    #: The call of another tool, as (its name, its arguments), that a call
+    #: sets up to be made later with nobody asked. Deny and ask rules for that
+    #: tool hold for this call; allow rules and the mode judge this tool alone.
+    later_call: Callable[[Arguments], tuple[str, dict[str, Any]] | None] | None = None
 
 
 _profiles: dict[str, ToolProfile] = {}
@@ -109,6 +119,14 @@ def named_call(name: str, args: Any) -> NamedCall | None:
     if found is None or found.named_call is None:
         return None
     return found.named_call(args if isinstance(args, Mapping) else {})
+
+
+def later_call(name: str, args: Any) -> tuple[str, dict[str, Any]] | None:
+    """The call of another tool that a call of ``name`` sets up for later, or ``None``."""
+    found = profile(name)
+    if found is None or found.later_call is None or not isinstance(args, Mapping):
+        return None
+    return found.later_call(args)
 
 
 def file_changes(name: str, args: Any) -> list[FileChange] | None:
@@ -142,4 +160,4 @@ def _load_programs_once() -> bool:
     return True
 
 
-__all__ = ["Arguments", "FileChange", "NamedCall", "ToolProfile", "call_names", "file_changes", "named_call", "profile", "register"]
+__all__ = ["Arguments", "FileChange", "NamedCall", "ToolProfile", "call_names", "file_changes", "later_call", "named_call", "profile", "register"]

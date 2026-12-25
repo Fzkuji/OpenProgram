@@ -61,12 +61,19 @@ def conclude(session_id: str, task: dict[str, Any], execution_id: str, result: A
     ended_as = getattr(execution, "status", None)
     if ended_as is ExecutionStatus.CANCELLED and not stopped_by_limit(execution):
         return None
-    if stopped_by_limit(execution):
+    files = list(getattr(result, "attached_files", None) or [])
+    written = _written(session_id, task, execution_id, result)
+    if written is not None and "failed" not in written:
+        # A finished report is the run's result, also when the turn broke after it.
+        status, text, files = task_runs.RESULT, written["text"], [*written["files"], *files]
+    elif stopped_by_limit(execution):
         status, text = task_runs.FAILED, time_limits.SCHEDULED_RUN_STOPPED
     elif result is None or getattr(result, "failed", False) or ended_as in _ENDED_BROKEN:
         status, text = task_runs.FAILED, str(getattr(result, "error", None) or (
             "the run was interrupted and could not continue" if ended_as is ExecutionStatus.INTERRUPTED
             else "the run ended without a reply"))
+    elif written is not None:
+        status, text = task_runs.FAILED, written["failed"]
     else:
         reply = str(getattr(result, "final_text", None) or "")
         last_round = str(getattr(result, "last_round_text", None) or "")
@@ -84,7 +91,18 @@ def conclude(session_id: str, task: dict[str, Any], execution_id: str, result: A
             status, text = task_runs.QUIET, ""
     return {"session_id": session_id, "task_id": task["id"], "title": task.get("title") or "",
             "status": status, "text": text, "tip": tip, "execution_id": execution_id,
-            "attached_files": list(getattr(result, "attached_files", None) or [])}
+            "attached_files": files}
+
+
+def _written(session_id: str, task: Mapping[str, Any], execution_id: str, result: Any) -> dict[str, Any] | None:
+    """What a run that began with a command (``/research``) wrote; ``None`` for any other run."""
+    if not task.get("command"):
+        return None
+    from openprogram.runtime.conversation import turn_hooks
+
+    command = turn_hooks.provider("task_command")
+    reply = str(getattr(result, "last_round_text", None) or getattr(result, "final_text", None) or "")
+    return command.outcome(session_id, execution_id, reply) if command is not None else None
 
 
 def finish(outcome: Mapping[str, Any]) -> None:

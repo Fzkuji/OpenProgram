@@ -36,7 +36,10 @@ part):
 * ``runtime.harness_link`` — for ``conversation``: the outside agent a turn
   runs in;
 * ``runtime.evals_link`` — for ``execution``: the playbook distilled from a
-  speculative search.
+  speculative search;
+* ``runtime.permission_link`` — for ``events``: whether a tool call is one
+  that the condition of a hook names; for ``permissions``: the record of the
+  files that an approved tool changes without naming them.
 
 Each provider imports its runtime module when it is called, never here,
 so loading the runtime package stays cheap and a test that replaces a
@@ -107,6 +110,12 @@ def _unfinished_jobs(session_id: str):
         for job in list_jobs(session_id, lock_timeout=1.0)
         if not is_terminal(job.status)
     ]
+
+
+def _current_worktree():
+    from openprogram.state.worktree.context import current_worktree_path
+
+    return current_worktree_path()
 
 
 def _agent_registry():
@@ -249,6 +258,12 @@ def _agent_adapter(**options):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 
     return CanonicalAgentAdapter(**options)
+
+
+def _record_files_left(session_id: str) -> None:
+    from openprogram.runtime.conversation.turn_runtime.finalize import record_left_running
+
+    record_left_running(session_id, last=True)
 
 
 def _kill_process(session_id: str, *, execution_id: str):
@@ -662,11 +677,24 @@ def _file_changes(tool_name: str, arguments: Any) -> Any:
     return tool_profiles.file_changes(tool_name, arguments)
 
 
+def _rule_fits(rule: str, tool: str, arguments: Any, folder: str) -> bool | None:
+    from openprogram.runtime.permissions import claude_rules
+
+    return claude_rules.fits(rule, tool, arguments, folder)
+
+
+def _recorded_files(tool: Any, args: Any) -> Any:
+    from openprogram.runtime.tool_calls import unreported
+
+    return unreported.recorded(tool, args)
+
+
 def _register_runtime_parts() -> None:
-    from openprogram.runtime import conversation_link, evals_link, harness_link, scheduler_link
+    from openprogram.runtime import conversation_link, evals_link, harness_link, permission_link, scheduler_link
     from openprogram.runtime.verification.gates import register_file_changes, register_speculative_repair_factory
 
     evals_link.register(distill_speculative_run=_distill_speculative_run)
+    permission_link.register(rule_fits=_rule_fits, recorded_files=_recorded_files)
     register_speculative_repair_factory(_make_speculative_repair_executor)
     register_file_changes(_file_changes)
 
@@ -676,6 +704,7 @@ def _register_runtime_parts() -> None:
         agent_adapter=_agent_adapter,
         kill_process=_kill_process,
         unregister_cancel_event=_unregister_cancel_event,
+        record_files_left=_record_files_left,
         conversation_permission=_conversation_permission,
         freeze_branch_request=_freeze_branch_request,
         branch_holding=_branch_holding,
@@ -730,6 +759,7 @@ def register() -> None:
         forget_session_runs=_forget_session_runs,
         turn_branch=_turn_branch,
         unfinished_jobs=_unfinished_jobs,
+        current_worktree=_current_worktree,
     )
     event_sink.register_event_sink(emit=_emit, emit_ws_frame=_emit_ws_frame)
     host_runtime_facts.register(

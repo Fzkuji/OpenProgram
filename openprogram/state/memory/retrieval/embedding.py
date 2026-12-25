@@ -346,6 +346,7 @@ class MemoryEmbeddingIndex:
         if not query or index is None:
             return []
 
+        self.encoder  # Loaded first: where the packages are missing it says which.
         import numpy as np
 
         done = self._follow(index, until)

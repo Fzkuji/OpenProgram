@@ -46,6 +46,7 @@
 <tr><th scope="row">位置</th><td>已写入的轮数；能认出最后一轮之前各轮的摘要；最后一轮的指纹、已写入的块数、还在等结果的调用，以及它的摘要。摘要是各块之和，所以不必重读就知道回复在先前某个位置时的样子</td></tr>
 <tr><th scope="row">会话 id</th><td>一个来源导入成的会话，id 是 <code translate="no">session_id_for(agent, 来源 id)</code>，即来源键的 UUID 第 5 版。同一来源的第二个会话（来源被回退，或原会话不在了）用由上一个会话 id 生成的 id。以前用随机 id 导入的会话保留原 id</td></tr>
 <tr><th scope="row"><code translate="no">service.py</code></th><td><code translate="no">list_candidates</code>、<code translate="no">plan_imports</code>、<code translate="no">import_transcripts</code>；<code translate="no">summaries</code> 在<a href="../operations/worker-processes.html#utility-host">辅助主机</a>里为导入对话框读取所有记录，Worker 再按目录加上每一条的状态</td></tr>
+<tr><th scope="row"><code translate="no">runtime/harnesses/acp/history.py</code></th><td>ACP 智能体自己的对话，取自 <code translate="no">session/list</code> 和 <code translate="no">session/load</code>；由 <code translate="no">service.py</code> 的 <code translate="no">with_state</code> 和 <code translate="no">import_given</code> 列出和写入。<a href="../../integrations/harness-engines.zh.html#acp">其他 ACP 智能体</a></td></tr>
 <tr><th scope="row"><code translate="no">live.py</code></th><td>把各个 App 里变动的内容分批读出（<code translate="no">Follower</code>），以及 Worker 里逐批索取并写入的循环</td></tr>
 <tr><th scope="row"><code translate="no">feed.py</code></th><td>等到有变动，交出下一批；在 <code translate="no">follow</code> 进程里运行</td></tr>
 <tr><th scope="row"><code translate="no">claude_live.py</code>、<code translate="no">codex_live.py</code></th><td>只读新增部分的会话；它此刻在做什么</td></tr>
@@ -76,7 +77,7 @@
 <tr><th scope="row">id 由 agent、来源 id 和轮次序号得出</th><td>同一轮写两次不产生变化，来源变长时原地追加。和 OpenCode 的导入同一思路：它按原 id 存导入的会话。</td></tr>
 <tr><th scope="row">位置记在对话自己的记录里</th><td>没有变化的来源不解析就跳过。位置和它代表的内容在同一个事务里写入，所以进程在任何时刻被杀，留下的要么两者都有，要么都没有，下一轮接着写，不缺也不重复。手动导入时，被回退的来源，或者在这里继续过的会话，会成为一个新会话，此后由新会话跟随这个来源。</td></tr>
 <tr><th scope="row">导入列表按最后一条消息排新旧</th><td>运行中的 agent 会不断往对话没动的文件里追加记账记录，所以导入列表按最后一条消息排序。实时同步则是文件一有写入就醒：读新增部分不到一毫秒，内容没变的轮次不会重写。</td></tr>
-<tr><th scope="row">凭据按请求脱敏的模式去掉</th><td>导入的轮次会重放给接着对话的模型。<code translate="no">models/providers/request_hygiene/redaction.py</code> 的高精度模式能抓到密钥和令牌，又不改写只是提到 key 或 token 的正文；导出用的宽规则会改写。标题先去凭据再截断，因为截短的密钥不再符合它的模式；列表的扫描缓存里存的第一条消息和标题也去掉凭据。登录文件从不打开。</td></tr>
+<tr><th scope="row">凭据按请求脱敏的模式去掉</th><td>导入的轮次会重放给接着对话的模型。<code translate="no">state/secrets/shapes.py</code> 的高精度模式能抓到密钥和令牌，又不改写只是提到 key 或 token 的正文；导出用的宽规则会改写。标题先去凭据再截断，因为截短的密钥不再符合它的模式；列表的扫描缓存里存的第一条消息和标题也去掉凭据。登录文件从不打开。</td></tr>
 <tr><th scope="row">先读取，再锁对话</th><td>实时同步和导入都先在另一个进程里读记录，再在一个事务里判断和写入。读取结果带着打开文件之前的文件戳、已开始的引擎轮次数和位置的状态。这些在之后变过，就什么都不写，把来源整份重读。</td></tr>
 <tr><th scope="row">读取结果里没有带凭据的文字</th><td>轮次在离开读取它的进程之前就清理完。已经在这里的轮次，读取结果里不带。</td></tr>
 <tr><th scope="row">放进所在文件夹的项目</th><td>和在这里打开那个文件夹一样；原 cwd 保留在 <code translate="no">imported_from.cwd</code>。</td></tr>

@@ -39,8 +39,9 @@ import time
 from typing import Any
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
+from openprogram.runtime.permissions.site_rules import Site
 
-from ... import errors
+from ... import errors, site_access
 from ...routing import locks
 from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
@@ -338,6 +339,8 @@ class UserBrowser(Provider):
                     row = self._find(rows, named)
             except self.extension.Lost as exc:
                 raise _Unsent(str(exc)) from exc
+        if call.sites is not None:
+            site_access.before(call.sites, action, args, lambda forms: (str((row or {}).get("url") or ""), ""))
         if action == "list_tabs":
             rows = identify(table, self.name, session.tabs())
             current = tabs._current.get(self._agent(call))
@@ -351,6 +354,7 @@ class UserBrowser(Provider):
             if opened is not None:
                 with _guard:
                     tabs._current[self._agent(call)] = opened["id"]
+            self._shown(call, action, result, opened)
             return self._answer(result, opened, "opened", seen=(self._agent(call), True))
         if action == "close_tab":
             if row is None:
@@ -372,8 +376,21 @@ class UserBrowser(Provider):
                 {"ok": True, "tab": row["id"]}, False
         whole = bool(args.pop("full", False)) if action == "get_state" else False
         result = session.run(action, args)
+        if row is not None:
+            self._shown(call, action, result, row)
         self._raise(result, action)
         return self._answer(result, row, "", seen=None if action == "find" else (self._agent(call), whole))
+
+    def _shown(self, call: Call, action: str, result: dict[str, Any], row: dict[str, Any] | None) -> None:
+        """Check the page a step ended on against the owner's website rules before anything of it is shown."""
+        if call.sites is None:
+            return
+        said = str(result.get("result") or result.get("message") or "")
+        url = self.extension.ExtensionBrowser.page_url(said) or str((row or {}).get("url") or "")
+        if row is not None and url:
+            with _guard:
+                _table(call.conversation, self.name).urls[row["id"]] = url
+        site_access.after(call.sites, action, url)
 
     def _agent(self, call: Call) -> tuple[str, str, str]:
         return call.conversation, self.name, call.agent
@@ -519,6 +536,12 @@ class UserBrowser(Provider):
                 "this can transmit file contents immediately."
             )
         return Approval(f"computer_use controls your {self.label}", self.target)
+
+    def page_address(self, tab: str, conversation: str, agent: str) -> Site:
+        table = _table(conversation, self.name)
+        with _guard:
+            named = tab or tabs._current.get((conversation, self.name, agent), "")
+            return Site(table.urls.get(named, ""))
 
     def authority(self, steps: Steps, code: bool) -> str:
         return "process.exec"

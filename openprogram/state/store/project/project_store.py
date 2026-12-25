@@ -56,12 +56,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
+from openprogram.host._platform.language import tr
 from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
-from openprogram.state.store.project import registry, same_project
+from openprogram.state.store.project import command_settings, folder_trust, registry, same_project
 from openprogram.state.store.project.registry import ProjectStoreError
 from openprogram.host._platform.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
@@ -440,11 +441,14 @@ class ProjectGit:
     # -- git plumbing --
 
     def _run(self, *args: str, check: bool = True, timeout: float = 30.0) -> str:
-        cmd = ["git", "-C", str(self.path), *args]
+        from openprogram.state.store.project import git_programs
+
+        words, more = git_programs.reading(self.path, args)
+        cmd = ["git", "-C", str(self.path), *words]
         try:
             cp = run_with_deadline(
                 cmd, text=True, timeout=timeout,
-                encoding="utf-8", errors="replace",
+                encoding="utf-8", errors="replace", **({"env": {**os.environ, **more}} if more else {}),
             )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProjectStoreError(f"git {' '.join(args)} failed: {e}") from e
@@ -538,11 +542,11 @@ def _upsert(project: Project, *, capture_identity: bool = False, replace_identit
             if marker and not replace_identity and any(
                     row.get("id") != project.id and row.get("directory_identity") == marker
                     for row in registry.rows().values()):
-                raise ProjectStoreError("destination identity belongs to another project")
+                raise ProjectStoreError(tr("destination identity belongs to another project", "目标文件夹的标识属于另一个项目"))
             try:
                 captured = capture_directory_identity(project.path, replace=replace_identity)
             except (OSError, ValueError, TimeoutError) as exc:
-                raise ProjectStoreError(f"cannot save project identity: {exc}") from exc
+                raise ProjectStoreError(tr(f"cannot save project identity: {exc}", f"无法保存项目标识：{exc}")) from exc
             ensure_footprint_ignored(project.path)
             project.directory_identity = captured["directory_identity"]
             project.native_bookmark = captured["native_bookmark"]
@@ -570,11 +574,11 @@ def upgrade_project_identity(project_id: str, *, expected_path: str | None = Non
         if marker and any(
                 other.get("id") != project.id and other.get("directory_identity") == marker
                 for other in registry.rows().values()):
-            raise ProjectStoreError("destination identity belongs to another project")
+            raise ProjectStoreError(tr("destination identity belongs to another project", "目标文件夹的标识属于另一个项目"))
         try:
             captured = capture_directory_identity(project.path, replace=False)
         except (OSError, ValueError, TimeoutError) as exc:
-            raise ProjectStoreError(f"cannot save project identity: {exc}") from exc
+            raise ProjectStoreError(tr(f"cannot save project identity: {exc}", f"无法保存项目标识：{exc}")) from exc
         ensure_footprint_ignored(project.path)
         project.directory_identity = captured["directory_identity"]
         project.native_bookmark = captured["native_bookmark"]
@@ -602,28 +606,29 @@ def update_project(project_id: str, patch: dict) -> Project:
     none), and an empty text to follow the rules again.
     """
     if not isinstance(project_id, str) or not project_id:
-        raise ValueError("project_id is required")
+        raise ValueError(tr("project_id is required", "需要 project_id"))
     if not isinstance(patch, dict) or not patch or set(patch) - {
             "name", "icon", "description", "source_folders", "same_as_choice"}:
-        raise ValueError("unsupported project fields")
+        raise ValueError(tr("unsupported project fields", "不支持的项目字段"))
     values = dict(patch)
     for key, limit in (("name", 200), ("icon", 32), ("description", 2000)):
         if key in values:
             value = values[key]
             if not isinstance(value, str) or len(value) > limit or (key == "name" and not value.strip()):
-                raise ValueError(f"invalid project {key}")
+                raise ValueError(tr(f"invalid project {key}", f"项目的 {key} 无效"))
             values[key] = value.strip()
     if "source_folders" in values:
         folders = values["source_folders"]
         if not isinstance(folders, list) or len(folders) > 32:
-            raise ValueError("source_folders must be a list of at most 32 directories")
+            raise ValueError(tr("source_folders must be a list of at most 32 directories",
+                                "source_folders 必须是最多 32 个文件夹的列表"))
         values["source_folders"] = _normalized_folders(get_project(project_id), folders)
     if "same_as_choice" in values:
         values["same_as_choice"] = same_project.checked_choice(values["same_as_choice"])
     with registry.changing():
         row = registry.row(project_id)
         if row is None:
-            raise ValueError("unknown project")
+            raise ValueError(tr("unknown project", "没有这个项目"))
         project = Project.from_dict(row)
         for key, value in values.items():
             setattr(project, key, value)
@@ -651,22 +656,22 @@ def update_project(project_id: str, patch: dict) -> Project:
 def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
     """Persist an image file as ``project_id``'s logo and name it in ``project.json``."""
     if not isinstance(project_id, str) or not project_id:
-        raise ValueError("project_id is required")
+        raise ValueError(tr("project_id is required", "需要 project_id"))
     filename = project_layout.LOGO_FILENAMES.get(mime)
     if not filename:
-        raise ValueError(f"unsupported project logo media type: {mime!r}")
+        raise ValueError(tr(f"unsupported project logo media type: {mime!r}", f"不支持的项目图标类型：{mime!r}"))
     if not isinstance(data, (bytes, bytearray)) or not data:
-        raise ValueError("logo data is empty")
+        raise ValueError(tr("logo data is empty", "图标数据为空"))
     raw = bytes(data)
     if len(raw) > MAX_LOGO_BYTES:
-        raise ValueError(f"logo exceeds maximum size of {MAX_LOGO_BYTES} bytes")
+        raise ValueError(tr(f"logo exceeds maximum size of {MAX_LOGO_BYTES} bytes", f"图标超过大小上限 {MAX_LOGO_BYTES} 字节"))
 
     version = hashlib.sha256(raw).hexdigest()[:12]
     folder = projects_dir() / project_id
     with registry.changing():
         row = registry.row(project_id)
         if row is None:
-            raise ValueError("unknown project")
+            raise ValueError(tr("unknown project", "没有这个项目"))
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / filename
         fd, temporary = tempfile.mkstemp(prefix=".logo.", suffix=".tmp", dir=folder)
@@ -691,12 +696,12 @@ def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
 def clear_project_logo(project_id: str) -> Project:
     """Remove any stored logo image for ``project_id`` and clear its metadata."""
     if not isinstance(project_id, str) or not project_id:
-        raise ValueError("project_id is required")
+        raise ValueError(tr("project_id is required", "需要 project_id"))
     folder = projects_dir() / project_id
     with registry.changing():
         row = registry.row(project_id)
         if row is None:
-            raise ValueError("unknown project")
+            raise ValueError(tr("unknown project", "没有这个项目"))
         for old_name in project_layout.LOGO_MIME_BY_NAME:
             (folder / old_name).unlink(missing_ok=True)
         project = Project.from_dict(row)
@@ -730,19 +735,20 @@ def _normalized_folders(project: Optional[Project], folders: list) -> list[str]:
     normalized: list[str] = []
     for value in folders:
         if not isinstance(value, str) or not (value.startswith("/") or Path(value).expanduser().is_absolute()):
-            raise ValueError("source folder paths must be absolute")
+            raise ValueError(tr("source folder paths must be absolute", "源文件夹必须是绝对路径"))
         if machine is not None:
             try:
                 found = host_facts.remote_folder(machine, value)
             except ConnectionError as exc:
                 raise ValueError(str(exc)) from None
             if found is None:
-                raise ValueError(f"source folder is not a directory on {machine.name}: {value}")
+                raise ValueError(tr(f"source folder is not a directory on {machine.name}: {value}",
+                                    f"{machine.name} 上没有这个源文件夹：{value}"))
             path = found
         else:
             resolved = Path(value).expanduser().resolve()
             if not resolved.is_dir():
-                raise ValueError(f"source folder is not a directory: {value}")
+                raise ValueError(tr(f"source folder is not a directory: {value}", f"源文件夹不是文件夹：{value}"))
             path = str(resolved)
         if path not in normalized:
             normalized.append(path)
@@ -931,12 +937,14 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
     if machine_id != LOCAL_MACHINE_ID:
         machine = host_facts.machine(machine_id)
         if machine is None:
-            raise ProjectStoreError(f"unknown machine {machine_id!r}")
+            raise ProjectStoreError(tr(f"unknown machine {machine_id!r}", f"没有机器 {machine_id!r}"))
         refusal = host_facts.environment_refusal(machine)
         if refusal:
             raise ProjectStoreError(refusal)
         if machine.remote_files:
+            folder_trust.begin()
             return _resolve_remote_project(machine, str(path), name)
+        machine_id = machine.id
 
     p = Path(path).expanduser()
     resolved_p = p.resolve()
@@ -946,18 +954,21 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
         reattach_enclosing_project(resolved_p)
     except Exception:  # noqa: BLE001 - reattaching is a courtesy, opening must not fail
         _log.debug("enclosing project lookup failed for %s", p, exc_info=True)
+    # Before the first new project, so that the projects there are count as used.
+    folder_trust.begin()
     # Inside the lock, so that two processes do not make two projects of one folder.
     with registry.changing():
         existing = next((project for project in _here_projects()
                          if Path(project.path).expanduser().resolve() == resolved_p), None)
         if existing is not None:
-            if existing.machine_id != machine_id:
-                raise ProjectStoreError(
-                    f"this folder is already the project “{existing.name}”, which runs on "
-                    f"{_machine_label(existing.machine_id)}")
+            if _machine_now(existing.machine_id) != machine_id:
+                where = _machine_label(existing.machine_id)
+                raise ProjectStoreError(tr(f"this folder is already the project “{existing.name}”, which runs on {where}",
+                                           f"这个文件夹已经是项目“{existing.name}”，该项目在{where}上运行"))
             from .identity import is_portable, captured_identity_matches
             if resolved_p.is_dir() and is_portable(existing) and not captured_identity_matches(existing, resolved_p):
-                raise ProjectStoreError("project location has changed; locate the original folder or confirm a replacement")
+                raise ProjectStoreError(tr("project location has changed; locate the original folder or confirm a replacement",
+                                           "项目的位置已改变；请找到原来的文件夹，或确认用新文件夹替换"))
             # A removed project made again comes back under the name it is made with.
             return _reopened(existing.id, name) if existing.hidden else existing
 
@@ -966,7 +977,8 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
         owners = [project for project in list_projects()
                   if marker and not project.is_default and project.directory_identity == marker]
         if len(owners) > 1:
-            raise ProjectStoreError("project identity belongs to multiple registrations; locate the intended project")
+            raise ProjectStoreError(tr("project identity belongs to multiple registrations; locate the intended project",
+                                       "项目标识对应多个已登记的项目；请找到要打开的项目"))
         if not (owners and not captured_identity_matches(owners[0], owners[0].path)):
             pid = _new_project_id()
             while get_project(pid) is not None:
@@ -979,6 +991,8 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
                 location_state="available",
                 machine_id=machine_id,
             )
+            # What the folder brings stays off until the person has agreed to it.
+            folder_trust.opened(resolved_p)
             return _upsert(proj, capture_identity=True, replace_identity=bool(owners))
     owner = owners[0]
     moved = relocate_project(owner.id, resolved_p, expected_path=owner.path,
@@ -1012,11 +1026,18 @@ def working_directory_project(cwd: str | os.PathLike) -> str | None:
         return None
 
 
+def _machine_now(machine_id: str) -> str:
+    """The id a project's machine has now: its entry may have become part of another one."""
+    machine = None if machine_id == LOCAL_MACHINE_ID else host_facts.machine(machine_id)
+    return machine.id if machine is not None else machine_id
+
+
 def _machine_label(machine_id: str) -> str:
     if machine_id == LOCAL_MACHINE_ID:
-        return "this computer"
+        return tr("this computer", "这台电脑")
     machine = host_facts.machine(machine_id)
-    return f"machine “{machine.name if machine else machine_id}”"
+    name = machine.name if machine else machine_id
+    return tr(f"machine “{name}”", f"机器“{name}”")
 
 
 def _resolve_remote_project(machine, path: str, name: str | None) -> Project:
@@ -1031,11 +1052,11 @@ def _resolve_remote_project(machine, path: str, name: str | None) -> Project:
     except ConnectionError as exc:
         raise ProjectStoreError(str(exc)) from None
     if folder is None:
-        raise ProjectStoreError(f"not a folder on {machine.name}: {path}")
+        raise ProjectStoreError(tr(f"not a folder on {machine.name}: {path}", f"{machine.name} 上没有这个文件夹：{path}"))
     with registry.changing():
         existing = next((project for project in list_projects()
-                         if not project.is_default and project.machine_id == machine.id
-                         and project.path == folder), None)
+                         if not project.is_default and project.path == folder
+                         and _machine_now(project.machine_id) == machine.id), None)
         if existing is not None:
             return _reopened(existing.id, name) if existing.hidden else existing
         pid = _new_project_id()
@@ -1051,7 +1072,7 @@ def _reopened(project_id: str, name: str | None) -> Project:
     with registry.changing():
         row = registry.row(project_id)
         if row is None:
-            raise ValueError("unknown project")
+            raise ValueError(tr("unknown project", "没有这个项目"))
         row = {**row, "hidden": False, **({"name": name.strip()[:200]} if name and name.strip() else {})}
         registry.save(row)
         return Project.from_dict(row)
@@ -1066,13 +1087,14 @@ def _fold_into(stale: Project, owner: Project) -> Project:
     folds: conversations stay bound to the project they started in.
     """
     if stale.is_default or owner.is_default:
-        raise ProjectStoreError("destination belongs to another project")
+        raise ProjectStoreError(tr("destination belongs to another project", "目标文件夹属于另一个项目"))
     if stale.path and Path(stale.path).expanduser().is_dir():
-        raise ProjectStoreError(f"this folder is already the project “{owner.name}”")
+        raise ProjectStoreError(tr(f"this folder is already the project “{owner.name}”", f"这个文件夹已经是项目“{owner.name}”"))
     if conversation_ids(stale.id):
         raise ProjectStoreError(
-            f"this folder is already the project “{owner.name}”; "
-            "the missing project keeps its conversations until its own folder is found")
+            tr(f"this folder is already the project “{owner.name}”; "
+               "the missing project keeps its conversations until its own folder is found",
+               f"这个文件夹已经是项目“{owner.name}”；找到缺失项目自己的文件夹之前，它的会话会保留"))
     with registry.changing():
         registry.remove(stale.id)
     return owner
@@ -1094,32 +1116,33 @@ def relocate_project(
     p = Path(new_path).expanduser()
     current = get_project(project_id)
     if current is not None and not folder_is_here(current):
-        raise ProjectStoreError("a project on another machine keeps its folder; open the new folder as a project")
+        raise ProjectStoreError(tr("a project on another machine keeps its folder; open the new folder as a project",
+                                   "其他机器上的项目不能更换文件夹；请把新文件夹作为项目打开"))
     if not p.is_dir():
-        raise ProjectStoreError(f"not a directory: {new_path}")
+        raise ProjectStoreError(tr(f"not a directory: {new_path}", f"不是文件夹：{new_path}"))
     with registry.changing():
         proj = get_project(project_id)
         if proj is None:
-            raise ProjectStoreError(f"unknown project: {project_id}")
+            raise ProjectStoreError(tr(f"unknown project: {project_id}", f"没有项目 {project_id}"))
         if expected_path is not None and proj.path != expected_path:
-            raise ProjectStoreError("project changed during location update")
+            raise ProjectStoreError(tr("project changed during location update", "更新位置时项目发生了变化"))
         if expected_revision is not None and int(proj.location_revision) != int(expected_revision):
-            raise ProjectStoreError("project changed during location update")
+            raise ProjectStoreError(tr("project changed during location update", "更新位置时项目发生了变化"))
         owner = next((other for other in _here_projects()
                       if other.id != project_id
                       and Path(other.path).expanduser().resolve() == p.resolve()), None)
         if owner is not None:
             return _fold_into(proj, owner)
         if proj.is_default:
-            raise ProjectStoreError("the default project cannot be relocated")
+            raise ProjectStoreError(tr("the default project cannot be relocated", "默认项目不能更换位置"))
         from .identity import read_marker
         marker = read_marker(p)
         if marker and any(other.id != project_id and other.directory_identity == marker
                           for other in list_projects()):
-            raise ProjectStoreError("destination identity belongs to another project")
+            raise ProjectStoreError(tr("destination identity belongs to another project", "目标文件夹的标识属于另一个项目"))
         matches = captured_identity_matches(proj, p)
         if require_identity and not matches:
-            raise ProjectStoreError("directory identity does not match")
+            raise ProjectStoreError(tr("directory identity does not match", "文件夹的标识不匹配"))
         old_path = proj.path
         resolved_p = p.resolve()
         remapped = []
@@ -1139,6 +1162,9 @@ def relocate_project(
         proj.location_state = "available"
         capture = replace_identity or matches or not require_identity
         moved = _upsert(proj, capture_identity=capture)
+    if old_path:
+        folder_trust.moved(old_path, resolved_p)
+        command_settings.moved(old_path, resolved_p)
     if follow_siblings and old_path:
         follow_sibling_moves(old_path, str(p.resolve()), moved_id=project_id)
     return moved
@@ -1267,13 +1293,15 @@ def _catalog():
     return catalog
 
 
-def conversations_by_project() -> dict[str, list[str]]:
+def conversations_by_project(projects: Optional[Iterable[Project]] = None) -> dict[str, list[str]]:
     """The ids of the conversations of every project, newest activity first, the archived ones too.
 
     One that names no project, or one that is gone, is a conversation of the
-    home project.
+    home project. ``projects`` is what :func:`list_projects` just gave, so
+    that the file of each project is looked at once.
     """
-    owned: dict[str, list[str]] = {project_id: [] for project_id in registry.rows()}
+    owned: dict[str, list[str]] = {
+        project_id: [] for project_id in (registry.rows() if projects is None else (each.id for each in projects))}
     catalog = _catalog()
     for id, project_id in (catalog.owners() if catalog is not None else {}).items():
         owned.setdefault(project_id if project_id in owned else DEFAULT_PROJECT_ID, []).append(id)
@@ -1321,9 +1349,9 @@ def set_project_hidden(project_id: str, hidden: bool) -> Project:
     with registry.changing():
         row = registry.row(project_id)
         if row is None:
-            raise ValueError("unknown project")
+            raise ValueError(tr("unknown project", "没有这个项目"))
         if hidden and row.get("is_default"):
-            raise ValueError("the default project cannot be removed")
+            raise ValueError(tr("the default project cannot be removed", "默认项目不能移除"))
         row = {**row, "hidden": hidden}
         registry.save(row)
         return Project.from_dict(row)
@@ -1339,11 +1367,11 @@ def create_project_worktree(project_id: str, path: str, branch: str, *, progress
     """
     project = get_project(project_id)
     if not project:
-        raise ValueError("unknown project")
+        raise ValueError(tr("unknown project", "没有这个项目"))
     if not folder_is_here(project):
-        raise ValueError("worktrees are made from folders on this computer")
+        raise ValueError(tr("worktrees are made from folders on this computer", "只能从这台电脑上的文件夹创建 worktree"))
     if not isinstance(path, str) or not Path(path).expanduser().is_absolute():
-        raise ValueError("an absolute destination path is required")
+        raise ValueError(tr("an absolute destination path is required", "需要目标的绝对路径"))
     if not isinstance(branch, str) or not branch.strip() or branch.startswith("-"):
         raise ValueError("a new branch name is required")
     branch = branch.strip()

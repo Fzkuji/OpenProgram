@@ -58,7 +58,6 @@ EXPECTED_CONSUMERS = {
     "mcp.loopback.callback",
     "tts.fixed_api",
     "tts.configured_api",
-    "tts.edge_sdk",
     "webui.mcp.catalog",
     "webui.model_listing.fixed",
     "webui.model_listing.configured",
@@ -67,9 +66,13 @@ EXPECTED_CONSUMERS = {
     "a2a.remote_agent",
     "a2a.push_notification",
     "mcp.oauth.refresh",
+    "mcp.oauth.sign_in",
     "mcp.oauth21.cimd",
     "runtime.webhooks.outbound",
+    "runtime.event_source.page",
+    "runtime.event_source.repository",
     "forge.api",
+    "forge.gitlab.owner",
 }
 
 EXPECTED_FIXED_ORIGINS = {
@@ -302,7 +305,6 @@ def test_sdk_consumers_have_managed_dispositions():
         "provider.anthropic.sdk",
         "provider.amazon_bedrock.sdk",
         "tts.configured_api",
-        "tts.edge_sdk",
         "tts.fixed_api",
     }
     sdk_specs = {

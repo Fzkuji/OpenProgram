@@ -306,7 +306,7 @@ def _grab_approval_frames() -> tuple[list[dict], "callable"]:
 
 def _durable_approval_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                            *, wait_id: str = "wait_dispatcher_approval",
-                           tool: str = "bash", args: dict | None = None):
+                           tool: str = "bash", args: dict | None = None, card: dict | None = None):
     """Create the pre-published approval safe point used by these tests."""
     import openprogram.runtime.execution as execution_module
     from openprogram.runtime.execution import RuntimeControlService
@@ -345,7 +345,7 @@ def _durable_approval_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         request={
             "prompt": f"允许执行 {tool}？", "options": ["允许", "拒绝"],
             "multi": False, "allow_custom": False, "detail": tool,
-            "schema": {}, "questions": [], "tool": tool, "args": request_args,
+            "schema": {}, "questions": [], "tool": tool, "args": request_args, **(card or {}),
         },
         policy_snapshot={
             "version": 1, "kind": "approval",
@@ -482,6 +482,63 @@ def test_await_user_approval_requires_prepublished_safe_point() -> None:
         asyncio.run(_drive())
 
 
+@pytest.mark.parametrize("held_by_another_call", [False, True])
+@pytest.mark.parametrize("page_then, runs", [
+    ("https://a.test/next", True), ("https://www.a.test/", True), ("https://bank.test/", False)])
+def test_a_yes_to_a_website_is_for_the_site_on_the_card(tmp_path, monkeypatch, page_then, runs, held_by_another_call):
+    import asyncio
+
+    from openprogram.models.providers.types import AgentTool, AgentToolResult
+    from openprogram.runtime.conversation.run_control import reset_preapproved_wait_id, set_preapproved_wait_id
+    from openprogram.runtime import program_host
+    from openprogram.runtime.permissions import session_facts, site_rules, tool_profiles
+    from openprogram.runtime.permissions.approvals import lifecycle
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    page, gates = ["https://a.test/"], []
+    assert tool_profiles.profile("computer_use")  # Loads the Programs, which register theirs.
+    monkeypatch.setattr(program_host.host(), "call_problem", lambda name, args: None)
+    monkeypatch.setattr(lifecycle, "current_permission_request", lambda request: request)
+    monkeypatch.setattr(session_facts.facts(), "session_rules", lambda session_id: None, raising=False)
+    monkeypatch.setitem(tool_profiles._profiles, "computer_use", tool_profiles.ToolProfile(
+        sites=lambda call: (site_rules.Site(page[0]),)))
+    rules = PermissionRules(ask=["computer_use(domain:a.test)", "computer_use(domain:bank.test)"])
+    req = agent_turn_request.TurnRequest(session_id="c1", user_text="hi", agent_id="main", source="web",
+                                         permission_mode="bypass", permission_rules=rules, **local_owner_authority())
+
+    async def execute(_call_id, args, _cancel, _on_update):
+        gates.append(site_rules.gates("computer_use", "c1", req)([site_rules.Site(page[0])]))
+        return AgentToolResult(content=[])
+
+    def tool_named(name):
+        return AgentTool(name=name, label="", description="", parameters={}, execute=execute)
+
+    name, args = "computer_use", {"action": "click"}
+    if held_by_another_call:
+        inner, name, args = tool_named(name), "holder", {"tool": name, "input": args}
+        monkeypatch.setitem(tool_profiles._profiles, name, tool_profiles.ToolProfile(
+            named_call=lambda call: tool_profiles.NamedCall(inner, dict(call["input"]), "input")))
+    tool = permissions_approval.wrap_with_approval(tool_named(name), req, lambda _event: None, _live=False)
+    card = tool._interaction_manifest("call", args)["request_metadata"]
+    assert "a.test (set to ask)" in card["reason"]
+    store, service, _execution, _attempt, wait = _durable_approval_wait(
+        tmp_path, monkeypatch, tool=name, args=args, card=card)
+    _resolve_approval_wait(service, store, wait, {"answer": "允许", "scope": "once"})
+    page[0] = page_then
+    token = set_preapproved_wait_id(wait.wait_id)
+    try:
+        result = asyncio.run(tool.execute("call", args, None, lambda _update: None))
+    finally:
+        reset_preapproved_wait_id(token)
+    if runs:
+        assert not result.is_error and gates[0].refusal(page_then) is None
+        assert "bank.test is set to ask" in gates[0].refusal("https://bank.test/")
+    else:
+        assert result.is_error and not gates
+        assert "bank.test, which the user was not asked about" in result.content[0].text
+
+
 def test_ordinary_approval_cannot_authorize_sandbox_escalation(tmp_path, monkeypatch):
     import asyncio
     from openprogram.runtime.conversation.run_control import reset_preapproved_wait_id, set_preapproved_wait_id
@@ -568,6 +625,37 @@ def test_cancel_keeps_incomplete_iteration_progress(tmp_db, monkeypatch):
     assert json.loads(msg["extra"])["blocks"] == [
         {"type": "text", "text": "Earlier iteration"}, cut,
     ]
+
+
+def test_a_turn_on_auto_stores_who_answered_or_that_every_model_failed(tmp_db):
+    from openprogram.interfaces.server.transcript.rows import reply_fields
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+
+    chosen = {"tier": "fast", "why": "easy", "backups": ["b/two"]}
+
+    def answered(*, req, **_):
+        req.model_override, req.auto_choice = "a/one", dict(chosen)
+        req.model_switch = {"tried": [{"model": "a/one", "reason": "overloaded"}], "answered": "b/two"}
+        return "hello", {"input_tokens": 1, "output_tokens": 1}, []
+
+    def refused(*, req, **_):
+        req.model_override, req.auto_choice = "a/one", dict(chosen)
+        failure = LLMError(message="slow down", reason=ErrorReason.RATE_LIMIT, retryable=True)
+        failure.error_model = "b/two"
+        failure.failover = [{"provider": "a", "model": "one", "reason": "overloaded"},
+                            {"provider": "b", "model": "two", "reason": "rate_limit"}]
+        raise failure
+
+    drawn = []
+    for loop in (answered, refused):
+        with patch.object(D, "_run_loop_blocking", loop):
+            D.process_user_turn(agent_turn_request.TurnRequest(session_id="auto", user_text="hi", agent_id="main", source="tui"))
+        drawn.append(reply_fields(tmp_db.get_messages("auto")[-1]))
+    assert drawn[0]["modelRef"] == "b/two" and drawn[0]["autoChoice"]["why"] == "backup"
+    assert drawn[0]["modelSwitch"] == [{"model": "a/one", "reason": "overloaded"}]
+    assert drawn[1]["status"] == "error" and drawn[1]["errorReason"] == "rate_limit"
+    assert drawn[1]["modelRef"] == "b/two" and drawn[1]["autoChoice"]["why"] == "backup"
+    assert [item["model"] for item in drawn[1]["modelSwitch"]] == ["a/one", "b/two"]
 
 
 def test_failed_turn_preserves_partial_reply_and_error_after_reopen(tmp_db, tmp_path, collector, captured):

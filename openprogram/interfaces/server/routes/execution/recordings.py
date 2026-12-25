@@ -1,12 +1,13 @@
 """Recording routes — a demonstration recorded on the execution computer.
 
 Endpoints:
-  POST /api/recordings                       {purpose} → {id, started_at, max_seconds}
+  POST /api/recordings                       {purpose, source} → {id, started_at, max_seconds}
   GET  /api/recordings/{id}                  state, elapsed time, step and image counts
   GET  /api/recordings/{id}/events           the same status as a stream, sent again on each change
   POST /api/recordings/{id}/stop             the summary shown in the composer
-  POST /api/recordings/{id}/discard          stops and deletes
+  POST /api/recordings/{id}/discard          stops and deletes, also one that ended
   POST /api/recordings/{id}/narration        {t, text} → appends a ``say`` event
+  POST /api/recordings/{id}/steps            {events, image?} → steps the App's browser reports (source ``browser``)
   GET  /api/recordings/{id}/steps            the step lines and their screenshots, for the card
   GET  /api/recordings/{id}/images/{name}    one screenshot
 
@@ -18,12 +19,14 @@ it provides; while the application is disabled every route answers 404.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+_MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _IMAGE = re.compile(r"^\d{4}\.jpg$")
 #: A stream with nothing to say still sends a comment this often, so a
 #: connection that went away is noticed and closed.
@@ -65,10 +68,13 @@ def register(app):
         except ValueError:
             body = {}
         purpose = str((body or {}).get("purpose") or "workflow")
+        source = str((body or {}).get("source") or "screen")
         try:
-            started = await asyncio.to_thread(recording.start, purpose)
+            started = await asyncio.to_thread(recording.start, purpose, source)
         except recording.RecordingError as exc:
-            return JSONResponse({"error": str(exc), "capability": exc.capability}, status_code=409)
+            live = recording.active()
+            return JSONResponse({"error": str(exc), "capability": exc.capability,
+                                 **({"active": live.id} if live is not None else {})}, status_code=409)
         return JSONResponse({"id": started.id, "started_at": started.started,
                              "max_seconds": recording.MAX_SECONDS})
 
@@ -163,10 +169,10 @@ def register(app):
             return JSONResponse(NOT_ENABLED, status_code=404)
         if (refused := _local_owner(request)) is not None:
             return refused
-        live = recording.get(recording_id)
-        if live is None:
+        try:
+            await asyncio.to_thread(recording.discard, recording_id)
+        except recording.RecordingError:
             return missing(recording_id)
-        await asyncio.to_thread(live.discard)
         return JSONResponse({"ok": True})
 
     @app.post("/api/recordings/{recording_id}/narration")
@@ -185,6 +191,25 @@ def register(app):
         t = body.get("t")
         live.add_narration(int(t) if isinstance(t, (int, float)) else None, str(body.get("text") or ""))
         return JSONResponse({"ok": True})
+
+    @app.post("/api/recordings/{recording_id}/steps")
+    async def api_recording_add_steps(recording_id: str, request: Request):
+        if (recording := _recorder()) is None:
+            return JSONResponse(NOT_ENABLED, status_code=404)
+        if (refused := _local_owner(request)) is not None:
+            return refused
+        live = recording.get(recording_id)
+        if live is None or live.state != "recording":
+            return missing(recording_id)
+        try:
+            body = await request.json()
+            image = base64.b64decode(str(body.get("image") or ""), validate=True)
+        except (ValueError, AttributeError):
+            return JSONResponse({"error": "Expected JSON."}, status_code=400)
+        if len(image) > _MAX_IMAGE_BYTES or not image.startswith(b"\xff\xd8"):
+            image = b""
+        steps = await asyncio.to_thread(live.add_page_events, body.get("events"), image or None)
+        return JSONResponse({"ok": True, "steps": steps})
 
     @app.get("/api/recordings/{recording_id}/steps")
     def api_recording_steps(recording_id: str, request: Request):

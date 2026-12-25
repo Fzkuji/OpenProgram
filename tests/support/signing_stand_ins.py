@@ -27,6 +27,12 @@ WAITS_FOR_NOTHING = "OPENPROGRAM_TEST_NO_WAITING"
 WAIT = 30
 
 
+def _no_signal_ignored() -> None:
+    """Tests started with `&` ignore Ctrl-C and those under ``nohup`` the end of a terminal, and so would their children."""
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_DFL)
+
+
 class Mac:
     """One user's search list, keychains and home."""
 
@@ -118,8 +124,7 @@ class Mac:
         return subprocess.Popen([sys.executable, "-I", "-B", __file__, str(script), *map(str, arguments)],
                                 env=self.environment(**environment), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, start_new_session=True,
-                                # Tests started with `&` ignore Ctrl-C, and so would every child of theirs.
-                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                                preexec_fn=_no_signal_ignored)
 
     def run(self, script: Path, *arguments, check: bool = True, **environment: str) -> subprocess.CompletedProcess:
         process = self.start(script, *arguments, **environment)

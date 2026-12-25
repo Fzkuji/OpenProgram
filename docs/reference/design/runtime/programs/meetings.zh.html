@@ -50,7 +50,7 @@
 <tr><th scope="row">窗口</th><td><code translate="no">meeting/web/src/</code>，构建到 <code translate="no">meeting/ui/</code></td><td>开始和停止、实时进度、过往会议的摘要与转写稿；打包了 App 自己的组件、主题和 Inter 字体</td></tr>
 <tr><th scope="row">录制</th><td><code translate="no">openprogram/programs/_host/ui/audio.py</code></td><td>宿主的 <code translate="no">audio.record</code>：录制归宿主所有，存下分段，逐段交给 <code translate="no">ingest</code>，最后调用 <code translate="no">finish</code></td></tr>
 <tr><th scope="row">麦克风</th><td><code translate="no">apps/web/lib/applications/audio-recorder.ts</code></td><td>App 的页面替沙箱窗口录麦克风，按顺序上传分段</td></tr>
-<tr><th scope="row">电脑声音</th><td><code translate="no">openprogram/host/_platform/system_sound.py</code>，基于 <code translate="no">screen_capture_audio.py</code></td><td>随录制开始的整屏、只录音频的流</td></tr>
+<tr><th scope="row">电脑声音</th><td><code translate="no">openprogram/host/_platform/system_sound.py</code>，基于 <code translate="no">screen_capture_audio.py</code>（macOS）和 <code translate="no">process_loopback_audio.py</code>（Windows）</td><td>随录制开始、只录音频的流，包含电脑播放的全部声音</td></tr>
 <tr><th scope="row">语音</th><td><code translate="no">speech</code> 宿主调用 → <code translate="no">openprogram/runtime/speech_link.py</code> → <code translate="no">openprogram/interfaces/speech/</code></td><td><code translate="no">transcribe_file</code> 用“设置 → 语音”里的引擎；<code translate="no">diarize</code> 处理一整条轨</td></tr>
 <tr><th scope="row">摘要</th><td><code translate="no">conversation</code> 宿主调用 → <code translate="no">owner_turn.py</code></td><td>在应用打开的对话里跑一轮不带工具的 owner turn</td></tr>
 </tbody>
@@ -63,7 +63,7 @@
 <tr><th scope="row"><code translate="no">storage.files</code></th><td><code translate="no">context.files</code>：实例自己的目录，位于 <code translate="no">programs/.runtime/files/&lt;instance&gt;/</code>。宿主调用只接受相对它的路径，越界即拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">speech</code></th><td><code translate="no">context.transcribe(path, language=)</code>、<code translate="no">context.diarize(chunks)</code>、<code translate="no">context.speech_readiness()</code>。需要 <code translate="no">storage.files</code>。</td></tr>
 <tr><th scope="row"><code translate="no">conversation</code></th><td><code translate="no">context.open_conversation(title)</code> 和 <code translate="no">context.converse(session_id, text)</code>（一轮 owner turn，不带工具，只能用于它自己打开的对话）；窗口的 <code translate="no">conversations.show(id)</code></td></tr>
-<tr><th scope="row"><code translate="no">audio.record</code></th><td>窗口的 <code translate="no">audio.start({key, tracks, max_seconds})</code>、<code translate="no">stop()</code>、<code translate="no">status()</code> 和 <code translate="no">audio</code> 事件。清单写明 <code translate="no">recording.ingest</code> 和可选的 <code translate="no">recording.finish</code>。需要 <code translate="no">storage.files</code>。</td></tr>
+<tr><th scope="row"><code translate="no">audio.record</code></th><td>窗口的 <code translate="no">audio.start({key, tracks, max_seconds, program})</code>、<code translate="no">stop()</code>、<code translate="no">status()</code>、<code translate="no">programs()</code> 和 <code translate="no">audio</code> 事件。清单写明 <code translate="no">recording.ingest</code> 和可选的 <code translate="no">recording.finish</code>。需要 <code translate="no">storage.files</code>。</td></tr>
 </tbody>
 </table>
 <ul>
@@ -88,14 +88,18 @@
 <li>带 <code translate="no">system</code> 轨的 <code translate="no">audio.start</code> 在 <code translate="no">Recording.begin</code> 里开始采集。<code translate="no">ScreenCaptureSource</code> 读取可共享内容，为第一块显示器构造 <code translate="no">SCContentFilter.initWithDisplay_excludingWindows_(display, [])</code>，不排除任何窗口。</li>
 <li><code translate="no">screen_capture_audio.open_audio</code> 打开流：<code translate="no">capturesAudio</code>、16 kHz、单声道、<code translate="no">excludesCurrentProcessAudio</code>、每秒一帧 2×2、不接屏幕输出。电脑操作的按应用录制（<code translate="no">desktop/cross_platform/audio.py</code>）共用这个模块，只有过滤器不同。</li>
 <li>macOS 首次会询问“屏幕与系统音频录制”。worker 运行在 App 的运行时包内（<code translate="no">openprogram/host/system_access</code> 的 <code translate="no">screen_recording</code> 能力），所以提示和系统设置里的条目显示 App 的名字。ScreenCaptureKit 音频不需要其他声明。</li>
-<li><code translate="no">SystemAudio</code> 不依赖 ScreenCaptureKit。来源推入 float32 缓冲，按采样数切成 30 秒一段。每段的 <code translate="no">t_ms</code> 是第一个采样的会议时钟：起始缓冲的到达时间减去它的剩余长度。</li>
+<li>在 Windows 上，<code translate="no">ProcessLoopbackSource</code> 以“排除一个进程树”的模式打开 WASAPI 进程回环，给出一个没有进程使用的 id，因此能录到所有输出设备上每个程序的声音。没有声音时它交付静音，分段仍与时钟对齐；不需要权限。电脑操作的按应用录制（<code translate="no">desktop/windows/audio.py</code>）共用 <code translate="no">process_loopback_audio.py</code>，使用只包含一个进程树的模式。</li>
+<li>带 <code translate="no">program</code> 时也使用该模式。<code translate="no">openprogram/host/_platform/playing_programs.py</code> 读取每个输出设备的音频会话，并追溯到所属程序的第一个进程，因此浏览器的音频服务和 Teams 的 WebView2 都归到上层的程序。</li>
+<li>程序的 id 由进程 id 和启动时间组成；该进程已不在运行时，录制给出原因 <code translate="no">program</code>，绝不改录整台电脑。状态中的 <code translate="no">system_audio_program_ended</code> 说明程序已关闭。</li>
+<li>macOS 没有这个列表：<code translate="no">programs()</code> 回答 <code translate="no">available: false</code>，并在 <code translate="no">computer</code> 中说明能否录制所有程序的声音。窗口会说明属于哪种情况。</li>
+<li><code translate="no">SystemAudio</code> 不依赖这两者。来源推入 float32 缓冲，按采样数切成 30 秒一段。每段的 <code translate="no">t_ms</code> 是第一个采样的会议时钟：起始缓冲的到达时间减去它的剩余长度。</li>
 <li>独立线程把每段转成 16 位 WAV，调用 <code translate="no">Recording.take("system", seq, t_ms, wav, "wav")</code>，即麦克风上传使用的入口。</li>
 <li><code translate="no">Recording.stop</code> 在仍处于 <code translate="no">recording</code> 时停止流并写出最后不完整的一段。取消（应用被停用）则丢弃它。</li>
 </ul>
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">system_audio_reason</code></th><th scope="col">情况</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">unsupported</code></th><td>不是 macOS，或 PyObjC 的 ScreenCaptureKit 无法导入</td></tr>
+<tr><th scope="row"><code translate="no">unsupported</code></th><td>其他系统、2004 之前的 Windows，或 PyObjC 的 ScreenCaptureKit 无法导入</td></tr>
 <tr><th scope="row"><code translate="no">permission</code></th><td>ScreenCaptureKit 拒绝（错误 -3801 “declined TCCs”），或 <code translate="no">CGPreflightScreenCaptureAccess</code> 报告未授权</td></tr>
 <tr><th scope="row"><code translate="no">error</code></th><td>其他情况；文字在 <code translate="no">system_audio_message</code></td></tr>
 </tbody>
@@ -130,7 +134,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">阶段</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">转换</th><td><code translate="no">ffmpeg</code>，依次在 <code translate="no">PATH</code>、<code translate="no">/opt/homebrew/bin</code>、<code translate="no">/usr/local/bin</code>、<code translate="no">/usr/bin</code> 查找，格式从数据读取。已符合要求的 WAV 直接使用。没有 ffmpeg 时 <code translate="no">readiness</code> 给出安装提示，窗口禁用开始。</td></tr>
+<tr><th scope="row">转换</th><td><code translate="no">ffmpeg</code>，依次在 <code translate="no">PATH</code>、<code translate="no">/opt/homebrew/bin</code>、<code translate="no">/usr/local/bin</code>、<code translate="no">/usr/bin</code> 查找，格式从数据读取。已符合要求的 WAV 直接使用。没有 ffmpeg 时，<code translate="no">audio.start</code> 的回答带 <code translate="no">microphone_format</code> <code translate="no">wav</code>，App 的页面自行解码麦克风的每一段，以 16 kHz 单声道 WAV 上传。</td></tr>
 <tr><th scope="row">跳过静音</th><td>Whisper 会为静音编造文字。</td></tr>
 <tr><th scope="row">转写</th><td><code translate="no">context.transcribe(path, language=)</code> → <code translate="no">speech_link.transcribe_file</code>：转换、跳过静音、<code translate="no">transcribe_segments</code>。不给时间片段的链路退回 <code translate="no">transcribe</code>，得到一个片段。</td></tr>
 <tr><th scope="row">语言</th><td>用会议的语言，绝不用“设置 → 语音”的：强加语音输入语言会让 Whisper 编造文字。<code translate="no">start</code> 操作接受可选的 ISO <code translate="no">language</code>，存入条目。窗口发送会议名旁选择的语言，“自动检测”则不发。空表示检测：whisper.cpp <code translate="no">-l auto</code>，OpenAI 和 Groq 不带 <code translate="no">language</code> 字段。</td></tr>

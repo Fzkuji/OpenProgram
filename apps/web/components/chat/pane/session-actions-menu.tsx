@@ -2,7 +2,7 @@
 
 /**
  * The open conversation's actions menu: how it is shown, rename, pin, copy
- * its link or the whole conversation, archive, delete. The chat pane's `…`
+ * its link or the whole conversation, share, export, archive, delete. The chat pane's `…`
  * (view-controls.tsx) and, on a phone, the navigation bar's title
  * (components/layout/phone-title-menu.tsx) open it; the phone puts its own
  * rows first through `leading`.
@@ -12,6 +12,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { copyConversation } from "@/lib/chat/copy-conversation";
+import { exportConversation } from "@/lib/chat/export-conversation";
+import { openShareDialog } from "@/lib/share/share-dialog-state";
+import { saveAsRoutine } from "@/lib/routines/menu-actions";
 import { copyText } from "@/lib/clipboard";
 import {
   DropdownMenu,
@@ -24,13 +27,20 @@ import { GROUP_LABEL, MENU_ITEM_STATES, MENU_PANEL, MENU_SEPARATOR, itemCls } fr
 import { HoverTip } from "@/components/ui/tooltip";
 import { MenuRow, type MenuGlyph } from "@/components/ui/menu/menu-parts";
 import { cn } from "@/lib/utils";
+import { navigate } from "@/lib/nav/navigate";
+import { reportPath, useSessionResearch } from "@/lib/research/session-research";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RenameDialog } from "@/components/chat/pane/rename-dialog";
 import { useTranslation } from "@/lib/i18n";
+import { useContinueElsewhere } from "@/lib/own-computers/use-continue-elsewhere";
+import { setSimpleView } from "@/lib/interface-view/save";
+import { useSimpleView } from "@/lib/interface-view/store";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
+import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { deleteSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
+import { ExportSubmenu } from "@/components/sidebar/sessions/conv-menu";
 import { wsSend } from "@/components/sidebar/sessions/helpers";
 import { showToast } from "@/lib/format-utils/toast";
 import {
@@ -151,11 +161,13 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
 
   // The letters on the rows work while the menu is open, as in the
   // sidebar's chat menu (conv-menu.tsx). A modifier leaves the key alone.
-  const actions: Record<"r" | "p" | "c" | "a" | "d", () => void> = {
-    r: () => ask("rename"),
-    p: () => setFlags({ pinned: !conv?.pinned }),
+  const actions: Record<"r" | "p" | "c" | "s" | "a" | "d", () => void> = {
+    // No list has a private chat: it has no name, pin or archive.
+    r: () => { if (!conv?.private) ask("rename"); },
+    p: () => { if (!conv?.private) setFlags({ pinned: !conv?.pinned }); },
     c: copyLink,
-    a: () => setFlags({ archived: !conv?.archived }),
+    s: () => { if (sessionId && !conv?.private) openShareDialog({ kind: "conversation", sessionId }); },
+    a: () => { if (!conv?.private) setFlags({ archived: !conv?.archived }); },
     d: () => ask("delete"),
   };
   const dialogs = (
@@ -214,7 +226,11 @@ export function SessionActionsMenu({
 }) {
   const { t, text } = useTranslation();
   const { sessionId, conv, saved, transcriptView, defaultView, actions, dialogs } = useSessionActions(undefined, forSessionId);
+  const research = useSessionResearch(sessionId);
+  const smallWindow = useSmallWindowAction();
+  const elsewhere = useContinueElsewhere(sessionId, conv);
   const [menuOpen, setMenuOpen] = useState(false);
+  const simple = useSimpleView();
 
   function onMenuKey(e: React.KeyboardEvent<HTMLDivElement>) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -239,6 +255,14 @@ export function SessionActionsMenu({
             <DropdownMenuContent align={align} className={MENU_PANEL} onKeyDown={onMenuKey}>
               {leading}
               {leading ? <DropdownMenuSeparator className={MENU_SEPARATOR} /> : null}
+              {simple ? (
+                <DropdownMenuItem
+                  className={cn(itemCls(false), MENU_ITEM_STATES)}
+                  onSelect={() => { void setSimpleView(false); }}
+                >
+                  <MenuRow glyph="document-text" label={text("Show all details (full view)", "显示全部细节（完整视图）")} />
+                </DropdownMenuItem>
+              ) : (<>
               <div className={GROUP_LABEL}>{text("View", "显示方式")}</div>
               {([
                 ["normal", "chat-round-line", text("Normal", "普通")],
@@ -262,7 +286,14 @@ export function SessionActionsMenu({
                 <MenuRow glyph="check-circle" label={text("Use this view by default", "设为默认显示方式")} />
               </DropdownMenuItem>
               )}
+              </>)}
               <DropdownMenuSeparator className={MENU_SEPARATOR} />
+              {smallWindow ? (
+                <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => smallWindow.run(sessionId)}>
+                  <MenuRow glyph={smallWindow.small ? "window-frame" : "pip-2"} label={smallWindow.label} keys="tabs.smallWindow" />
+                </DropdownMenuItem>
+              ) : null}
+              {conv?.private ? null : (<>
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.r}>
                 <MenuRow glyph="pen" label={t("sidebar.rename")} keys={{ key: "R" }} />
               </DropdownMenuItem>
@@ -275,6 +306,7 @@ export function SessionActionsMenu({
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.p}>
                 <MenuRow glyph="pin" label={conv?.pinned ? t("sidebar.unpin") : t("sidebar.pin")} keys={{ key: "P" }} />
               </DropdownMenuItem>
+              </>)}
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.c}>
                 <MenuRow glyph="link" label={t("sidebar.copy_link")} keys={{ key: "C" }} />
               </DropdownMenuItem>
@@ -284,9 +316,33 @@ export function SessionActionsMenu({
               >
                 <MenuRow glyph="copy" label={text("Copy conversation", "复制会话")} />
               </DropdownMenuItem>
+              {conv?.private ? null : (<>
+              <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.s}>
+                <MenuRow glyph="square-share-line" label={t("sidebar.share")} keys={{ key: "S" }} />
+              </DropdownMenuItem>
+              <ExportSubmenu onExport={(format) => { if (sessionId) exportConversation(sessionId, format); }} />
+              </>)}
+              {research && sessionId ? (
+                <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={() => navigate(reportPath(sessionId, research.id))}>
+                  <MenuRow glyph="book-2" label={research.report ? text("Research report", "研究报告") : text("Research", "研究")} />
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem
+                className={cn(itemCls(false), MENU_ITEM_STATES)}
+                onSelect={() => { if (sessionId) saveAsRoutine(sessionId); }}
+              >
+                <MenuRow glyph="restart" label={t("sidebar.save_routine")} />
+              </DropdownMenuItem>
+              {elsewhere ? (
+              <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={elsewhere.run}>
+                <MenuRow glyph="monitor" label={elsewhere.label} />
+              </DropdownMenuItem>
+              ) : null}
+              {conv?.private ? null : (
               <DropdownMenuItem className={cn(itemCls(false), MENU_ITEM_STATES)} onSelect={actions.a}>
                 <MenuRow glyph={conv?.archived ? "archive-up" : "archive"} label={conv?.archived ? t("sidebar.unarchive") : t("sidebar.archive")} keys={{ key: "A" }} />
               </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator className={MENU_SEPARATOR} />
               <DropdownMenuItem
                 className={cn(itemCls(false, true), MENU_ITEM_STATES, "data-[highlighted]:bg-[color-mix(in_srgb,var(--accent-red)_15%,transparent)] data-[highlighted]:text-accent-red")}

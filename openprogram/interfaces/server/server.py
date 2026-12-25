@@ -488,7 +488,7 @@ import openprogram.interfaces.speech  # noqa: E402,F401
 
 _FILE_REQUEST_ACTIONS = frozenset({
     "project_file_tree", "project_file_search", "project_file_read",
-    "project_file_info", "project_folder_size",
+    "project_text_search", "project_file_info", "project_folder_size",
     "project_file_operation_status",
     "project_file_write", "project_file_create", "project_file_rename",
     "project_file_copy", "project_file_delete", "project_file_reveal",
@@ -761,6 +761,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from contextlib import asynccontextmanager
 
     from fastapi import FastAPI
+
+    from openprogram.host._platform.language import use_for_process
+
+    # A Worker started from a terminal serves everybody: each request says its own language.
+    use_for_process("")
 
     async def _capture_loop():
         global _loop
@@ -1297,8 +1302,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 await asyncio.to_thread(_login_dirs)
             except Exception:  # noqa: BLE001 - best-effort warm-up
                 logger.debug("claude_code login_dirs warm-up failed", exc_info=True)
-            from openprogram.runtime.harnesses.models import warm_all
-            warm_all()
+            try:
+                from openprogram.runtime.harnesses.models import take_up_kept
+                await asyncio.to_thread(take_up_kept)
+            except Exception:  # noqa: BLE001 - the first list of agents reads them
+                logger.debug("kept agent readings not taken up", exc_info=True)
             from openprogram.interfaces.server.optional_features import update_outdated_later
             update_outdated_later()
 
@@ -1318,20 +1326,55 @@ def create_app(*, owner_auth=None, port: int = 18100):
             def load():
                 from openprogram.interfaces.server import lan_listener, wsl_listener
                 from openprogram.interfaces.server.remote_machines.links import run_remote_machines
-                return lan_listener, wsl_listener, run_remote_machines
+                from openprogram.interfaces.server.routes.identity.remote_access import follow_ways
+                from openprogram.state.paths import get_state_dir
+                share_listener = None
+                if (get_state_dir() / "shares" / "shares.json").is_file():
+                    from openprogram.interfaces.server import share_listener
+                go_on = None
+                arriving = get_state_dir() / "own-computers" / "arriving"
+                if arriving.is_dir() and any(arriving.iterdir()):
+                    from openprogram.operations.own_computers.arrivals import go_on
+                return lan_listener, wsl_listener, run_remote_machines, follow_ways, share_listener, go_on
 
-            lan_listener, wsl_listener, run_remote_machines = await asyncio.to_thread(load)
+            lan_listener, wsl_listener, run_remote_machines, follow_ways, share_listener, go_on = (
+                await asyncio.to_thread(load))
             if checkpoint_stop.is_set():
                 return
+            if _app.state.owner_auth is not None:
+                await _start_my_devices()
             bg_tasks.append(asyncio.create_task(run_remote_machines(checkpoint_stop)))
             started_listeners["lan"] = lan_listener
-            if _app.state.owner_auth is not None and lan_listener.configured():
+            if share_listener is not None:
+                # Shared links open again after a restart.
                 from openprogram.host._platform.asyncio import run_in_background
-                run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
+                run_in_background(share_listener.apply(port), what="opening the shared links")
+            if go_on is not None:
+                # A conversation from another computer that was being put together when the last Worker ended.
+                from openprogram.host._platform.asyncio import run_in_background
+
+                async def complete_moved_conversations() -> None:
+                    await asyncio.to_thread(go_on)
+
+                run_in_background(complete_moved_conversations(), what="completing a moved conversation")
             started_listeners["wsl"] = wsl_listener
             if _app.state.owner_auth is not None:
                 # WSL distros under NAT reach the gateway at Windows' address on the WSL network
                 wsl_listener.start(_app.state.owner_auth, _app)
+                bg_tasks.append(asyncio.create_task(follow_ways(_app, checkpoint_stop)))
+
+        async def _start_my_devices() -> None:
+            """Exchange the list of the owner's devices with them, and tell them this computer's addresses."""
+            def load():
+                from openprogram.interfaces.server import my_devices_exchange
+                return my_devices_exchange
+
+            try:
+                exchange = await asyncio.to_thread(load)
+                exchange.start(_app)
+                _app.state.ways_changed = exchange.ways_changed
+            except Exception:  # noqa: BLE001 - this computer is still to be reached without it
+                logger.exception("could not start the exchange with the owner's other devices")
 
         def _background_loops() -> list[Any]:
             """The loops no request waits for; each call starts one."""
@@ -1339,7 +1382,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
             from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
             from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_external_changes
+            from openprogram.runtime.conversation.limit_continuation import run_limit_continuations
             from openprogram.runtime.conversation.process_notices import run_exit_notices
+            from openprogram.interfaces.server.server_runtime import private_chats
             from openprogram.runtime.harnesses import archive_sync
             from openprogram.runtime.jobs.notices import run_job_notices
             from openprogram.state.memory.checkpoints import run_checkpoints
@@ -1362,8 +1407,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 _broadcast(json.dumps({"type": "projects_changed", "data": {}}))
 
             return [
+                # First: the loops below start turns, and none starts in a private chat of an earlier Worker.
+                lambda: follow("private-chats", private_chats.run(checkpoint_stop)),
                 lambda: follow("process-exit-notices", run_exit_notices(checkpoint_stop)),
                 lambda: follow("job-notices", run_job_notices(checkpoint_stop)),
+                lambda: follow("limit-continuations", run_limit_continuations(checkpoint_stop)),
                 lambda: follow("memory-checkpoints", run_checkpoints(checkpoint_stop)),
                 lambda: follow("project-discovery", run_discovery(checkpoint_stop, projects_changed)),
                 lambda: follow("frontend-watch", watch_frontend(
@@ -1410,6 +1458,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     await lan_listener.stop(_app.state.owner_auth)
                 if wsl_listener is not None:
                     await wsl_listener.stop(_app.state.owner_auth)
+            share_listener = sys.modules.get("openprogram.interfaces.server.share_listener")
+            if share_listener is not None:
+                await share_listener.stop()
             lag_watch.stop()
             collection_watch.stop()
             if full_collections is not None:
@@ -1507,9 +1558,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
         office=office_editor,
     )
     # Replies over 100 ms go to the local performance log and Prometheus HTTP metrics.
+    from openprogram.interfaces.server.client_language import ClientLanguageMiddleware
     from openprogram.interfaces.server.server_runtime.slow_replies import SlowReplyMiddleware
     from openprogram.interfaces.server.routes.settings.system import InflightDrainMiddleware, get_drain_state
 
+    app.add_middleware(ClientLanguageMiddleware)
     app.add_middleware(SlowReplyMiddleware)
     app.add_middleware(InflightDrainMiddleware, drain_state=get_drain_state())
 
@@ -1557,13 +1610,18 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     # GET /files/raw — raw project-file bytes (images / downloads) for the
     # files panel. Same _resolve guard as the project_file_* WS actions.
+    from fastapi import Depends, Header
     from fastapi.responses import FileResponse, Response as _PlainResponse
+    from openprogram.interfaces.server.routes.files.limited_callers import refuse_outside_projects
 
-    @app.get("/files/raw")
-    async def _files_raw(project_id: str = "", path: str = ""):
+    @app.get("/files/raw", dependencies=[Depends(refuse_outside_projects)])
+    async def _files_raw(project_id: str = "", path: str = "", asked_range: str = Header("", alias="Range")):
         import mimetypes
         from openprogram.host._platform.filesystem import filesystem_path
-        from openprogram.interfaces.server.websocket_actions.files import _resolve
+        from openprogram.interfaces.server.websocket_actions.files import _resolve, remote
+        there = await asyncio.to_thread(remote.target, project_id)
+        if there is not None:
+            return await asyncio.to_thread(remote.raw_response, there, path, asked_range)
         # In a thread: a project whose folder is gone waits for a search of the disk.
         target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:
@@ -1650,6 +1708,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_workdir.register(app)
     from openprogram.interfaces.server.routes import projects as _routes_projects
     _routes_projects.register(app)
+    from openprogram.interfaces.server.routes import project_board as _routes_project_board
+    _routes_project_board.register(app)
+    from openprogram.interfaces.server.routes import project_folder as _routes_project_folder
+    _routes_project_folder.register(app)
 
     # @file mention support — composer search + single-file read.
     from openprogram.interfaces.server.routes.files import file_search as _routes_file_search
@@ -1672,6 +1734,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_speculative.register(app)
     from openprogram.interfaces.server.routes.execution import sandbox_preview as _routes_sandbox_preview
     _routes_sandbox_preview.register(app)
+    from openprogram.interfaces.server.routes.execution import web_preview as _routes_web_preview
+    _routes_web_preview.register(app)
     from openprogram.interfaces.server.routes.execution import sandboxes as _routes_sandboxes
     _routes_sandboxes.register(app)
     from openprogram.interfaces.server.routes.execution import visual_sessions as _routes_visual_sessions
@@ -1694,6 +1758,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Durable Goal projection and pause/edit/resume/cancel actions.
     from openprogram.interfaces.server.routes.execution import goal as _routes_goal
     _routes_goal.register(app)
+    from openprogram.interfaces.server.routes.execution import research as _routes_research
+    _routes_research.register(app)
+    # The continuation a usage limit's reset starts: read, cancel, continue.
+    from openprogram.interfaces.server.routes.execution import limit_continuation as _routes_limit_continuation
+    _routes_limit_continuation.register(app)
 
     # Pending user-input questions list/reply/reject — routes.questions
     # (REST parity for runtime.ask; WS is the live path). Reconnect recovery.
@@ -1751,9 +1820,37 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.settings import voice as _routes_voice
     _routes_voice.register(app)
 
+    # Settings > Backup, and the diagnostic file of a problem report.
+    from openprogram.interfaces.server.routes.settings import backups as _routes_backups
+    _routes_backups.register(app)
+    from openprogram.interfaces.server.routes.settings import storage as _routes_storage
+    _routes_storage.register(app)
+    from openprogram.interfaces.server.routes.settings import project_snapshots as _routes_project_snapshots
+    _routes_project_snapshots.register(app)
+
+    # Settings > Import: the setup of other agents on this computer.
+    from openprogram.interfaces.server.routes.settings import app_import as _routes_app_import
+    _routes_app_import.register(app)
+
+    # Settings > Devices: the same setup on the person's computers, and conversations that move between them.
+    from openprogram.interfaces.server.routes.identity import own_computers as _routes_own_computers
+    _routes_own_computers.register(app)
+
+    # Secrets hidden from model providers: the chat's list, Settings > Model Services > Behavior.
+    from openprogram.interfaces.server.routes.settings import request_redaction as _routes_request_redaction
+    _routes_request_redaction.register(app)
+
+    # GitLab servers and the sign-in at each: Settings > General > Git hosting, the merge request window.
+    from openprogram.interfaces.server.routes.settings import git_hosting as _routes_git_hosting
+    _routes_git_hosting.register(app)
+
     # Keyboard shortcuts: the keybindings.json the terminal UI reads too.
     from openprogram.interfaces.server.routes.settings import keybindings as _routes_keybindings
     _routes_keybindings.register(app)
+
+    # The names a window covers while personal information is hidden (interface.hide_personal).
+    from openprogram.interfaces.server.routes.settings import interface_view as _routes_interface_view
+    _routes_interface_view.register(app)
 
     # Recording a demonstration: start, stop, narration and screenshots.
     from openprogram.interfaces.server.routes.execution import recordings as _routes_recordings
@@ -1766,6 +1863,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # The App's screenshot tool: windows to snap to, and text read off a selection.
     from openprogram.interfaces.server.routes import screenshot as _routes_screenshot
     _routes_screenshot.register(app)
+
+    # Dictation in any program: where the cursor is, the text written there, the selection rewritten.
+    from openprogram.interfaces.server.routes import dictation as _routes_dictation
+    _routes_dictation.register(app)
+
+    # The App's toolbar for text selected in any program: waits for a selection, translates and explains it.
+    from openprogram.interfaces.server.routes import selection as _routes_selection
+    _routes_selection.register(app)
 
     # Streamable HTTP MCP server transport (POST/GET/DELETE /v1/mcp, /api/mcp/http),
     # OAuth 2.1 PRM/AS/DCR/PKCE endpoints, and A2A v0.3/v1.0 agent federation routes.
@@ -1829,7 +1934,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     from openprogram.interfaces.server.routes.execution import session_agent as _routes_session_agent
     _routes_session_agent.register(app)
 
-    # /api/sessions/{id}/export — download a session as Markdown / HTML
+    # Links that open a copy of a conversation or a page: the owner's calls (share_app.py is the visitor's side).
+    from openprogram.interfaces.server.routes.files import shares as _routes_shares
+    _routes_shares.register(app)
+    # /api/sessions/{id}/export — download a session as Markdown, HTML or PDF
     from openprogram.interfaces.server.routes.files import export as _routes_export
     _routes_export.register(app)
 
@@ -1855,6 +1963,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /api/skills/* — Skills management
     from openprogram.interfaces.server.routes.catalog import skills as _routes_skills
     _routes_skills.register(app)
+
+    # /api/routines/* — saved routines: run, change, schedule, share
+    from openprogram.interfaces.server.routes.catalog import routines as _routes_routines
+    _routes_routines.register(app)
+
+    # /api/knowledge/* — knowledge collections: their sources, updates, search and use
+    from openprogram.interfaces.server.routes.catalog import knowledge as _routes_knowledge
+    _routes_knowledge.register(app)
 
     # /api/playbooks/* — Distilled procedural playbooks & telemetry (Wave 22B)
     from openprogram.interfaces.server.routes.catalog import playbooks as _routes_playbooks

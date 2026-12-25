@@ -34,7 +34,8 @@ def _snapshot(root):
         "bytes": {
             path.relative_to(root).as_posix(): path.read_bytes()
             for path in root.rglob("*")
-            if path.is_file() and ".git" not in path.relative_to(root).parts
+            # Windows lets nobody read the lock file while the write holds it.
+            if path.is_file() and ".git" not in path.relative_to(root).parts and path.name != "write.lock"
         },
         "revision": workspace_revision(root),
         "git_head": subprocess.check_output(
@@ -147,7 +148,7 @@ def test_staged_edit_trusted_callback_runs_before_install(owned_memory, callback
         root, lambda stage: (stage / "topics/note.md").write_text(NOTE.replace("keeping", "updating")),
         before_install=before_install,
     )
-    assert calls == [before]
+    assert calls == [before], _message
     assert ok is not callback_fails
     if callback_fails:
         assert _snapshot(root) == before

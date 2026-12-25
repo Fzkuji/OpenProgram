@@ -132,6 +132,16 @@ def create_runtime(provider: str = None, model: str = None, **kwargs):
     ):
         model = model[len(provider) + 1:]
 
+    from openprogram.models.auto_ref import AUTO_PAIR
+    if (provider, model) == AUTO_PAIR:
+        # An Agent or a default set to Auto, for work with no message to choose by.
+        if runtime_snapshot.mode == "replay":
+            model = None
+        else:
+            from openprogram.models.listing.auto_model import choose
+            picked = choose(record=False)
+            provider, model = picked.provider, picked.id
+
     if runtime_snapshot.mode == "replay":
         if not provider or provider == "auto":
             configured = _registry._load_provider_config()

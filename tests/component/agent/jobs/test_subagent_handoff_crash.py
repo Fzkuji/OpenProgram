@@ -16,16 +16,14 @@ Windows, in the order a request crosses them:
 """
 from __future__ import annotations
 
-import multiprocessing
-import os
 import threading
-import traceback
 from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
 
 from tests.component.runtime.test_always_on_crash_matrix import _KILLED, _die_after, _die_before
+from tests.support import worker_process
 from tests.support.waiting import wait_until
 
 _NEVER_KILLED_S = 20
@@ -39,23 +37,12 @@ def world(tmp_path, monkeypatch):
     from openprogram.state.store.session.session_store import SessionStore
     import openprogram.state.paths as paths
 
-    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
-    root = tmp_path / "sessions-git"
-    runs = tmp_path / "runs.log"
-    store = SessionStore(root)
-    store.create_session("p1", "main", title="parent")
-    for message in (
-        {"id": "u1", "role": "user", "content": "hi", "timestamp": 0, "predecessor": None},
-        {"id": "a1", "role": "assistant", "content": "ok", "timestamp": 0, "predecessor": "u1"},
-    ):
-        store.append_message("p1", message)
-    store.create_session("p2", "main", title="other")
-    for message in (
-        {"id": "u9", "role": "user", "content": "x", "timestamp": 0, "predecessor": None},
-        {"id": "a9", "role": "assistant", "content": "y", "timestamp": 0, "predecessor": "u9"},
-    ):
-        store.append_message("p2", message)
-    store.close()
+    folder = worker_process.folder(tmp_path)
+    monkeypatch.setattr(paths, "get_state_dir", lambda: folder / "state")
+    root = folder / "sessions-git"
+    runs = folder / "runs.log"
+    if not worker_process.is_copy():
+        _two_conversations(SessionStore(root))
 
     def model_turn(*, request, cancel_event, **_kwargs):
         from openprogram.runtime.conversation.peer_agents.sub_agent_run import AgentTurnResult
@@ -75,6 +62,22 @@ def world(tmp_path, monkeypatch):
     finally:
         run_control_binding._current_session_id.reset(sid_token)
         store_mod._current_turn_id.reset(turn_token)
+
+
+def _two_conversations(store) -> None:
+    store.create_session("p1", "main", title="parent")
+    for message in (
+        {"id": "u1", "role": "user", "content": "hi", "timestamp": 0, "predecessor": None},
+        {"id": "a1", "role": "assistant", "content": "ok", "timestamp": 0, "predecessor": "u1"},
+    ):
+        store.append_message("p1", message)
+    store.create_session("p2", "main", title="other")
+    for message in (
+        {"id": "u9", "role": "user", "content": "x", "timestamp": 0, "predecessor": None},
+        {"id": "a9", "role": "assistant", "content": "y", "timestamp": 0, "predecessor": "u9"},
+    ):
+        store.append_message("p2", message)
+    store.close()
 
 
 def _open(world, *, busy: bool) -> Any:
@@ -99,40 +102,6 @@ def _open(world, *, busy: bool) -> Any:
     return store
 
 
-def _in_a_process(body: Callable[[], Any]) -> SimpleNamespace:
-    """Run ``body`` in its own process. Returns its exit code and answer."""
-    context = multiprocessing.get_context("fork")
-    receive, send = context.Pipe(duplex=False)
-
-    def run() -> None:
-        from openprogram.host.worker.lock import WorkerLock
-
-        try:
-            lock = WorkerLock()  # held, like a Worker's, until the process ends
-            assert lock.try_acquire(), "the previous Worker still holds the lock"
-            send.send({"answer": body()})
-        except BaseException:  # noqa: BLE001 - the parent shows this process's failure
-            send.send({"error": traceback.format_exc()})
-        finally:
-            send.close()
-        os._exit(0)
-
-    process = context.Process(target=run)
-    process.start()
-    send.close()
-    process.join(90)
-    if process.is_alive():
-        process.kill()
-        process.join(10)
-        raise AssertionError("the process never finished")
-    try:
-        message = receive.recv() if receive.poll(0) else {}
-    except EOFError:  # killed before it could answer
-        message = {}
-    assert "error" not in message, message.get("error")
-    return SimpleNamespace(exit_code=process.exitcode, answer=message.get("answer"))
-
-
 def _dies(world, act: Callable[[], Any], *, busy: bool = True) -> None:
     def body() -> None:
         _open(world, busy=busy)
@@ -140,7 +109,7 @@ def _dies(world, act: Callable[[], Any], *, busy: bool = True) -> None:
         import time
         time.sleep(_NEVER_KILLED_S)
 
-    assert _in_a_process(body).exit_code == _KILLED
+    assert worker_process.run(body).exit_code == _KILLED
 
 
 def _next_worker(world, session_id: str, *, busy: bool = False,
@@ -180,7 +149,7 @@ def _next_worker(world, session_id: str, *, busy: bool = False,
             "runs": len(world.runs.read_text().splitlines()) if world.runs.exists() else 0,
         }
 
-    return _in_a_process(body).answer
+    return worker_process.run(body).answer
 
 
 def _dispatch_to_busy() -> None:
@@ -343,7 +312,7 @@ def test_a_waited_spawn_answered_in_time_sends_no_notice(world):
                 "notices": notices._load(path)[0] if path.exists() else [],
                 "pending": [job.notice_pending for job in get_runner().list_jobs("p1")]}
 
-    found = _in_a_process(body).answer
+    found = worker_process.run(body).answer
     assert found == {"text": "found it", "notices": [], "pending": [None]}
 
 
@@ -363,7 +332,7 @@ def _card_tool_call_ids(world) -> list:
             if isinstance(attach, dict):
                 out.append(attach.get("tool_call_id"))
         return out
-    return _in_a_process(body).answer
+    return worker_process.run(body).answer
 
 
 def test_a_card_written_by_recovery_keeps_the_calls_tool_call_id(world):

@@ -14,7 +14,7 @@
 <tr><th scope="row"><code translate="no">openprogram plugins update --all</code></th><td>重装 npm 插件，或指定一个名字</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins enable &lt;name&gt;</code>、<code translate="no">disable &lt;name&gt;</code></th><td>开关</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins reload &lt;name&gt;</code></th><td>重读清单和文件</td></tr>
-<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>链接的插件只删链接</td></tr>
+<tr><th scope="row"><code translate="no">openprogram plugins uninstall &lt;name&gt;</code></th><td>同时删除它的信任等级和设置，并把它的数据文件夹移到 <code translate="no">~/.openprogram/plugin-data/.removed/</code>。链接的插件只删链接，不动所链接的文件夹</td></tr>
 <tr><th scope="row"><code translate="no">openprogram plugins inspect</code></th><td>插件可包含什么、所有 hook 事件、什么被拒绝、每项的暴露级别；<code translate="no">--json</code></td></tr>
 </tbody></table>
 <table class="stack fixed">
@@ -38,43 +38,24 @@
 <thead><tr><th scope="col">键</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">skills</code></th><td><code translate="no">SKILL.md</code> 技能目录</td></tr>
-<tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>，或带 front matter 的 <code translate="no">.md</code> 文件目录</td></tr>
-<tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> 列表，或 <code translate="no">.md</code> Agent 目录。创建为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>；禁用时保留，因为删除 Agent 会删除它的会话。</td></tr>
+<tr><th scope="row"><code translate="no">commands</code></th><td><code translate="no">{name: {description, prompt}}</code>，或带 front matter 的 <code translate="no">.md</code> 文件目录。名称与 OpenProgram 自己使用的相同时，命令或技能以 <code translate="no">/&lt;plugin&gt;:&lt;name&gt;</code> 输入</td></tr>
+<tr><th scope="row"><code translate="no">agents</code></th><td><code translate="no">{name, description, prompt, tools}</code> 列表，或 <code translate="no">.md</code> Agent 目录。创建时 id 为 <code translate="no">&lt;plugin&gt;-&lt;name&gt;</code>，名称已被另一个 Agent 使用时也以它为名称；禁用时保留，因为删除 Agent 会删除它的会话。</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td>事件触发的 shell 命令，内联或 <code translate="no">.json</code> 路径</td></tr>
 <tr><th scope="row"><code translate="no">mcpServers</code></th><td>内联 <code translate="no">{name: {command, args, env} | {url}}</code>，或 <code translate="no">.mcp.json</code> 路径。启用期间运行。</td></tr>
 <tr><th scope="row"><code translate="no">providers</code></th><td>子目录各含一个 <code translate="no">provider.json</code> 的目录</td></tr>
 </tbody></table>
+<p>对 Claude Code 或 Codex 格式的插件，清单没有写明的内容在标准位置查找：<code translate="no">skills/</code>、<code translate="no">commands/</code>、<code translate="no">agents/</code>、<code translate="no">hooks/hooks.json</code>、<code translate="no">.mcp.json</code> 和 <code translate="no">.lsp.json</code>。一个键也可以是路径列表。这些应用已安装的插件可以<a href="../reference/session-import.zh.html#setup">导入</a>。</p>
 <p class="note">所有内容通过 <code translate="no">plugin:&lt;name&gt;</code> 拥有的一个上下文挂载，<code translate="no">disable</code> 和 <code translate="no">reload</code> 全部移除。</p>
 <h3>Hook</h3>
 <p>OpenProgram 的形式（与 <code translate="no">config.json</code> 的 <code translate="no">hooks</code> 相同），然后是 Claude Code 的 <code translate="no">hooks/hooks.json</code>：</p>
 <pre translate="no" tabindex="0"><code>{"tool.before": [{"command": "${CLAUDE_PLUGIN_ROOT}/check.sh", "timeout": 30}]}</code></pre>
-<pre translate="no" tabindex="0"><code>{"hooks": {"PreToolUse": [{"matcher": "bash|write", "hooks": [
+<pre translate="no" tabindex="0"><code>{"hooks": {"PreToolUse": [{"matcher": "Bash|Write", "hooks": [
   {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/check.sh"}]}]}}</code></pre>
-<table class="stack fixed">
-<thead><tr><th scope="col">Claude Code</th><th scope="col">OpenProgram</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">PreToolUse</code></th><td><code translate="no">tool.before</code></td></tr>
-<tr><th scope="row"><code translate="no">PostToolUse</code></th><td><code translate="no">tool.after</code></td></tr>
-<tr><th scope="row"><code translate="no">UserPromptSubmit</code></th><td><code translate="no">chat.before_send</code></td></tr>
-<tr><th scope="row"><code translate="no">Stop</code></th><td><code translate="no">turn.stop</code></td></tr>
-<tr><th scope="row"><code translate="no">SessionStart</code></th><td><code translate="no">session.start</code></td></tr>
-</tbody></table>
+<p>两种形式的事件、<code translate="no">matcher</code>、<code translate="no">if</code>、应答和类型见<a href="hooks.zh.html">Hook</a>。插件的 hook 还有以下不同：</p>
 <ul>
-<li><code translate="no">matcher</code> 是对工具名的正则表达式。</li>
-<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录。事件以 JSON 从 stdin 传入命令，命令的环境变量里不含凭据。</li>
-<li><code translate="no">"shell": "powershell"</code> 或 <code translate="no">"args": [...]</code>（不经过 shell）说明命令怎么运行；默认用 bash。<a href="../reference/design/distribution/windows-command-shell.zh.html#hook-shell">钩子用哪种 shell</a>。</li>
-<li>门控事件（<code translate="no">tool.before</code>、<code translate="no">turn.stop</code>）退出码 2 表示拒绝，stderr 是原因；其他退出码放行。</li>
+<li><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 替换为插件目录，<code translate="no">${CLAUDE_PLUGIN_DATA}</code> 替换为插件更新后仍保留的数据文件夹；在 MCP 服务器、命令、Agent 和 skill 里同样有效。</li>
+<li>命令的环境变量里不含凭据，启动文件夹是插件目录；<code translate="no">community</code> 插件的命令从一个空文件夹启动。</li>
 </ul>
-<p>hook 也可以发到一个网址或让模型判断，这里和 <code translate="no">config.json</code> 里都能用：</p>
-<pre translate="no" tabindex="0"><code>{"type": "http", "url": "https://hooks.example/check", "headers": {"Authorization": "Bearer $TOKEN"}}
-{"type": "prompt", "prompt": "Block any command that deletes files outside the project. $ARGUMENTS"}</code></pre>
-<table class="stack fixed">
-<thead><tr><th scope="col">类型</th><th scope="col">门控事件什么时候拒绝</th></tr></thead>
-<tbody>
-<tr><th scope="row"><code translate="no">http</code></th><td>回复是 <code translate="no">{"decision": "block", "reason": …}</code>、Claude Code 的 <code translate="no">permissionDecision: "deny"</code>，或状态码 403。其他事件在后台发送。</td></tr>
-<tr><th scope="row"><code translate="no">prompt</code></th><td>上次用的模型回答 <code translate="no">{"ok": false, "reason": …}</code>。<code translate="no">$ARGUMENTS</code> 是事件的 JSON。只用于门控事件。</td></tr>
-</tbody></table>
-<p class="note">hook 出错、超时或回答看不懂时，操作照常进行。</p>
 <h3 id="what-is-refused">拒绝的内容</h3>
 <p><code translate="no">install</code> 拒绝声明代码的清单，并删除 git 克隆或 npm 包；手放进目录的会列出错误且永不加载。拒绝信息点名键，并让你添加 <code translate="no">application.json</code> 后运行 <code translate="no">openprogram programs install &lt;dir&gt;</code>。</p>
 <ul>

@@ -592,6 +592,8 @@ def validate_tool_arguments(tool: Tool, tool_call: ToolCall) -> dict[str, Any]:
     Returns the validated (and potentially coerced) arguments dict.
     Raises ValueError if validation fails.
     """
+    if tool_call.unreadable is not None:
+        raise ValueError(tool_call.unreadable.reading_error)
     args = tool_call.arguments
     schema = tool.parameters
 

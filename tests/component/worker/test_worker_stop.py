@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.host._platform import stopping
+from openprogram.host._platform.environment import windows_system_environment
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -42,7 +43,7 @@ def test_a_pool_thread_still_running_does_not_hold_the_exit(tmp_path):
     """)
     began = time.monotonic()
     done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
-                          env={"PYTHONPATH": str(ROOT), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+                          env={**windows_system_environment(), "PYTHONPATH": str(ROOT), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
                           timeout=50)
     assert done.returncode == 0, done.stderr[-2000:]
     assert time.monotonic() - began < 20

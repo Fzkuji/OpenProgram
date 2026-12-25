@@ -14,6 +14,7 @@ import sys
 import time
 from typing import Any
 
+from openprogram.host._platform.language import current, speaking, tr
 from openprogram.interfaces.cli import terminal
 
 #: Tools by what a person calls the work; other engines' names are in lower case.
@@ -21,15 +22,20 @@ _KINDS = {
     **dict.fromkeys(("read", "notebookread", "read_file", "view"), "read"),
     **dict.fromkeys(("edit", "multiedit", "str_replace", "write", "apply_patch", "notebookedit"), "edit"),
     **dict.fromkeys(("bash", "shell", "exec_command", "execute_code", "ptc_execute", "run_command"), "run"),
-    **dict.fromkeys(("grep", "glob", "search", "list", "ls", "find"), "look"),
+    **dict.fromkeys(("grep", "glob", "search", "list", "ls", "find", "search_knowledge"), "look"),
     **dict.fromkeys(("web_search", "websearch"), "web"),
     **dict.fromkeys(("web_fetch", "webfetch", "fetch"), "fetch"),
     **dict.fromkeys(("agent", "task"), "agent"),
+    "translate_document": "translate",
 }
 _NOW = {"read": "Reading", "edit": "Editing", "run": "Running", "look": "Searching", "web": "Searching the web for",
-        "fetch": "Fetching", "agent": "Agent:", "other": "Using"}
+        "fetch": "Fetching", "agent": "Agent:", "translate": "Translating", "other": "Using"}
 _DID = {"read": "Read", "edit": "Edited", "run": "Ran", "look": "Searched", "web": "Searched the web for",
-        "fetch": "Fetched", "agent": "Agent:", "other": "Used"}
+        "fetch": "Fetched", "agent": "Agent:", "translate": "Translated", "other": "Used"}
+_NOW_ZH = {"read": "正在读取", "edit": "正在编辑", "run": "正在运行", "look": "正在搜索", "web": "正在搜索网页",
+           "fetch": "正在获取", "agent": "Agent:", "translate": "正在翻译", "other": "正在使用"}
+_DID_ZH = {"read": "已读取", "edit": "已编辑", "run": "已运行", "look": "已搜索", "web": "已搜索网页",
+           "fetch": "已获取", "agent": "Agent:", "translate": "已翻译", "other": "已使用"}
 _STEP_CELLS = 40
 #: Frames that change no line: their work is the answer itself or a plan.
 _PLANS = ("todo", "task_start", "task_step", "task_list")
@@ -64,11 +70,11 @@ def subject(tool: str, args: dict) -> str:
     keys = {"run": ("command", "cmd", "code"), "read": ("file_path", "path", "notebook_path"),
             "edit": ("file_path", "path", "notebook_path"), "look": ("pattern", "query", "path"),
             "web": ("query",), "fetch": ("url",), "agent": ("description", "prompt"),
-            "other": ()}[kind]
+            "translate": ("file_path",), "other": ()}[kind]
     value = next((args[key] for key in keys if isinstance(args.get(key), str) and args[key].strip()), "")
     if kind == "edit" and not value:
         return ", ".join(_short_path(path) for path in _patched(args))
-    if kind in ("read", "edit"):
+    if kind in ("read", "edit", "translate"):
         return _short_path(value) if value else ""
     if kind == "run":
         value = next((line for line in value.splitlines() if line.strip()), "")
@@ -114,7 +120,7 @@ def _tokens(count: int) -> str:
 
 def failure(message: str, *, kind: str | None = None, model: str | None = None) -> tuple[str, str]:
     """What went wrong in one line, and the command that gets past it."""
-    text = next((line.strip() for line in message.removeprefix("[error]").splitlines() if line.strip()), "the turn failed")
+    text = next((line.strip() for line in message.removeprefix("[error]").splitlines() if line.strip()), tr("the turn failed", "这一轮失败了"))
     provider = (model or "").partition("/")[0]
     if kind == "auth":
         return text, f"openprogram providers login {provider}".rstrip()
@@ -126,8 +132,8 @@ def failure(message: str, *, kind: str | None = None, model: str | None = None) 
 def now_text(tool: str, given: Any) -> str:
     """What a running call does: ``Running npm test``, ``Reading src/app.py``."""
     kind, args = kind_of(tool), _arguments({"input": given})
-    about = subject(tool, args) or ("files" if kind == "look" else "")
-    return f"{_NOW[kind]} {tool if kind == 'other' else about}".strip()
+    about = subject(tool, args) or (tr("files", "文件") if kind == "look" else "")
+    return f"{tr(_NOW[kind], _NOW_ZH[kind])} {tool if kind == 'other' else about}".strip()
 
 
 class Progress:
@@ -136,6 +142,8 @@ class Progress:
     def __init__(self, run: Any, *, err: Any = None, out: Any = None, animate: bool | None = None,
                  stream_answer: bool | None = None) -> None:
         self.run = run
+        # An event may come from inside the agent's run, where every text is for the model.
+        self.language = current()
         self.out = sys.stdout if out is None else out
         self.live = terminal.Live(sys.stderr if err is None else err, animate=animate)
         self.pen = self.live.pen
@@ -175,7 +183,7 @@ class Progress:
         if self.reads:
             start, end, count = self.reads
             self.reads = []
-            self._step(self.read_text if count == 1 else f"Read {int(count)} files", end - start)
+            self._step(self.read_text if count == 1 else tr(f"Read {int(count)} files", f"已读取 {int(count)} 个文件"), end - start)
 
     def _end_text(self) -> None:
         """Finish the answer's line before something else is written."""
@@ -194,25 +202,32 @@ class Progress:
     def _now(self) -> None:
         """Say what runs now: the latest call, or that the model thinks."""
         if not self.calls:
-            self.live.show("Thinking", self._plan_note())
+            self.live.show(tr("Thinking", "正在思考"), self._plan_note())
             return
         tool, args, since = next(reversed(self.calls.values()))
         others = len(self.calls) - 1
-        self.live.show(now_text(tool, args), f"and {others} more" if others else self._plan_note(), since=since)
+        self.live.show(now_text(tool, args), tr(f"and {others} more", f"还有 {others} 个") if others else self._plan_note(), since=since)
 
     def _plan_note(self) -> str:
-        return f"step {min(self.plan[0] + 1, self.plan[1])} of {self.plan[1]}" if self.plan else ""
+        if not self.plan:
+            return ""
+        at, count = min(self.plan[0] + 1, self.plan[1]), self.plan[1]
+        return tr(f"step {at} of {count}", f"第 {at} 步，共 {count} 步")
 
     # -- the run --
 
     def start(self, *, project: str = "") -> None:
         detail = " · ".join(part for part in (project, (self.run.model or "").partition("/")[2]) if part)
-        self.live.show("Starting", detail)
+        self.live.show(tr("Starting", "正在启动"), detail)
 
     def event(self, event: dict) -> None:
         """One live event of the turn (a ``stream_event``'s inner payload)."""
         if self.ended or not isinstance(event, dict):
             return
+        with speaking(self.language):
+            self._event(event)
+
+    def _event(self, event: dict) -> None:
         what = event.get("type")
         if what == "text":
             from openprogram.state.messages.reply_text import stream_text
@@ -220,7 +235,7 @@ class Progress:
             self._text(stream_text(event))
         elif what == "thinking":
             if not self.calls:
-                self.live.show("Thinking", self._plan_note())
+                self.live.show(tr("Thinking", "正在思考"), self._plan_note())
         elif what in ("tool_use", "tool_start"):
             self._tool_starts(event)
         elif what in ("tool_result", "tool_end"):
@@ -234,14 +249,14 @@ class Progress:
 
                 self.note(credential_switch_line(switch))
             else:
-                self.live.show("Trying the model again")
+                self.live.show(tr("Trying the model again", "正在重新请求模型"))
 
     def _text(self, text: str) -> None:
         if not text:
             return
         self._flush_reads()
         if not self.streams:
-            self.live.show("Answering")
+            self.live.show(tr("Answering", "正在回答"))
             return
         if not self.answer:
             text = text.lstrip("\n")
@@ -289,12 +304,12 @@ class Progress:
             self._flush_reads()
             self.refused(tool, args)
         elif kind == "read" and not failed:
-            self.read_text = f"Read {subject(tool, args) or 'a file'}"
+            self.read_text = tr(f"Read {subject(tool, args) or 'a file'}", f"已读取 {subject(tool, args) or '一个文件'}")
             self.reads = [self.reads[0], now, self.reads[2] + 1] if self.reads else [since, now, 1]
         else:
             self._flush_reads()
             about = subject(tool, args)
-            text = f"{_DID[kind]} {tool if kind == 'other' else about or 'files'}"
+            text = f"{tr(_DID[kind], _DID_ZH[kind])} {tool if kind == 'other' else about or tr('files', '文件')}"
             if kind == "edit" and not failed:
                 self.files += [path for path in edited_files(tool, args) if path not in self.files]
             self._step(text, now - since, ok=not failed, counts=line_counts(tool, args) if kind == "edit" and not failed else None)
@@ -303,10 +318,10 @@ class Progress:
     def refused(self, tool: str, args: dict) -> None:
         pen = self.pen
         what = " ".join(part for part in ("" if kind_of(tool) == "run" else tool, subject(tool, args)) if part) or tool
-        self.keep(f"{pen.mark('needs_input')} {pen.plain(terminal.clip(f'Not allowed: {what}', pen.width - 3, pen.ellipsis))}")
-        self.keep(f"  {pen.dim('Nobody can answer a question here, so it was refused.')}")
+        self.keep(f"{pen.mark('needs_input')} {pen.plain(terminal.clip(tr(f'Not allowed: {what}', f'不允许：{what}'), pen.width - 3, pen.ellipsis))}")
+        self.keep(f"  {pen.dim(tr('Nobody can answer a question here, so it was refused.', '这里没有人可以回答询问，因此已拒绝。'))}")
         if self.run.permission_mode not in ("auto", "bypass"):
-            self.keep(pen.hint("add --permission-mode auto to allow it"))
+            self.keep(pen.hint(tr("add --permission-mode auto to allow it", "加 --permission-mode auto 可以允许")))
 
     def denials(self, events: list[dict]) -> None:
         """Refused calls the live events did not tell: a rule's, or one of a sub-agent."""
@@ -315,13 +330,13 @@ class Progress:
             if event.get("type") == "permission_denied" and str(data.get("tool_call_id") or "") not in self.denied:
                 args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
                 what = subject(str(data.get("tool") or ""), args)
-                self.keep(f"{self.pen.mark('needs_input')} Not allowed: {data.get('tool')}{' ' + what if what else ''}")
+                self.keep(f"{self.pen.mark('needs_input')} {tr('Not allowed:', '不允许：')} {data.get('tool')}{' ' + what if what else ''}")
 
     def stopping(self) -> None:
         self.calls.clear()
         self._flush_reads()
         self._end_text()
-        self.live.show("Stopping", "Ctrl+C again to leave at once")
+        self.live.show(tr("Stopping", "正在停止"), tr("Ctrl+C again to leave at once", "再按一次 Ctrl+C 立即退出"))
 
     def reply(self, text: str) -> bool:
         """The turn's whole answer. Whether stdout already has it, or the rest
@@ -358,15 +373,15 @@ class Progress:
         if ended == "completed":
             from openprogram.interfaces.cli.commands.conversations.targets import short_id
 
-            facts = [f"Done in {took}"]
+            facts = [tr(f"Done in {took}", f"完成，用时 {took}")]
             if self.files:
-                facts.append(f"{len(self.files)} file{'s' if len(self.files) > 1 else ''} edited")
+                facts.append(tr(f"{len(self.files)} file{'s' if len(self.files) > 1 else ''} edited", f"编辑了 {len(self.files)} 个文件"))
             tokens = self._spent()
             if tokens:
                 facts.append(f"{_tokens(tokens)} tokens")
             if self.answer:
                 self.live._write("\n")
-            told = pen.dim(pen.plain(" · ".join([*facts, "conversation"])))
+            told = pen.dim(pen.plain(" · ".join([*facts, tr("conversation", "会话")])))
             self.live._write(f"{pen.mark('done')} {told} {short_id(run.session_id)}\n")
 
     def _spent(self) -> int:
@@ -379,14 +394,18 @@ class Progress:
             return 0
 
     def failed(self, message: str, *, kind: str | None = None) -> None:
+        from openprogram.interfaces.cli.print_mode import print_turn
+
         text, hint = failure(message, kind=kind or self.run.error_reason, model=self.run.model)
         if not hint and "log in" in text.lower():
             hint = "openprogram providers status"
-        self._close_with(f"{self.pen.mark('failed')} Failed after {terminal.clock(time.monotonic() - self.started)}: {self.pen.plain(text)}", hint)
+        took = terminal.clock(time.monotonic() - self.started)
+        self._close_with(f"{self.pen.mark('failed')} {tr(f'Failed after {took}: ', f'失败，用时 {took}：')}{self.pen.plain(text)}", hint,
+                         note=print_turn.limit_line(self.run))
 
     def no_model(self) -> None:
-        self._close_with(f"{self.pen.mark('failed')} No model is set up yet.", "openprogram setup",
-                         more=f"{self.pen.dim('From a script:')} "
+        self._close_with(f"{self.pen.mark('failed')} {tr('No model is set up yet.', '还没有设置模型。')}", "openprogram setup",
+                         more=f"{self.pen.dim(tr('From a script:', '在脚本中：'))} "
                               f"{self.pen.bold('openprogram providers login anthropic --api-key-stdin')}")
 
     def refuse_start(self, message: str, *hints: str) -> None:
@@ -396,12 +415,14 @@ class Progress:
         """Stopped by a signal. ``message`` says what is not certain about it."""
         from openprogram.interfaces.cli.commands.conversations.targets import short_id
 
-        line = f"{self.pen.mark('failed')} Stopped after {terminal.clock(time.monotonic() - self.started)}."
+        took = terminal.clock(time.monotonic() - self.started)
+        line = f"{self.pen.mark('failed')} " + tr(f"Stopped after {took}.", f"已停止，用时 {took}。")
         if self.files:
             names = ", ".join(_short_path(path) for path in self.files[:3]) + (", …" if len(self.files) > 3 else "")
-            line += self.pen.plain(f" {len(self.files)} file{'s were' if len(self.files) > 1 else ' was'} already changed: {names}")
-        more = f'openprogram -p "go on" --resume {short_id(self.run.session_id)}' if self.run.execution_id else ""
-        self._close_with(line, note=message, more=more and f"{self.pen.dim('Go on:')} {self.pen.bold(more)}")
+            line += self.pen.plain(tr(f" {len(self.files)} file{'s were' if len(self.files) > 1 else ' was'} already changed: {names}",
+                                      f"已更改 {len(self.files)} 个文件：{names}"))
+        more = f'openprogram -p "{tr("go on", "继续")}" --resume {short_id(self.run.session_id)}' if self.run.execution_id and not self.run.private else ""
+        self._close_with(line, note=message, more=more and f"{self.pen.dim(tr('Go on:', '继续：'))} {self.pen.bold(more)}")
 
     def _close_with(self, line: str, *hints: str, note: str = "", more: str = "") -> None:
         if self.ended:

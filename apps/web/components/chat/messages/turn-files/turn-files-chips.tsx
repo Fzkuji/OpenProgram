@@ -10,6 +10,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
+import { useSimpleView } from "@/lib/interface-view/store";
 import {
   idempotencyKeyFor,
   MutationRegistryCapacityError,
@@ -24,6 +25,7 @@ import type {
 import { showToast } from "@/lib/format-utils/toast";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { useCurrentProject } from "@/lib/files/files-shared";
+import { pathOnItsMachine } from "@/lib/files/machine-path";
 import { openLocalFile } from "@/lib/files/open-local-file";
 
 import {
@@ -72,12 +74,10 @@ function summaryFiles(summary?: TurnFileSummary, projectRoot?: string): TurnFile
   const root = projectRoot
     ? projectRoot.replace(/[\\/]+$/, "") + "/"
     : "";
-  return summary.files.map((file) => ({
-    ...file,
-    rel: root && file.path.startsWith(root)
-      ? file.path.slice(root.length)
-      : basename(file.path),
-  }));
+  return summary.files.map((file) => {
+    const path = pathOnItsMachine(file.path);
+    return { ...file, rel: root && path.startsWith(root) ? path.slice(root.length) : basename(path) };
+  });
 }
 
 export function TurnFilesChips({
@@ -96,6 +96,7 @@ export function TurnFilesChips({
   writeState?: FileWriteState;
 }) {
   const { text } = useTranslation();
+  const simple = useSimpleView();
   const sessionId = useRowSessionId(sessionIdOverride);
   const applyLocalChange = useSessionStore((state) => state.applyLocalChange);
   const project = useCurrentProject();
@@ -329,8 +330,8 @@ export function TurnFilesChips({
         const kept = data.observed?.length ?? 0;
         if (kept) {
           showToast(text(
-            `Done, except ${kept} ${kept === 1 ? "file" : "files"} that changed while a command ran and may be your own work`,
-            `已完成，但有 ${kept} 个文件在命令运行期间发生过变化，可能是你自己改的，保持原样`,
+            `Done, except ${kept} ${kept === 1 ? "file" : "files"} that changed while a command or an outside agent ran and may be your own work`,
+            `已完成，但有 ${kept} 个文件在命令或外部 Agent 运行期间发生过变化，可能是你自己改的，保持原样`,
           ));
           return;
         }
@@ -380,13 +381,17 @@ export function TurnFilesChips({
         "Some changes in this turn were not fully recorded, so they can't be restored.",
         "这一轮有些修改没有完整记录，无法恢复到修改前。",
       ),
+      changed_by_command: text(
+        "These files changed while a command ran, so Undo leaves them. To restore them, use Rewind to here on the message above and tick the files.",
+        "这些文件是在命令运行期间改动的，撤回不会动它们。要恢复，请在上面那条消息上点“回退到这里”，再勾选文件。",
+      ),
       inactive_branch: text(
         "This turn is not on the conversation's current branch.",
         "这一轮不在对话的当前分支上。",
       ),
       agent_running: text(
         "An agent started from this turn is still running. Undo becomes available when it finishes.",
-        "这一轮启动的智能体还在运行，结束后才能撤回。",
+        "这一轮启动的 Agent 还在运行，结束后才能撤回。",
       ),
       run_active: text(
         "This conversation is still running. Undo becomes available when the run finishes.",
@@ -421,10 +426,10 @@ export function TurnFilesChips({
   const fileMenu = (file: TurnFile, row: ReactElement) => file.op === "delete" || !sessionId ? row : (
     <FilePathContextMenu
       key={file.path}
-      path={file.path}
+      path={pathOnItsMachine(file.path)}
       sessionId={sessionId}
       project={project}
-      onOpen={() => openLocalFile(file.path, sessionId, project)}
+      onOpen={() => openLocalFile(pathOnItsMachine(file.path), sessionId, project)}
     >
       {row}
     </FilePathContextMenu>
@@ -446,7 +451,7 @@ export function TurnFilesChips({
           >
             {text(`${headerCount} file${headerCount === 1 ? "" : "s"} changed`, `${headerCount} 个文件已修改`)}
           </span>
-          <span className="turn-files-summary-stats turn-files-diff">
+          <span className="turn-files-summary-stats turn-files-diff" data-technical="">
             <span className="turn-files-stat is-add"><span>+</span>{totalAdded ?? "—"}</span>
             <span className="turn-files-stat is-del"><span>−</span>{totalRemoved ?? "—"}</span>
           </span>
@@ -490,6 +495,7 @@ export function TurnFilesChips({
           ) : null}
           <button
             type="button"
+            data-technical=""
             className={cn(buttonVariants({ variant: "elevated", size: "xs" }), "turn-files-review")}
             onClick={() => sessionId && openReviewTab(sessionId, assistantMsgId, "turn")}
           >
@@ -505,9 +511,13 @@ export function TurnFilesChips({
             type="button"
             className="turn-files-row"
             key={file.path}
-            onClick={() => sessionId && openReviewTab(
-              sessionId, assistantMsgId, "turn", file.path,
-            )}
+            // The simple view opens the file itself; the full one what changed in it.
+            disabled={simple && file.op === "delete"}
+            onClick={() => {
+              if (!sessionId) return;
+              if (simple) openLocalFile(pathOnItsMachine(file.path), sessionId, project);
+              else openReviewTab(sessionId, assistantMsgId, "turn", file.path);
+            }}
           >
             <span className="turn-files-file-icon" aria-hidden="true">
               <FileTypeIcon name={file.path} size={16} />
@@ -518,8 +528,10 @@ export function TurnFilesChips({
             </span>
             {file.op === "rename" && !(file.added || file.removed) ? (
               <span className="turn-files-op">{text("renamed", "重命名")}</span>
-            ) : file.op === "delete" && !(file.added || file.removed) ? (
+            ) : file.op === "delete" && (simple || !(file.added || file.removed)) ? (
               <span className="turn-files-op">{text("deleted", "已删除")}</span>
+            ) : simple ? (
+              file.op === "create" ? <span className="turn-files-op">{text("new", "新建")}</span> : null
             ) : (
               <span className="turn-files-diff is-plain">
                 <span className="turn-files-stat is-add"><span>+</span>{file.added ?? "—"}</span>
@@ -532,13 +544,17 @@ export function TurnFilesChips({
           <button
             type="button"
             className="turn-files-row turn-files-overflow"
+            disabled={simple}
             onClick={() => sessionId && openReviewTab(sessionId, assistantMsgId, "turn")}
           >
             <span className="turn-files-file-icon" aria-hidden="true">
               <SolarIcon name="fa-eye" size={14} motionPreset="none" />
             </span>
             <span className="turn-files-name">
-              {text(
+              {simple ? text(
+                `and ${layout.overflow} more file${layout.overflow === 1 ? "" : "s"}`,
+                `还有 ${layout.overflow} 个文件`,
+              ) : text(
                 `and ${layout.overflow} more file${layout.overflow === 1 ? "" : "s"} — open Review`,
                 `还有 ${layout.overflow} 个文件 — 在审阅中查看`,
               )}
@@ -565,7 +581,7 @@ export function TurnFilesChips({
       ) : null}
       {reverted ? (
         <div className="turn-files-reverted">
-          {text(
+          {simple ? text("These changes were undone.", "这些修改已撤回。") : text(
             "Historical original diff. These changes are no longer active.",
             "显示原始历史差异；这些修改当前已不生效。",
           )}

@@ -60,7 +60,11 @@ _send_live_question_to_parent = None
 
 def send_live_questions_to_parent(send) -> None:
     global _send_live_question_to_parent
+    from openprogram.runtime.permissions.approvals import secure_input
+
     _send_live_question_to_parent = send
+    secure_input.to_parent = None if send is None else secure_input.ParentLink(
+        _live_program_owner.get, send, get_question_registry)
 
 
 @contextmanager

@@ -13,6 +13,7 @@
  */
 import type { ToolCall, TodoItem } from '../Turn.js';
 import { changeSummary, lineDiff, patchRows, type DiffRow } from './diff.js';
+import { tr } from '../../i18n.js';
 
 export type Tone = 'text' | 'muted' | 'error' | 'add' | 'remove' | 'active' | 'done';
 
@@ -80,10 +81,10 @@ export function exploreGroupSummary(calls: ToolCall[]): string {
     else if (kind === 'list') lists++;
   }
   const parts: string[] = [];
-  if (reads > 0) parts.push(`${reads} ${reads === 1 ? 'file' : 'files'}`);
-  if (searches > 0) parts.push(`${searches} ${searches === 1 ? 'search' : 'searches'}`);
-  if (lists > 0) parts.push(`${lists} ${lists === 1 ? 'dir' : 'dirs'}`);
-  return `Explored ${parts.join(', ') || `${calls.length} calls`}`;
+  if (reads > 0) parts.push(`${reads} ${tr(reads === 1 ? 'file' : 'files', '个文件')}`);
+  if (searches > 0) parts.push(`${searches} ${tr(searches === 1 ? 'search' : 'searches', '次搜索')}`);
+  if (lists > 0) parts.push(`${lists} ${tr(lists === 1 ? 'dir' : 'dirs', '个目录')}`);
+  return tr(`Explored ${parts.join(', ') || tr(`${calls.length} calls`, `${calls.length} 次调用`)}`, `查看了 ${parts.join(', ') || tr(`${calls.length} calls`, `${calls.length} 次调用`)}`);
 }
 
 export function parseArgs(input?: string): Record<string, unknown> {
@@ -123,7 +124,7 @@ function argOf(kind: ToolKind, args: Record<string, unknown>, raw?: string): str
     case 'search': {
       const pattern = str(args.pattern) ?? str(args.query);
       const where = str(args.path);
-      return pattern ? (where ? `"${pattern}" in ${where}` : `"${pattern}"`) : undefined;
+      return pattern ? (where ? tr(`"${pattern}" in ${where}`, `在 ${where} 中搜索“${pattern}”`) : `"${pattern}"`) : undefined;
     }
     case 'list': return str(args.path);
     case 'agent': return str(args.description) ?? (str(args.prompt) ? firstLine(str(args.prompt)!) : undefined);
@@ -140,7 +141,12 @@ function argOf(kind: ToolKind, args: Record<string, unknown>, raw?: string): str
   }
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const COUNTED: Record<string, string> = { line: '行', match: '个匹配项', file: '个文件', entry: '个条目' };
+const plural = (n: number, word: string) =>
+  tr(`${n} ${word}${n === 1 ? '' : word.endsWith('ch') ? 'es' : 's'}`, `${n} ${COUNTED[word] ?? word}`);
+
+/** What `glob` and `grep` write beside the files: `[More results follow …]`, `[outside worktree] …`. */
+const SEARCH_NOTE = /^\[(?:outside worktree\].*|.*\])$/;
 
 /** Output folded to FOLD_LINES with a count of the rest. */
 function folded(
@@ -156,7 +162,7 @@ function folded(
   const out: ViewLine[] = lines.slice(0, keep).map((text) => ({ kind: 'text', text, tone }));
   const hidden = all - keep;
   if (hidden > 0) {
-    const hint = expanded || !expandKey ? '' : ` (${expandKey} to expand)`;
+    const hint = expanded || !expandKey ? '' : tr(` (${expandKey} to expand)`, `（按 ${expandKey} 展开）`);
     out.push({ kind: 'text', text: `… +${plural(hidden, 'line')}${hint}`, tone: 'muted' });
   }
   return out;
@@ -172,7 +178,7 @@ function diffLines(rows: DiffRow[], expanded: boolean, expandKey: string): ViewL
   const keep = expanded || rows.length <= FOLD_DIFF_ROWS + 1 ? rows.length : FOLD_DIFF_ROWS;
   const out: ViewLine[] = rows.slice(0, keep).map((row) => ({ kind: 'diff', row, numberWidth }));
   if (rows.length > keep) {
-    const hint = expandKey ? ` (${expandKey} to expand)` : '';
+    const hint = expandKey ? tr(` (${expandKey} to expand)`, `（按 ${expandKey} 展开）`) : '';
     out.push(summary(`… +${plural(rows.length - keep, 'line')}${hint}`));
   }
   return out;
@@ -240,43 +246,55 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
   const lines = outputLines(result);
 
   if (call.status === 'error') {
-    view.lines = folded(lines.length ? lines : ['failed'], expanded, expandKey, 'error', call.totalLines);
+    view.lines = folded(lines.length ? lines : [tr('failed', '失败')], expanded, expandKey, 'error', call.totalLines);
     return view;
   }
 
   switch (kind) {
     case 'bash': {
       if (call.status === 'running') {
-        view.lines = lines.length ? folded(lines, expanded, expandKey, 'muted') : [summary('Running…')];
+        view.lines = lines.length ? folded(lines, expanded, expandKey, 'muted') : [summary(tr('Running…', '正在运行…'))];
       } else {
         view.lines = lines.length
           ? folded(lines, expanded, expandKey, 'muted', call.totalLines)
-          : [summary('(no output)')];
+          : [summary(tr('(no output)', '（无输出）'))];
       }
       return view;
     }
     case 'read': {
-      if (call.status === 'running') { view.lines = [summary('Reading…')]; return view; }
+      if (call.status === 'running') { view.lines = [summary(tr('Reading…', '正在读取…'))]; return view; }
       const numbered = lines.filter((l) => /^\s*\d+\t/.test(l));
-      view.lines = [summary(numbered.length ? `Read ${plural(numbered.length, 'line')}` : firstLine(result ?? '') || 'Read')];
+      view.lines = [summary(numbered.length ? tr(`Read ${plural(numbered.length, 'line')}`, `读取了 ${plural(numbered.length, 'line')}`) : firstLine(result ?? '') || tr('Read', '已读取'))];
       if (expanded) view.lines.push(...lines.map((text) => ({ kind: 'text' as const, text, tone: 'muted' as const })));
       return view;
     }
     case 'search':
     case 'list': {
-      if (call.status === 'running') { view.lines = [summary('Searching…')]; return view; }
-      const hits = lines.filter((l) => l && l !== 'No matches');
+      if (call.status === 'running') { view.lines = [summary(tr('Searching…', '正在搜索…'))]; return view; }
+      if (kind === 'search' && /^Error: /.test(result ?? '')) {
+        view.lines = folded(lines, expanded, expandKey, 'error', call.totalLines);
+        return view;
+      }
       const contentMode = str(args.output_mode) === 'content';
+      // Beside the files or lines found, `glob` and `grep` write how many there are, `No matches`, and notes in brackets.
+      const total = kind === 'search' ? /^# (\d+) matches/.exec(lines.find((l) => l.startsWith('# ')) ?? '')?.[1] : undefined;
+      const hits = kind === 'list' ? lines.filter(Boolean)
+        : lines.filter((l) => l && l !== '--' && !/^No matches( for |$| \()/.test(l) && !/^# \d+ matches/.test(l) && !SEARCH_NOTE.test(l));
+      const notes = kind === 'list' ? [] : lines.filter((l) => SEARCH_NOTE.test(l));
+      // A line of context has `-` where a match has `:`, and is none.
+      const found = contentMode ? hits.filter((l) => !/^.+?-\d+-/.test(l) || /:\d+:/.test(l)).length : total ? Number(total) : hits.length;
       const noun = kind === 'list' ? 'entry' : contentMode ? 'match' : 'file';
-      const count = noun === 'entry' ? `${hits.length} ${hits.length === 1 ? 'entry' : 'entries'}` : plural(hits.length, noun);
-      view.lines = [summary(hits.length ? `${kind === 'list' ? 'Listed' : 'Found'} ${count}` : 'No matches')];
+      const more = notes.some((l) => l.startsWith('[More results follow')) ? tr(' or more', ' 或更多') : '';
+      const count = noun === 'entry' ? tr(`${found} ${found === 1 ? 'entry' : 'entries'}`, `${found} 个条目`) : plural(found, noun);
+      view.lines = [summary(hits.length ? `${kind === 'list' ? tr('Listed', '列出') : tr('Found', '找到')} ${count}${more}` : tr('No matches', '没有匹配项'))];
+      if (!more) view.lines.push(...notes.map((text) => ({ kind: 'text' as const, text, tone: 'muted' as const })));
       if (expanded) view.lines.push(...hits.map((text) => ({ kind: 'text' as const, text, tone: 'muted' as const })));
       return view;
     }
     case 'edit': {
       const before = str(args.old_string) ?? str(args.old_str) ?? '';
       const after = str(args.new_string) ?? str(args.new_str) ?? '';
-      if (call.status === 'running') { view.lines = [summary('Editing…')]; return view; }
+      if (call.status === 'running') { view.lines = [summary(tr('Editing…', '正在编辑…'))]; return view; }
       if (result && /^error/i.test(result.trim())) {
         view.lines = folded(lines, expanded, expandKey, 'error');
         return view;
@@ -294,7 +312,7 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
     }
     case 'patch': {
       const patch = str(args.patch) ?? str(args.input) ?? '';
-      if (call.status === 'running') { view.lines = [summary('Applying patch…')]; return view; }
+      if (call.status === 'running') { view.lines = [summary(tr('Applying patch…', '正在应用补丁…'))]; return view; }
       const diff = patchRows(patch);
       view.lines = [
         { kind: 'text', text: changeSummary(diff.added, diff.removed), tone: 'muted', diffStats: { added: diff.added, removed: diff.removed } },
@@ -303,29 +321,29 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
       return view;
     }
     case 'write': {
-      if (call.status === 'running') { view.lines = [summary('Writing…')]; return view; }
+      if (call.status === 'running') { view.lines = [summary(tr('Writing…', '正在写入…'))]; return view; }
       const content = outputLines(str(args.content));
-      view.lines = [summary(content.length ? `Wrote ${plural(content.length, 'line')}` : firstLine(result ?? '') || 'Wrote')];
+      view.lines = [summary(content.length ? tr(`Wrote ${plural(content.length, 'line')}`, `写入了 ${plural(content.length, 'line')}`) : firstLine(result ?? '') || tr('Wrote', '已写入'))];
       const rows: DiffRow[] = content.map((text, i) => ({ kind: 'add', text, newNo: i + 1 }));
       const keep = expanded || rows.length <= FOLD_LINES + 1 ? rows.length : FOLD_LINES;
       const width = Math.max(3, String(rows.length).length);
       view.lines.push(...rows.slice(0, keep).map((row) => ({ kind: 'diff' as const, row, numberWidth: width })));
       if (rows.length > keep) {
-        view.lines.push(summary(`… +${plural(rows.length - keep, 'line')}${expandKey ? ` (${expandKey} to expand)` : ''}`));
+        view.lines.push(summary(`… +${plural(rows.length - keep, 'line')}${expandKey ? tr(` (${expandKey} to expand)`, `（按 ${expandKey} 展开）`) : ''}`));
       }
       return view;
     }
     case 'agent': {
       const elapsed = call.startedAt !== undefined && call.endedAt !== undefined ? formatDuration(call.endedAt - call.startedAt) : undefined;
       if (call.status === 'running') {
-        view.lines = [summary('Running…', 'active')];
+        view.lines = [summary(tr('Running…', '正在运行…'), 'active')];
         return view;
       }
       if (args.run_in_background === true) {
-        view.lines = [summary('Started in the background'), ...folded(lines, expanded, expandKey, 'muted').slice(0, expanded ? undefined : 1)];
+        view.lines = [summary(tr('Started in the background', '已在后台启动')), ...folded(lines, expanded, expandKey, 'muted').slice(0, expanded ? undefined : 1)];
         return view;
       }
-      view.lines = [summary(elapsed ? `Done (${elapsed})` : 'Done', 'done'), ...folded(lines, expanded, expandKey, 'muted', call.totalLines)];
+      view.lines = [summary(elapsed ? tr(`Done (${elapsed})`, `完成（${elapsed}）`) : tr('Done', '完成'), 'done'), ...folded(lines, expanded, expandKey, 'muted', call.totalLines)];
       return view;
     }
     case 'todo': {
@@ -334,11 +352,15 @@ export function toolView(call: ToolCall, opts: { expanded?: boolean; expandKey?:
         view.lines = boardLines(board ?? [], call.boardTitle);
         return view;
       }
-      view.lines = call.status === 'running' ? [summary('Updating…')] : folded(lines, expanded, expandKey, 'muted');
+      view.lines = call.status === 'running' ? [summary(tr('Updating…', '正在更新…'))] : folded(lines, expanded, expandKey, 'muted');
       return view;
     }
     default: {
-      if (call.status === 'running') { view.lines = []; return view; }
+      if (call.status === 'running') {
+        // How far it is stands in the activity line, as for every call that says so.
+        view.lines = call.tool === 'translate_document' ? [summary(tr('Translating…', '正在翻译…'))] : [];
+        return view;
+      }
       view.lines = folded(lines, expanded, expandKey, 'muted', call.totalLines);
       return view;
     }

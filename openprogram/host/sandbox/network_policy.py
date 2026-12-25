@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from openprogram.host.security.url_policy import ascii_hostname
+
 
 def canonical_host(value: str) -> str:
     if not isinstance(value, str) or not value or value != value.strip():
@@ -18,7 +20,7 @@ def canonical_host(value: str) -> str:
         return str(ipaddress.ip_address(value))
     except ValueError:
         pass
-    value = value.encode('idna').decode('ascii')
+    value = ascii_hostname(value)
     labels = value.split('.')
     if len(value) > 253 or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in labels):
         raise ValueError('invalid network hostname')

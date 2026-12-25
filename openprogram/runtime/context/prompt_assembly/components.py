@@ -538,7 +538,7 @@ def _build_output_style(agent: Any) -> str:
         return ""
     try:
         from openprogram.state.store.project.current import current_folder
-        from openprogram.state.user.output_style import style_text
+        from openprogram.state.output_style import style_text
         return style_text(project=current_folder()).strip()
     except Exception:
         _log.debug("output style unavailable", exc_info=True)

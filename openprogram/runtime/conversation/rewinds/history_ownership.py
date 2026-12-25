@@ -123,12 +123,13 @@ def unattributed_records(index, journal, turn_ids: list[str]) -> set[tuple[str, 
     an edit tool's. One counts here when its turn ran a command and none of its
     edit calls names the file.
     """
+    from openprogram.state.store.snapshot.checkpoint.paths import is_elsewhere
     unclear = [
         (turn_id, str(row["path"])) for turn_id in journal.with_history(turn_ids)
         for row in journal.list_mutations(turn_id)
         if row.get("operation") in {"create", "delete"} and not row.get("recorded_by")
         and row.get("recoverability", "exact") == "exact"
-        and not str(row["path"]).startswith("mesh://")
+        and not is_elsewhere(row["path"])
     ]
     if not unclear:
         return set()

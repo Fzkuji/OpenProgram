@@ -1,0 +1,75 @@
+<title>Simple view and hiding personal information: design</title>
+<meta name="description" content="Two settings every client follows: how much the windows show, and covering personal information in what they draw.">
+<meta name="covers" content="apps/web/lib/interface-view/ apps/web/components/interface-view/ apps/web/app/styles/base/simple-view.css apps/web/app/styles/base/personal.css apps/desktop/main/app-interface.js apps/cli/src/utils/interfaceView.ts apps/cli/src/runtime/ink/coverText.ts openprogram/interfaces/server/routes/settings/interface_view.py">
+<h1>Simple view and hiding personal information: design</h1>
+<svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="Commands, Settings, menus and the first question write two settings in config.json. The Worker signals the settings topic. The Web page, whose state also reaches the desktop App's menus, and the terminal interface read them. Each has a copy for its first frame, and both share the pure modules for the wording and for finding personal information.">
+<rect class="tile" x="0" y="10" width="190" height="56" rx="8"/><text class="mid" x="95" y="32">Settings, menus, first question</text><text class="t-cmd mid" x="95" y="54">/simple-view</text>
+<line class="ln head" x1="190" y1="38" x2="236" y2="38"/>
+<rect class="tile" x="236" y="10" width="220" height="56" rx="8"/><text class="t-cmd mid" x="346" y="32">interface.view</text><text class="t-cmd mid" x="346" y="54">interface.hide_personal</text>
+<line class="ln head" x1="300" y1="66" x2="180" y2="100"/>
+<line class="ln head" x1="392" y1="66" x2="510" y2="100"/>
+<rect class="tile" x="60" y="100" width="240" height="44" rx="8"/><text class="mid" x="180" y="127">Web page → App menus and tray</text>
+<rect class="tile" x="400" y="100" width="220" height="44" rx="8"/><text class="mid" x="510" y="127">Terminal interface</text>
+<line class="ln head" x1="180" y1="144" x2="280" y2="168"/>
+<line class="ln head" x1="510" y1="144" x2="410" y2="168"/>
+<rect class="tile" x="180" y="168" width="330" height="36" rx="8"/><text class="t-cmd mid" x="345" y="191">plain-words.ts · personal-text.ts</text>
+</svg>
+
+<h2>State</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Settings</th><td><code translate="no">interface.view</code> is <code translate="no">full</code> or <code translate="no">simple</code>; not stored means nobody chose, and is drawn as full. <code translate="no">interface.hide_personal</code> is a switch. One value for the installation: clients read <code translate="no">/api/settings?scope=interface</code> again on a <code translate="no">changed</code> frame for <code translate="no">settings</code></td></tr>
+<tr><th scope="row">First frame</th><td>The page keeps both in localStorage and the theme bootstrap puts them on <code translate="no">&lt;html&gt;</code> before anything is painted; the terminal reads <code translate="no">config.json</code>; the App keeps them in <code translate="no">app-interface.json</code> for its menus</td></tr>
+<tr><th scope="row">A change</th><td>Holds in the window at once and is then saved. Not saved, it goes on holding there against every later read, because somebody who covers their name before sharing must not have it uncovered by an old value. Changes are sent one after the other, so the last one stays</td></tr>
+<tr><th scope="row">First question</th><td>The answer carries <code translate="no">offer</code>: true for the owner while the view is not stored and no conversation was begun here. Imported ones do not count. Every answer, closing included, stores the view</td></tr>
+<tr><th scope="row">App menus</th><td>The page tells its state (<code translate="no">interface:state</code>); a menu asks the front window to switch (<code translate="no">interface:toggle</code>). With no window open, or while its page still loads, the wish is kept and the next page carries it out</td></tr>
+</tbody>
+</table>
+
+<h2>Simple view</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Runtime</th><td>Knows nothing of it. The same work is done, recorded and asked about in both views</td></tr>
+<tr><th scope="row">A control that is technical</th><td>Gets <code translate="no">data-technical</code>; <code translate="no">simple-view.css</code> leaves it out. A component that shows something else in its place asks <code translate="no">useSimpleView()</code></td></tr>
+<tr><th scope="row">What is on</th><td>Never hidden. A chip is technical only while its option is off, so a conversation in the sandbox, in a worktree or on another computer says so</td></tr>
+<tr><th scope="row">Steps</th><td><code translate="no">summarizeToolGroup</code> with <code translate="no">plain</code> gives the sentence in the page and in the terminal. A tool it does not know is <em>used a tool</em>; the Agent's own description of a command is added to it</td></tr>
+<tr><th scope="row">Permission questions</th><td>Add to the request and leave nothing out: what allowing means (<code translate="no">plainRequest</code>), how long each answer holds, every argument whole with a label. A tool without a sentence of its own is named with its arguments</td></tr>
+<tr><th scope="row">Way back</th><td>Stands where details are missed: at the end of an opened list of steps, in the list of settings pages, and in the menus of the conversation and the account</td></tr>
+</tbody>
+</table>
+
+<h2>Personal information</h2>
+<table class="stack">
+<thead><tr><th scope="col">What</th><th scope="col">Page</th><th scope="col">Terminal</th></tr></thead>
+<tbody>
+<tr><th scope="row">Text</th><td>CSS Custom Highlight over the found characters. The document stays as it is, so copying, drafts, search and React see the whole text. An observer looks only at text that was added or changed, before it is painted</td><td>The found cells of a frame are replaced before it is compared with the last one (<code translate="no">coverText.ts</code>), so they reach neither the terminal nor its scrollback</td></tr>
+<tr><th scope="row">Text in pieces</th><td>In highlighted code, the editor and terminal rows a name is followed into the pieces beside it, up to the end of the line. The file tree's shadow root is observed too, and the two halves of a shortened file name are read together. A label in an SVG drawing is left out as a whole (<code translate="no">data-personal-label</code>), because a highlight does not change its colour</td><td>A name wrapped over two rows is found across them</td></tr>
+<tr><th scope="row">Own name and picture</th><td><code translate="no">useUserProfile</code> gives the neutral profile; <code translate="no">data-personal</code> covers a box as a whole</td><td>Text like any other</td></tr>
+<tr><th scope="row">Fields</th><td>Covered while they are not being written in</td><td>Covered</td></tr>
+<tr><th scope="row">Leaves the page</th><td>Notifications of the App go through <code translate="no">withoutPersonal</code></td><td>None</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">What is found</th><td>E-mail addresses and the folder after <code translate="no">Users</code> or <code translate="no">home</code> by their form; names from <code translate="no">GET /api/personal-info</code>: computers, paired devices, system user, Git user, the accounts at GitHub (the file of <code translate="no">gh</code>) and GitLab, model and channel accounts. A name must stand alone, so <em>Will</em> does not cover <em>Willow</em></td></tr>
+<tr><th scope="row">The names</th><td>Read when hiding is on, for the owner only, with <code translate="no">no-store</code>. The browser keeps them only while it is on, for the next first frame. A source that cannot be read leaves out its own names. An account that is added while hiding is on is read with the next change of accounts, at most once in ten seconds</td></tr>
+<tr><th scope="row">Cost</th><td>Off, nothing observes. On, one regular expression per new text or per drawn row, never the whole conversation again</td></tr>
+<tr><th scope="row">New component</th><td>Text needs nothing. A picture, a canvas or an attribute that shows a name gets <code translate="no">data-personal</code>; text sent outside the page goes through <code translate="no">withoutPersonal</code></td></tr>
+</tbody>
+</table>
+
+<h2>Choices</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">One interface with parts left out</th><td>A second set of components would fall behind the first</td></tr>
+<tr><th scope="row">Stored on the Worker</th><td>Somebody shares a screen with several windows on it; one switch has to cover all</td></tr>
+<tr><th scope="row">Covering what is drawn</th><td>Replacing text in the data would put dots into copies, exports and messages to the model</td></tr>
+</tbody>
+</table>
+
+<h2>Implementation status</h2>
+<p>Implemented as described. Not included: covering web pages in browser tabs, pictures, PDF pages and embedded windows of other programs, whose content the page does not draw; the iPhone app, whose screens are Telegram's own code; and names of other people, which nothing distinguishes from ordinary words.</p>

@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 _log = logging.getLogger(__name__)
 
-from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
+from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator
+from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 
 if TYPE_CHECKING:
@@ -840,15 +841,9 @@ async def process_responses_stream(
                 acc = tool_accums.pop(id(block), None)
                 if args_str:
                     block["partial_json"] = args_str
-                    parsed_done = acc.finalize(args_str) if acc is not None else parse_streaming_json(args_str)
-                elif acc is not None:
-                    raw = acc.raw_text
-                    block["partial_json"] = raw
-                    parsed_done = acc.finalize()
                 else:
-                    block["partial_json"] = ""
-                    parsed_done = {}
-                block["arguments"] = parsed_done if isinstance(parsed_done, dict) else {}
+                    block["partial_json"] = acc.raw_text if acc is not None else ""
+                block.update(read_tool_arguments(block["partial_json"]).fields())
 
         elif event_type == "response.output_item.done":
             item = _get(event, "item", {})
@@ -926,26 +921,20 @@ async def process_responses_stream(
                 acc = tool_accums.pop(id(block), None)
                 raw_pj = block.get("partial_json")
                 args_raw = (acc.raw_text if acc is not None else "") or (raw_pj if isinstance(raw_pj, str) else "") or item_dict.get("arguments", "{}")
-                args = args_raw if isinstance(args_raw, dict) else parse_streaming_json(args_raw)
-                if not isinstance(args, dict):
-                    args = {}
-                block["arguments"] = args
+                read = read_tool_arguments(args_raw).fields()
+                block.update(read)
                 block.pop("partial_json", None)
                 block.pop("index", None)
                 tool_call = {
                     "type": "toolCall",
                     "id": block.get("id", ""),
                     "name": block.get("name", ""),
-                    "arguments": args,
+                    **read,
                 }
                 stream.push({"type": "toolcall_end", "content_index": i, "tool_call": tool_call, "partial": output})
 
             elif item_type == "tool_search_call":
-                raw_args = item_dict.get("arguments")
-                args = (raw_args if isinstance(raw_args, dict)
-                        else parse_streaming_json(raw_args or "{}"))
-                if not isinstance(args, dict):
-                    args = {}
+                read = read_tool_arguments(item_dict.get("arguments")).fields()
                 i = _find(out_idx, "toolCall")
                 if i < 0 or blocks[i].get("type") != "toolCall":
                     blocks.append({"type": "toolCall", "name": TOOL_SEARCH_NAME, "arguments": {}})
@@ -953,10 +942,10 @@ async def process_responses_stream(
                     stream.push({"type": "toolcall_start", "content_index": i, "partial": output})
                 block = blocks[i]
                 block["id"] = f"{item_dict.get('call_id', '')}|{item_dict.get('id', '')}"
-                block["arguments"] = args
+                block.update(read)
                 block.pop("index", None)
                 tool_call = {"type": "toolCall", "id": block["id"],
-                             "name": TOOL_SEARCH_NAME, "arguments": args}
+                             "name": TOOL_SEARCH_NAME, **read}
                 stream.push({"type": "toolcall_end", "content_index": i, "tool_call": tool_call, "partial": output})
 
             elif item_type == "web_search_call":
@@ -1017,6 +1006,8 @@ async def process_responses_stream(
             # Items that never saw output_item.done keep no bookkeeping key.
             for b in blocks:
                 if isinstance(b, dict):
+                    if (acc := tool_accums.pop(id(b), None)) is not None:
+                        b.update(read_tool_arguments(acc.raw_text).fields())
                     b.pop("index", None)
             response = event.get("response") if isinstance(event, dict) else getattr(event, "response", None)
             if response:
@@ -1118,8 +1109,7 @@ def _finalize_content_blocks(blocks: list) -> list:
             elif btype == "toolCall":
                 args = b.get("arguments")
                 if not isinstance(args, dict):
-                    # parse_streaming_json can yield non-dict for malformed input;
-                    # ToolCall schema requires a dict, so fall back to empty.
+                    # ToolCall requires a dict, so fall back to empty.
                     b = {**b, "arguments": {}}
                 b.pop("partial_json", None)
                 finalized.append(ToolCall.model_validate(b))

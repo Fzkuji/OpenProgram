@@ -87,7 +87,7 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Generate an API key from the dashboard",
             "Paste it into the API key field below",
         ],
-        description_zh="为 LLM 调过的搜索 API。摘要已为智能体整理好，简短问答通常不必再调用 web_fetch。",
+        description_zh="为 LLM 调过的搜索 API。摘要已为 Agent 整理好，简短问答通常不必再调用 web_fetch。",
         tier_zh="每月免费 1000 次",
         setup_steps_zh=[
             "在 tavily.com 注册",
@@ -208,7 +208,7 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Generate an API key from the dashboard",
             "Paste it into the API key field below",
         ],
-        description_zh="一次调用同时返回搜索结果和整页内容。能处理 JS 渲染和有反爬保护的页面，智能体很少需要再调用 web_fetch。",
+        description_zh="一次调用同时返回搜索结果和整页内容。能处理 JS 渲染和有反爬保护的页面，Agent 很少需要再调用 web_fetch。",
         tier_zh="每月免费 500 积分",
         setup_steps_zh=[
             "在 firecrawl.dev 注册",
@@ -351,7 +351,7 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Copy the API key from the dashboard",
             "Add the key in Settings > Search",
         ],
-        description_zh="让智能体拿到真实 Google 搜索结果最便宜的方式。返回干净的 JSON（标题 / 链接 / 摘要），Google 有知识图谱或答案框时一并返回。",
+        description_zh="让 Agent 拿到真实 Google 搜索结果最便宜的方式。返回干净的 JSON（标题 / 链接 / 摘要），Google 有知识图谱或答案框时一并返回。",
         tier_zh="一次性免费 2500 次",
         setup_steps_zh=[
             "在 serper.dev 注册",
@@ -374,7 +374,7 @@ _CATALOG: dict[str, ProviderInfo] = {
             "Generate an API key from the Developer Console",
             "Add the key in Settings > Search",
         ],
-        description_zh="搜索 API 返回句子级摘录（snippets 数组），已为智能体整理好。做简短问答比抓取普通搜索结果页更干净。",
+        description_zh="搜索 API 返回句子级摘录（snippets 数组），已为 Agent 整理好。做简短问答比抓取普通搜索结果页更干净。",
         tier_zh="按量付费",
         setup_steps_zh=[
             "在 api.you.com 注册",
@@ -448,7 +448,7 @@ _CATALOG: dict[str, ProviderInfo] = {
         tier_zh="不需要 key",
         setup_steps_zh=[
             "无需设置：接口公开，不需要认证",
-            "做论文相关查询时，智能体传 `provider=arxiv`",
+            "做论文相关查询时，Agent 传 `provider=arxiv`",
         ],
     ),
 }

@@ -19,7 +19,10 @@ def make_layout(root: Path, *, tools: bool = False) -> Layout:
     python = paths.base_python(layout.base(BASE))
     python.parent.mkdir(parents=True, exist_ok=True)
     if not python.exists():
-        python.symlink_to(sys.executable)
+        if sys.platform == "win32":
+            python.write_bytes(b"MZ")  # named by a version and never started here
+        else:
+            python.symlink_to(sys.executable)
     if tools:
         (root / "bootstrap").mkdir(exist_ok=True)
         for name in ("versions.py", "restore_version.py"):
@@ -40,7 +43,7 @@ def make_version(
     package = site / "openprogram"
     (package / "__pycache__").mkdir(parents=True)
     (package / "__init__.py").write_text(f'VERSION = "{version_id}"\n')
-    (package / "module.py").write_text("value = 1\n")
+    (package / "module.py").write_bytes(b"value = 1\n")
     (package / "__pycache__" / "module.cpython-312.pyc").write_bytes(b"bytecode")
     for name, content in (files or {}).items():
         (package / name).parent.mkdir(parents=True, exist_ok=True)
@@ -49,13 +52,13 @@ def make_version(
     bundle.mkdir(parents=True)
     (bundle / "index.html").write_text(frontend)
     (staging / "desktop").mkdir()
-    (staging / "desktop" / "main.js").write_text("exports.start = () => {};\n")
-    binary = staging / "venv" / "bin"
-    binary.mkdir(parents=True)
-    python = binary / "python"
+    (staging / "desktop" / "main.js").write_bytes(b"exports.start = () => {};\n")
+    python = paths.venv_python(staging / "venv")
+    python.parent.mkdir(parents=True, exist_ok=True)
     python.write_text(f'#!/bin/sh\necho "ran {version_id}"\nprintf "%s\\n" "$@"\n')
     python.chmod(0o755)
-    (binary / "python3").symlink_to("python")
+    if sys.platform != "win32":
+        (python.parent / "python3").symlink_to("python")
     manifest = {
         "id": version_id, "commit": commit or ("a" * 40), "base": base, "shell_compat": 1,
         "built_by": "test", "built_at": "2026-11-08T00:00:00Z", "components": ["python"],

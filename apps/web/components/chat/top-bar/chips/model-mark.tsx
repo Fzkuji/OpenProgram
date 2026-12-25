@@ -4,7 +4,8 @@
  * Settings provider list shows, drawn by BrandMark; a harness (Codex)
  * shows its maker's. Providers without a
  * logo (custom, local, generic OpenAI-compatible endpoints) show the chip
- * glyph, which says "a model" without naming a maker it may not be.
+ * glyph, which says "a model" without naming a maker it may not be; Auto
+ * shows stars.
  *
  * It sits in the composer (the model chip and the model menu's provider
  * rows), so both the logo and the glyph fill their 16 px box and grow to
@@ -16,6 +17,7 @@ import { BrandMark } from "@/components/brand-mark";
 import { SolarIcon } from "@/components/solar-icons";
 import { providerLogo } from "@/components/settings/providers/icons/provider-icon";
 import { agentLogo, harnessMark } from "@/lib/models/harnesses";
+import { isAuto } from "@/lib/models/auto-model";
 import { cn } from "@/lib/utils";
 
 /** Shown when the provider has no logo. */
@@ -30,7 +32,7 @@ interface MarkProps {
 export function ModelMark({ provider, size = 16, className, attributes }: MarkProps & { provider?: string }) {
   const logo = providerLogo(harnessMark(provider));
   if (!logo) {
-    return <SolarIcon {...attributes} name={MODEL_FALLBACK_ICON} size={size} fit="fill" className={cn("shrink-0", className)} aria-hidden="true" />;
+    return <SolarIcon {...attributes} name={isAuto(provider) ? "stars" : MODEL_FALLBACK_ICON} size={size} fit="fill" className={cn("shrink-0", className)} aria-hidden="true" />;
   }
   return <BrandMark logo={logo} size={size} fit="fill" className={className} attributes={{ ...attributes, "data-provider-logo": provider }} />;
 }

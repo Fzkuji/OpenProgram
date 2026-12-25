@@ -15,7 +15,7 @@
 <tr><th scope="row">等待接纳或停止确认</th><td>上一条消息仍在等待接纳确认且界面尚未显示运行中，或者停止请求还在处理中，此时按 Enter 会把新消息排入本对话的队列。它不会加入上一轮，也不会答复待处理的问题。</td></tr>
 <tr><th scope="row">切换分支</th><td>排队消息和附件留在<a href="../turn-lifecycle/send-queue-reliability.zh.html#branch-destination">原分支</a>，其他分支可以独立发送。若无法确定原分支，请在编辑器中核对草稿，再选择“在当前分支排队”。</td></tr>
 <tr><th scope="row">运行停在请求上</th><td>本对话只等用户答复时，按 Enter 会通过该请求的 decline 命令发送文字答复。按钮显示“停止”。带附件的文字不会发送。如果草稿来自尚未收到回执的消息，原文保留在编辑框，不会用作答复或插话。用户可以修改正文再回复，也可以直接在卡片里处理请求。</td></tr>
-<tr><th scope="row">快速输入</th><td>发给已打开会话的内容只带自己的文字，逐条发送。草稿、附件和录制保持不变。不自动发送或发不出的内容加到草稿后面。</td></tr>
+<tr><th scope="row">快速输入</th><td>发给已打开会话的内容只带自己的文字和窗口图片，逐条发送。草稿、附件和录制保持不变。不自动发送或发不出的内容加到草稿后面。</td></tr>
 <tr><th scope="row">Live Control 会话</th><td>Enter 把文字作为指令发给它，粘贴的内容完整发出。会话接收后草稿才清空。附件和录制不会发送，并有提示。斜杠命令发给对话。</td></tr>
 </tbody>
 </table>
@@ -27,11 +27,12 @@
 <tr><th scope="row"><code translate="no">question.asked</code>、重连快照</th><td>规范目标</td></tr>
 <tr><th scope="row"><code translate="no">useWaitAnswer</code></th><td>执行命令和确认状态</td></tr>
 <tr><th scope="row"><code translate="no">QuestionMode</code></th><td>答案字段、导航、按请求隔离的内存草稿。<code translate="no">ask</code>、<code translate="no">confirm</code>、<code translate="no">ask_many</code>、<code translate="no">form</code>、<code translate="no">approval</code> 各一张带 key 的卡片。</td></tr>
+<tr><th scope="row"><code translate="no">SecureForm</code></th><td><code translate="no">secure_input</code> 的卡片。内容只在组件和一个请求里，不在草稿、store 或回执中：<a href="../../runtime/operations/user-input-requests.zh.html#protected-form">受保护的表单</a></td></tr>
 <tr><th scope="row"><code translate="no">PendingDecisionPanels</code></th><td>在每个输入框上方放置待处理项，含分栏</td></tr>
 <tr><th scope="row"><code translate="no">DecisionOutputs</code></th><td>消息流里的终态回执</td></tr>
 </tbody>
 </table>
-<p class="note">新问题不自动聚焦。多个问题按稳定顺序独立作答。布局见<a href="composer-interaction-prototype.zh.html">输入框交互布局</a>。</p>
+<p class="note">新问题不自动聚焦。受保护的表单在别处没有正在输入时自动聚焦，因为消息框会发送给 agent；表单打开期间消息框不发送任何内容。多个问题按稳定顺序独立作答。布局见<a href="composer-interaction-prototype.zh.html">输入框交互布局</a>。</p>
 
 <h2>送达</h2>
 <table class="stack fixed">
@@ -46,6 +47,7 @@
 </tbody>
 </table>
 <p>提交后的回执保留问答布局，用字段标题，显示可读的值而不是 JSON。表单提交字段对象。审批卡保留可用范围、操作详情和明确的允许或拒绝；提问不授权任何操作。</p>
+<p>在<a href="../interface-view.zh.html">简洁视图</a>里，审批还说明允许它意味着什么、每个回答的有效范围，并给每个参数加上标签；请求本身保持完整。</p>
 <p>子 Agent 发出的审批在标题行用一枚徽章写出它的名字；对话自己的 Agent 发出的没有。Worker 对工具审批只有一种写法，卡片按界面语言显示：英文界面下 shell 命令是“Run this command?”，其他工具是“Run <em>tool</em>?”。</p>
 <p>回执是内存中的展示状态，不是 Workflow 检查点：刷新后重新加载规范的待处理问题。切换标签时，请求仍绑定原 session、execution、generation 和 version。后端 Workflow 问题在原进程继续，预声明的 Agent 等待保持其续接约定。</p>
 

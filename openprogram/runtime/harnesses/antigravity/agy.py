@@ -86,6 +86,8 @@ def _login_path() -> Optional[str]:
 
 
 _found: tuple[Optional[str], float] = (None, 0.0)
+#: When a ``quick`` look last missed, without the login shell: that says nothing to the other callers.
+_quick_missed = 0.0
 
 
 def _which_agy(search_path: Optional[str] = None) -> Optional[str]:
@@ -106,7 +108,7 @@ def binary_path(*, quick: bool = False) -> Optional[str]:
     """The ``agy`` to run, or None when this computer has none; a miss is looked for again
     after a while. ``quick`` leaves out the login shell, for callers that must not wait."""
     from openprogram.runtime.harnesses.claude_code import client as cc_client
-    global _found
+    global _found, _quick_missed
     configured = os.environ.get("AGY_BINARY")
     if configured:
         return configured if Path(configured).is_file() else None
@@ -117,6 +119,8 @@ def binary_path(*, quick: bool = False) -> Optional[str]:
     if path is None and current and time.monotonic() - at < _MISSING_SECONDS:
         return None
     looked = time.monotonic()
+    if quick and _quick_missed and looked - _quick_missed < _MISSING_SECONDS:
+        return None
     path = _which_agy()
     if path is None:
         names = ("agy.exe", "agy.cmd") if sys.platform == "win32" else ("agy",)
@@ -136,6 +140,8 @@ def binary_path(*, quick: bool = False) -> Optional[str]:
         path = _which_agy(login) if login else None
     if path is not None or not quick:
         _found = (path, looked)
+    else:
+        _quick_missed = looked
     return path
 
 

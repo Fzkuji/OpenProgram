@@ -27,7 +27,7 @@ MUTATING = frozenset({
 
 _BUTTONS = frozenset({"left", "right", "middle"})
 _MODIFIERS = frozenset({
-    "cmd", "command", "super",
+    "cmd", "command", "super", "win", "windows", "meta",
     "ctrl", "control",
     "opt", "option", "alt",
     "shift",
@@ -35,6 +35,9 @@ _MODIFIERS = frozenset({
 _KEY_ALIASES = {
     "command": "cmd",
     "super": "cmd",
+    "win": "cmd",
+    "windows": "cmd",
+    "meta": "cmd",
     "control": "ctrl",
     "option": "opt",
     "alt": "opt",

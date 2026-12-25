@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { rowTextChanged, subscribeRowText } from "./row-text";
 import { sameData } from "./same-data";
-import { writeConversations, type ConversationTable } from "./conversation-table";
+import { totalsAfter, writeConversations, type ConversationTable } from "./conversation-table";
 import { createWithEqualityFn } from "zustand/traditional";
 
 import {
@@ -541,7 +541,8 @@ function persistLlmContentOpen(state: Record<string, boolean>) {
 // session switch. Keyed by sessionId; the "new" pseudo-key holds the draft
 // for the not-yet-created next session (before the user has any chats).
 // The keyed maps share one per-window JSON value with pending project/channel.
-const COMPOSER_NEW_KEY = "__new__";
+/** The key of a new conversation's draft in `composerDrafts`. */
+export const COMPOSER_NEW_KEY = "__new__";
 
 function persistComposerDrafts(drafts: Record<string, string>) {
   updateSessionDraftState((state) => ({ ...state, composerDrafts: drafts }));
@@ -958,14 +959,16 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
 
   upsertConversation: (c) =>
     set((s) => {
+      const totals = totalsAfter(s, [c]);
       const { changed, membership } = writeConversations(s.conversations, [c]);
-      return changed ? { membershipVersion: s.membershipVersion + Number(membership) } : s;
+      return changed ? { ...totals, membershipVersion: s.membershipVersion + Number(membership) } : s;
     }),
 
   batchPatchConversations: (ids, patch) =>
     set((s) => {
       const rows = ids.flatMap((id) => s.conversations[id] ? [{ ...s.conversations[id], ...patch, id }] : []);
-      return writeConversations(s.conversations, rows).changed ? {} : s;
+      const totals = totalsAfter(s, rows);
+      return writeConversations(s.conversations, rows).changed ? totals : s;
     }),
 
   setSessionsListMeta: (meta) => set(meta),
@@ -988,6 +991,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
     useAppActivity.getState().merge(ids.map((id) => ({ id })));
     useOtherBranchRuns.getState().forget(ids);
     set((s) => {
+      const totals = totalsAfter(s, [], ids);
       const { membership } = writeConversations(s.conversations, [], ids);
       const gone = removedConversations(s, new Set(ids));
       if (!membership && !Object.keys(gone).length) return s;
@@ -1000,7 +1004,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
           ...(pendingProjectsByChat ? { pendingProjectsByChat } : {}),
         }));
       }
-      return { ...gone, membershipVersion: s.membershipVersion + Number(membership) };
+      return { ...gone, ...totals, membershipVersion: s.membershipVersion + Number(membership) };
     });
   },
 

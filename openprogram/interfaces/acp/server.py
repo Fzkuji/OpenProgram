@@ -95,12 +95,13 @@ _TOOL_KINDS: dict[str, str] = {
     "lsp_diagnostics": "read", "lsp_references": "read",
     "lsp_hover": "read", "lsp_symbols": "read", "lsp_call_hierarchy": "read",
     "write": "edit", "write_file": "edit", "edit": "edit",
-    "edit_file": "edit", "multi_edit": "edit", "apply_patch": "edit",
-    "grep": "search", "glob": "search", "search": "search",
+    "edit_file": "edit", "multi_edit": "edit", "apply_patch": "edit", "translate_document": "edit",
+    "grep": "search", "glob": "search", "search": "search", "search_knowledge": "search",
     "web_search": "fetch", "web_fetch": "fetch", "fetch": "fetch", "dependency_docs": "fetch",
     "bash": "execute", "write_stdin": "execute", "shell": "execute", "run": "execute",
     "think": "think", "todo_write": "think", "task": "think",
     "task_start": "think", "task_step": "think", "task_list": "think",
+    "research_plan": "think", "research_sources": "read", "research_report": "think",
     "delete": "delete", "move": "move",
 }
 

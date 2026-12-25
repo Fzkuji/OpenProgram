@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import stat
 import tempfile
@@ -27,6 +28,7 @@ from .diff_shared import _file_lines
 from .diff_shared import _same_state
 from .diff_shared import _state_bytes
 from .diff_shared import _unified_diff
+from .machine_folder import MachineFolder, project_folder
 from .scope import _OutputLimitError
 from .scope import _ReviewContentBudget
 from .scope import _active_nodes
@@ -45,9 +47,16 @@ def _git_output(
     max_bytes: int = 8 * 1024 * 1024,
     input_data: bytes | None = None,
 ) -> bytes:
+    if isinstance(root, MachineFolder):
+        output = root.git(*args, timeout=timeout, input_data=input_data)
+        if len(output) > max_bytes:
+            raise _OutputLimitError("git output exceeds review limit")
+        return output
     from openprogram.host._platform.git_locks import READ_WITHOUT_LOCKS, let_git_end, remove_locks_left_by
     from openprogram.host._platform.process_ownership import ProcessTreeOwner
-    command = ["git", "-C", str(root), *args]
+    from openprogram.state.store.project import git_programs
+    words, more = git_programs.reading(root, args)
+    command = ["git", "-C", str(root), *words]
     started = time.time()
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdin:
         if input_data is not None:
@@ -59,7 +68,7 @@ def _git_output(
             stdin=stdin,
             stdout=stdout,
             stderr=stderr,
-            env={**os.environ, **READ_WITHOUT_LOCKS},
+            env={**os.environ, **READ_WITHOUT_LOCKS, **more},
         )
 
         def stop() -> None:
@@ -94,7 +103,7 @@ def _git_output(
 def _checkout_prefix(root: Path) -> str:
     """Where the project's folder is in its Git checkout: "pkg/app/", or ""
     at the top. A status and a patch name files from the top."""
-    return _git_output(root, "rev-parse", "--show-prefix").decode("utf-8", errors="replace").removesuffix("\n")
+    return _git_output(root, *_PREFIX).decode("utf-8", errors="replace").removesuffix("\n")
 
 
 # The index and tree entry of a submodule: the id is a commit of that other
@@ -105,23 +114,41 @@ _SUBMODULE_MODE = b"160000"
 _MAX_FILE_LIST_BYTES = 64 * 1024 * 1024
 
 
+def _git_entries(vector: bytes) -> dict[str, tuple[bytes, bytes]]:
+    """The mode and the object of each path that ``ls-tree -z`` or ``ls-files --stage -z`` printed."""
+    result = {}
+    for record in vector.split(b"\0"):
+        if not record:
+            continue
+        header, path = record.split(b"\t", 1)
+        fields = header.split()
+        # ls-tree: mode kind oid; ls-files: mode oid stage.
+        oid = fields[2] if fields[1] in {b"blob", b"tree", b"commit"} else fields[1]
+        result.setdefault(path.decode("utf-8", errors="replace"), (fields[0], oid))
+    return result
+
+
+#: What a listing asks Git whatever has changed. On another machine one command answers all of it.
+_PREFIX = ("rev-parse", "--show-prefix")
+_STATUS = ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".")
+_HEAD = ("rev-parse", "--revs-only", "HEAD", "HEAD^{tree}")
+_INDEX = ("ls-files", "--stage", "-z")
+_TREE_THERE = ("ls-tree", "-r", "-z", "HEAD")
+_AUTOCRLF = ("config", "--default", "false", "--get", "core.autocrlf")
+
+
+def _line_counts(segment: str) -> tuple[str, ...]:
+    # Without a commit named, --cached is against HEAD, or against nothing
+    # before the first commit.
+    return "diff", "--relative", "--numstat", "-z", *(("--cached",) if segment == "staged" else ()), "--"
+
+
 def _workspace_git_states(root, head, index_vector, files, budget):
     """Read immutable Git objects in batches, not processes per changed file."""
-    tree_vector = _git_output(root, "ls-tree", "-r", "-z", head, max_bytes=_MAX_FILE_LIST_BYTES) if head else b""
-
-    def entries(vector):
-        result = {}
-        for record in vector.split(b"\0"):
-            if not record:
-                continue
-            header, path = record.split(b"\t", 1)
-            fields = header.split()
-            # ls-tree: mode kind oid; ls-files: mode oid stage.
-            oid = fields[2] if fields[1] in {b"blob", b"tree", b"commit"} else fields[1]
-            result.setdefault(path.decode("utf-8", errors="replace"), (fields[0], oid))
-        return result
-
-    tree, index = entries(tree_vector), entries(index_vector)
+    # There the tree was read together with the commit itself.
+    tree_args = _TREE_THERE if isinstance(root, MachineFolder) else (*_TREE_THERE[:-1], head)
+    tree_vector = _git_output(root, *tree_args, max_bytes=_MAX_FILE_LIST_BYTES) if head else b""
+    tree, index = _git_entries(tree_vector), _git_entries(index_vector)
     pairs = [(tree.get(row.get("old_rel") or row["rel"]), index.get(row["rel"]))
              for row in files]
     ids = sorted({entry[1] for pair in pairs for entry in pair if entry and entry[0] != _SUBMODULE_MODE})
@@ -187,9 +214,7 @@ def _eol_actions(root: Path, rels: list[str]) -> dict[str, str]:
     if not rels:
         return {}
     try:
-        autocrlf = _git_output(
-            root, "config", "--default", "false", "--get", "core.autocrlf",
-        ).decode().strip().lower()
+        autocrlf = _git_output(root, *_AUTOCRLF).decode().strip().lower()
         raw = _git_output(
             root, "check-attr", "-z", "--stdin", "text", "eol",
             input_data=b"\0".join(rel.encode() for rel in rels) + b"\0",
@@ -233,12 +258,24 @@ def _untracked_stats(path: Path) -> tuple[int | None, int | None, bool, str]:
             return None, None, False, "symlink"
         if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_DIFF_BYTES:
             return None, 0, False, "large"
-        raw = path.read_bytes()
-        if b"\0" in raw:
-            return None, None, True, "binary"
-        return len(_file_lines(raw)), 0, False, "available"
+        return _new_file_stats(path.read_bytes())
     except OSError:
         return None, None, False, "unavailable"
+
+
+def _new_file_stats(raw: bytes) -> tuple[int | None, int | None, bool, str]:
+    if b"\0" in raw:
+        return None, None, True, "binary"
+    return len(_file_lines(raw)), 0, False, "available"
+
+
+def _new_file_stats_there(state: dict, raw: bytes | None) -> tuple[int | None, int | None, bool, str]:
+    """:func:`_untracked_stats` for a file read on its machine."""
+    if raw is not None:
+        return _new_file_stats(raw)
+    if state.get("kind") == "regular":
+        return None, 0, False, "large"
+    return None, None, False, "symlink" if state.get("kind") == "symlink" else "unavailable"
 
 
 def _workspace_identity(path: Path) -> dict:
@@ -340,10 +377,12 @@ def _workspace_content_state(
         return {"kind": "unavailable"}, None
 
 
-def _staging_allowed(session_id: str) -> bool:
-    """Staging edits the project's own Git index, so it needs a local
-    project: a conversation that runs in an SSH environment works on
-    another machine's checkout, where this index is not the one it sees."""
+def _staging_allowed(session_id: str, root: Path | MachineFolder) -> bool:
+    """Staging edits the Git index of the checkout the conversation works in:
+    the one of ``root`` on its machine, or for a folder on this computer the
+    one here, which a conversation that runs elsewhere does not see."""
+    if isinstance(root, MachineFolder):
+        return True
     from openprogram.host.machines import MachineError, resolve_for_session
 
     try:
@@ -354,18 +393,13 @@ def _staging_allowed(session_id: str) -> bool:
         return False
 
 
-def _workspace_changes(root: Path, segment: str) -> tuple[list[dict], dict, dict]:
+def _workspace_changes(root: Path | MachineFolder, segment: str) -> tuple[list[dict], dict, dict]:
     """The changed files of one side, what pins their snapshot, and the
     contents it keeps for diffs and staging."""
+    there = isinstance(root, MachineFolder)
     prefix = _checkout_prefix(root)
-    raw_status = _git_output(
-        root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".",
-    )
-    # Without a commit named, --cached is against HEAD, or against nothing
-    # before the first commit.
-    raw_stats = _git_output(
-        root, "diff", "--relative", "--numstat", "-z", *(("--cached",) if segment == "staged" else ()), "--",
-    )
+    raw_status = _git_output(root, *_STATUS)
+    raw_stats = _git_output(root, *_line_counts(segment))
     stats: dict[str, tuple[int | None, int | None, str | None]] = {}
     stat_chunks = raw_stats.decode("utf-8", errors="replace").split("\0")
     stat_position = 0
@@ -413,7 +447,7 @@ def _workspace_changes(root: Path, segment: str) -> tuple[list[dict], dict, dict
         old_rel = (stat_old_rel or old_rel) if side in {"R", "C"} else None
         binary = added is None or removed is None
         diff_state = "binary" if binary else "available"
-        if code == "??":
+        if code == "??" and not there:
             added, removed, binary, diff_state = _untracked_stats(root / rel)
         op = (
             "rename" if side == "R"
@@ -428,25 +462,32 @@ def _workspace_changes(root: Path, segment: str) -> tuple[list[dict], dict, dict
             "unavailable_reason": "workspace_scope", "turn_ids": [],
             "status_code": code,
             "old_rel": old_rel,
-            "workspace_identity": _workspace_identity(root / rel),
+            "workspace_identity": {} if there else _workspace_identity(root / rel),
         })
     if len(files) > _setting("_MAX_REVIEW_SNAPSHOT_ITEMS"):
         raise _OutputLimitError("too many changed files")
     # The commit checked out and its tree; a new repository has neither yet.
-    head_identity, head_tree_identity = _git_output(
-        root, "rev-parse", "--revs-only", "HEAD", "HEAD^{tree}",
-    ).decode().split() or ("", "")
-    index_vector = _git_output(root, "ls-files", "--stage", "-z", max_bytes=_MAX_FILE_LIST_BYTES)
+    head_identity, head_tree_identity = _git_output(root, *_HEAD).decode().split() or ("", "")
+    index_vector = _git_output(root, *_INDEX, max_bytes=_MAX_FILE_LIST_BYTES)
     index_identity = "sha256:" + hashlib.sha256(index_vector).hexdigest()
     candidate_states: dict[str, dict] = {}
     snapshot_basis = []
     content_budget = _ReviewContentBudget(_setting("_MAX_REVIEW_SNAPSHOT_BYTES"))
+    read_there: dict[str, tuple[dict, bytes | None]] = {}
+    if there:
+        read_there = root.contents([row["rel"] for row in files], largest=_MAX_DIFF_BYTES,
+                                   most=_setting("_MAX_REVIEW_SNAPSHOT_BYTES"))
+        for row in files:
+            state, content = read_there[row["rel"]]
+            content_budget.reserve(len(content or b""))
+            if row["status_code"] == "??":
+                row["added"], row["removed"], row["binary"], row["diff_state"] = _new_file_stats_there(state, content)
     git_states = _workspace_git_states(root, head_identity, index_vector, files, content_budget)
     eol_actions = _eol_actions(root, [row["rel"] for row in files])
     for row, (base_pair, index_pair) in zip(files, git_states):
         base, base_content = base_pair
         index, index_content = index_pair
-        worktree, worktree_content = _workspace_content_state(
+        worktree, worktree_content = read_there[row["rel"]] if there else _workspace_content_state(
             root, row["rel"], content_budget,
         )
         row.update({"base": base, "index": index, "worktree": worktree})
@@ -499,8 +540,19 @@ def _unlisted_scope(segment: str, reason: str | None, error: str) -> dict:
     }
 
 
+def _no_checkout(root: Path | MachineFolder | None, segment: str) -> tuple[str | None, str] | None:
+    """Why ``root`` has no uncommitted changes to list, or None when Git can be asked."""
+    if isinstance(root, MachineFolder):
+        return root.problem((_PREFIX, _STATUS, _line_counts(segment), _HEAD, _INDEX, _TREE_THERE, _AUTOCRLF))
+    if root is None or not root.is_dir():
+        return "no_folder", "the folder is not on this computer"
+    if not any((place / ".git").exists() for place in (root, *root.parents)):
+        return "no_repository", "workspace is not a Git repository"
+    return None
+
+
 def _workspace_scope(
-    session_id: str, *, segment: str = "unstaged", folder: Path | None = None,
+    session_id: str, *, segment: str = "unstaged", folder: Path | MachineFolder | None = None,
     category: str = "All", query: str = "", sort: str = "path",
 ) -> dict:
     """Uncommitted changes in one folder, the project's or the conversation's
@@ -512,21 +564,25 @@ def _workspace_scope(
     changes outside it are left out.
 
     A scope that cannot be listed names the ``reason`` the pane gives:
-    "no_folder", "no_repository", "too_many_changes" or "git_refused".
+    "no_folder", "no_repository", "unreachable" (its machine), "too_many_changes" or "git_refused".
     A listing that ran out of time has none, and the pane asks again.
     """
     if segment not in {"unstaged", "staged"}:
         raise ValueError(f"unknown workspace segment {segment!r}")
-    root = folder or _project_root(session_id)
-    if root is None or not root.is_dir():
-        reason, error = "no_folder", "the folder is not on this computer"
-    elif not any((place / ".git").exists() for place in (root, *root.parents)):
-        reason, error = "no_repository", "workspace is not a Git repository"
+    root = folder or _project_root(session_id) or project_folder(session_id)
+    try:
+        problem = _no_checkout(root, segment)
+    except ConnectionError as exc:
+        problem = "unreachable", str(exc)
+    if problem:
+        reason, error = problem
     else:
         try:
             files, basis, contents = _workspace_changes(root, segment)
         except _OutputLimitError:
             reason, error = "too_many_changes", "REVIEW_SNAPSHOT_LIMIT"
+        except ConnectionError as exc:
+            reason, error = "unreachable", str(exc)
         except TimeoutError as exc:
             reason, error = None, str(exc)
         except (OSError, ValueError) as exc:
@@ -535,7 +591,7 @@ def _workspace_scope(
             return _scope_payload(
                 segment, "git", files,
                 root=str(root), ignored_policy="exclude_standard",
-                staging=_staging_allowed(session_id),
+                staging=_staging_allowed(session_id, root),
                 category=category,
                 query=query,
                 sort=sort,
@@ -564,7 +620,10 @@ def _render_diff(
     if state != "available":
         return {"diff": "", "diff_state": state}
     name = os.path.basename(path)
-    return _page_diff_lines(_unified_diff(before_raw, after_raw, f"a/{name}", f"b/{name}"), cursor)
+    page = _page_diff_lines(_unified_diff(before_raw, after_raw, f"a/{name}", f"b/{name}"), cursor)
+    # A command can change only the permission bits, and the diff has no line then.
+    modes = [before.get("mode"), after.get("mode")]
+    return {**page, "modes": modes} if all(modes) and modes[0] != modes[1] else page
 
 
 _HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -787,24 +846,30 @@ def _workspace_file_diff(
     segment, owner = snapshot.get("scope"), snapshot.get("owner", {})
     if segment not in {"unstaged", "staged"} or owner.get("session_id") != session_id:
         return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
-    root = Path(owner["root"])
-    candidate = Path(os.path.abspath(path))
+    root = project_folder(session_id, owner["root"]) or Path(owner["root"])
+    there = isinstance(root, MachineFolder)
+
+    def absolute(name: str) -> Path | MachineFolder:
+        return MachineFolder(posixpath.normpath(name)) if there else Path(os.path.abspath(name))
+
+    candidate = absolute(path)
     try:
         rel = candidate.relative_to(root).as_posix()
     except (OSError, ValueError):
         return {"diff": "", "diff_state": "unavailable", "error": "path is outside workspace"}
-    scope = _workspace_scope(
-        session_id,
-        segment=segment,
-        folder=root,
-        category=snapshot.get("category", "All"),
-        query=snapshot.get("query", ""),
-        sort=snapshot.get("sort", "path"),
-    )
-    if scope.get("status") != "ready" or scope.get("snapshot_id") != snapshot_id:
-        return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
+    if not there:
+        scope = _workspace_scope(
+            session_id,
+            segment=segment,
+            folder=root,
+            category=snapshot.get("category", "All"),
+            query=snapshot.get("query", ""),
+            sort=snapshot.get("sort", "path"),
+        )
+        if scope.get("status") != "ready" or scope.get("snapshot_id") != snapshot_id:
+            return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
     member = next(
-        (row for row in snapshot.get("files", []) if Path(os.path.abspath(row["path"])) == candidate),
+        (row for row in snapshot.get("files", []) if absolute(row["path"]) == candidate),
         None,
     )
     if member is None:
@@ -817,9 +882,24 @@ def _workspace_file_diff(
             "error": "workspace path is not a regular file",
         }
     content = snapshot.get("workspace", {}).get("candidates", {}).get(member["path"])
-    if content is None:
+    if content is None or (
+            there and None not in _workspace_sides(content, segment)
+            and not _as_listed_there(root, member, snapshot["workspace"]["head_identity"], segment)):
         return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
     return _render_workspace_content_diff(content, rel, cursor, segment)
+
+
+def _as_listed_there(root: MachineFolder, member: dict, head: str, segment: str) -> bool:
+    """Whether both sides of a file's diff still are what the listing found, asked for this file alone: a
+    listing of the whole folder takes several connections."""
+    now, index, worktree = root.now(member["rel"], largest=_MAX_DIFF_BYTES)
+    mode, oid = _git_entries(index).get(member["rel"], (b"", b""))
+    listed = member["index"]
+    if (listed.get("mode", ""), listed.get("digest", "git:")) != (mode.decode(), f"git:{oid.decode()}"):
+        return False
+    if segment == "staged":
+        return now == head
+    return all(worktree.get(key) == member["worktree"].get(key) for key in ("kind", "mode", "digest"))
 
 
 __all__ = [

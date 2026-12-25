@@ -7,6 +7,7 @@ that calls it and prints the result.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import tarfile
 import sys
 import time
@@ -60,10 +61,12 @@ def _cmd_backup_create(include_credentials: bool = False) -> int:
     try:
         path = create_backup(include_credentials=include_credentials)
     except RestoreBusyError:
-        print("[error] another restore is already in progress", file=sys.stderr)
+        print("[error] another backup or restore is already in progress", file=sys.stderr)
         return 1
-    except OSError as exc:
-        print(f"[error] backup failed: {exc}", file=sys.stderr)
+    except (OSError, sqlite3.Error) as exc:
+        from openprogram.operations.backup_requests import explain
+
+        print(f"[error] backup failed: {explain(exc)}", file=sys.stderr)
         return 1
 
     # Verify readability before reporting success.
@@ -104,7 +107,20 @@ def _list_backups() -> list[Path]:
     return files
 
 
+def _print_last_failure() -> None:
+    """Why the last backup of the App or the schedule was not made, when nobody cancelled it."""
+    from openprogram.operations.backup_requests import last_backup
+
+    last = last_backup()
+    if last is None or last["ok"] or last["code"] == "cancelled":
+        return
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["finished_at"] or last["started_at"]))
+    whose = "automatic backup" if last["kind"] == "auto" else "backup in the App"
+    print(f"The last {whose} ({when}) was not made: {last['error']}")
+
+
 def _cmd_backup_list() -> int:
+    _print_last_failure()
     files = _list_backups()
     if not files:
         print(f"No backups in {backups_dir()}")
@@ -235,7 +251,7 @@ def _cmd_backup_restore(
                 print(f"A snapshot is also preserved in {safety}", file=sys.stderr)
                 return 1
     except RestoreBusyError:
-        print("[error] another restore is already in progress", file=sys.stderr)
+        print("[error] another backup or restore is already in progress", file=sys.stderr)
         print("No restore changes were made by this command.", file=sys.stderr)
         return 1
 

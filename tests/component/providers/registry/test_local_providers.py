@@ -114,6 +114,27 @@ def test_local_manual_limits_and_address_reload(monkeypatch):
     assert not storage.add_manual_model('ollama', 'bad', context_window=True)['ok']
 
 
+def test_the_page_adds_a_model_with_the_length_of_its_answers(monkeypatch):
+    """``max_tokens`` reads like a credential, and the route refused every model of a local provider."""
+    from fastapi import FastAPI
+    from openprogram.interfaces.server.routes.identity import providers
+    from tests.support.owner_client import owner_client
+    from openprogram.models.providers.settings import storage
+
+    added = []
+    monkeypatch.setattr(storage, "add_manual_model", lambda *model, **limits: added.append((model, limits)) or {"ok": True})
+    app = FastAPI()
+    providers.register(app)
+    client = owner_client(app)
+    model = {"id": "qwen:latest", "context_window": 8192, "max_tokens": 2048}
+    assert client.post("/api/providers/ollama/models", json=model).status_code == 200
+    assert added == [(("ollama", "qwen:latest", None), {"context_window": 8192, "max_tokens": 2048})]
+    refused = client.post("/api/providers/ollama/models", json={**model, "access_token": "x"})
+    assert refused.status_code == 400 and refused.json() == {"error": "this endpoint does not accept credentials"}
+    assert len(added) == 1
+
+
+
 def test_invalid_local_urls_are_not_persisted(monkeypatch):
     from openprogram.models.providers.settings.storage import create_custom_provider, set_provider_config
     for url in ("file:///tmp/model", "http://user:password@localhost:1234", "http://localhost:bad", "http://localhost:1234?key=secret"):

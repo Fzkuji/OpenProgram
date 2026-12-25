@@ -87,7 +87,7 @@ def test_application_environments_seed_from_the_real_python_behind_a_named_launc
     from openprogram.operations.self_update.github_release import detect
 
     base = tmp_path / "python"
-    real = base / "bin" / f"python{sys.version_info[0]}.{sys.version_info[1]}"
+    real = base / ("python.exe" if sys.platform == "win32" else f"bin/python{sys.version_info[0]}.{sys.version_info[1]}")
     real.parent.mkdir(parents=True)
     real.write_text("")
     monkeypatch.setattr(detect, "managed_runtime_root", lambda: None)

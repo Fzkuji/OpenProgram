@@ -25,6 +25,7 @@
 <tr><th scope="row"><code translate="no">--profile PROFILE</code></th><td>状态目录 <code translate="no">~/.openprogram-&lt;name&gt;/</code>，等同 <code translate="no">OPENPROGRAM_PROFILE</code></td></tr>
 <tr><th scope="row"><code translate="no">--no-alt-screen</code></th><td>内联 TUI，保留终端回滚</td></tr>
 <tr><th scope="row"><code translate="no">--screen-reader</code></th><td>内联辅助技术模式，无鼠标跟踪</td></tr>
+<tr><th scope="row"><code translate="no">--private</code></th><td>以<a href="../interfaces/tui.zh.html#private-chat">私密对话</a>开始终端聊天。与 <code translate="no">--print</code> 一起使用时，写出输出和文件后删除这次调用的会话；没有确认删除时在 stderr 说明。不能与 <code translate="no">--resume</code> 或 <code translate="no">--continue</code> 一起使用</td></tr>
 <tr><th scope="row"><code translate="no">--version</code></th><td>打印版本</td></tr>
 </tbody>
 </table>
@@ -32,7 +33,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">tui</code> (alias <code translate="no">chat</code>)</th><td>在 Windows、macOS 或 Linux 上直接启动 Ink 终端界面；不支持 raw input 的终端回退到 Rich。接受 <code translate="no">--print</code>、<code translate="no">--json-schema</code>、<code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--usage-file</code>、<code translate="no">--transcript-file</code>、<code translate="no">--resume</code>、<code translate="no">--no-alt-screen</code>、<code translate="no">--screen-reader</code>。</td></tr>
+<tr><th scope="row"><code translate="no">tui</code> (alias <code translate="no">chat</code>)</th><td>在 Windows、macOS 或 Linux 上直接启动 Ink 终端界面；不支持 raw input 的终端回退到 Rich。接受 <code translate="no">--print</code>、<code translate="no">--json-schema</code>、<code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--usage-file</code>、<code translate="no">--transcript-file</code>、<code translate="no">--resume</code>、<code translate="no">--no-alt-screen</code>、<code translate="no">--screen-reader</code>、<code translate="no">--private</code>。</td></tr>
 <tr><th scope="row"><code translate="no">web</code></th><td>启动服务并打开 <code translate="no">http://localhost:18100</code>。<code translate="no">--web-port</code>（仅本次；默认已存偏好，然后 18100）、<code translate="no">--no-browser</code>。<code translate="no">web auth-url</code> 打印已认证链接。</td></tr>
 <tr><th scope="row"><code translate="no">acp</code></th><td>Agent Client Protocol 服务。<code translate="no">--agent</code>、<code translate="no">--permission</code>。</td></tr>
 </tbody>
@@ -68,6 +69,7 @@
 <tr><th scope="row"><code translate="no">ports</code></th><td>查看或保存唯一的 Web UI 端口。<code translate="no">--port PORT</code>，默认 18100。</td></tr>
 <tr><th scope="row"><code translate="no">completion</code></th><td>打印 shell 补全脚本：<code translate="no">bash</code>、<code translate="no">zsh</code>、<code translate="no">powershell</code>、<code translate="no">pwsh</code></td></tr>
 <tr><th scope="row"><code translate="no">recordings</code></th><td>录制和回放 provider 调用：<code translate="no">status</code>、<code translate="no">record</code>、<code translate="no">replay</code>、<code translate="no">off</code>、<code translate="no">list</code>、<code translate="no">show</code>、<code translate="no">delete</code>、<code translate="no">prune</code></td></tr>
+<tr><th scope="row"><code translate="no">computers</code></th><td>在<a href="../interfaces/your-computers.html#commands">你的多台电脑</a>上保持相同配置，并在它们之间移动会话：<code translate="no">list</code>、<code translate="no">compare</code>、<code translate="no">share</code>、<code translate="no">sync</code>、<code translate="no">off</code>、<code translate="no">undo</code>、<code translate="no">move</code>、<code translate="no">fetch</code>、<code translate="no">again</code>、<code translate="no">cancel</code>、<code translate="no">stay</code></td></tr>
 <tr><th scope="row"><code translate="no">machines</code></th><td>OpenProgram 能连到的机器，即项目文件夹所在的地方：<code translate="no">list</code>、<code translate="no">add</code>、<code translate="no">remove</code>、<code translate="no">enable</code>、<code translate="no">disable</code>、<code translate="no">test</code></td></tr>
 <tr><th scope="row"><code translate="no">permissions</code></th><td><code translate="no">check</code> 解释一次操作，<code translate="no">test</code> 校验预期的规则决定</td></tr>
 </tbody>
@@ -132,7 +134,7 @@ openprogram mcp serve</code></pre>
 <tr><th scope="row"><code translate="no">resume</code></th><td>回答等待中的会话</td></tr>
 <tr><th scope="row"><code translate="no">attach</code>, <code translate="no">detach</code></th><td>把渠道用户路由到会话或移除。必需 <code translate="no">--channel</code>、<code translate="no">--peer</code>；可选 <code translate="no">--account</code>、<code translate="no">--peer-kind</code>。</td></tr>
 <tr><th scope="row"><code translate="no">aliases</code></th><td>所有会话与渠道用户的别名</td></tr>
-<tr><th scope="row"><code translate="no">export</code></th><td>导出 Markdown 或 HTML：<code translate="no">--format</code>、<code translate="no">--output</code></td></tr>
+<tr><th scope="row"><code translate="no">export</code></th><td>导出 Markdown、HTML 或 PDF：<code translate="no">--format</code>、<code translate="no">--output</code></td></tr>
 <tr><th scope="row"><code translate="no">import</code></th><td>导入 Claude Code 和 Codex 对话；重复运行只增加新内容</td></tr>
 </tbody>
 </table>
@@ -209,13 +211,14 @@ openprogram mcp serve</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">trash</code></th><td><code translate="no">list</code>、<code translate="no">restore</code>（SSH 主机加 <code translate="no">--machine</code>）、<code translate="no">clean</code>：agent 命令删掉的内容，不覆盖</td></tr>
 <tr><th scope="row"><code translate="no">backup</code></th><td><code translate="no">create</code>、<code translate="no">list</code>、<code translate="no">restore</code>、<code translate="no">prune</code>：<code translate="no">&lt;state&gt;/backups/</code> 下的 tar.gz 快照</td></tr>
+<tr><th scope="row"><code translate="no">import</code></th><td><code translate="no">--list</code>、<code translate="no">--from</code>、<code translate="no">--only</code>、<code translate="no">--with-secrets</code>、<code translate="no">--yes</code>：导入这台电脑上<a href="session-import.zh.html#setup">其他应用的配置</a></td></tr>
 </tbody>
 </table>
 <h2 id="execution">执行</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">execution</code></th><td><code translate="no">pause</code>、<code translate="no">continue</code>、<code translate="no">step</code>、<code translate="no">steer</code>、<code translate="no">cancel</code>、<code translate="no">fork</code>、<code translate="no">retry</code>、<code translate="no">wait-answer</code>、<code translate="no">wait-decline</code></td></tr>
+<tr><th scope="row"><code translate="no">execution</code></th><td><code translate="no">pause</code>、<code translate="no">continue</code>、<code translate="no">step</code>、<code translate="no">steer</code>、<code translate="no">cancel</code>、<code translate="no">fork</code>、<code translate="no">retry</code>、<code translate="no">wait-answer</code>、<code translate="no">wait-decline</code>、<code translate="no">wait-fill</code>（填写<a href="../capabilities/protected-input.zh.html">受保护的表单</a>）</td></tr>
 <tr><th scope="row"><code translate="no">jobs</code></th><td><code translate="no">list</code>、<code translate="no">get</code>：Job 资源视图</td></tr>
 <tr><th scope="row"><code translate="no">transcript</code></th><td>从保存的状态重建一次 <code translate="no">--print</code> 运行的记录，格式同 <code translate="no">--transcript-file</code>，用于来不及写记录就被杀掉的运行。<code translate="no">--state DIR</code>、<code translate="no">--session ID</code>、<code translate="no">--output PATH</code></td></tr>
 <tr><th scope="row"><code translate="no">scheduler-worker</code> (<code translate="no">cron-worker</code>)</th><td>前台循环，触发一次性、周期和监控任务。守护进程 tick 失败时把警告和 traceback 写到 stderr，然后在下一分钟继续，不重放失败的 <code translate="no">@reboot</code> 初始 tick。<code translate="no">--once</code> 运行一次并传播失败；<code translate="no">--list</code> 显示匹配状态。</td></tr>
@@ -227,6 +230,8 @@ openprogram mcp serve</code></pre>
 <tbody>
 <tr><th scope="row"><code translate="no">doctor</code></th><td>端到端健康检查。<code translate="no">--json</code>、<code translate="no">credentials</code>。</td></tr>
 <tr><th scope="row"><code translate="no">features</code></th><td><code translate="no">list</code>（<code translate="no">--json</code>）、<code translate="no">install &lt;id&gt;</code>、<code translate="no">uninstall &lt;id&gt;</code>：在终端里管理设置 &gt; 功能里按需下载的部分</td></tr>
+<tr><th scope="row"><code translate="no">storage</code></th><td><a href="../server/storage.zh.html">磁盘</a>占用（<code translate="no">--measure</code>、<code translate="no">--json</code>）；<code translate="no">conversations</code> 按大小列出会话，<code translate="no">clear NAME</code> 确认后删除一类数据</td></tr>
+<tr><th scope="row"><code translate="no">uninstall</code></th><td><a href="../install/install.zh.html#data-and-removal">移除</a>终端安装，并询问是否保留数据。<code translate="no">--keep-data</code>、<code translate="no">--remove-data</code>、<code translate="no">--yes</code></td></tr>
 <tr><th scope="row"><code translate="no">rescue</code></th><td>诊断问题，打印修复命令</td></tr>
 <tr><th scope="row"><code translate="no">diagnostics</code></th><td>脱敏的支持 zip。<code translate="no">--output PATH</code>，默认 <code translate="no">./openprogram-diagnostics-&lt;date&gt;.zip</code>。见<a href="diagnostics.zh.html">诊断包</a>。</td></tr>
 <tr><th scope="row"><code translate="no">performance</code></th><td><code translate="no">report</code> 汇总 <code translate="no">logs/performance.jsonl</code> 中的长帧、Worker 事件循环延迟、慢回复、会话各阶段耗时和 Worker 自行做的工作。默认统计最近七天，可用 <code translate="no">--days N</code> 和 <code translate="no">--top N</code> 调整。<code translate="no">--execution ID</code> 仅显示与执行 ID 或其本地摘要匹配的会话耗时。</td></tr>

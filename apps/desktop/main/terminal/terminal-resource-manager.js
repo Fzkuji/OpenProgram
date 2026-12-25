@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const { createShellProtocol } = require("./terminal-shell-protocol");
+const { createFolderReports } = require("./terminal-folder");
 
 const MAX_OUTPUT = 1_000_000;
 const MAX_READ = 24_000;
@@ -16,7 +17,8 @@ const randomId = () => crypto.randomBytes(16).toString("hex");
  */
 function createTerminalResourceManager({ spawn, stop, resolveLaunch,
   waitForPid = async (pty) => pty.pid, finalizeStop = () => {}, now = Date.now,
-  emit = () => {}, startupTimeoutMs = 5_000, leaseMs = 90_000,
+  platform = process.platform, processFolder = () => null,
+  emit = () => {}, onEnded = () => {}, startupTimeoutMs = 5_000, leaseMs = 90_000,
   maxSessions = 32, maxHistory = 64, timers = { setTimeout, clearTimeout } } = {}) {
   const schedule = timers.setTimeout, cancelTimer = timers.clearTimeout;
   for (const [name, value] of Object.entries({ startupTimeoutMs, leaseMs, maxSessions, maxHistory })) {
@@ -35,7 +37,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
   };
   const state = (entry) => ({
     terminal_id: entry.id, generation: entry.generation, preset: entry.preset,
-    status: entry.status, start_cwd: entry.cwd, pid: entry.pty.pid || null,
+    shell: entry.shell, status: entry.status, start_cwd: entry.cwd, pid: entry.pty.pid || null,
     exit_code: entry.exitCode ?? null, output_end: entry.end,
     shell_integration: entry.protocol?.snapshot() ?? { status: "unavailable", mode: null, reason: entry.integrationReason || "unsupported_launch", event_sequence: 0, cwd: null, cycle: null },
     shared: entry.shared, session_ids: [...entry.associations],
@@ -49,6 +51,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
   function append(entry, chunk) {
     if (records.get(entry.id) !== entry || ended(entry)) return;
     const data = String(chunk);
+    entry.reports.feed(data);
     entry.end += data.length;
     entry.buffer += data;
     // Trimming copies the whole text, so it waits until twice the limit is
@@ -109,21 +112,31 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     const history = [...records.values()].filter(ended);
     for (const entry of history.slice(0, Math.max(0, history.length - maxHistory))) records.delete(entry.id);
   }
+  /** Waits, for a limited time, until a terminal that is being stopped has ended. */
+  async function closing(entry) {
+    let timer;
+    try {
+      await Promise.race([entry.closed, new Promise((resolve) => { timer = schedule(resolve, startupTimeoutMs); })]);
+    } finally { cancelTimer(timer); }
+    return ended(entry);
+  }
+  /** A promise while the terminal `id` is being stopped, else null. */
+  function whenEnded(id) {
+    const entry = records.get(id);
+    return entry?.status === "stopping" ? closing(entry) : null;
+  }
+  /** A window that opens again has the ids of the closed one, and another host. */
+  const sameWindow = (entry, host) => entry.host === host || unavailable(entry.host);
   async function open(request, host) {
     if (disposed || unavailable(host)) return fail("terminal_host_unavailable");
     if (!request || typeof request.id !== "string" || request.id.length > 256 || !request.id
       || !["shell", "claude"].includes(request.preset)) return fail("invalid_terminal");
     const existing = records.get(request.id);
-    if (existing && existing.host !== host) return fail("terminal_not_found");
+    if (existing && !sameWindow(existing, host)) return fail("terminal_not_found");
+    if (existing && existing.host !== host) beginStop(existing, "window_closed");
     if (existing?.status === "stopping") {
       // Restart waits for confirmed exit. Never start two shells under one ID.
-      let timer;
-      try {
-        await Promise.race([existing.closed, new Promise((resolve) => {
-          timer = schedule(resolve, startupTimeoutMs);
-        })]);
-      } finally { cancelTimer(timer); }
-      if (!ended(existing)) return fail("terminal_busy");
+      if (!await closing(existing)) return fail("terminal_busy");
       return open(request, host);
     }
     if (existing && !ended(existing)) {
@@ -138,7 +151,10 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
         name: "xterm-256color", cwd: launch.cwd, env: launch.env,
         cols: request.cols || 100, rows: request.rows || 30, useConpty: launch.useConpty === true,
       });
-      entry = { id: request.id, host, pty, preset: request.preset, cwd: launch.cwd,
+      entry = { id: request.id, host, pty, preset: request.preset, cwd: launch.startCwd || launch.cwd,
+        shell: launch.shell || null, cols: request.cols || 100, rows: request.rows || 30,
+        keepFrom: 0, keptEnd: 0, dropped: false,
+        reports: createFolderReports({ platform, shell: launch.shell?.id }),
         generation: randomId(), status: "starting", buffer: "", end: 0,
         shared: request.shared === true, privateSession: request.session_id || "",
         associations: new Set(request.session_id ? [request.session_id] : []),
@@ -166,6 +182,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
         if (entry.killTimer !== null) cancelTimer(entry.killTimer);
         entry.killTimer = null; entry.lastOperation = { action: "exit", phase: "confirmed" };
         if (records.get(entry.id) === entry) {
+          try { onEnded(entry.id, textToKeep(entry)); } catch { /* keeping text must not stop the cleanup */ }
           notify(entry);
           try { emit(host, "data", { id: entry.id, generation: entry.generation, data: "", done: true, exitCode }); } catch { /* no viewer */ }
         }
@@ -186,6 +203,17 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
       return fail("terminal_start_failed");
     }
   }
+  /** The folder an entry's shell is in, or was in when it ended; null where nothing tells.
+   *  The process itself comes first: a report in the output may be of another computer. */
+  function folderOf(entry) {
+    if (!ended(entry)) entry.folder = processFolder(entry.pty) || entry.folder;
+    return entry.folder || entry.protocol?.snapshot().cwd?.value || entry.reports.folder() || null;
+  }
+  /** Where a terminal that ended in this run of the App was: `{ folder, shell }`, or null. */
+  function lastPlace(id, host) {
+    const entry = records.get(id), folder = entry && sameWindow(entry, host) && !entry.dropped ? folderOf(entry) : null;
+    return folder ? { folder, shell: entry.shell?.id || "" } : null;
+  }
   const find = (id, host, generation) => {
     const entry = records.get(id);
     return entry && entry.host === host && (!generation || generation === entry.generation) ? entry : null;
@@ -203,6 +231,8 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
       const lastBoundary = Math.max(data.lastIndexOf("\r"), data.lastIndexOf("\n"), data.lastIndexOf("\x03"));
       entry.humanPending = lastBoundary < 0 || lastBoundary < data.length - 1;
     }
+    // Read while the process is there: this line may be the one that ends it.
+    if (["\r", "\n", "\x04"].some((key) => data.includes(key))) folderOf(entry);
     try {
       entry.pty.write(data); operation.phase = "delivered"; notify(entry);
       return { ok: true, ...state(entry), phase: "delivered", command_complete: null };
@@ -229,8 +259,9 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     }
     if (action === "resize") {
       if (!Number.isInteger(request.cols) || !Number.isInteger(request.rows)) return fail("invalid_size");
-      try { entry.pty.resize(Math.min(500, Math.max(20, request.cols)), Math.min(200, Math.max(5, request.rows))); }
-      catch { return fail("resize_failed"); }
+      const cols = Math.min(500, Math.max(20, request.cols)), rows = Math.min(200, Math.max(5, request.rows));
+      try { entry.pty.resize(cols, rows); } catch { return fail("resize_failed"); }
+      entry.cols = cols; entry.rows = rows;
       return { ok: true, ...state(entry) };
     }
     return fail("unsupported_action");
@@ -302,6 +333,29 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     while (entry.receipts.size > 128) entry.receipts.delete(entry.receipts.keys().next().value);
     return result;
   }
+  /** The text of a terminal that was typed into and wrote more since the last
+   *  call, or null. A shell nobody used has nothing to keep but its prompt. */
+  function textToKeep(entry) {
+    if (entry.dropped || !entry.inputRevision || entry.end === entry.keptEnd) return null;
+    const held = entry.end - entry.buffer.length;
+    const text = entry.buffer.slice(Math.max(0, entry.keepFrom - held));
+    entry.keptEnd = entry.end;
+    return text ? { id: entry.id, text, cols: entry.cols, rows: entry.rows, folder: folderOf(entry), shell: entry.shell?.id || "" } : null;
+  }
+  const textsToKeep = (host = null) => [...records.values()]
+    .filter((entry) => !host || entry.host === host).map(textToKeep).filter(Boolean);
+  /** What every terminal wrote until now is never kept. */
+  function skipTexts() {
+    for (const entry of records.values()) entry.keepFrom = entry.keptEnd = entry.end;
+  }
+  /** The text written until now is not kept; nor is anything a terminal
+   *  that is closing still writes. */
+  function dropText(id, host) {
+    const entry = find(id, host);
+    if (!entry) return;
+    entry.keepFrom = entry.keptEnd = entry.end;
+    if (entry.status === "stopping" || ended(entry)) entry.dropped = true;
+  }
   function releaseHost(host) {
     if (!host || typeof host !== "object") return;
     releasedHosts.add(host);
@@ -315,7 +369,7 @@ function createTerminalResourceManager({ spawn, stop, resolveLaunch,
     trimHistory();
   }
   function dispose() { disposed = true; for (const entry of records.values()) beginStop(entry, "app_closed"); }
-  return { open, agent, human, releaseHost, sweep, dispose };
+  return { open, agent, human, textsToKeep, skipTexts, whenEnded, lastPlace, dropText, releaseHost, sweep, dispose };
 }
 
 module.exports = { createTerminalResourceManager, MAX_INPUT, MAX_READ, MAX_OUTPUT };

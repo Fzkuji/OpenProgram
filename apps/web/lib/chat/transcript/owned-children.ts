@@ -3,7 +3,7 @@
  *  A spawned agent's card and a tool's call tree belong to the tool call that
  *  made them. The server decides which (including the evidence old records
  *  need) and names it on the child; a card with no owner is drawn anyway. */
-import type { AssistantBlock, ChatMsg } from "../../session-store/types.ts";
+import type { AssistantBlock, ChatMsg } from "./model/rows.ts";
 import { isProviderSearch } from "./web-sources.ts";
 
 /** Tools that hang a sub-agent's card off the reply. `send_message` runs the

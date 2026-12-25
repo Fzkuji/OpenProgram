@@ -150,8 +150,8 @@ def test_sse_rbac_ws_dispatch_and_broadcast_tenant_isolation(tmp_path, monkeypat
         await websocket_dispatch._run_command(FakeWS(viewer_scope), {"action": "chat"})
         assert called_handlers == []
         assert json.loads(sent_frames[0])["error"] == "forbidden"
-        await websocket_dispatch._run_command(FakeWS(viewer_scope), {"action": "get_sessions"})
-        assert called_handlers == ["get_sessions"]
+        await websocket_dispatch._run_command(FakeWS(viewer_scope), {"action": "list_models"})
+        assert called_handlers == ["list_models"]
 
         # Broadcast isolation filters out foreign workspace-scoped api_key sockets
         ws_alpha = SimpleNamespace(

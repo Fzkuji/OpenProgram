@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "@/lib/i18n";
 import styles from "../files-panel.module.css";
@@ -64,7 +64,7 @@ function LineBlock({ lines, html, first, matches, held, lineRefs }: {
   html: string[] | null;
   first: number;
   matches: ReadonlySet<number>;
-  /** Holds the match being shown. */
+  /** Holds the match being shown, or the line the file was opened at. */
   held: boolean;
   lineRefs: RefObject<Array<HTMLDivElement | null>>;
 }) {
@@ -86,7 +86,7 @@ function LineBlock({ lines, html, first, matches, held, lineRefs }: {
   if (!whole && !near && !held) {
     return (
       <div ref={ref}>
-        <div className={styles.codeLines}>
+        <div className={styles.codeLines} data-line={first + 1}>
           <span className={styles.lineNo}>{shown.map((_, at) => first + at + 1).join("\n")}</span>
           <span className={styles.lineText}>{shown.map((line) => line || " ").join("\n")}</span>
         </div>
@@ -100,6 +100,7 @@ function LineBlock({ lines, html, first, matches, held, lineRefs }: {
         return (
           <div
             key={index}
+            data-line={index + 1}
             ref={(node) => { lineRefs.current[index] = node; }}
             className={`${styles.codeLine} ${matches.has(index) ? styles.codeLineMatch : ""}`}
           >
@@ -120,8 +121,9 @@ function LineBlock({ lines, html, first, matches, held, lineRefs }: {
 }
 
 /** Read-only code/text viewer with line numbers, lazy syntax highlighting,
- *  word-wrap toggle, copy button, and Cmd/Ctrl+F search. */
-export function NumberedCode({ content, path }: { content: string; path?: string }) {
+ *  word-wrap toggle, copy button, and Cmd/Ctrl+F search. With `line` it
+ *  opens at that line and marks it until a search begins. */
+export function NumberedCode({ content, path, line }: { content: string; path?: string; line?: number }) {
   const { text } = useTranslation();
   const [wordWrap, setWordWrap] = useState(false);
   const [query, setQuery] = useState("");
@@ -166,6 +168,11 @@ export function NumberedCode({ content, path }: { content: string; path?: string
     return hitLines;
   }, [lines, query]);
 
+  const opened = line ? Math.min(line, lines.length) - 1 : -1;
+  useLayoutEffect(() => {
+    lineRefs.current[opened]?.scrollIntoView({ block: "center" });
+  }, [opened]);
+
   const jumpToMatch = (delta: number) => {
     if (!matches.length) return;
     const next = (matchCursor + delta + matches.length) % matches.length;
@@ -184,7 +191,7 @@ export function NumberedCode({ content, path }: { content: string; path?: string
   const activeHighlight = path && content.length <= 120_000 && highlighted?.key === key ? highlighted : null;
   const activeHtml = activeHighlight?.lines ?? null;
   const langLabel = activeHighlight?.lang ?? null;
-  const matchSet = useMemo(() => new Set(matches), [matches]);
+  const matchSet = useMemo(() => new Set(matches.length || opened < 0 ? matches : [opened]), [matches, opened]);
 
   return (
     <div
@@ -230,7 +237,7 @@ export function NumberedCode({ content, path }: { content: string; path?: string
               html={activeHtml}
               first={block * BLOCK_LINES}
               matches={matchSet}
-              held={Math.floor(matches[matchCursor] / BLOCK_LINES) === block}
+              held={Math.floor(matches[matchCursor] / BLOCK_LINES) === block || (opened >= 0 && Math.floor(opened / BLOCK_LINES) === block)}
               lineRefs={lineRefs}
             />
           ))}

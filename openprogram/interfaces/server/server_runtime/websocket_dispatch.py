@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import sys
 import threading
 import time
 import uuid
@@ -11,8 +12,10 @@ from collections.abc import MutableMapping
 from urllib.parse import parse_qs
 
 from openprogram.host import runtime_facts
+from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.host._platform.language import speaking
 
-from .. import server as state
+from .. import client_language, server as state
 from ..websocket_actions import interface
 from . import first_page, old_conversations
 from .slow_replies import note_ws_action
@@ -48,7 +51,26 @@ CONCURRENT_ACTIONS = frozenset({
     "session_worktrees",
     "git_folder_status",
     "git_folder_pull_request",
+    # Each waits for GitHub.
+    "git_pull_requests",
+    "git_pull_request",
+    "git_pull_request_changes",
+    "git_pull_request_prepare",
+    "git_pull_request_edit",
+    "git_pull_request_state",
+    "git_pull_request_review",
+    "git_pull_request_ready",
+    "git_pull_request_update",
+    "git_pull_request_comment",
+    "git_pull_request_thread",
+    "git_pull_request_merge",
+    "git_pull_request_repair",
     "predict_next_prompt",
+    # Read again whenever a column of the comparison ends.
+    "compare_options",
+    "compare_state",
+    # Answered by a model while the conversation's own turn runs.
+    "side_question",
     "turn_history_state",
     "review_scope",
     "review_file_diff",
@@ -56,10 +78,12 @@ CONCURRENT_ACTIONS = frozenset({
     "project_file_info",
     "project_file_tree",
     "project_file_search",
+    "project_text_search",
     # Reading a harness can start its process; nothing waits behind it.
     "list_harnesses",
     # Updating a harness runs its installer for up to minutes.
     "update_harness",
+    "check_harness",
     # Cursor replay and session subscriptions never block ordered turns.
     "subscribe_sessions",
     "replay_frames",
@@ -187,6 +211,11 @@ async def _send_operation_error(
         if not is_scoped_principal(caller):
             persist_operation_error_frame(ws, frame)
     except Exception as store_exc:
+        if is_disk_full(store_exc):
+            # Closing the connection would take away the one place that can still say it.
+            logger.warning("[ws] user error not kept, the disk is full correlation_id=%s", metadata["correlation_id"])
+            await ws.send_text(state.json.dumps(frame))
+            return
         logger.critical(
             "[ws] user error persistence failed correlation_id=%s "
             "error_type=%s",
@@ -248,8 +277,9 @@ async def _run_command(ws, cmd: dict) -> None:
         return
 
     try:
-        await old_conversations.before_command(cmd)
-        await state._handle_ws_command(ws, cmd)
+        with speaking(client_language.of_socket(ws)):
+            await old_conversations.before_command(cmd)
+            await state._handle_ws_command(ws, cmd)
     except WebSocketDisconnect:
         raise
     except StillOld as error:
@@ -267,7 +297,7 @@ async def _run_command(ws, cmd: dict) -> None:
         await state._send_operation_error(
             ws,
             cmd,
-            code="handler_error",
+            code="disk_full" if is_disk_full(exc) else "handler_error",
             exc=exc,
         )
 
@@ -454,12 +484,13 @@ async def _websocket_handler(ws):
                     continue
                 action = cmd.get("action")
                 _note_shown(ws, cmd)
+                client_language.note(ws, cmd)
                 prev_focus = getattr(ws, "_focused_session_id", None)
                 if _is_concurrent_command(action, cmd):
                     # The connection's protocol and focus are recorded before
                     # any side task runs, as they would be in order.
                     _note_history_protocol(ws, cmd)
-                    if action == "search_messages":
+                    if action in _SUPERSEDED_SEARCHES:
                         _note_search(ws, cmd)
                     if action == "mark_session_read":
                         ws._focused_session_id = cmd.get("session_id") or None
@@ -521,6 +552,12 @@ async def _websocket_handler(ws):
         from openprogram.interfaces.server.websocket_actions.webtab import release_connection
 
         release_connection(ws)
+        from openprogram.interfaces.server.server_runtime import private_chats
+
+        private_chats.release(ws)
+        lifecycle = sys.modules.get("openprogram.interfaces.server.websocket_actions.session.lifecycle")
+        if lifecycle is not None:  # loaded by the first question asked
+            lifecycle.stop_side_questions(ws)
         await interface.application_windows(ws, {})
         from openprogram.interfaces.server.websocket_actions import embedded_window
 
@@ -693,16 +730,19 @@ def _note_shown(ws, cmd: dict) -> None:
         ws.take_text_of(session_id for session_id in shown if isinstance(session_id, str))
 
 
+#: Searches that a newer query of the same field ends.
+_SUPERSEDED_SEARCHES = frozenset({"search_messages", "project_file_search", "project_text_search"})
+
 #: How many search fields of one connection are remembered for superseding.
 _MAX_SEARCH_SCOPES = 8
 
 
 def _note_search(ws, cmd: dict) -> None:
-    """Record a ``search_messages`` frame when it is received.
+    """Record a frame of ``_SUPERSEDED_SEARCHES`` when it is received.
 
     Searches of a connection run one after another. ``search_scope`` names the
     search field a query was typed in; a newer query of the same field makes
-    the ones still waiting unnecessary. A frame without it is always run.
+    the ones before it unnecessary, waiting or running. A frame without it is always run.
     """
     scope = cmd.get("search_scope")
     if not isinstance(scope, str) or not scope:

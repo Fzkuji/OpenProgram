@@ -17,10 +17,23 @@ test('a snippet that calls tools reads like any code that ran', () => {
   assert.deepEqual([view.tone, view.title, view.target], ['shell', 'Executed code', 'for p in files:']);
 });
 
+test('a preview an outside agent starts reads like OpenProgram\'s own', () => {
+  for (const name of ['mcp__openprogram_conversation__project_preview', 'openprogram_conversation_project_preview',
+    'openprogram_conversation.project_preview', 'project_preview']) {
+    assert.equal(presentTool(name, JSON.stringify({ action: 'start', name: 'web' }), en).title, 'Started preview', name);
+  }
+  assert.notEqual(presentTool('mcp__other__project_preview', '{"action":"start"}', en).title, 'Started preview');
+});
+
 test('file tools shorten long paths to their last segments', () => {
   const view = presentTool('edit', JSON.stringify({ path: '/Users/me/project/src/app/page.tsx' }), en);
   assert.equal(view.tone, 'edit');
   assert.equal(view.target, '…/src/app/page.tsx');
+});
+
+test('a translation names the document and the language', () => {
+  const view = presentTool('translate_document', JSON.stringify({ file_path: '/work/report.docx', language: 'German' }), en);
+  assert.deepEqual([view.title, view.target], ['Translated', '/work/report.docx → German']);
 });
 
 test('browser tools combine command and url; unknown tools keep their name', () => {
@@ -41,7 +54,7 @@ test('every tool glyph is a vendored Solar Bold Duotone icon', async () => {
   assert.equal(presentTool('custom_tool', '{}', en).icon, 'sledgehammer');
   const names = ['bash', 'execute_code', 'edit', 'read', 'list', 'glob', 'grep', 'lsp_definition',
     'web_search', 'web_use', 'image_generate', 'image_analyze', 'send_file', 'agent', 'read_conversation',
-    'ask_user_question', 'enter_plan_mode', 'cron', 'program', 'skill', 'resource', 'todo_write',
+    'ask_user_question', 'request_secure_input', 'enter_plan_mode', 'cron', 'program', 'skill', 'resource', 'todo_write',
     'memory_search', 'worktree_create', 'self_update', 'mcp_call', 'custom_tool'];
   for (const name of names) {
     const { icon } = presentTool(name, '{}', en);
@@ -154,4 +167,10 @@ test('a result header names the target and is never the result', () => {
     "UNKNOWN_ACTION: lab screen has no action 'tap'.");
   // A JSON array is still a result.
   assert.equal(summarizeResult('["a", "b"]', en), '2 items');
+});
+
+test('a saved routine is named by its title', () => {
+  const view = presentTool('save_routine', JSON.stringify({ name: 'Weekly report', steps: ['a'] }), en);
+  assert.deepEqual([view.title, view.target], ['Saved routine', 'Weekly report']);
+  assert.equal(presentTool('save_routine', '{}', (_en, zh) => zh).title, '保存 routine');
 });

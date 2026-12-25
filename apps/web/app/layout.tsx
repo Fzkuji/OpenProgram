@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import "katex/dist/katex.min.css";
 import { Providers } from "./providers";
 import { THEME_BOOTSTRAP_SCRIPT } from "@/lib/prefs/appearance/theme-bootstrap";
+import { RANDOM_UUID_SCRIPT } from "@/lib/framework/random-uuid";
 import { googleSansCodeLatin, googleSansLatin, interLatin, monoLatin } from "./fonts";
 
 // Fonts are bundled, never fetched from Google: Inter's Latin face comes
@@ -53,6 +54,7 @@ export default function RootLayout({
           re-syncs it from the cookie (source of truth) as defence in
           depth and to pick up a change made in another tab.
         */}
+        <script dangerouslySetInnerHTML={{ __html: RANDOM_UUID_SCRIPT }} />
         <script
           dangerouslySetInnerHTML={{
             __html: `(function () {
@@ -130,6 +132,8 @@ export default function RootLayout({
                 var lang = localStorage.getItem('agentic_locale')
                   || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en');
                 document.documentElement.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
+                // The Worker answers in the language this cookie names (keepCookie in lib/i18n).
+                document.cookie = 'agentic_locale=' + (lang === 'zh' ? 'zh' : 'en') + '; path=/; max-age=31536000; samesite=lax';
                 // 导出的 HTML 是英文：中文界面在水合前先隐藏，由
                 // lib/i18n 的 useTranslation 在首帧前切好语言后揭开，
                 // 否则每次加载都会先闪一下英文再跳成中文。

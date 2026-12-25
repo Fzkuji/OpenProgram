@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+from pathlib import Path
 
 from scripts.testing.perf import work_counter, work_paths
 from scripts.testing.perf.work_counter import OWN, Counts
@@ -30,3 +32,9 @@ def test_an_idle_worker_is_judged_by_its_quietest_stretch() -> None:
 def test_a_function_is_named_as_in_the_budgets_that_every_system_shares() -> None:
     file = work_counter.PRODUCT + os.path.join("state", "store", "log.py")
     assert work_counter.label(compile("", file, "exec")) == "openprogram/state/store/log.py <module>"
+
+
+def test_the_list_is_asked_for_as_the_page_asks_for_it() -> None:
+    page = Path(work_paths.__file__).parents[3] / "apps/web/lib/net/ws/session-list-requests.ts"
+    fields = re.search(r"SESSION_LIST_FIELDS = \[(.*?)\]", page.read_text(encoding="utf-8"), re.S)
+    assert fields and re.findall(r'"(\w+)"', fields[1]) == work_paths.LIST["fields"]

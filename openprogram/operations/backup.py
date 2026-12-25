@@ -41,7 +41,7 @@ import sqlite3
 import stat
 import tarfile
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -66,6 +66,7 @@ _log = logging.getLogger(__name__)
 # Keep this list in sync with docs/server/backup.html when it changes.
 INCLUDED: tuple[str, ...] = (
     "memory",  # memory workspace (core.md, topics, timeline, ...)
+    "knowledge",  # knowledge collections: their sources, notes and the text of their web pages
     "session_aliases.json",
     "config.json",  # main configuration
     "cli-config.json",
@@ -80,6 +81,7 @@ INCLUDED: tuple[str, ...] = (
     "skills",
     "skills.json",
     "plugins",
+    "plugin-data",  # what a plugin's own hooks and servers keep
     "marketplaces.json",
     "mcp_servers.json",
     "models",
@@ -88,7 +90,6 @@ INCLUDED: tuple[str, ...] = (
     "projects",
     "worktrees.json",
     "usage.db",  # usage/accounting history
-    "harnesses.db",  # Claude Code and Codex calls, kept after their files are deleted
     "revisions.jsonl",  # Workflow versions, approvals and budgets
     "programs",  # installed programs and the user's own
     "workflows",  # the layout programs/ replaced, until it is migrated
@@ -108,6 +109,9 @@ INCLUDED: tuple[str, ...] = (
     "plugin-trust.json",
     "plugins-enabled.json",
     "conversations",  # one record (SQLite) and its files for each conversation
+    # Claude Code and Codex calls, kept after their files are deleted. After the
+    # conversations, which say what sessions a private one ran in.
+    "harnesses.db",
     "project-file-history",  # earlier versions of project documents
     "imports",  # which external sessions were imported, so none is imported twice
     "AGENTS.md",  # the user's instructions for every project
@@ -122,6 +126,9 @@ INCLUDED: tuple[str, ...] = (
     "sandboxes.sqlite",  # durable managed sandbox lease registry
     "object_store",  # local filesystem object storage blobs when local backend is active
     "extension-pins.json",  # extension supply-chain SHA-256 trust pins
+    "project-commands.json",  # the commands a person set for each project folder
+    "folder-trust.json",  # which folders' own files take effect, by the person's answer
+    "own-computers.json",  # what is shared with each paired computer, and what both had last
     "audit_siem_outbox.db",  # durable SIEM audit delivery outbox
 )
 
@@ -136,6 +143,7 @@ CREDENTIAL_ENTRIES: tuple[str, ...] = (
     "plugin-options",
     "web_push",
     "gateway",
+    "event_accounts.json",  # mailboxes, calendar addresses and tokens that event tasks read
     "api_keys.json",
     "api_keys.db",
     "secrets",
@@ -153,9 +161,16 @@ REGENERATED: tuple[str, ...] = (
     "mcp",  # the download caches of MCP servers started with npx or uvx
     # results and history that only serve the current machine
     "tool_results", "browser-states", "chrome-profile", "computer-use", "cli-questions",
-    "trash", "shadow-git", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
+    "trash", "shadow-git", "project-snapshots", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
+    "limit_continuations.json",  # conversations that go on when a usage limit resets
+    "translations",  # what unfinished translations of documents have done, fourteen days
+    "own-computers",  # conversations on their way to or from a paired computer, and what the last runs replaced
+    "disk-reserve",  # space kept for deleting on a full disk
+    "opened-files.json",  # files opened from the Explorer: paths of this computer, outside every project
+    "shares",  # links this computer serves and their copies: a restored one would open again
+    "private-chats.json",  # sessions of ended private chats that are still to be deleted
     "state_adapter.db",  # pluggable local KV/lock/counter state cache
     "catalog.sqlite", "catalog.lock", "search.sqlite", "search.lock",  # made from conversations/ again
     "release-source", "artifacts",
@@ -165,6 +180,7 @@ REGENERATED: tuple[str, ...] = (
     "worktrees", "system-access-grant.json", "ssh", "source",
     "runtime-bytecode.json",  # left by versions that kept this record here; it is in the base now
     "desktop-shell",  # the development App's shell, built again when it is missing
+    "sandbox",  # the folders this Windows computer labelled for the write limit
     "deploy-checks",  # which checks this machine's development deploys leave out
     "deploy.json", ".refresh.lock",  # what the last development deploy did, and the one that runs
     # live process files and secrets that are issued again
@@ -178,6 +194,9 @@ REGENERATED: tuple[str, ...] = (
     "tailnet",  # this computer's Tailscale node key; another computer signs in as itself
     "standalone",  # only in an exported application's own data folder (interfaces/standalone)
     ".restore.lock", ".restore-journal.d", ".restore-journal.json", ".write-test",
+    # a restore asked for in the App, the one that runs, and how it ended
+    ".restore-request.json", ".restore-running.json", ".restore-result.json",
+    ".backup-result.json",  # the last backup made by the App or by schedule, and how it ended
     ".master.key.lock", ".master.keyring.lock",
 )
 
@@ -185,11 +204,13 @@ _MANIFEST_NAME = "backup-manifest.json"
 
 # Never archived, even if nested inside an included entry.
 # ``.trash`` holds deleted conversations that are being emptied, and
-# ``topics.sqlite`` the words of the Topic files beside it.
-_SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "topics.sqlite"})
+# ``topics.sqlite`` the words of the Topic files beside it, and
+# ``knowledge-index.sqlite`` the passages of a collection's sources.
+_SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store", ".trash", "topics.sqlite", "knowledge-index.sqlite"})
 _SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-wal.old", "-shm", "-journal")
 _SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _RECORD_NAME = "record.sqlite"  # a conversation, see openprogram.state.store.record
+_HARNESS_USAGE = "harnesses.db"  # calls and sessions of outside agents, see openprogram.models.usage.harnesses
 _RUN_STATE_PRESERVED = ("approval_escalations.db", "workflows.sqlite")
 
 # Hardened restore traversal uses POSIX ``dir_fd`` operations when the host
@@ -320,16 +341,120 @@ def _snapshot_record(folder: Path, target: Path) -> bool:
     return True
 
 
+def _remove_unfinished(state: Path) -> None:
+    """Delete what a backup that was ended half way left. The caller holds the state lock, so none is being made."""
+    folder = state / "backups"
+    for left in folder.glob(".holding-*"):
+        remove_tree(left, ignore_errors=True)
+    # The archive as ``_private_atomic_write`` writes it, and the lock it takes for that name.
+    for pattern in (".*.tar.gz.*.tmp", "*.tar.gz.lock"):
+        for left in folder.glob(pattern):
+            try:
+                left.unlink()
+            except OSError:
+                _log.debug("%s was not deleted", left, exc_info=True)
+
+
+def remove_unfinished() -> bool:
+    """Delete what an ended backup left, unless a backup or a restore is running. Whether it looked."""
+    state = _state_dir()
+    if not (state / "backups").is_dir():
+        return True
+    try:
+        with _restore_state_lock(state):
+            _remove_unfinished(state)
+    except RestoreBusyError:
+        return False
+    return True
+
+
 @contextmanager
 def _holding_folder(state: Path):
-    """An empty folder on the volume of the state directory. One that a killed backup left goes first."""
-    for left in (state / "backups").glob(".holding-*"):
-        remove_tree(left, ignore_errors=True)
+    """An empty folder on the volume of the state directory. What an ended backup left goes first."""
+    _remove_unfinished(state)
     made = make_staging_directory(backups_dir(), ".holding-")
     try:
         yield made
     finally:
         remove_tree(made, ignore_errors=True)
+
+
+class _Counted:
+    """A file whose reads are counted by a :class:`Meter`."""
+
+    def __init__(self, handle, meter: Meter) -> None:
+        self._handle, self._meter = handle, meter
+
+    def read(self, size: int = -1) -> bytes:
+        block = self._handle.read(size)
+        self._meter.add(len(block))
+        return block
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._handle, name)
+
+
+class Meter:
+    """Tells ``report`` how far a backup is, at most every :data:`EVERY_SECONDS`.
+
+    A report is ``{"phase", "done", "total"}`` in bytes. The phases are ``writing``, where
+    ``total`` is the size of what is archived, and ``checking``, where it is the archive's.
+    What ``report`` raises ends the backup.
+    """
+
+    EVERY_SECONDS = 0.5
+
+    def __init__(self, report: Callable[[dict[str, Any]], object]) -> None:
+        self._report = report
+        self._phase, self._done, self._total = "", 0, 0
+        self._next = 0.0
+
+    def begin(self, phase: str, total: int) -> None:
+        self._phase, self._done, self._total = phase, 0, total
+        self._tell()
+
+    def add(self, size: int) -> None:
+        self._done += size
+        if time.monotonic() >= self._next:
+            self._tell()
+
+    def reading(self, handle) -> _Counted:
+        return _Counted(handle, self)
+
+    def _tell(self) -> None:
+        self._next = time.monotonic() + self.EVERY_SECONDS
+        # A file can grow after it was measured.
+        self._report({"phase": self._phase, "done": min(self._done, self._total), "total": self._total})
+
+
+def _size_to_archive(state: Path, names: Iterable[str]) -> int:
+    """The bytes of the files that these entries hold, from the folder listings alone."""
+    size, folders = 0, []
+
+    def count(path: Path, entry: os.DirEntry | Path) -> None:
+        nonlocal size
+        try:
+            if _excluded(path):
+                return
+            if entry.is_dir():
+                folders.append(path)
+            else:
+                size += entry.stat().st_size
+        except OSError:
+            pass    # a writer removed it, or it cannot be read; the archive decides about it
+
+    for name in names:
+        root = deep_directory(state / name)
+        count(root, root)
+    while folders:
+        folder = folders.pop()
+        try:
+            with os.scandir(folder) as found:
+                for entry in found:
+                    count(folder / entry.name, entry)
+        except OSError:
+            continue
+    return size
 
 
 # Most of an archive is conversation logs. At this level they come out
@@ -344,8 +469,9 @@ def create_backup(
     _lock_held: bool = False,
     object_store: ObjectStore | None = None,
     upload_remote: bool = False,
+    meter: Meter | None = None,
 ) -> Path:
-    """Write a tar.gz of the in-scope state and return its path.
+    """Write a tar.gz of the in-scope state and return its path. ``meter`` counts what is read for it.
 
     Raises OSError if the archive can't be written or read back, or
     RestoreBusyError while a restore owns the profile state lock.
@@ -360,6 +486,7 @@ def create_backup(
                 _lock_held=True,
                 object_store=object_store,
                 upload_remote=upload_remote,
+                meter=meter,
             )
     out_dir = backups_dir()
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -449,10 +576,13 @@ def create_backup(
                     if entry.backup_policy == "include_on_opt_in"
                 )
 
+    # The sessions outside agents keep for private conversations, as ``agent:id``.
+    private_sessions = _private_sessions_to_remove(state)
+
     def _add_file(tar: tarfile.TarFile, source: Path, info: tarfile.TarInfo) -> None:
         with open(source, "rb") as handle:
             info.size = os.fstat(handle.fileno()).st_size
-            tar.addfile(info, handle)
+            tar.addfile(info, handle if meter is None else meter.reading(handle))
 
     def _add_conversation(tar: tarfile.TarFile, folder: Path, arcname: str) -> None:
         """The record and the files it names as they are at one moment, then what lies beside it."""
@@ -506,7 +636,11 @@ def create_backup(
         ):
             return
         if PurePath(arcname).parts[:-1] == ("conversations",) and (source / _RECORD_NAME).exists():
-            _add_conversation(tar, source, arcname)
+            ran_in = _private_conversation_sessions(source)
+            if ran_in is None:
+                _add_conversation(tar, source, arcname)
+            else:
+                private_sessions.update(ran_in)
             return
         try:
             info = tar.gettarinfo(str(source), arcname=arcname)
@@ -550,7 +684,10 @@ def create_backup(
                 return
         snapshot = holding / "snapshot.db"
         try:
-            _add_file(tar, snapshot if _snapshot_sqlite(source, snapshot) else source, info)
+            copied = _snapshot_sqlite(source, snapshot)
+            if copied and arcname == _HARNESS_USAGE:
+                _leave_out_sessions(snapshot, private_sessions)
+            _add_file(tar, snapshot if copied else source, info)
         except FileNotFoundError:
             pass
         finally:
@@ -595,6 +732,8 @@ def create_backup(
             info.mtime = int(time.time())
             tar.addfile(info, io.BytesIO(payload))
 
+    if meter is not None:
+        meter.begin("writing", _size_to_archive(state, _entries_to_archive(state, include_credentials)))
     with _holding_folder(state) as holding:
         _private_atomic_write(target, _write_archive, root=state)
     from openprogram.host._platform.filesystem import restrict_to_user
@@ -605,9 +744,13 @@ def create_backup(
     return target
 
 
-def _archive_summary(path: Path) -> tuple[int, list[str]]:
+def _archive_summary(path: Path, meter: Meter | None = None) -> tuple[int, list[str]]:
     """Return (member count, sorted top-level names). Raises on unreadable."""
-    with tarfile.open(path, "r:gz") as tar:
+    with open(path, "rb") as handle, tarfile.open(
+        fileobj=handle if meter is None else meter.reading(handle), mode="r:gz"
+    ) as tar:
+        if meter is not None:
+            meter.begin("checking", path.stat().st_size)
         names = [name for name in tar.getnames() if name != _MANIFEST_NAME]
     tops = sorted({n.split("/", 1)[0] for n in names})
     return len(names), tops
@@ -1474,7 +1617,7 @@ def _stage(staged_file: Path, blocks: Iterable[bytes]) -> None:
 
 
 def restore_archive(
-    archive: Path, state: Path, *, _lock_held: bool = False
+    archive: Path, state: Path, *, _lock_held: bool = False, on_published: Callable[[], object] = lambda: None
 ) -> list[str]:
     """Validate an archive completely, then publish it or change nothing.
 
@@ -1483,7 +1626,8 @@ def restore_archive(
     there: containment, member type, registered-secret JSON shape, and
     manifest presence. Only once the whole archive passes does anything
     become visible, and each publish is journalled so a mid-restore
-    failure reverses the targets already written.
+    failure reverses the targets already written. ``on_published`` is
+    called once everything is in place, before the lists are read again.
     """
 
     from openprogram.models.auth.credentials import (
@@ -1496,7 +1640,7 @@ def restore_archive(
     state = Path(state).resolve()
     if not _lock_held:
         with _restore_state_lock(state):
-            return restore_archive(archive, state, _lock_held=True)
+            return restore_archive(archive, state, _lock_held=True, on_published=on_published)
     recover_interrupted_restore(state, _lock_held=True)
     # Document history and file recovery are archived from below 260
     # characters on Windows, and the writers add to a name.
@@ -1662,6 +1806,7 @@ def restore_archive(
                 raise RestoreRollbackCompletedError(
                     "publication failed; rollback complete"
                 ) from exc
+        on_published()
         _index_restored(state, published)
         return published
     finally:
@@ -1688,6 +1833,55 @@ def _nonempty_secret_value(value: object) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_nonempty_secret_value(item) for item in value)
     return value not in (None, "", False)
+
+
+def _private_conversation_sessions(folder: Path) -> set[str] | None:
+    """For the record in ``folder`` of a private conversation, which no archive
+    has: the outside agents' sessions its turns ran in (``agent:id``). None for
+    any other conversation."""
+    from openprogram.state.store.record import StoreError
+    from openprogram.state.store.record import reading
+    from openprogram.state.store.record.record import record_at, visit
+    from openprogram.state.store.session.external_import.followed import SPACE
+
+    def look(db):
+        return set(reading.items(db, SPACE)) if reading.item(db, "field", "private") else None
+
+    try:
+        return visit(record_at(folder), look)
+    except (StoreError, OSError):
+        return None     # a damaged record is archived as it is
+
+
+def _private_sessions_to_remove(state: Path) -> set[str]:
+    """The sessions of private conversations that ended, which their agents still
+    hold open (``private-chats.json`` of ``server_runtime/private_chats.py``)."""
+    from openprogram.host._platform.filesystem import read_json_or_none
+
+    noted = read_json_or_none(state / "private-chats.json")
+    rows = noted.get("sessions") if isinstance(noted, dict) else None
+    # A row is [agent, id, cwd, machine]; the last two can be absent.
+    return {f"{row[0]}:{row[1]}" for row in rows or [] if isinstance(row, list) and len(row) >= 2}
+
+
+def _leave_out_sessions(database: Path, sessions: set[str]) -> None:
+    """Remove these sessions from an archive's copy of the outside agents' usage:
+    a row holds the title and the first message. The counted calls stay."""
+    if not sessions:
+        return
+    from openprogram.state.store.session.external_import.app_removals import TRASHED_AGENTS
+
+    names = {agent: harness for harness, agent in TRASHED_AGENTS.items()}
+    rows = [(names[agent], source_id) for agent, _, source_id in (key.partition(":") for key in sessions)
+            if agent in names]
+    conn = sqlite3.connect(str(database))
+    try:
+        conn.execute("PRAGMA secure_delete=ON")     # the bytes too, not only the row
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sessions'").fetchone():
+            with conn:
+                conn.executemany("DELETE FROM sessions WHERE agent=? AND id=?", rows)
+    finally:
+        conn.close()
 
 
 def _sha256_of(path: Path) -> str:

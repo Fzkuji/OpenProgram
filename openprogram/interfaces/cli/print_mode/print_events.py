@@ -66,6 +66,7 @@ import json
 import logging
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.store.session.reading.parts import CallView, Part, block_of, call_id_of, call_of, parts_of
 
 _log = logging.getLogger(__name__)
@@ -574,14 +575,17 @@ _SWITCH_CAUSES = {
     "rate_limit": "hit a rate limit", "quota": "used up its quota",
     "auth": "was refused", "model": "cannot use this model",
 }
+_SWITCH_CAUSES_ZH = {"rate_limit": "达到速率限制", "quota": "额度已用完", "auth": "被拒绝", "model": "不能使用这个模型"}
 
 
 def credential_switch_line(switch: dict[str, Any]) -> str:
     """"Switched to Work: Personal hit a rate limit", as the chat says it."""
     to, source = switch.get("to") or "", switch.get("from") or ""
     if not source:
-        return f"Switched to {to}"
-    return f"Switched to {to}: {source} {_SWITCH_CAUSES.get(switch.get('cause') or '', 'failed')}"
+        return tr(f"Switched to {to}", f"已切换到 {to}")
+    cause = switch.get("cause") or ""
+    return tr(f"Switched to {to}: {source} {_SWITCH_CAUSES.get(cause, 'failed')}",
+              f"已切换到 {to}：{source} {_SWITCH_CAUSES_ZH.get(cause, '失败')}")
 
 
 def _credential_switches(message: dict[str, Any]) -> list[dict[str, Any]]:

@@ -102,7 +102,7 @@
 <thead><tr><th scope="col">调用方</th><th scope="col">链</th><th scope="col">停止信号</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/compact</code>（<code translate="no">trigger_compaction</code>）</th><td>它读到的会话 head</td><td>不传入</td></tr>
-<tr><th scope="row">自动压缩（预算达到 <code translate="no">context.auto_compact_percent</code>，默认 80%，在轮次开始前和轮次的步骤之间）</th><td>该轮自己的分支</td><td>该轮的</td></tr>
+<tr><th scope="row">自动压缩（预算达到 <code translate="no">context.auto_compact_percent</code>，默认 80%，或达到 <code translate="no">context.auto_compact_token_limit</code>，默认 400,000 token，在轮次开始前和轮次的步骤之间）</th><td>该轮自己的分支</td><td>该轮的</td></tr>
 <tr><th scope="row">超长恢复</th><td>该轮自己的分支</td><td>该轮的</td></tr>
 </tbody>
 </table>
@@ -220,7 +220,7 @@
 </details>
 
 <h2 id="summary-request">摘要请求</h2>
-<p>摘要把上一个请求再发一次，多加一条摘要提示词作为用户消息（<code translate="no">compaction/fork.py</code>）：系统提示、工具和缓存键都相同，provider 从缓存读前缀。回复里的工具调用不执行；再问一次摘要。</p>
+<p>摘要把上一个请求再发一次，多加一条摘要提示词作为用户消息（<code translate="no">compaction/fork.py</code>）：系统提示、工具、provider 端搜索和缓存键都相同，Claude 还包括思考、速度和工具选择，provider 从缓存读前缀。回复里的工具调用不执行；再问一次摘要。</p>
 <p>这条消息开头先说明它来自系统而不是用户（<code translate="no">FORK_SUMMARY_PROMPT</code>）：每一节都不列它，Next step 引用的最近请求是它之前的那条用户消息。摘要覆盖到它为止的整段对话，保留的轮次也在内；保留的轮次仍在摘要后按原文渲染。</p>
 <p>以下情况改为读被覆盖的文本：模型不同、请求加摘要放不下、请求不在这条链上、请求为放进窗口而省略过历史（它的摘要会丢掉用户在那里说过的话）、或这次压缩是在从超长中恢复。</p>
 <p>记住的请求带着图片和凭据，所以只留很少：每个分支最近的一个，一轮运行期间再加上一轮的（轮内压缩复用它）；每个会话 4 个，总共 64 个且不超过 128 MB，最长两小时。压缩这条链或删除会话时即丢弃。</p>
@@ -304,16 +304,39 @@
 <details id="tuning">
 <summary>按用户自己的调用选择比例</summary>
 <p>压缩得早，每次调用读得少，但要为更多摘要和返工付费。<code translate="no">context.auto_compact_percent</code>（设置 → 模型服务 → 行为 → 长对话在多满时总结，50–95，每次决策时读取）由 <code translate="no">GET /api/usage/tuning?days=30</code>（<code translate="no">runtime/context/token_accounting/tuning.py</code>）给出建议：按模型在该时段的 chat、exec、subagent 调用上回放 50% 到 95% 的每个比例。沿用 magpie 的 tune（yetone/magpie，MIT）。</p>
+<p><code translate="no">context.auto_compact_token_limit</code>（同一页的“对话最迟到多少 token 时自动摘要”；0 或至少 100,000）在超过 500,000 token 的窗口上先于比例生效；更小的窗口先达到 80%。用户自己存过比例时只按该比例（上限读出来是 0），直到也存了上限。</p>
+<p>网关上采用 OpenProgram 比例的智能体也采用这个上限（<a href="../integrations/model-gateway.html">模型网关</a>）。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">回放</th><td>按顺序回放，每个 prompt 按实际增长，去掉记录到的压缩（降到至少 20K prompt 的 60% 以下）</td></tr>
-<tr><th scope="row">超过阈值</th><td>阈值是窗口比例减回复预留。压缩读完整 prompt，写一份和所见摘要一样长的摘要（没有时比对话开头多 10K）。下一次调用把它写入缓存，之后读回记录的压缩后的内容（见到五次前至少 10K）</td></tr>
+<tr><th scope="row">超过阈值</th><td>阈值是窗口比例（token 上限更小时取上限）减回复预留。压缩读完整 prompt，写一份和所见摘要一样长的摘要（没有时比对话开头多 10K）。下一次调用把它写入缓存，之后读回记录的压缩后的内容（见到五次前至少 10K）</td></tr>
 <tr><th scope="row">价格</th><td>token 按目录价格或厂商常见比例换算成普通输入</td></tr>
 <tr><th scope="row">建议</th><td>余量不足半份摘要或二十次调用增长的比例不尝试。与最便宜相差 1% 内的取最大，且比当前至少省 3% 才建议。少于 50 次调用：不建议</td></tr>
 <tr><th scope="row">缓存时长</th><td>同一端点为 Anthropic API 和 Bedrock 调用建议 <code translate="no">models.prompt_cache_ttl</code>（<code translate="no">5m</code> 或 <code translate="no">1h</code>）：一小时写入价格是输入的两倍，过期后的调用重写整个 prompt。该设置只延长普通缓存（<code translate="no">providers/settings/cache_spec.py</code> 的 <code translate="no">with_lifetime_setting</code>）</td></tr>
 </tbody>
 </table>
+<p>用同一套回放在生成的对话上估算 token 上限节省多少：窗口 1M，Anthropic 的价格比例，开头 30K，每次调用平均增长 3K，压缩后剩 85K，之后读回 20K。变化是相对只按 80% 而言。有缓存：每次调用都读缓存。无缓存：每次调用前缓存都已过期。</p>
+<table>
+<thead><tr><th scope="col">对话大约增长到</th><th scope="col">有缓存</th><th scope="col">无缓存</th></tr></thead>
+<tbody>
+<tr><th scope="row">380K 以内</th><td>不变</td><td>不变</td></tr>
+<tr><th scope="row">420K</th><td>+1%</td><td>−8%</td></tr>
+<tr><th scope="row">500K</th><td>−12%</td><td>−23%</td></tr>
+<tr><th scope="row">800K</th><td>−33%</td><td>−44%</td></tr>
+<tr><th scope="row">1.5M</th><td>−33%</td><td>−43%</td></tr>
+</tbody>
+</table>
+<p class="note">试过的最不利情形，每次调用增长 6K、读回 100K：有缓存时 420K 为 +12%，500K 为 +6%，800K 为 −12%。回放把压缩后比开头多出的全部内容（包括保留的轮次）都按摘要输出计价，所以低估了节省。它不反映模型忘记了什么。</p>
+<details class="why"><summary>为什么这样设计</summary>
+<table class="stack">
+<thead><tr><th scope="col">选择</th><th scope="col">原因</th></tr></thead>
+<tbody>
+<tr><th scope="row">400,000 token</th><td>Claude Code（2.1.334）在多数 1M 窗口的模型上接近 400K 时压缩，OpenCode（2.6.0）在 Claude 的 1M 模型上是 367,200。对比过：所有窗口都用更低的比例，这样 200K 的窗口也会更早压缩，而那里比例已经限制了费用。</td></tr>
+<tr><th scope="row">用户自己的比例单独生效</th><td>为保留更多对话而调高比例的人，更新后仍保持原样。</td></tr>
+</tbody>
+</table>
+</details>
 </details>
 
 <details id="extension-points">

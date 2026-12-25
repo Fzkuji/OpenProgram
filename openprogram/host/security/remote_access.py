@@ -1,6 +1,7 @@
 """Where other devices reach this computer's OpenProgram: the local network and anywhere.
 
-Two ways in, each switched on from Settings → Devices:
+Two ways in, each switched on from Settings → Devices (the third, an own
+address, needs nothing here; ``ways_in`` has all of them):
 
 * **Same Wi-Fi.** A second listener on this computer's local-network
   address (``interfaces/server/lan_listener.py``, ``web.lan``). Plain HTTP,
@@ -25,6 +26,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -36,6 +38,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
 from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.runtime_layout import running_base
+from openprogram.host._platform.language import tr
 from openprogram.host.security import http_proxy
 
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not
@@ -92,7 +95,7 @@ _PHYSICAL_LAN_MARKERS = (
     "本地连接",
 )
 _FIREWALL_CACHE_TTL_S = 60.0
-_firewall_cache: dict[tuple[int, str], tuple[float, str | None]] = {}
+_firewall_cache: dict[tuple[int, str], tuple[float, tuple[str, ...]]] = {}
 _firewall_cache_lock = threading.Lock()
 
 
@@ -240,6 +243,20 @@ def _socket_lan_candidates(*, include_hostname: bool = True) -> list[str]:
     return candidates
 
 
+def _windows_addresses() -> tuple[str, ...]:
+    """All that Windows answers about this computer's addresses without a process."""
+    found = _socket_lan_candidates(include_hostname=False)
+    try:
+        found += sorted({str(item[4][0]) for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)})
+    except (OSError, UnicodeError):
+        pass
+    return tuple(found)
+
+
+# These addresses, and which of them ``ipconfig`` named: asked every minute, it is run again only when they change.
+_windows_lan: tuple[tuple[str, ...], str] | None = None
+
+
 def lan_address() -> str:
     """This computer's address on its local network, or "" when it has none.
 
@@ -248,7 +265,11 @@ def lan_address() -> str:
     are never chosen ahead of a real Wi-Fi/Ethernet interface, using default
     route probes only to break ties among physical gateway interfaces.
     """
+    global _windows_lan
     if sys.platform == "win32":
+        now = _windows_addresses()
+        if _windows_lan is not None and _windows_lan[0] == now:
+            return _windows_lan[1]
         ipconfig_text = _windows_ipconfig_text()
         if ipconfig_text:
             ranked, virtual_ips = parse_windows_ipconfig_lan_candidates(ipconfig_text)
@@ -256,10 +277,14 @@ def lan_address() -> str:
                 default_candidates = _socket_lan_candidates(include_hostname=False)
                 for candidate in default_candidates:
                     if candidate in ranked and candidate not in virtual_ips:
-                        return candidate
-                return ranked[0]
-            # ipconfig reported adapters, none of them a non-virtual LAN interface.
-            return ""
+                        break
+                else:
+                    candidate = ranked[0]
+            else:
+                # ipconfig reported adapters, none of them a non-virtual LAN interface.
+                candidate = ""
+            _windows_lan = now, candidate
+            return candidate
     candidates = _socket_lan_candidates(include_hostname=True)
     return next((address for address in candidates if _lan(address)), "")
 
@@ -280,10 +305,25 @@ def lan_firewall_command(port: int) -> str:
 
 
 def lan_firewall_warning(port: int) -> str | None:
-    """Return an actionable Windows Defender Firewall warning when inbound LAN access is likely blocked."""
+    """An actionable Windows Defender Firewall warning, in the reader's language, when inbound LAN access is likely blocked."""
     if sys.platform != "win32":
         return None
     clean_port = int(port)
+    blocked = _blocked_profiles(clean_port)
+    if not blocked:
+        return None
+    cmd, profiles = lan_firewall_command(clean_port), "/".join(blocked)
+    en = (f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
+          f"(active network profile: {profiles}). ")
+    zh = f"Windows 防火墙阻止了 TCP 端口 {clean_port} 的入站连接（当前网络配置文件：{profiles}）。"
+    if "Public" in blocked:
+        return tr(f"{en}Switch your Wi-Fi network to Private in Windows Settings or run in Administrator PowerShell: {cmd}",
+                  f"{zh}请在 Windows 设置中把 Wi-Fi 网络改为“专用”，或在管理员 PowerShell 中运行：{cmd}")
+    return tr(f"{en}Allow it in Administrator PowerShell: {cmd}", f"{zh}请在管理员 PowerShell 中允许它：{cmd}")
+
+
+def _blocked_profiles(clean_port: int) -> tuple[str, ...]:
+    """The active network profiles in which the Windows firewall lets nobody reach the port."""
     exe = str(sys.executable or "")
     key = (clean_port, exe)
     now = time.monotonic()
@@ -325,7 +365,7 @@ def lan_firewall_warning(port: int) -> str | None:
         "};"
         "if(-not $allowed){Write-Output ($blocked -join ',')}"
     )
-    warning: str | None = None
+    blocked: tuple[str, ...] = ()
     try:
         env = dict(os.environ)
         env["OPENPROGRAM_FW_PORT"] = str(clean_port)
@@ -343,27 +383,14 @@ def lan_firewall_warning(port: int) -> str | None:
             env=env,
             creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
         )
-        blocked_profiles = [p.strip() for p in reply.stdout.strip().split(",") if p.strip()]
-        if reply.returncode == 0 and blocked_profiles:
-            profiles_label = "/".join(blocked_profiles)
-            cmd = lan_firewall_command(clean_port)
-            if "Public" in blocked_profiles:
-                warning = (
-                    f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
-                    f"(active network profile: {profiles_label}). Switch your Wi-Fi network to Private "
-                    f"in Windows Settings or run in Administrator PowerShell: {cmd}"
-                )
-            else:
-                warning = (
-                    f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
-                    f"(active network profile: {profiles_label}). Allow it in Administrator PowerShell: {cmd}"
-                )
+        if reply.returncode == 0:
+            blocked = tuple(p.strip() for p in reply.stdout.strip().split(",") if p.strip())
     except (OSError, subprocess.SubprocessError):
-        warning = None
+        blocked = ()
 
     with _firewall_cache_lock:
-        _firewall_cache[key] = (now, warning)
-    return warning
+        _firewall_cache[key] = (now, blocked)
+    return blocked
 
 
 def _global_v6(text: str) -> bool:
@@ -399,6 +426,10 @@ def ipv6_origins(port: int) -> list[str]:
 STATES = ("off", "starting", "needs_login", "needs_funnel", "running", "error")
 BINARY = "openprogram-tailnet"
 _STOP_SECONDS = 5.0
+#: The header the sidecar puts on a request that came from a device of the tailnet, not through Funnel. Its value
+#: is made for each sidecar and handed over in the variable, so nobody outside can send it.
+TAILNET_HEADER = "x-openprogram-tailnet"
+_TAILNET_MARK_VARIABLE = "OPENPROGRAM_TAILNET_MARK"
 #: How long the sidecar may sit at "starting" before it is told it cannot reach Tailscale. A first sign-in
 #: link normally comes within a few seconds.
 _REACH_SECONDS = 30.0
@@ -517,7 +548,10 @@ def parse_line(line: str) -> dict[str, Any] | None:
         return None
     text = {key: (data[key] if isinstance(data.get(key), str) and data[key] else None)
             for key in ("url", "login_url", "enable_url", "message")}
-    return {"state": data["state"], **text}
+    expires = str(data.get("expires"))
+    # A sidecar of an earlier version does not mark what comes from the tailnet, and does not say so either.
+    return {"state": data["state"], **text, "expires": int(expires) if re.fullmatch(r"[0-9]{1,12}", expires) else None,
+            **({"marks_tailnet": True} if data.get("marks_tailnet") == "yes" else {})}
 
 
 class Anywhere:
@@ -537,11 +571,14 @@ class Anywhere:
         self._stop_watch: threading.Event | None = None
         self._state: dict[str, Any] = {"state": "off"}
         self._address = ""
-        # When the current sidecar started, until it first reports anything past "starting".
+        self._mark = ""
+        # Since when the current sidecar is at "starting", None while it is past that.
         self._waiting_since: float | None = None
 
     def status(self) -> dict[str, Any]:
-        """The ``anywhere`` object of ``GET /api/auth/remote-access``."""
+        """The ``anywhere`` object of ``GET /api/auth/remote-access``.
+
+        ``expires`` is when the sign-in to Tailscale runs out; while it still runs, ``login_url`` then renews it."""
         on = anywhere_configured()
         with self._lock:
             state = dict(self._state)
@@ -557,15 +594,27 @@ class Anywhere:
             "on": on,
             "state": name,
             "address": state.get("url") if name == "running" else None,
-            "login_url": state.get("login_url") if name == "needs_login" else None,
+            "login_url": state.get("login_url") if name in ("needs_login", "running") else None,
             "enable_url": state.get("enable_url") if name == "needs_funnel" else None,
             "message": state.get("message"),
+            "expires": state.get("expires"),
         }
 
     def address(self) -> str:
         """The public address while it answers, else ""."""
         with self._lock:
             return self._address
+
+    def tailnet_address(self) -> str:
+        """The address while it answers and requests from the tailnet can be told from the internet's, else ""."""
+        with self._lock:
+            return self._address if self._address and self._mark and self._state.get("marks_tailnet") else ""
+
+    def from_tailnet(self, value: str) -> bool:
+        """Whether ``value`` of :data:`TAILNET_HEADER` is what the running sidecar sends for a device of the tailnet."""
+        with self._lock:
+            mark = self._mark if self._process is not None else ""
+        return bool(mark) and secrets.compare_digest(mark.encode(), value.encode("utf-8", "replace"))
 
     @staticmethod
     def _terminate(process: subprocess.Popen) -> None:
@@ -606,6 +655,8 @@ class Anywhere:
                 command = [str(binary), "--state-dir", str(folder), "--hostname", node_name(),
                            "--target", f"http://127.0.0.1:{int(port)}"]
                 options: dict[str, Any] = {}
+                self._mark = secrets.token_urlsafe(32)
+                env = {**env, _TAILNET_MARK_VARIABLE: self._mark}
                 if os.name == "nt":
                     options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 try:
@@ -713,6 +764,8 @@ class Anywhere:
             self._state = state
             if state["state"] != "starting":
                 self._waiting_since = None
+            elif self._waiting_since is None:
+                self._waiting_since = time.monotonic()
         self._set_address(state["url"] if state["state"] == "running" and state["url"] else "")
 
     def _set_address(self, address: str) -> None:
@@ -737,7 +790,7 @@ def start_anywhere_if_configured(port: int, allow: Callable[..., None]) -> None:
         anywhere.start(port, allow)
 
 
-__all__ = ["Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "global_ipv6_addresses",
+__all__ = ["TAILNET_HEADER", "Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "global_ipv6_addresses",
            "go_target", "ipv6_origins", "lan_address", "lan_firewall_command", "lan_firewall_warning", "lan_origin",
            "node_name", "parse_line", "parse_windows_ipconfig_lan_candidates", "set_anywhere_configured",
            "start_anywhere_if_configured", "state_dir"]

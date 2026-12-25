@@ -12,7 +12,9 @@ import { useEffect } from "react";
 
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/change-bus";
-import { branchWorktree, type WorktreeRow } from "./worktree-model";
+import { showToast } from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
+import { branchWorktree, resultsText, type WorktreeRow } from "./worktree-model";
 
 interface SessionWorktrees {
   sourceRepo: string | null;
@@ -90,12 +92,14 @@ export function useBranchWorktree(sessionId: string | null, branchId: string | n
   return row;
 }
 
-type Reply = { worktree_id?: string | null; status?: string | null; error?: string | null };
+type Reply = Pick<WorktreeRow, "results" | "results_at" | "results_in_trash"> & { worktree_id?: string | null; status?: string | null; error?: string | null };
 
 async function act(sessionId: string, action: string, payload: Record<string, unknown>, responseType: string, worktreeId: string): Promise<string | null> {
   const reply = await wsRequest<Reply>(action, payload, responseType, (data) => data.worktree_id === worktreeId, 120000);
   void refreshSessionWorktrees(sessionId);
   if (!reply) return "No reply from the worker.";
+  const results = reply.error ? "" : resultsText(reply, translateText);
+  if (results) showToast(results, { tone: "warn", duration: 12000, sessionId });
   return reply.error ?? null;
 }
 

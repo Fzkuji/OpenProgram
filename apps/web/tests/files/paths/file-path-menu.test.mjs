@@ -25,13 +25,26 @@ globalThis.DOMRect ??= class { constructor(x = 0, y = 0, width = 0, height = 0) 
 
 const { createElement } = await import("react");
 const { FilePathContextMenu, fileMention } = await import("../../../components/files/file-path-menu.tsx");
+const { refreshCodeEditors } = await import("../../../lib/files/code-editors.ts");
+const { useMachines } = await import("../../../lib/machines/store.ts");
+const { useSessionStore } = await import("../../../lib/session-store/index.ts");
 
-async function openMenu(local) {
+const NO_EDITORS = { editors: [], current: null };
+
+async function openMenu(local, { editors = NO_EDITORS, line } = {}) {
   globalThis.__local = local;
-  window.openprogramDesktop = local ? { openFileInDefaultApp: async (path) => { (globalThis.__defaultOpened ??= []).push(path); return true; } } : undefined;
+  window.openprogramDesktop = local ? {
+    openFileInDefaultApp: async (path) => { (globalThis.__defaultOpened ??= []).push(path); return true; },
+    editors: {
+      list: async () => editors,
+      choose: async () => editors,
+      open: async (...args) => { (globalThis.__edited ??= []).push(args); return true; },
+    },
+  } : undefined;
+  await refreshCodeEditors();
   const opened = [];
   const view = await render(createElement(FilePathContextMenu, {
-    path: "/work/repo/exports/plan.pptx", sessionId: "s1", project: { id: "p1", path: "/work/repo" }, onOpen: () => opened.push(1),
+    path: "/work/repo/exports/plan.pptx", line, sessionId: "s1", project: { id: "p1", path: "/work/repo" }, onOpen: () => opened.push(1),
   }, createElement("figure", { id: "card" }, "plan.pptx")));
   await view.act(async () => {
     const event = new window.Event("contextmenu", { bubbles: true, cancelable: true });
@@ -48,10 +61,41 @@ test("on this machine the menu offers preview, copy, reveal, default app and att
   await view.unmount();
 });
 
+test("with an editor installed the file opens in it, at the line the chat names", async () => {
+  const editors = { editors: [{ id: "vscode", name: "VS Code", folders: true }], current: "vscode" };
+  const { view, labels } = await openMenu(true, { editors, line: 12 });
+  assert.deepEqual(labels(), ["Open preview", "Copy", "Reveal in Finder", "Open in VS Code", "Open in default app", "Attach as context"]);
+  const item = [...document.querySelectorAll('[data-slot="context-menu-item"]')].find(row => row.textContent === "Open in VS Code");
+  await view.act(async () => { item.click(); });
+  assert.deepEqual(globalThis.__edited.at(-1), ["/work/repo/exports/plan.pptx", { line: 12 }]);
+  await view.unmount();
+});
+
+test("another installed editor is a submenu away", async () => {
+  const editors = { editors: [{ id: "vscode", name: "VS Code", folders: true }, { id: "zed", name: "Zed", folders: true }], current: "zed" };
+  const { view, labels } = await openMenu(true, { editors });
+  assert.deepEqual(labels().slice(3, 5), ["Open in Zed", "Open in another editor"]);
+  await view.unmount();
+});
+
 test("from another machine only what works there is offered", async () => {
   const { view, labels } = await openMenu(false);
   assert.deepEqual(labels(), ["Open preview", "Copy", "Attach as context"]);
   await view.unmount();
+});
+
+test("a file of a chat on another computer is not opened by a program of this one", async () => {
+  const machine = (id, kind, shell) => ({ id, name: id, enabled: true, connection: { kind, label: kind, where: id, known: true }, ...(shell ? { shell } : {}) });
+  useMachines.getState().setSnapshot({ kinds: [], items: [machine("studio", "openprogram"), machine("devbox", "ssh", { remote_files: true, instance_scope: "machine" })] });
+  const editors = { editors: [{ id: "vscode", name: "VS Code", folders: true }], current: "vscode" };
+  const all = ["Open preview", "Copy", "Reveal in Finder", "Open in VS Code", "Open in default app", "Attach as context"];
+  // This computer's worker answers for a chat on an SSH host, and links only files that are here.
+  for (const [machine_id, offered] of [["studio", ["Open preview", "Copy", "Attach as context"]], ["devbox", all], [undefined, all]]) {
+    useSessionStore.setState({ conversations: { s1: { id: "s1", machine_id } } });
+    const { view, labels } = await openMenu(true, { editors });
+    assert.deepEqual(labels(), offered, machine_id);
+    await view.unmount();
+  }
 });
 
 test("attach adds the file to the message box as a mention", async () => {

@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import posixpath
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 _MAX_HUNK_LINES = 5000
 _MAX_FILE_BYTES = 5_000_000
@@ -38,6 +40,14 @@ def reverse_hunk(
     (1-based, as in the ``@@`` header). Returns None when the new side is not
     in the text.
     """
+    reverted = _reversed(text, old, new, new_start, final_newline)
+    return None if reverted is None else reverted[0]
+
+
+def _reversed(
+    text: str, old: list[str], new: list[str], new_start: int, final_newline: str | None,
+) -> tuple[str, int] | None:
+    """:func:`reverse_hunk`, with the index of the line where the old side now starts."""
     # Only a newline ends a line, as in the diff the hunk comes from.
     lines = list(io.StringIO(text))
     # The CR of a CRLF line is part of the line the pane shows, except in a
@@ -67,7 +77,17 @@ def reverse_hunk(
         final_newline == "added" or (final_newline is None and width and not lines[-1].endswith("\n"))
     ):
         restored[-1] = old[-1]
-    return "".join(lines[:found] + restored + lines[found + width:])
+    return "".join(lines[:found] + restored + lines[found + width:]), found
+
+
+def _undo(text: str, at: int, old: list[str], new: list[str], final_newline: str | None) -> dict:
+    """The hunk that takes a revert back, for a file that still is ``text``: its two sides change places."""
+    return {
+        # An empty side sits after the line named (unified diff rule).
+        "old_lines": new, "new_lines": old, "new_start": at + 1 if old else at,
+        "final_newline": {"added": "removed", "removed": "added"}.get(final_newline or ""),
+        "text_digest": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(),
+    }
 
 
 def _project_holding(target: Path) -> tuple[Any, Path] | None:
@@ -80,16 +100,62 @@ def _project_holding(target: Path) -> tuple[Any, Path] | None:
                key=lambda row: len(row[1].parts), default=None)
 
 
+def _revert_on_machine(session_id: str, project: Any, path: str, folders: Iterable[Any],
+                       reverse: Callable[[str], tuple[str, dict] | None]) -> dict:
+    """:func:`revert_review_hunk` for a file on the machine that keeps the project's folder: read and
+    written there, if it still is what was read."""
+    from ..files import remote
+    from .machine_folder import MachineFolder, project_folder
+
+    if path.startswith("machine://"):
+        machine_id, _, rest = path.removeprefix("machine://").partition("/")
+        path = f"/{rest}" if machine_id == project.machine_id else ""
+    root = project_folder(session_id)
+    # Without the ``..`` a name could lead out of the folder with.
+    target = MachineFolder(posixpath.normpath(path or "/"))
+    holding = next((folder for folder in (root, *folders)
+                    if isinstance(folder, MachineFolder) and target != folder and target.is_relative_to(folder)), None)
+    if root is None or holding is None:
+        return {"status": "error", "error_code": "OUTSIDE_PROJECT", "error": "the file is outside the project folder"}
+    there = remote.Remote(replace(project, path=str(holding)), root.fs)
+    name = str(target.relative_to(holding))
+    read = remote.read_file(there, name)
+    if read.get("error"):
+        return {"status": "error", "error_code": "UNAVAILABLE", "error": read["error"]}
+    if read.get("binary"):
+        return {"status": "error", "error_code": "BINARY", "error": "binary files cannot be edited"}
+    if read.get("too_large"):
+        return {"status": "error", "error_code": "TOO_LARGE", "error": "the file is too large to edit"}
+    reverted = reverse(read["content"])
+    if reverted is None:
+        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
+    result = remote.write_file(there, name, reverted[0], read["revision"])
+    if result.get("conflict"):
+        return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
+    if result.get("ok"):
+        return {"status": "ready", "revision": result.get("revision"), "undo": reverted[1]}
+    return {"status": "error", "error_code": "UNAVAILABLE", "error": result.get("error") or "the file could not be written"}
+
+
 def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: str | None,
                        folders: Iterable[Path] = ()) -> dict:
     """Write the reverted file through its project's document history: the
     conversation's project, or for a file in another of its ``folders`` the
-    project that holds it."""
+    project that holds it. The answer's ``undo`` is the hunk that takes the
+    revert back; one that names a ``text_digest`` applies to that text only."""
     old, new = hunk.get("old_lines"), hunk.get("new_lines")
     new_start, final_newline = hunk.get("new_start"), hunk.get("final_newline")
     if (not _valid_side(old) or not _valid_side(new) or not isinstance(new_start, int) or new_start < 0
             or final_newline not in (None, "added", "removed")):
         return {"status": "error", "error_code": "INVALID_REQUEST", "error": "invalid hunk"}
+    digest = hunk.get("text_digest")
+
+    def reverse(text: str) -> tuple[str, dict] | None:
+        if digest and hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest() != digest:
+            return None
+        found = _reversed(text, old, new, new_start, final_newline)
+        return None if found is None else (found[0], _undo(*found, old, new, final_newline))
+
     from openprogram.state.store.project.project_store import (
         DEFAULT_PROJECT_ID, folder_is_here, get_project, project_for_session,
     )
@@ -97,8 +163,7 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
     if project is None or not project.path:
         return {"status": "error", "error_code": "OUTSIDE_PROJECT", "error": "the session has no project folder"}
     if not folder_is_here(project):
-        return {"status": "error", "error_code": "OUTSIDE_PROJECT",
-                "error": "the project folder is on another machine"}
+        return _revert_on_machine(session_id, project, path, folders, reverse)
     root = Path(project.path).expanduser().resolve()
     target = Path(path).resolve()
     if not target.is_relative_to(root) and any(target.is_relative_to(folder) for folder in folders):
@@ -119,18 +184,18 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return {"status": "error", "error_code": "BINARY", "error": "the file is not UTF-8 text"}
-    reverted = reverse_hunk(text, old, new, new_start, final_newline)
+    reverted = reverse(text)
     if reverted is None:
         return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
     from ..files.mutations import _write_file
     result = _write_file(
-        project.id, target.relative_to(root).as_posix(), reverted, None,
+        project.id, target.relative_to(root).as_posix(), reverted[0], None,
         expected_revision=hashlib.sha256(raw).hexdigest(),
         idempotency_key=idempotency_key, editor_id="review-hunk",
     )
     if result.get("conflict"):
         return {"status": "conflict", "error_code": "CONFLICT", "error": "the file changed while reverting"}
     if result.get("ok"):
-        return {"status": "ready", "revision": result.get("revision")}
+        return {"status": "ready", "revision": result.get("revision"), "undo": reverted[1]}
     return {"status": "error", "error_code": result.get("error_code") or "UNAVAILABLE",
             "error": result.get("error") or "the file could not be written"}

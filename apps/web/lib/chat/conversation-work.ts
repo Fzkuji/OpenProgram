@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useChanged } from "@/lib/net/ws/changes";
 import { lastActivityRead, activityReadStart, rememberActivityRead } from "@/lib/execution/activity-reads";
+import type { TaskEvent } from "@/components/scheduler/event-task-model";
 import type {
   AlwaysOnDelivery, AlwaysOnNotify, AlwaysOnQuietHours, AlwaysOnReportKind, AlwaysOnWakeOutcome,
 } from "@/lib/agents/always-on";
@@ -103,7 +104,9 @@ export type TaskRunSummary = {
 export type Routine = {
   id: string;
   title: string;
-  type: "once" | "recurring" | "monitor" | "webhook";
+  type: "once" | "recurring" | "monitor" | "event" | "webhook";
+  /** What an event task waits for. */
+  event?: TaskEvent;
   enabled: boolean;
   created_at: number;
   cron?: string;

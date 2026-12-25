@@ -258,3 +258,11 @@ def test_counterfactual_repair_status_and_event_prompt_override():
     assert cf_bundle.status == "completed"
     assert diff.counterfactual_status == "completed"
     assert cf_bundle.steps[0].input_data == "fixed prompt"
+
+
+def test_a_trajectory_holds_none_of_the_secrets_hidden_from_providers() -> None:
+    from openprogram.runtime.execution.trajectory import redact_secrets
+
+    token, password = "glpat-" + "q7Wm2Zx9Lr4Tn8Kd5Vb1", "kX83hHs73hsQz"
+    kept = str(redact_secrets({"output": f"DB_PASSWORD={password}\nuses {token}\nuser = models.get_user(token)"}))
+    assert token not in kept and password not in kept and "models.get_user(token)" in kept

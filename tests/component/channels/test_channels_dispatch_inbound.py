@@ -763,8 +763,21 @@ def test_a_failure_after_the_placeholder_is_edited_into_it(
         peer_id="42", user_text="hi", speaker_id="42", progress_stream=True,
     )
     assert reply is None
-    assert wire["patch"] == ["[error] RuntimeError: boom"]
+    assert wire["patch"] == ["[错误] RuntimeError: boom"]
     assert wire["post"] == [("⏳ working...", None)]
+
+
+def test_a_full_disk_is_said_in_the_chat_as_a_sentence(
+    tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch, wire,
+) -> None:
+    from openprogram.state import disk_room
+
+    monkeypatch.setattr(disk_room, "has_room", lambda *_args: False)
+    reply = C.dispatch_inbound(
+        channel="telegram", account_id="acct1", peer_kind="direct",
+        peer_id="42", user_text="hi", speaker_id="42",
+    )
+    assert reply == f"[错误] {disk_room.NOT_SENT_ZH}"
 
 
 def test_a_session_load_failure_comes_back_as_an_error_reply(
@@ -780,7 +793,7 @@ def test_a_session_load_failure_comes_back_as_an_error_reply(
         channel="telegram", account_id="acct1", peer_kind="direct",
         peer_id="42", user_text="hi", speaker_id="42", progress_stream=True,
     )
-    assert reply == "[error] OSError: disk full"
+    assert reply == "[错误] OSError: disk full"
     assert wire["post"] == []
 
 
@@ -846,7 +859,7 @@ def test_an_inbound_turn_uploads_only_what_it_recorded(
 
 @pytest.mark.parametrize(("exit_path", "final_text", "expected"), [
     ("placeholder", "file", "文件已发送。"), ("plain", "file", None), ("block_stream", "file", None),
-    ("placeholder", "", "(empty reply)"), ("plain", "", "(empty reply)"),
+    ("placeholder", "", "（回复为空）"), ("plain", "", "（回复为空）"),
 ])
 def test_a_reply_that_only_sends_a_file_is_not_reported_as_empty(
     tmp_db: SessionDB, stub_routing, monkeypatch: pytest.MonkeyPatch, wire,
@@ -952,7 +965,7 @@ def test_inbound_during_an_app_turn_waits_then_says_busy(
 ) -> None:
     monkeypatch.setattr(C, "RUN_SLOT_WAIT_SECONDS", 0.05)
     run_slot_port.holder = "typed-in-app"
-    assert _inbound(progress_stream=True) == C.BUSY_REPLY
+    assert _inbound(progress_stream=True) == C.fixed_reply("busy")
     assert run_slot_port.reserve_calls > 1
     assert run_slot_port.holder == "typed-in-app"
     assert tmp_db.list_sessions() == []
@@ -1010,7 +1023,7 @@ def test_losing_the_slot_at_activation_says_busy_and_frees_it(
 ) -> None:
     run_slot_port.allow_activate = False
     with _stream_replies():
-        assert _inbound() == C.BUSY_REPLY
+        assert _inbound() == C.fixed_reply("busy")
     assert run_slot_port.holder is None
     assert run_slot_port.finished == []
 
@@ -1022,7 +1035,7 @@ def test_a_turn_that_fails_before_admission_frees_the_slot(
     def _boom(**_):
         raise RuntimeError("no session")
     monkeypatch.setattr(C, "_load_or_init_session", _boom)
-    assert _inbound().startswith("[error] RuntimeError")
+    assert _inbound().startswith("[错误] RuntimeError")
     assert run_slot_port.holder is None
 
 
@@ -1065,7 +1078,7 @@ def test_a_turn_that_cannot_start_does_not_keep_the_conversation(
         raise RuntimeError("no owner")
 
     with patch.object(CanonicalAgentAdapter, "activate", _no_start):
-        assert _inbound().startswith("[error] RuntimeError")
+        assert _inbound().startswith("[错误] RuntimeError")
     session_id = tmp_db.list_sessions()[0]["id"]
     assert active_foreground_task(default_store(), session_id) is None
     assert run_slot_port.holder is None
@@ -1115,7 +1128,7 @@ def test_a_message_whose_conversation_stays_locked_is_not_delivered_and_says_so(
     monkeypatch.setattr(run_slot, "_port", port)
     monkeypatch.setattr(C, "RUN_SLOT_WAIT_SECONDS", 0.5)
     busy: list[str] = []
-    assert _inbound(on_busy=lambda: busy.append("busy")) == C.LOCKED_REPLY
+    assert _inbound(on_busy=lambda: busy.append("busy")) == C.fixed_reply("locked")
     assert busy == ["busy"]
     assert port.reserve_calls == 1 and 0 < port.lock_waits[0] <= 0.5
     assert port.holder is None

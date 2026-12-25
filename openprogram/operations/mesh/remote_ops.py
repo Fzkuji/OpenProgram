@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -11,17 +12,20 @@ from pathlib import Path
 import re
 import secrets
 import shlex
-import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
-from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows, replace_file, walk
+from openprogram.host._platform.filesystem import drive_path, is_directory_link, renamed_by_windows, replace_file
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, run_with_deadline
+from openprogram.host._platform.ripgrep import ripgrep
 from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
+from openprogram.state.files.search_scope import SearchScope, SearchTimeout, file_type_endings, rg_file_type
+from openprogram.state.files.text_encoding import NOT_UTF_8, UndecodableText, decoded, decoded_or_none, file_text
 from openprogram.state.mesh_state import MeshStateStore
 
 _log = logging.getLogger(__name__)
@@ -30,7 +34,9 @@ _NOT_IN_A_WINDOWS_NAME = re.compile(r'[<>"|?*\x01-\x1f]')
 _MAX_READ_BYTES = 524_288  # 512 KiB
 _MAX_WRITE_BYTES = 524_288  # 512 KiB
 _MAX_LIST_ENTRIES = 500
-_MAX_GREP_FILES = 200
+_MAX_FOUND_FILES = 5_000
+_GREP_SECONDS = 15.0
+_MAX_GREP_FILE_BYTES = 2 * 1024 * 1024  # Without ripgrep.
 _MAX_GREP_MATCHES = 500
 _MAX_EXEC_OUTPUT_BYTES = 131_072  # 128 KiB
 _MAX_PATCH_BYTES = 524_288  # 512 KiB
@@ -217,6 +223,7 @@ def _atomic_write_text_confined(target: Path, data: bytes) -> None:
 
 
 _SAFE_GREP_FILETYPE_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+_UNREADABLE = "Some files or folders could not be read on that computer and were not searched."
 
 
 def _grep_with_rg(
@@ -231,16 +238,20 @@ def _grep_with_rg(
     context_lines: int = 0,
     head_limit: int | None = None,
     offset: int = 0,
-) -> list[dict[str, Any]] | None:
-    rg_bin = shutil.which("rg")
+    include_ignored: bool = False,
+    without: frozenset[str] = frozenset(),
+) -> tuple[list[dict[str, Any]], str] | None:
+    """The matches as ripgrep finds them and why files were left out, ``None`` where it cannot run.
+
+    ``without`` are files, from ``target``.
+    """
+    rg_bin = ripgrep()
     if not rg_bin:
         return None
     cmd = [
         rg_bin,
         "--json",
         "--line-number",
-        "--color",
-        "never",
         "--max-columns",
         "500",
     ]
@@ -250,25 +261,27 @@ def _grep_with_rg(
         cmd.append("-i")
     if context_lines > 0:
         cmd.extend(["-C", str(min(10, int(context_lines)))])
-    clean_glob = str(glob_filter or "").strip()
-    if clean_glob and not clean_glob.startswith("/") and ".." not in clean_glob.replace("\\", "/").split("/"):
-        cmd.extend(["--glob", clean_glob])
-    clean_ft = str(file_type or "").strip()
-    if clean_ft and _SAFE_GREP_FILETYPE_RE.fullmatch(clean_ft):
-        cmd.extend(["--type", clean_ft])
-    cmd.extend(["--", pattern, str(target)])
+    folder = str(target) if target.is_dir() else None
+    scope = _search_scope(target, glob_filter, include_ignored) if folder else None
+    if file_type:
+        cmd.extend(rg_file_type(file_type))
     try:
-        proc = run_with_deadline(
-            cmd,
-            encoding="utf-8", errors="replace",
-            text=True,
-            env=_scrubbed_exec_env(),
-            timeout=15.0,
-        )
+        with contextlib.nullcontext(["--no-config", "--color=never"]) if scope is None else scope.rg_options() as covering:
+            proc = run_with_deadline(
+                [*cmd, *covering, "--", pattern, "." if folder else str(target)],
+                encoding="utf-8", errors="replace",
+                text=True,
+                cwd=folder,
+                env=_scrubbed_exec_env(),
+                timeout=_GREP_SECONDS,
+            )
     except (OSError, subprocess.SubprocessError):
         return None
-    if proc.returncode not in (0, 1):
+    # rg also ends with 2 when it searched everything but a file or folder that this account may not open.
+    # Its summary is not written when it refused the pattern or could not start the search.
+    if proc.returncode not in (0, 1) and '"type":"summary"' not in (proc.stdout or ""):
         return None
+    incomplete = "" if proc.returncode in (0, 1) else _UNREADABLE
 
     match_cap = _MAX_GREP_MATCHES if head_limit is None else max(1, min(_MAX_GREP_MATCHES, max(0, int(offset)) + max(1, int(head_limit))))
     collected: list[dict[str, Any]] = []
@@ -287,8 +300,10 @@ def _grep_with_rg(
         path_txt = str(((data.get("path") or {}).get("text")) or "").strip()
         if not path_txt:
             continue
+        if scope is not None and (not scope.covers(path_txt) or _slashed(path_txt) in without):
+            continue
         try:
-            rel_p = Path(path_txt).resolve()
+            rel_p = (target / path_txt if folder else Path(path_txt)).resolve()
             if not rel_p.is_relative_to(root_real):
                 continue
             rel_str = rel_p.relative_to(root_real).as_posix()
@@ -303,14 +318,139 @@ def _grep_with_rg(
         elif len(collected) >= match_cap * 4:
             continue
         line_no = int(data.get("line_number") or 0)
-        line_txt = str(((data.get("lines") or {}).get("text")) or "").rstrip("\r\n")
+        line = data.get("lines") or {}
+        # A line that is not UTF-8 comes as its bytes.
+        line_txt = (str(line.get("text") or "") if "bytes" not in line
+                    else _in_encoding_of(rel_p, base64.b64decode(line["bytes"]))).rstrip("\r\n")
         collected.append({
             "path": rel_str,
             "line": line_no,
             "kind": etype,
             "text": _scrub_dlp(line_txt[:240], allow_block=False),
         })
-    return collected
+    return collected, incomplete
+
+
+def _text_of(data: bytes) -> str | None:
+    """The text of a file in the encoding it states, in UTF-8 or in the system's code page; ``None`` for other data."""
+    try:
+        text = file_text(data).text
+    except UndecodableText:
+        return decoded_or_none(data)
+    return None if "\0" in text else text
+
+
+def _in_encoding_of(path: Path, line: bytes) -> str:
+    """A line of the file at ``path`` that is not UTF-8, as text."""
+    try:
+        with path.open("rb") as stream:
+            return line.decode(file_text(stream.read(_MAX_GREP_FILE_BYTES)).encoding, "replace")
+    except (OSError, UndecodableText):
+        return decoded(line)
+
+
+def _slashed(path: str) -> str:
+    return path.replace(os.sep, "/").removeprefix("./")
+
+
+def _not_utf_8(target: Path, glob_filter: str, file_type: str, include_ignored: bool) -> list[str]:
+    """The covered files under the folder ``target`` with bytes that are not UTF-8, which ripgrep reads as such."""
+    rg_bin = ripgrep()
+    if not rg_bin or not target.is_dir():
+        return []
+    scope = _search_scope(target, glob_filter, include_ignored)
+    try:
+        with scope.rg_options() as covering:
+            listed = run_with_deadline(
+                [rg_bin, "-l", "--null", *covering, *(rg_file_type(file_type) if file_type else []),
+                 "--", NOT_UTF_8, "."],
+                encoding="utf-8", errors="replace", text=True, cwd=str(target), env=_scrubbed_exec_env(),
+                timeout=_GREP_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted(name for name in map(_slashed, (listed.stdout or "").split("\0")) if name and scope.covers(name))
+
+
+def _grep_with_walk(
+    root: Path, target: Path, rx: re.Pattern[str], *, glob_filter: str, file_type: str, context_lines: int,
+    include_ignored: bool, only: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """The matches where ripgrep cannot run, or in the files ``only``, and why files were left out, if any were."""
+    scope = _search_scope(target, glob_filter, include_ignored)
+    names = (iter([target]) if not target.is_dir() else
+             (target / name for name in (scope.walk(_GREP_SECONDS) if only is None else only)
+              if not file_type or name.lower().endswith(file_type_endings(file_type))))
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    until = time.monotonic() + _GREP_SECONDS
+    rows: list[dict[str, Any]] = []
+    matches = too_large = 0
+    while True:
+        try:
+            path = next(names, None)
+        except SearchTimeout:
+            path = target
+            until = 0
+        if path is None:
+            break
+        if time.monotonic() > until:
+            return rows, f"The search stopped after {_GREP_SECONDS:.0f} seconds; name a smaller folder."
+        try:
+            fd = os.open(path, open_flags)
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_size > _MAX_GREP_FILE_BYTES:
+                too_large += 1
+                continue
+            text = _text_of(stream.read())
+        # Lines end where they do for ripgrep: ``splitlines`` also ends one at a form feed.
+        lines = [line.removesuffix("\r") for line in (text or "").split("\n")]
+        if not lines[-1]:
+            lines.pop()
+        found = {number for number, line in enumerate(lines) if rx.search(line)}
+        shown = {near for number in found
+                 for near in range(max(0, number - context_lines), min(len(lines), number + context_lines + 1))}
+        for number in sorted(shown):
+            if number in found:
+                if matches >= _MAX_GREP_MATCHES:
+                    return rows, ""
+                matches += 1
+            rows.append({
+                "path": path.relative_to(root).as_posix(),
+                "line": number + 1,
+                "kind": "match" if number in found else "context",
+                "text": _scrub_dlp(lines[number][:240], allow_block=False),
+            })
+    if too_large:
+        return rows, (f"Files over {_MAX_GREP_FILE_BYTES // 1024 ** 2} MB were not searched ({too_large} of them): "
+                      "ripgrep could not search on that computer.")
+    return rows, ""
+
+
+def _search_scope(target: Path, glob_filter: str, include_ignored: bool) -> SearchScope:
+    glob = str(glob_filter or "").strip()
+    if ".." in glob.replace("\\", "/").split("/"):
+        glob = ""
+    return SearchScope(str(target), glob, include_ignored=include_ignored)
+
+
+def _find_files(root: Path, target: Path, pattern: str, *, include_ignored: bool) -> list[str]:
+    """The files under ``target`` that a glob matches, newest first, as paths from ``root``."""
+    scope = _search_scope(target, pattern, include_ignored)
+    if not scope.valid:
+        raise ValueError(f"invalid glob pattern {pattern!r}")
+    found: list[tuple[float, str]] = []
+    try:
+        for name in scope.files():
+            with contextlib.suppress(OSError):
+                found.append(((target / name).stat().st_mtime, (target / name).relative_to(root).as_posix()))
+    except SearchTimeout:
+        raise ValueError("listing this folder takes too long; name a smaller one") from None
+    found.sort(key=lambda row: (-row[0], row[1]))
+    return [path for _mtime, path in found[:_MAX_FOUND_FILES]]
 
 
 def _safe_mesh_lsp_rel(raw_uri: str, root_real: Path) -> str:
@@ -696,6 +836,11 @@ def execute_local_file_op(
     if act == "list":
         if not target.is_dir():
             raise FileNotFoundError(f"directory not found: {path!r}")
+        opts = dict(options or {})
+        if opts.get("find"):
+            files = _find_files(root_real, target, str(pattern or ""), include_ignored=bool(opts.get("include_ignored")))
+            _audit_event(action="mesh.file_find", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+            return {"ok": True, "node_id": ident.node_id, "action": "list", "path": str(path or "."), "files": files}
         entries: list[dict[str, Any]] = []
         for child in sorted(target.iterdir(), key=lambda p: p.name):
             if child.name == ".git" or is_directory_link(child):
@@ -775,67 +920,38 @@ def execute_local_file_op(
     else:
         rx = re.compile(re.escape(pat_raw), re.IGNORECASE if case_insensitive else 0)
 
-    rg_matches = _grep_with_rg(
+    glob_filter, include_ignored = str(opts.get("glob_filter") or ""), bool(opts.get("include_ignored"))
+    file_type = str(opts.get("file_type") or "").strip().lstrip(".")
+    if not _SAFE_GREP_FILETYPE_RE.fullmatch(file_type):
+        file_type = ""
+    context_lines = min(10, int(opts.get("context_lines") or 0))
+    # Text outside ASCII in another encoding is invalid UTF-8 for ripgrep, so those files are searched here.
+    legacy = [] if pat_raw.isascii() else _not_utf_8(target, glob_filter, file_type, include_ignored)
+    in_small_file = target.is_file() and target.stat().st_size <= _MAX_GREP_FILE_BYTES
+    searched = None if in_small_file and not pat_raw.isascii() else _grep_with_rg(
         root_real,
         target,
         pat_raw,
+        without=frozenset(legacy),
         fixed_strings=fixed_strings,
         case_insensitive=case_insensitive,
-        glob_filter=str(opts.get("glob_filter") or ""),
-        file_type=str(opts.get("file_type") or ""),
-        context_lines=int(opts.get("context_lines") or 0),
+        glob_filter=glob_filter,
+        file_type=file_type,
+        context_lines=context_lines,
         head_limit=int(opts["max_matches"]) if opts.get("max_matches") is not None else (int(opts["head_limit"]) if opts.get("head_limit") is not None else None),
         offset=int(opts.get("offset") or 0),
+        include_ignored=include_ignored,
     )
-    if rg_matches is not None:
-        _audit_event(action="mesh.file_grep", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
-        return {"ok": True, "node_id": ident.node_id, "action": "grep", "engine": "rg", "matches": rg_matches}
-
-    matches: list[dict[str, Any]] = []
-    scanned = 0
-    search_files = [target] if target.is_file() else []
-    if target.is_dir():
-        for dirpath, dirnames, filenames in walk(target):
-            dirnames[:] = [d for d in sorted(dirnames) if d.lower() != ".git"]
-            for fn in sorted(filenames):
-                fp = Path(dirpath) / fn
-                if fp.is_symlink():
-                    continue
-                search_files.append(fp)
-                scanned += 1
-                if scanned >= _MAX_GREP_FILES:
-                    break
-            if scanned >= _MAX_GREP_FILES:
-                break
-    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    for fp in search_files:
-        try:
-            fd = os.open(fp, open_flags)
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
-                    continue
-                raw_chunk = os.read(fd, 65_536)
-            finally:
-                os.close(fd)
-        except OSError:
-            continue
-        if b"\x00" in raw_chunk:
-            continue
-        rel_str = fp.relative_to(root_real).as_posix()
-        for lineno, line in enumerate(raw_chunk.decode("utf-8", errors="replace").splitlines(), 1):
-            if rx.search(line):
-                matches.append({
-                    "path": rel_str,
-                    "line": lineno,
-                    "text": _scrub_dlp(line[:240], allow_block=False),
-                })
-                if len(matches) >= _MAX_GREP_MATCHES:
-                    break
-        if len(matches) >= _MAX_GREP_MATCHES:
-            break
+    if searched is not None and legacy:
+        searched = (searched[0] + _grep_with_walk(
+            root_real, target, rx, glob_filter=glob_filter, file_type=file_type, context_lines=context_lines,
+            include_ignored=include_ignored, only=legacy)[0], searched[1])
+    matches, incomplete = searched or _grep_with_walk(
+        root_real, target, rx, glob_filter=glob_filter, file_type=file_type, context_lines=context_lines,
+        include_ignored=include_ignored)
     _audit_event(action="mesh.file_grep", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
-    return {"ok": True, "node_id": ident.node_id, "action": "grep", "matches": matches}
+    return {"ok": True, "node_id": ident.node_id, "action": "grep", **({"engine": "rg"} if searched else {}),
+            "matches": matches, **({"incomplete": incomplete} if incomplete else {})}
 
 
 async def _read_stream_capped(stream: asyncio.StreamReader | None, cap: int) -> bytes:
@@ -854,6 +970,7 @@ async def _read_stream_capped(stream: asyncio.StreamReader | None, cap: int) -> 
 
 #: In every command ``MeshExecutionBackend.run_bytes`` sends.
 _BYTE_TRANSFER_MARKER = "__OP_BYTES_B64__:"
+_LONG_BASE64 = re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")
 #: The working folder as ``MeshExecutionBackend.run`` and ``host.backend.workdir`` write it before a command.
 _LEADING_CD = re.compile(r"cd (?:-- )?((?:'[^']*'|\"'\"|[^\s'\"])+)(?: && | \|\| exit\n)")
 _NO_GIT_BASH = ("This Windows computer has no Git Bash. Install Git for Windows on it, or name its bash.exe in the "
@@ -1028,12 +1145,15 @@ async def execute_local_command(
     audit_hash = hashlib.sha256(
         json.dumps([actor_nid, ident.node_id, proj["mesh_project_id"], clean_cmd], separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+    # The bytes of a file are no part of the record, on the way here or back.
+    transfer = any(_BYTE_TRANSFER_MARKER in part for part in clean_cmd)
     job = await asyncio.to_thread(
         store.record_exec_job,
         origin_node_id=actor_nid,
         target_node_id=ident.node_id,
         project_id=proj["project_id"],
-        command=clean_cmd,
+        command=[_LONG_BASE64.sub(lambda data: f"[{len(data[0])} characters]", part) for part in clean_cmd]
+        if transfer else clean_cmd,
         audit_hash=audit_hash,
         session_id=session_id,
     )
@@ -1146,9 +1266,11 @@ async def execute_local_command(
         job["job_id"],
         status=status,
         exit_code=exit_code,
-        stdout=stdout_txt,
+        stdout="" if transfer else stdout_txt,
         stderr=stderr_txt,
     )
+    if transfer:
+        updated = {**(updated or job), "stdout": stdout_txt}
     await asyncio.to_thread(
         _audit_event,
         action="mesh.remote_exec",

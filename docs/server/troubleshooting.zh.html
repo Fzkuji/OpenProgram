@@ -8,6 +8,7 @@
 <tr><th scope="row">"No provider available"</th><td><code translate="no">openprogram providers</code> 列出已存凭据。<code translate="no">openprogram providers discover</code> 查找 Claude Code、Codex、Gemini CLI 登录和可接管的 <code translate="no">env:</code> 密钥。<br>未登录：<code translate="no">openprogram providers login &lt;provider&gt;</code>，或登录对应的外部 CLI。<br>密钥设在另一个 shell：接管它，见<a href="../start/faq.zh.html#no-provider">常见问题</a>。<br>令牌过期：重新登录；<code translate="no">openprogram providers doctor</code> 检查过期、刷新和冲突。</td></tr>
 <tr><th scope="row">"command not found: openprogram"，Windows 上是 "openprogram is not recognized"（无法识别 openprogram）</th><td>新开一个终端：安装前打开的终端用的是旧的 <code translate="no">PATH</code>。仍然找不到就重新运行安装脚本（见下）。<br>macOS、Linux：命令在 <code translate="no">~/.local/bin</code>，把这个文件夹加入 <code translate="no">PATH</code>。<br>Windows：命令在 <code translate="no">%LOCALAPPDATA%\OpenProgram\bin</code>，安装脚本会把它加入用户 <code translate="no">PATH</code></td></tr>
 <tr><th scope="row">PowerShell 里运行 <code translate="no">npm</code>、<code translate="no">codex</code> 或 <code translate="no">gemini</code> 时提示 "running scripts is disabled on this system"（在此系统上禁止运行脚本）</th><td>npm 安装的 <code translate="no">.ps1</code> 启动脚本被默认的执行策略拒绝。改用 <code translate="no">.cmd</code> 名字，例如 <code translate="no">npm.cmd</code> 或 <code translate="no">codex.cmd</code>，或者用命令提示符</td></tr>
+<tr><th scope="row">“未发送：磁盘已满”</th><td>可用空间不足 50 MB。在<strong>设置 → 存储</strong>里或用 <code translate="no">openprogram storage</code> 查看可以<a href="storage.zh.html#clear">清除</a>的内容。消息仍在对话里，请重新发送</td></tr>
 <tr><th scope="row">Web UI 端口被占用</th><td><code translate="no">openprogram ports --port 8101</code> 长期换用另一个端口。只对一个终端生效：启动前 <code translate="no">export OPENPROGRAM_WEB_PORT=8101</code>，PowerShell 里是 <code translate="no">$env:OPENPROGRAM_WEB_PORT = 8101</code></td></tr>
 <tr><th scope="row">Worker 无法启动，或端口不对</th><td><code translate="no">openprogram doctor</code>，再 <code translate="no">openprogram rescue</code>，后者会打印修复命令。App 或终端安装检查它自带的 Node.js、终端界面和 Web 界面，缺了就提示重新安装；npm 构建命令只在源码 checkout 里出现。提 issue 前先读输出</td></tr>
 <tr><th scope="row"><code translate="no">import openprogram</code> 报 <code translate="no">ModuleNotFoundError</code></th><td>产品安装刻意使用私有 Python。源码 checkout 中运行 <code translate="no">uv sync --locked</code>，再 <code translate="no">uv run --project /path/to/OpenProgram python ...</code>，或激活其 <code translate="no">.venv</code></td></tr>
@@ -22,7 +23,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' &gt;&gt; ~/.zshrc</code></pre>
 
 <details>
 <summary><code translate="no">openprogram doctor</code> 检查什么</summary>
-<p>Python、Node 和 git；skill 和插件加载，以及正在运行的 worker 对每个插件的报告；provider 凭据；MCP 服务器；磁盘缓存；worker 是否监听 18100。</p>
+<p>Python、Node 和 git；skill 和插件加载，以及正在运行的 worker 对每个插件的报告；provider 凭据；MCP 服务器；磁盘可用空间和缓存；worker 是否监听 18100。</p>
 <p>命令所用的 shell、是否在沙箱里，以及一条必须原样带回 UTF-8 文本和退出码的测试命令（失败只作提示，不拦截任何操作）。</p>
 <p>Windows 上还有长路径配置和只读的 Defender 性能提示。它从不修改注册表、Defender 排除项或文件 ACL。</p>
 </details>

@@ -28,6 +28,7 @@ registerHooks({
   },
 });
 const {window} = parseHTML('<!doctype html><html><body></body></html>');
+window.location ??= new URL('http://127.0.0.1/');
 Object.assign(globalThis,{window,document:window.document,IS_REACT_ACT_ENVIRONMENT:true,WebSocket:{OPEN:1},
   // Radix's menu measures and observes its popper; linkedom has neither.
   getComputedStyle:()=>({animationName:'none',display:'block'}),

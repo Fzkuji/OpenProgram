@@ -36,7 +36,11 @@ OTHER_PROGRAMS = {
 ACTS = {
     "openprogram/interfaces/server/routes/settings/harness_models.py",  # a pick or a switch on an agent's card
     "openprogram/interfaces/cli/commands/providers/gateway.py",  # `openprogram gateway connect|disconnect`
+    "openprogram/interfaces/cli/commands/maintenance/uninstall.py",  # `openprogram uninstall`, once it is confirmed
 }
+#: Electron's ``safeStorage`` on Windows only, where its key is protected by the
+#: sign-in to Windows (DPAPI) and nothing is asked: the text the App's terminals keep.
+WINDOWS_ONLY = {"apps/desktop/main.js": ['storage: process.platform === "win32" ? require("electron").safeStorage : null,']}
 #: What of the module takes or gives an item; the rest only says who is asking.
 REACHES = {"read_password", "write_password", "write_url_password", "remove_url_password", "_run", "_take"}
 ASKS = {"in_act", "KeychainError", "NotAllowed", "NoItem"}
@@ -125,6 +129,8 @@ def _uses() -> dict[str, list[tuple[int, str]]]:
 def test_one_module_reaches_the_keychain() -> None:
     found = _uses()
     assert MODULE_FILE in found, "the search no longer finds what it is for"
+    windows_only = {name: [line for _number, line in found.pop(name, [])] for name in WINDOWS_ONLY}
+    assert windows_only == WINDOWS_ONLY
     others = {name: uses for name, uses in found.items() if name != MODULE_FILE and name not in OTHER_PROGRAMS}
     assert not others, f"reach macOS' keychain through {MODULE_FILE} only: {others}"
     assert set(OTHER_PROGRAMS) <= set(found), "take a file that no longer runs security off the list"

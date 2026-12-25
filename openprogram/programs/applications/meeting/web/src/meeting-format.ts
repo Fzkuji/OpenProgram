@@ -13,7 +13,7 @@ export type MeetingTrack = "mic" | "system";
 export type MeetingState = "recording" | "transcribing" | "summarizing" | "done" | "interrupted";
 /** Whether the server records the computer's sound; "" in meetings from before it reported this. */
 export type SystemAudioState = "recording" | "unavailable" | "";
-export type SystemAudioReason = "permission" | "unsupported" | "error" | "";
+export type SystemAudioReason = "permission" | "unsupported" | "program" | "error" | "";
 /** Whether the computer's sound was split by speaker when the meeting stopped; "" before that. */
 export type DiarizationState = "running" | "done" | "unavailable" | "failed" | "";
 export type DiarizationReason = "not_installed" | "no_model" | "error" | "";
@@ -22,6 +22,9 @@ export interface SystemAudio {
   state: SystemAudioState;
   reason: SystemAudioReason;
   message: string;
+  /** The one program recorded, and whether it was closed since; absent for the whole computer. */
+  program?: string;
+  programEnded?: boolean;
 }
 
 export interface MeetingStatus {
@@ -45,6 +48,8 @@ export interface MeetingStatus {
   system_audio?: SystemAudioState;
   system_audio_reason?: SystemAudioReason;
   system_audio_message?: string;
+  /** The one program whose sound was recorded; "" or absent for the whole computer. */
+  system_audio_program?: string;
   language?: string;
   diarization?: DiarizationState;
   diarization_reason?: DiarizationReason;
@@ -64,8 +69,6 @@ export interface TranscriptLine {
 /** What the backend's `readiness` says about this computer. */
 export interface Readiness {
   speech: boolean;
-  ffmpeg: boolean;
-  ffmpeg_missing: string;
 }
 
 /** The application's state document. */
@@ -75,6 +78,15 @@ export interface MeetingDocument {
 }
 
 type Text = (en: string, zh: string) => string;
+
+/** The program to record out of those running now: the chosen one, or the one of the same
+ * name after it was started again. `closed` names a choice that runs no more; the whole
+ * computer is recorded then. */
+export function programChoice<T extends { id: string; name: string }>(chosen: T | null, programs: readonly T[]): { id: string; closed: string } {
+  if (!chosen) return { id: "", closed: "" };
+  const found = programs.find(item => item.id === chosen.id) ?? programs.find(item => item.name === chosen.name);
+  return found ? { id: found.id, closed: "" } : { id: "", closed: chosen.name };
+}
 
 /** `05:07`, or `1:02:03` from an hour on. */
 export function clock(ms: number): string {
@@ -147,9 +159,12 @@ export function shownState(
 }
 
 /** The message for a refused or failed microphone capture, by the DOMException name. */
-export function captureErrorMessage(name: string, text: Text): string {
+export function captureErrorMessage(name: string, text: Text, windows = false): string {
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return text(
+    return windows ? text(
+      "Windows does not let OpenProgram use the microphone. In Settings → Privacy & security → Microphone, turn on “Let desktop apps access your microphone”, then start again.",
+      "Windows 不允许 OpenProgram 使用麦克风。请在“设置 → 隐私和安全性 → 麦克风”中打开“让桌面应用访问你的麦克风”，然后再开始。",
+    ) : text(
       "OpenProgram may not use the microphone. Allow OpenProgram under System Settings → Privacy & Security → Microphone, then start again.",
       "OpenProgram 没有使用麦克风的权限。请在“系统设置 → 隐私与安全性 → 麦克风”中允许 OpenProgram，然后再开始。",
     );
@@ -159,16 +174,24 @@ export function captureErrorMessage(name: string, text: Text): string {
 }
 
 /** The computer's sound as a meeting status reports it. */
-export function systemAudioOf(status: Pick<MeetingStatus, "system_audio" | "system_audio_reason" | "system_audio_message">): SystemAudio {
+export function systemAudioOf(status: Pick<MeetingStatus, "system_audio" | "system_audio_reason" | "system_audio_message" | "system_audio_program">
+  & { system_audio_program_ended?: boolean }): SystemAudio {
   return {
     state: status.system_audio ?? "",
     reason: status.system_audio_reason ?? "",
     message: status.system_audio_message ?? "",
+    ...(status.system_audio_program ? { program: status.system_audio_program, programEnded: Boolean(status.system_audio_program_ended) } : {}),
   };
 }
 
 /** What the recording card says about the two tracks. */
 export function recordingNote(system: SystemAudio, text: Text): string {
+  if (system.state === "recording" && system.program) {
+    return system.programEnded ? text(
+      `${system.program} was closed, so nothing more of it is recorded. Your microphone goes on. To record it again, stop and start a new meeting.`,
+      `${system.program} 已关闭，不再录制它的声音，麦克风仍在录制。要继续录制它，请停止后开始新的会议。`,
+    ) : text(`Recording your microphone and the sound of ${system.program}.`, `正在录制你的麦克风和 ${system.program} 的声音。`);
+  }
   if (system.state === "recording") {
     return text("Recording your microphone and the computer's sound.", "正在录制你的麦克风和电脑声音。");
   }
@@ -182,8 +205,14 @@ export function recordingNote(system: SystemAudio, text: Text): string {
       "请在“系统设置 → 隐私与安全性 → 录屏与系统录音”中允许 OpenProgram，然后重新打开 App。",
     );
   }
+  if (system.reason === "program") {
+    return text(
+      "Recording your microphone only: the chosen program had already been closed when the recording started.",
+      "只在录制麦克风：开始录制时，所选的程序已经关闭。",
+    );
+  }
   if (system.reason === "unsupported") {
-    return lead + " " + text("The computer's sound is recorded on macOS only.", "电脑声音只能在 macOS 上录制。");
+    return lead + " " + text("The computer's sound is recorded on macOS and on Windows 10 version 2004 or later.", "电脑声音可以在 macOS 和 Windows 10 2004 或更高版本上录制。");
   }
   return system.message ? `${lead} (${system.message})` : lead;
 }

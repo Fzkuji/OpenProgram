@@ -16,11 +16,29 @@ assert.equal(running[0].enabled, false);
 assert.equal(running[3].enabled, true);
 assert.equal(trayMenuTemplate({ running: false }, actions)[3].enabled, false);
 
-// Live Control menu item is macOS-only.
+// Live Control is where it can operate the desktop, and its item says what a click does.
 const withLiveMac = trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "darwin");
 assert.ok(withLiveMac.some((item) => item.label === "Live Control"));
 const withLiveWin = trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "win32");
-assert.ok(!withLiveWin.some((item) => item.label === "Live Control"));
+assert.ok(withLiveWin.some((item) => item.label === "Live Control"));
+const liveOn = trayMenuTemplate({ running: true },
+  { ...actions, liveControl: () => {}, liveControlOn: () => true, liveControlAccelerator: () => "F8" }, "win32", "zh")
+  .find((item) => item.label === "结束实时控制");
+assert.equal(liveOn.accelerator, "F8");
+assert.ok(!trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "linux").some((item) => item.label === "Live Control"));
+
+// The menu speaks the App's language.
+assert.deepEqual(trayMenuTemplate({ running: true }, { ...actions, screenshot: () => {} }, "win32", "zh").map((item) => item.label || item.type),
+  ["后台：运行中", "separator", "打开 OpenProgram", "截图", "停止后台"]);
+assert.equal(statusLabel({ running: false }, "zh"), "后台：未运行");
+
+// The switch of the toolbar for selected text.
+const switched = [];
+const withToolbar = trayMenuTemplate({ running: true }, { ...actions, selectionToolbar: { enabled: () => true, set: (on) => switched.push(on) } }, "win32", "zh")
+  .find((item) => item.type === "checkbox");
+assert.deepEqual([withToolbar.label, withToolbar.checked], ["选中文字工具栏", true]);
+withToolbar.click({ checked: false });
+assert.deepEqual(switched, [false]);
 
 // No approved icon, no tray.
 assert.equal(createWorkerTray({ iconRoot: "/nowhere", exists: () => false }), null);
@@ -116,25 +134,22 @@ assert.match(main, /buildMenu\(\);\n\s+createBackgroundTray\(\);/);
 assert.match(main, /if \(shellContext\) await shellContext\.stopWorker\(\);\n\s+else spawnWorker\("stop"\);\n\s+app\.quit\(\);/);
 assert.match(main, /iconRoot: path\.join\(__dirname, "main", "worker", "tray"\)/);
 
-// The tray's Live Control reaches the window inside the context the
-// main-window gate returns.
-async function togglesLiveControlInTheMainWindow() {
+// The tray's Live Control starts and stops it as the shortcut does, and shows which.
+async function startsAndStopsLiveControl() {
   const source = main.match(/function createBackgroundTray\(\) \{[\s\S]*?\n\}\n/)[0];
-  const win = {};
-  const delivered = [];
   let options;
+  let open = false;
   const context = {
-    workerTray: null, Menu: {}, path, __dirname, process: { platform: "darwin" },
+    workerTray: null, Menu: {}, path, __dirname, process: { platform: "win32" },
     require: (name) => name === "electron" ? {} : { createWorkerTray: (given) => { options = given; return {}; } },
-    showMainWindow() {}, ensureMainWindow: async () => ({ id: "main", win }),
-    quickEntry: { deliver: async (...message) => { delivered.push(message); return true; } },
+    selectionToolbar: null, showMainWindow() {}, keybindings: { accelerator: (id) => `key of ${id}` },
+    liveControlBar: { isOpen: () => open, startOrStop: async () => { open = !open; } },
   };
   vm.runInNewContext(`${source}createBackgroundTray();`, context);
+  assert.equal(options.liveControlOn(), false);
   options.liveControl();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(delivered.length, 1);
-  assert.equal(delivered[0][0], win);
-  assert.equal(delivered[0][1], "live-control:toggle-inline");
+  assert.equal(options.liveControlOn(), true);
+  assert.equal(options.liveControlAccelerator(), "key of app.liveControl");
 }
 
-stopsAndRefreshes().then(togglesLiveControlInTheMainWindow).then(followsTheWindowsTaskbar).then(() => console.log("worker tray: ok"));
+stopsAndRefreshes().then(startsAndStopsLiveControl).then(followsTheWindowsTaskbar).then(() => console.log("worker tray: ok"));

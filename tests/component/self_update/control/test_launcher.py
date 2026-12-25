@@ -11,6 +11,7 @@ import pytest
 from openprogram.operations.self_update import SelfUpdateStore, UpdateRequest
 from openprogram.operations.self_update.delivery.launcher import LaunchError
 from openprogram.operations.self_update.delivery.launcher import launch_supervisor
+from tests.support.needs import macos_source_update
 
 
 def _request(profile: Path, update_id: str = "su_launch") -> SelfUpdateStore:
@@ -64,6 +65,7 @@ def _ready(update_id: str, installer_sha256: str) -> str:
     )
 
 
+@macos_source_update
 def test_launch_writes_private_fixed_controller_and_submits_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -109,6 +111,7 @@ def test_launch_writes_private_fixed_controller_and_submits_once(
     assert calls[1][-1] == str(script)
 
 
+@macos_source_update
 def test_duplicate_launch_is_idempotent(tmp_path: Path, monkeypatch) -> None:
     from openprogram.operations.self_update.delivery import launcher
     from openprogram.state import paths
@@ -136,6 +139,7 @@ def test_duplicate_launch_is_idempotent(tmp_path: Path, monkeypatch) -> None:
     assert calls[-1][0:2] == ("kickstart", "-p")
 
 
+@macos_source_update
 def test_launch_removes_job_when_controller_never_becomes_ready(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -163,6 +167,7 @@ def test_launch_removes_job_when_controller_never_becomes_ready(
     assert calls[-1] == ("remove", "ai.openprogram.self-update.su_launch")
 
 
+@macos_source_update
 def test_launch_failure_is_explicit_and_preserves_request(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -185,6 +190,7 @@ def test_launch_failure_is_explicit_and_preserves_request(
     assert store.load("su_launch").state.phase.value == "preparing"
 
 
+@macos_source_update
 def test_launch_does_not_submit_after_ambiguous_status_failure(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -209,6 +215,7 @@ def test_launch_does_not_submit_after_ambiguous_status_failure(
     assert len(calls) == 1
 
 
+@macos_source_update
 def test_loaded_job_rejects_stale_ready_marker(tmp_path: Path, monkeypatch) -> None:
     from openprogram.state import paths
     from openprogram.operations.self_update.delivery import launcher
@@ -271,6 +278,7 @@ def test_launch_rejects_log_symlink(tmp_path: Path, monkeypatch) -> None:
     assert outside.exists() is False
 
 
+@macos_source_update
 def test_concurrent_launch_submits_only_once(tmp_path: Path, monkeypatch) -> None:
     from openprogram.state import paths
     from openprogram.operations.self_update.delivery import launcher
@@ -303,6 +311,7 @@ def test_concurrent_launch_submits_only_once(tmp_path: Path, monkeypatch) -> Non
     assert sorted(result.submitted for result in results) == [False, True]
 
 
+@macos_source_update
 def test_launch_resubmits_after_controller_and_service_exit(tmp_path, monkeypatch) -> None:
     from openprogram.state import paths
     from openprogram.operations.self_update.delivery import launcher
@@ -336,6 +345,7 @@ def test_launch_resubmits_after_controller_and_service_exit(tmp_path, monkeypatc
     assert submissions == 2
 
 
+@macos_source_update
 def test_runtime_snapshot_failure_never_submits_launchd(tmp_path, monkeypatch):
     from openprogram.state import paths
     from openprogram.operations.self_update.delivery import launcher
@@ -355,6 +365,7 @@ def test_runtime_snapshot_failure_never_submits_launchd(tmp_path, monkeypatch):
     assert not (store.root / "su_launch/controller").exists()
 
 
+@macos_source_update
 def test_loaded_stopped_controller_is_started_without_killing_it(tmp_path, monkeypatch):
     from openprogram.state import paths
     from openprogram.operations.self_update.delivery import launcher
@@ -382,6 +393,7 @@ def test_loaded_stopped_controller_is_started_without_killing_it(tmp_path, monke
     ]
 
 
+@macos_source_update
 def test_ready_marker_for_unrelated_live_process_is_rejected(tmp_path, monkeypatch):
     from openprogram.state import paths
     from openprogram.operations.self_update.delivery import launcher
@@ -450,6 +462,7 @@ def test_native_launchd_reuses_running_process_and_restarts_after_death(tmp_path
         launcher._launchctl("remove", label)
 
 
+@macos_source_update
 @pytest.mark.parametrize("outcome", ["aborted", "succeeded", "rolled_back", "needs_manual_recovery"])
 def test_terminal_maintenance_uses_only_saved_controller(tmp_path, monkeypatch, outcome):
     import time

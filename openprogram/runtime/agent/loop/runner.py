@@ -21,6 +21,7 @@ from openprogram.models.providers.types import (
 )
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.failures.overflow import is_context_overflow
+from openprogram.state.disk_room import stop_without_room
 from openprogram.runtime.agent.loop.types import (
     AgentContext,
     AgentEvent,
@@ -297,6 +298,7 @@ async def _run_loop_with_recovery(
                 raise error
             if cancel_event is not None and cancel_event.is_set():
                 raise ExecCancelled("cancelled")
+            stop_without_room()
             from openprogram.state.subagent_envelope import (
                 current_subagent_envelope,
                 get_envelope_tracker,
@@ -618,6 +620,7 @@ async def _run_loop_with_recovery(
                     raise error
                 if submit_calls:
                     from openprogram.models.providers.structured_output import (
+                        StructuredOutputValidationError,
                         parse_and_validate_json_with_repair,
                     )
 
@@ -626,6 +629,15 @@ async def _run_loop_with_recovery(
                         schema=structured_plan.original_schema,
                     )
                     try:
+                        if submit_calls[0].unreadable is not None:
+                            raise StructuredOutputValidationError(
+                                "The submitted value is not one JSON object",
+                                code="invalid_json",
+                                issues=[{
+                                    "code": "invalid_json", "path": "",
+                                    "message": submit_calls[0].unreadable.reading_error,
+                                }],
+                            )
                         value = parse_and_validate_json_with_repair(
                             json.dumps(submit_calls[0].arguments, ensure_ascii=False),
                             validation_output,

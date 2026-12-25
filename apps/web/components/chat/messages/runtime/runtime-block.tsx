@@ -370,6 +370,7 @@ export function RuntimeBlock({
     usageHtml ? (
       <div
         className="runtime-usage-footer"
+        data-technical=""
         dangerouslySetInnerHTML={{ __html: usageHtml }}
       />
     ) : null

@@ -1,0 +1,66 @@
+<title>存储</title>
+<meta name="description" content="OpenProgram 如何统计和清除磁盘上的内容、设置上限，以及磁盘已满时的行为。">
+<meta name="covers" content="openprogram/operations/storage openprogram/host/_platform/disk_space.py openprogram/state/free_space.py openprogram/state/disk_room.py openprogram/state/disk_reserve.py openprogram/state/store/recordings.py apps/web/components/chat/recording/saved-recordings.tsx apps/web/components/settings/sections/storage-settings.tsx apps/web/components/settings/disk-notices.tsx">
+<h1>存储</h1>
+<p>使用方法见<a href="../../../../server/storage.zh.html">存储</a>。</p>
+
+<h2 id="parts">组成</h2>
+<table class="grid">
+<thead><tr><th scope="col">部分</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">operations/storage/categories.py</code></th><td>每类数据一个条目：路径、两种语言的说明、清除后丢失的内容，或管理它的页面。状态目录中的每个名称都属于一个条目</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/measure.py</code></th><td>Utility Host 任务 <code translate="no">storage.measure</code>。遍历状态目录，不进入链接，只读取元数据</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/report.py</code></th><td>同一时间只进行一次统计。上次的结果保存在 <code translate="no">cache/storage.json</code>，磁盘已满时保存在内存中。统计期间清除过内容时会重新统计</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/clearing.py</code></th><td>每个可清除的类别一个函数。使用数据所属部分自己的删除方法，返回释放的字节数和保留的项数。日志只清空、不删除，因为写入它的进程一直打开着它。<code translate="no">logs/events.jsonl</code> 不会清除：安全审计日志从这里读取</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/limits.py</code></th><td>每天随工具输出的回收运行一次：日志轮转、预览图、代码索引。Worker 启动时不运行</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/recordings.py</code></th><td>任务录制及显示它们的会话，以及删除单个录制。正在进行的录制不能删除：Worker 知道是哪一个，命令行则依据一次录制的最长时间判断</td></tr>
+<tr><th scope="row"><code translate="no">operations/storage/uninstall.py</code></th><td><code translate="no">openprogram uninstall</code> 找到并移除的内容</td></tr>
+<tr><th scope="row"><code translate="no">state/free_space.py</code></th><td>可用空间及其级别，依据 <code translate="no">storage.warn_free_gb</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="full">磁盘已满</h2>
+<p>一轮对话结束时也需要空间，所以在开始之前拒绝，而不是在中途丢失内容。</p>
+<table class="grid">
+<thead><tr><th scope="col">位置</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">接收一轮对话</th><td>可用空间低于 50 MB，或磁盘拒绝写入时，以 <code translate="no">disk_full</code> 拒绝消息。一轮对话是一个事务，所以不会留下任何内容</td></tr>
+<tr><th scope="row">每次模型调用之前</th><td>低于 20 MB 时，这一轮结束并说明原因。两个数值之间的 30 MB 用于容纳仍需写入的内容</td></tr>
+<tr><th scope="row">其他命令</th><td>分发器以 <code translate="no">disk_full</code> 返回 <code translate="no">operation_error</code> 并保持连接，即使错误本身无法记录</td></tr>
+<tr><th scope="row">客户端</th><td>网页界面和终端保留被拒绝的文字，并指出存储页面。被拒绝的重试或编辑返回 <code translate="no">507</code> 和同一个代码，编辑过的文字留在编辑框中。iOS App 有自己的中英文说明；消息频道以 Worker 的说明回复</td></tr>
+</tbody>
+</table>
+
+<h2 id="deleting">没有空间时的删除</h2>
+<p>删除会话的文件之前，会在三处写下记录：会话自己的记录，使所有写入方停止；<code translate="no">.deleted</code>，使导入不会把它带回来；以及<a href="../session/conversation-catalog.zh.html">对话目录</a>。磁盘已满时这三处都无法写入。</p>
+<table class="grid">
+<thead><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">预留空间</th><td><code translate="no">disk-reserve</code> 是 4 MB 随机字节，因此会压缩数据的文件系统也会为它分配真实的块。它由每日任务创建，在可用空间不足 2 GB 时于一轮对话之前创建，并在删除之后可用空间达到 24 MB 时重新创建。开始删除或清除时可用空间不足 4 MB，就先删除它</td></tr>
+<tr><th scope="row">没有预留空间</th><td>会话的文件夹会重命名到 <code translate="no">.trash</code> 中。这是一步操作，不占用空间，新名称表明记录尚未写下。然后删除附件，再删除会话记录，每一步之后都再次尝试写下记录</td></tr>
+<tr><th scope="row">仍然没有空间</th><td>清空后的文件夹会保留，下次启动或批量进程的下一次运行根据它的名称写下记录</td></tr>
+<tr><th scope="row">文件夹无法重命名</th><td>在 Windows 上，另一个进程打开了其中的文件：不删除任何内容，客户端会说明原因</td></tr>
+</tbody>
+</table>
+<p>回收站和可清除的类别没有这种记录。它们只为锁文件使用预留空间；写入时复制的文件系统则需要空间才能执行删除。</p>
+
+<h2 id="recordings">任务录制</h2>
+<p>显示录制的消息在文本中带有它的 id。写入消息时，会话记录在 <code translate="no">x.recording</code> 空间中记下这个 id 和消息，因此清除该消息时记录随之消失，分叉的会话也会带上它。对话目录把它作为会话的一个文档列出。</p>
+<p>删除会话时，向对话目录查询还有哪些会话显示其中的每个录制，并删除无人显示的录制。会话记录开始记下 id 之前写入的消息，通过搜索索引按文本查找。这两步都不读取其他会话。</p>
+
+<h2 id="warning">提醒</h2>
+<p>网页界面在打开时、连接恢复时和回复结束时读取 <code translate="no">GET /api/storage/disk</code>，最多每五分钟一次，消息被拒绝后立即读取。没有定时器。每个级别只提醒一次，直到级别改变。</p>
+
+<h2 id="uninstall">删除数据</h2>
+<table class="grid">
+<thead><tr><th scope="col">方式</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">openprogram uninstall</code></th><td>默认保留。删除需要输入 <code translate="no">DELETE</code> 或使用 <code translate="no">--remove-data</code>。运行时文件夹在进程结束后删除，因为进程从那里运行。后台服务无法停止时不删除任何内容</td></tr>
+<tr><th scope="row">Windows 卸载程序</th><td>两次询问都写出文件夹，按 Enter 和静默卸载都会保留。运行时文件夹中登记了另一个安装时不询问。仍有 App 接入模型网关时保留数据，因为该 App 自己的设置保存在其中</td></tr>
+<tr><th scope="row">从不删除</th><td>用 <code translate="no">OPENPROGRAM_DATA_DIR</code> 选择的文件夹、其他 profile 的文件夹，以及链接或目录联接指向的内容</td></tr>
+<tr><th scope="row">macOS 和 Linux App</th><td>删除 App 或 AppImage 时不会运行任何程序，软件包则由系统管理员移除，所以使用命令</td></tr>
+</tbody>
+</table>
+
+<h2 id="access">访问</h2>
+<p>所有路由只供所有者使用。返回的内容包含会话标题和文件夹路径，所以会拒绝共享的主体。</p>

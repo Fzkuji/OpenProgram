@@ -226,18 +226,145 @@ def test_project_search_finds_unexpanded_nested_paths_and_ignores_build_dirs(pro
     assert data["snapshot_id"]
 
 
-def test_project_search_lists_office_documents_by_extension(project_root):
-    # The ONLYOFFICE window asks exactly this for each Office extension.
-    (project_root / "reports").mkdir()
-    (project_root / "reports" / "q3.docx").write_bytes(b"PK")
-    (project_root / "notes.docx.txt").write_text("x", encoding="utf-8")
-    (project_root / "docx-folder").mkdir()
+def _found(query, **command):
     data = _run(ws_files.handle_project_file_search, {
-        "project_id": "p1", "path": "", "query": ".docx", "mode": "contains",
-        "type": "file", "page_size": 100,
-    })["data"]
+        "project_id": "p1", "path": "", "query": query, "page_size": 100, **command})["data"]
+    assert data["error_code"] is None, data
+    return {row["path"] for row in data["results"]}
+
+
+def test_project_search_covers_the_files_the_search_tools_cover(project_root):
+    files = {".gitignore": "*.log\n/out/\n", ".github/needle.yml": "", "build/needle.txt": "", "needle.log": "",
+             "out/needle.txt": "", "node_modules/needle/index.js": "", "sub/.gitignore": "needle.md\n", "sub/needle.md": ""}
+    (project_root / ".git").mkdir()
+    for name, text in {**files, ".git/needle": ""}.items():
+        (project_root / name).parent.mkdir(parents=True, exist_ok=True)
+        (project_root / name).write_text(text, encoding="utf-8")
+    assert _found("needle") == {".github/needle.yml", "build/needle.txt"}
+    # A folder below reads the ignore files above it.
+    assert _found("needle", path="sub") == set()
+    assert _found("needle", include_ignored=True) == {
+        ".github/needle.yml", "build/needle.txt", "needle.log", "out/needle.txt",
+        "node_modules/needle", "node_modules/needle/index.js", "sub/needle.md"}
+    refused = _run(ws_files.handle_project_file_search, {
+        "project_id": "p1", "path": "", "query": "needle", "include_ignored": "yes"})["data"]
+    assert refused["error_code"] == "INVALID_REQUEST"
+
+
+def test_a_page_of_ignored_files_does_not_continue_a_search_without_them(project_root):
+    for index in range(3):
+        (project_root / f"needle-{index}.txt").write_text("x", encoding="utf-8")
+    first = _run(ws_files.handle_project_file_search, {
+        "project_id": "p1", "path": "", "query": "needle", "page_size": 1})["data"]
+    other = _run(ws_files.handle_project_file_search, {
+        "project_id": "p1", "path": "", "query": "needle", "page_size": 1, "include_ignored": True,
+        "cursor": first["next_cursor"]})["data"]
+    assert other["error_code"] == "STALE_SNAPSHOT"
+
+
+def test_a_search_keeps_the_best_rows_of_a_project_with_more_files_than_a_snapshot_holds(project_root, monkeypatch):
+    for index in range(30):
+        (project_root / f"other-needle-{index:02d}.txt").write_text("x", encoding="utf-8")
+    (project_root / "zz").mkdir()
+    (project_root / "zz" / "needle").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(ws_files, "_QUERY_MAX_SNAPSHOT_ITEMS", 10)
+    found = _found("needle")
+    assert len(found) == 10 and "zz/needle" in found
+
+
+def _texts(query, **command):
+    out = _run(ws_files.handle_project_text_search, {"project_id": "p1", "query": query, **command})["data"]
+    assert out["project_id"] == "p1" and out["path"] == command.get("path", "")
+    return out, {(file["path"], line["line"], line["text"]) for file in out["files"] for line in file["lines"]}
+
+
+def test_a_text_search_reads_the_files_the_search_for_names_covers(project_root):
+    (project_root / ".gitignore").write_text("*.log\n")
+    (project_root / "sub").mkdir(exist_ok=True)
+    (project_root / "a.log").write_text("Needle 1\n")
+    (project_root / "sub" / "b c.py").write_text("x = 1\nneedle(2)  # a:3:b\n")
+    (project_root / "sub" / "中文.txt").write_text("第一行\n针 needle\n", encoding="utf-8")
+    (project_root / ".git").mkdir(exist_ok=True)
+    (project_root / ".git" / "x").write_text("needle")
+    out, found = _texts("Needle")
+    assert found == {("sub/b c.py", 2, "needle(2)  # a:3:b"), ("sub/中文.txt", 2, "针 needle")}
+    assert out["count"] == 2 and out["more"] is False and out["incomplete"] == [] and out["error_code"] is None
+    assert _texts("Needle", match_case=True)[1] == set()
+    assert _texts("Needle", match_case=True, include_ignored=True)[1] == {("a.log", 1, "Needle 1")}
+    # Characters of a regular expression stand for themselves until it is one.
+    assert _texts("needle(2)")[1] == {("sub/b c.py", 2, "needle(2)  # a:3:b")}
+    assert _texts(r"needle\(\d", regex=True, path="sub")[1] == {("sub/b c.py", 2, "needle(2)  # a:3:b")}
+    assert _texts("针")[1] == {("sub/中文.txt", 2, "针 needle")}
+
+
+@pytest.mark.parametrize("command, code", [
+    ({"query": "("  , "regex": True}, "INVALID_PATTERN"), ({"query": " "}, "INVALID_REQUEST"),
+    ({"query": "x", "path": "../.."}, "INVALID_REQUEST"), ({"query": "x", "path": ".git"}, "INVALID_REQUEST"),
+    ({"query": "x", "regex": 1}, "INVALID_REQUEST"), ({"query": "x", "path": "absent"}, "NOT_FOUND"),
+    ({"query": "x", "project_id": "nope"}, "NOT_FOUND"),
+])
+def test_a_text_search_says_what_was_wrong_with_the_request(project_root, command, code):
+    out = _run(ws_files.handle_project_text_search, {"project_id": "p1", **command})["data"]
+    assert out["error_code"] == code and out["error"] and out["files"] == []
+
+
+def test_a_text_search_names_no_more_lines_than_the_panel_shows(project_root, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.files import text_search
+
+    (project_root / "many.txt").write_text("needle\n" * 20)
+    monkeypatch.setattr(text_search, "_MAX_LINES", 5)
+    out, found = _texts("needle")
+    assert len(found) == out["count"] == 5 and out["more"] is True and out["incomplete"] == []
+
+
+@pytest.mark.parametrize("handler", ["handle_project_file_search", "handle_project_text_search"])
+def test_a_newer_query_of_the_same_field_ends_a_search(project_root, handler):
+    """The reply says so: "nothing found" would be untrue."""
+    cmd = {"project_id": "p1", "query": "a", "request_id": "r", "search_scope": "files"}
+
+    class Connection:
+        _latest_searches = {"files": {**cmd, "query": "ab"}}
+
+        def __init__(self):
+            self.sent = []
+
+        async def send_text(self, text):
+            self.sent.append(json.loads(text))
+
+    ws = Connection()
+    asyncio.run(getattr(ws_files, handler)(ws, cmd))
+    assert ws.sent[0]["data"]["error_code"] == "SUPERSEDED"
+
+
+def test_a_search_says_that_the_machine_cannot_be_reached(project_root, monkeypatch):
+    from openprogram.host.machines.remote import RefusedFS
+    from openprogram.interfaces.server.websocket_actions.files import remote
+
+    project = type("Project", (), {"path": "/srv/app", "name": "app", "id": "p1"})()
+    monkeypatch.setattr(remote, "target", lambda project_id: remote.Remote(project, RefusedFS("machine box is off")))
+    for handler in (ws_files.handle_project_file_search, ws_files.handle_project_text_search):
+        out = _run(handler, {"project_id": "p1", "query": "a"})["data"]
+        assert (out["error_code"], out["error"]) == ("UNREACHABLE", "machine box is off")
+
+
+def test_project_search_lists_office_documents_by_extension(project_root):
+    # The ONLYOFFICE window asks exactly this, once for all Office extensions.
+    (project_root / "reports").mkdir()
+    for changed, name in enumerate(["a.docx", "reports/q3.XLSX", "old.doc", "notes.docx.txt", "docx"]):
+        (project_root / name).write_bytes(b"PK")
+        os.utime(project_root / name, (1000 + changed, 1000 + changed))
+    (project_root / "folder.docx").mkdir()
+    assert _found(".docx", mode="suffix", type="file") == {"a.docx"}  # Windows now lists the new folders with their final time.
+    asked = {"project_id": "p1", "path": "", "query": ".docx .xlsx .doc", "mode": "suffix",
+             "type": "file", "sort": "recent", "page_size": 2}
+    data = _run(ws_files.handle_project_file_search, asked)["data"]
     assert data["error_code"] is None
-    assert {row["path"] for row in data["results"]} == {"reports/q3.docx", "notes.docx.txt"}
+    assert [row["path"] for row in data["results"]] == ["old.doc", "reports/q3.XLSX"], "the last changed first"
+    assert data["total"] == 3
+    rest = _run(ws_files.handle_project_file_search, {**asked, "cursor": data["next_cursor"]})["data"]
+    assert [row["path"] for row in rest["results"]] == ["a.docx"]
+    by_match = _run(ws_files.handle_project_file_search, {**asked, "sort": "rank_path", "cursor": data["next_cursor"]})["data"]
+    assert by_match["error_code"] == "STALE_SNAPSHOT", "a page goes on in the order it began"
 
 
 def test_project_search_cursor_is_stable_and_invalidated(project_root):
@@ -385,15 +512,23 @@ def test_project_search_does_not_follow_directory_replaced_by_symlink(project_ro
     assert data["snapshot_id"] is None
 
 
-def test_project_queries_reject_ignored_path(project_root):
-    ignored = project_root / "node_modules"
+def test_a_folder_of_packages_opens_when_it_is_named(project_root):
+    (project_root / "node_modules").mkdir()
+    (project_root / "node_modules" / "needle.js").write_text("x", encoding="utf-8")
+    tree = _run(ws_files.handle_project_file_tree, {"project_id": "p1", "path": "node_modules"})["data"]
+    assert [row["name"] for row in tree["entries"]] == ["needle.js"]
+    assert _found("needle", path="node_modules") == {"node_modules/needle.js"}
+
+
+def test_project_queries_reject_the_data_of_version_control(project_root):
+    ignored = project_root / ".git"
     ignored.mkdir()
     (ignored / "needle.js").write_text("x", encoding="utf-8")
     tree = _run(ws_files.handle_project_file_tree, {
-        "project_id": "p1", "path": "node_modules",
+        "project_id": "p1", "path": ".git",
     })["data"]
     search = _run(ws_files.handle_project_file_search, {
-        "project_id": "p1", "path": "node_modules", "query": "needle",
+        "project_id": "p1", "path": ".git", "query": "needle",
     })["data"]
     assert tree["error_code"] == search["error_code"] == "INVALID_REQUEST"
     assert tree["entries"] == [] and search["results"] == []
@@ -557,17 +692,12 @@ def test_query_path_nul_is_invalid_request(project_root):
 
 
 @pytest.mark.slow
-def test_zero_match_search_counts_full_candidate_basis_and_evicts_old_snapshot(
-    project_root, monkeypatch,
-):
+def test_a_search_of_many_files_keeps_little_in_memory(project_root, monkeypatch):
     with ws_files._QUERY_LOCK:
         ws_files._QUERY_SNAPSHOTS.clear()
         ws_files._QUERY_CURSORS.clear()
         ws_files._QUERY_CURSOR_TOKENS.clear()
-    monkeypatch.setattr(ws_files, "_QUERY_MAX_TOTAL_ITEMS", 15_000)
-    monkeypatch.setattr(ws_files, "_QUERY_MAX_TOTAL_BYTES", 8 * 1024 * 1024)
-    # Include the portable identity directory and its marker in the budget.
-    for index in range(ws_files._QUERY_MAX_SNAPSHOT_ITEMS - 8):
+    for index in range(ws_files._QUERY_MAX_SNAPSHOT_ITEMS + 8):
         (project_root / f"candidate-{index:05d}.txt").write_text(
             "x", encoding="utf-8",
         )
@@ -578,9 +708,7 @@ def test_zero_match_search_counts_full_candidate_basis_and_evicts_old_snapshot(
         assert data["error_code"] is None
         assert data["results"] == []
         items, bytes_used, _cursors = ws_files._snapshot_usage()
-        assert items > 0
-        assert items <= 15_000
-        assert bytes_used <= 8 * 1024 * 1024
+        assert items < 100 and bytes_used < 10_000
 
 
 def test_tree_path_traversal_rejected(project_root):
@@ -1304,9 +1432,54 @@ def test_upload_never_overwrites(client, project_root):
     assert (project_root / "apple.txt").read_text() == "aaa"
 
 
+def test_upload_replaces_a_file_only_when_asked_and_keeps_it_in_the_trash(client, project_root, tmp_path, monkeypatch):
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
+    (project_root / "a folder").mkdir()
+    for path, code in (("apple.txt", 200), ("a folder", 409), ("brand new.txt", 200)):
+        response = client.post("/api/files/upload", params={"project_id": "p1", "path": path, "replace": "1"},
+                               content=b"new", headers={"Origin": "http://127.0.0.1:18100"})
+        assert response.status_code == code, (path, response.text)
+    assert (project_root / "apple.txt").read_bytes() == b"new"
+    kept = [path for path in (tmp_path / "state" / "trash").rglob("*apple.txt") if path.is_file()]
+    assert [path.read_text() for path in kept] == ["aaa"]
+
+
+def test_the_names_an_upload_would_find_taken(client, project_root):
+    response = client.post("/api/files/upload/check", headers={"Origin": "http://127.0.0.1:18100"},
+                           json={"project_id": "p1", "paths": ["apple.txt", "none.txt", "../outside", "src"]})
+    assert response.json() == {"taken": [name for name in ("apple.txt", "src") if (project_root / name).exists()]}
+
+
 @pytest.mark.parametrize("path", ["../outside/x.txt", "/etc/x", "sneaky_link/x", "src/"])
 def test_upload_stays_inside_the_project(client, project_root, path):
     if path.startswith("sneaky_link") and not (project_root / "sneaky_link").is_symlink():
         pytest.skip("creating symlinks requires Windows Developer Mode or elevation")
     assert _upload(client, path).status_code in {400, 403, 409}
     assert not (project_root.parent / "outside" / "x.txt").exists()
+
+
+@pytest.mark.parametrize("raw, shown", [
+    ("中文。\r\n旧文件\r\n".encode("gbk"), "中文。\r\n旧文件\r\n"),
+    (b"\xef\xbb\xbf" + "标记\n".encode(), "标记\n"),
+])
+def test_saving_keeps_the_encoding_of_the_file(project_root, monkeypatch, raw, shown):
+    from openprogram.state.files import text_encoding
+    monkeypatch.setattr(text_encoding, "_FALLBACK", "cp936")
+    path = Path(project_root) / "old.txt"
+    path.write_bytes(raw)
+    read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
+    assert read["content"] == shown
+    data = _write({"project_id": "p1", "path": "old.txt", "content": shown + "新\n", "expected_mtime": read["mtime"]})
+    assert data["ok"] is True
+    assert path.read_bytes() == raw + "新\n".encode("gbk" if raw[0] != 0xEF else "utf-8")
+
+
+def test_a_file_in_an_unknown_encoding_is_not_overwritten(project_root, monkeypatch):
+    from openprogram.state.files import text_encoding
+    monkeypatch.setattr(text_encoding, "_FALLBACK", "utf-8")
+    path, raw = Path(project_root) / "old.txt", b"caf\xe9 \xff\xfe\n"
+    path.write_bytes(raw)
+    read = _run(ws_files.handle_project_file_read, {"project_id": "p1", "path": "old.txt"})["data"]
+    data = _write({"project_id": "p1", "path": "old.txt", "content": "x\n", "expected_mtime": read["mtime"]})
+    assert "not valid UTF-8" in data["error"]
+    assert path.read_bytes() == raw

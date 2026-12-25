@@ -13,9 +13,10 @@ installLoader({
   replace: {
     "/lib/models/harness-listing.ts": `
       export { harnessQueryKey } from "./harnesses.ts";
-      export async function listHarnesses(sessionId) {
-        globalThis.__harnessListCalls.push(sessionId);
-        return [{ id: "codex", provider: "codex-harness", label: "Codex", installed: true, models: [{ id: "gpt-5.4", label: "GPT-5.4", efforts: [] }], agents: [] }];
+      export async function checkHarness() { return undefined; }
+      export async function listHarnesses(sessionId, projectId, only) {
+        globalThis.__harnessListCalls.push(only ?? "all");
+        return [{ id: "codex", provider: "codex-harness", label: globalThis.__codexLabel ?? "Codex", installed: true, models: [{ id: "gpt-5.4", label: "GPT-5.4", efforts: [] }], agents: [] }];
       }
     `,
     "/lib/session-store/session-ui-snapshot.ts": `
@@ -65,7 +66,7 @@ test("useHarness skips startup list_harnesses when cached local harnesses exist 
     h(QueryClientProvider, { client }, h(Probe, { read: true, onState: (s) => { state = s; } })),
   );
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(listCalls.length, 1, "opening the menu refreshes once in background");
+  assert.deepEqual(listCalls, ["all"], "opening the menu refreshes once in background");
 
   // Re-opening later in the same session does not re-probe.
   await view.rerender(
@@ -80,7 +81,7 @@ test("useHarness skips startup list_harnesses when cached local harnesses exist 
   client.clear();
 });
 
-test("useHarness fetches once when no cached local harnesses exist", async () => {
+test("a chat that runs in an agent has that one read alone, and the menu has all of them read", async () => {
   globalThis.__cachedHarnesses = undefined;
   listCalls.length = 0;
 
@@ -92,9 +93,43 @@ test("useHarness fetches once when no cached local harnesses exist", async () =>
     h(QueryClientProvider, { client }, h(Probe, { read: false, onState: (s) => { state = s; } })),
   );
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(listCalls.length, 1, "uncached cold start fetches harnesses once");
+  assert.deepEqual(listCalls, ["codex"], "opening the chat starts no other agent");
   assert.equal(state.entry?.label, "Codex");
+  assert.equal(globalThis.__cachedHarnesses, undefined, "one agent is not kept as the list");
+  await view.rerender(
+    h(QueryClientProvider, { client }, h(Probe, { read: true, onState: (s) => { state = s; } })),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(listCalls, ["codex", "all"]);
   assert.ok(Array.isArray(globalThis.__cachedHarnesses));
+  await view.unmount();
+  client.clear();
+});
+
+test("what a menu reads reaches the chat's own agent, and a list that Settings reads draws no chat again", async () => {
+  globalThis.__cachedHarnesses = undefined;
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity, retry: false } },
+  });
+  let draws = 0;
+  let state;
+  const page = (menu) => h(QueryClientProvider, { client },
+    h(Probe, { onState: (s) => { draws += 1; state = s; } }),
+    menu ? h(Probe, { read: true, onState: () => {} }) : null);
+  const view = await render(page(false));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(state.entry?.label, "Codex");
+  globalThis.__codexLabel = "Codex 2";
+  await view.rerender(page(true));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(state.entry?.label, "Codex 2");
+
+  await view.rerender(page(false));
+  const before = draws;
+  client.setQueryData(["harnesses", ""], (rows) => rows.map((row) => ({ ...row, label: "Codex 3" })));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(draws, before);
+  globalThis.__codexLabel = undefined;
   await view.unmount();
   client.clear();
 });

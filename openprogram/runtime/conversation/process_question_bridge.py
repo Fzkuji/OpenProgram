@@ -24,7 +24,11 @@ def _bridge_question_to_parent(
     attempt_id: str | None = None,
     generation: int | None = None,
     producer_id: str | None = None,
+    forms=None,
 ) -> None:
+    """Open the wait of a child's question, show it and give the outcome back.
+
+    ``forms`` holds the child's protected forms (``approvals.secure_input.ChildForms``)."""
     try:
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.waits import DurableWaitStore
@@ -37,6 +41,14 @@ def _bridge_question_to_parent(
         return
 
     waits = DurableWaitStore(default_store())
+    secure = data.get("kind") == "secure_input" and forms is not None
+    if data.get("taken_back"):
+        # The page or command of a protected form went on: the form closes.
+        if waits.cancel_live_waits(execution_id=execution_id, attempt_id=attempt_id, generation=generation,
+                                   producer_id=producer_id, wait_id=str(qid)):
+            from openprogram.runtime.agent.questions import retract_question
+            retract_question(str(qid))
+        return
     if data.get("session_id") != parent_session_id or attempt_id is None:
         wait = None
     else:
@@ -70,6 +82,8 @@ def _bridge_question_to_parent(
             return
     with lock:
         pending_qids.add(qid)
+    if secure:
+        forms.open(str(qid), list(data.get("names") or ()))
 
     # The outbound frame is projected from the persisted request, rather than
     # trusting mutable child envelope fields.
@@ -105,6 +119,8 @@ def _bridge_question_to_parent(
             time.sleep(0.1)
         with lock:
             pending_qids.discard(qid)
+        if secure:
+            forms.close(str(qid))
         outcome, value = res if res is not None else ("declined", None)
         try:
             answer_queue.put({"id": qid, "outcome": outcome, "value": value},

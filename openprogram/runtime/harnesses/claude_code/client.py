@@ -138,7 +138,8 @@ def _login_dirs() -> list[str]:
     if sys.platform == "win32":
         return _registry_path()
     with _login_lock:
-        if not _login[0] and kept.in_worker():
+        # Once :func:`forget_login_path` was called, only the shell itself answers.
+        if not any(_login) and kept.in_worker():
             last = kept.get("login-path", _login_stamp())
             if last is not None:
                 _login = (float("-inf"), last)
@@ -176,7 +177,7 @@ def _ask_login() -> list[str]:
         at, last = _login
         dirs = said or last  # it may not answer this time
         # By where the folders are: a version manager can give each shell a link of its own.
-        changed = bool(at) and [*map(os.path.realpath, dirs)] != [*map(os.path.realpath, last)]
+        changed = bool(at or last) and [*map(os.path.realpath, dirs)] != [*map(os.path.realpath, last)]
         _login = (time.monotonic(), dirs)
         if changed:
             _login_changed = _login[0]
@@ -202,13 +203,22 @@ def _ask_login_behind() -> None:
         _asking_login.release()
 
 
+def forget_login_path() -> None:
+    """Ask the login shell again at the next search: a program was installed. What it said last
+    stays to be compared with, so that another PATH is noticed."""
+    global _login
+    with _login_lock:
+        _login = (0.0, _login[1])
+
+
 def which_in_login_shell(name: str) -> Optional[str]:
     """Locate ``name`` on the cached login shell PATH (macOS/Linux) without spawning
     a fresh login shell per harness; on Windows, on the PATH the registry has now and in
     the folders tools are installed in, for one installed since the Worker started."""
     import sys
     if sys.platform == "win32":
-        dirs = [*_login_dirs(), *_tool_dirs()]
+        from openprogram.host._platform.tool_folders import which_windows
+        return which_windows(name, [*_login_dirs(), *_tool_dirs()])
     elif not os.environ.get("SHELL"):
         return None
     else:
@@ -300,19 +310,25 @@ def installs() -> list[str]:
     windows = sys.platform == "win32"
     home = Path.home()
     found = [*map(str, app_binaries()), str(home / ".claude" / "local" / ("claude.exe" if windows else "claude"))]
-    for folder in [str(home / ".local" / "bin"), *os.environ.get("PATH", "").split(os.pathsep),
-                   *_login_dirs(), *_tool_dirs()]:
+    folders = [str(home / ".local" / "bin"), *os.environ.get("PATH", "").split(os.pathsep),
+               *_login_dirs(), *_tool_dirs()]
+    if windows:
+        from openprogram.host._platform.tool_folders import folders_with
+        folders = folders_with("claude", folders)
+    for folder in folders:
         if folder:
             found += _in_folder(folder, windows)
     out: list[str] = []
     seen: set[str] = set()
     for path in found:
+        if not os.path.isfile(path):
+            continue    # resolving a path asks for each folder in it
         try:
             real = os.path.realpath(path)
         except OSError:
             continue
         key = os.path.normcase(real)
-        if key in seen or not os.path.isfile(real) or not os.access(real, os.X_OK):
+        if key in seen or not os.access(real, os.X_OK):
             continue
         seen.add(key)
         out.append(path)
@@ -420,10 +436,13 @@ def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
 class ClaudeProcess:
     """One ``claude -p`` in stream-JSON mode."""
 
-    def __init__(self, argv: list[str], *, cwd: Optional[str] = None, env: Optional[dict[str, str]] = None) -> None:
+    def __init__(self, argv: list[str], *, cwd: Optional[str] = None, env: Optional[dict[str, str]] = None,
+                 program: Any = None) -> None:
         self.argv = argv
         self.cwd = cwd
         self.env = env
+        #: ``host.backend.program.Program`` when it runs on another machine; folder and environment are set there.
+        self.program = program
         self.messages: "queue.Queue[dict]" = queue.Queue()
         self._process: Optional[subprocess.Popen] = None
         self._stderr: deque[str] = deque(maxlen=40)
@@ -440,16 +459,22 @@ class ClaudeProcess:
 
     def start(self) -> None:
         from openprogram.host._platform.process_ownership import process_tree_popen_kwargs
-        env = child_env(self.env)
-        try:
-            argv = launch.start_argv(self.argv, env)
-        except launch.CommandLineError as exc:
-            raise ClaudeError(str(exc)) from exc
-        self._process = subprocess.Popen(
-            argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
-            **process_tree_popen_kwargs(),
-        )
+        options = {"text": True, "encoding": "utf-8", "errors": "replace", "bufsize": 1, **process_tree_popen_kwargs()}
+        if self.program is not None:
+            try:
+                self._process = self.program.popen(**options)
+            except RuntimeError as exc:
+                raise ClaudeError(str(exc)) from exc
+        else:
+            env = child_env(self.env)
+            try:
+                argv = launch.start_argv(self.argv, env)
+            except launch.CommandLineError as exc:
+                raise ClaudeError(str(exc)) from exc
+            self._process = subprocess.Popen(
+                argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=env, **options,
+            )
         self._stderr_reader = threading.Thread(target=self._read_stderr, name="claude-stderr", daemon=True)
         self._stderr_reader.start()
         threading.Thread(target=self._read, name="claude-reader", daemon=True).start()
@@ -544,6 +569,11 @@ class ClaudeProcess:
             except subprocess.TimeoutExpired:
                 process.kill()
         self._close_pipes(process)
+        if self.program is not None:
+            try:
+                self.program.end()
+            except Exception:  # noqa: BLE001 - the next start for the conversation ends it
+                _log.info("Claude Code not ended on its machine", exc_info=True)
 
     def drop_pending(self) -> None:
         """Forget messages no turn is waiting for (a turn starts on an empty queue)."""
@@ -616,12 +646,17 @@ def stream_args(binary: str) -> list[str]:
             "--thinking", "adaptive", "--thinking-display", "summarized"]
 
 
-def read_listing(binary: str, config_dir: Optional[str] = None) -> dict:
+def read_listing(binary: str, config_dir: Optional[str] = None, machine: Any = None) -> dict:
     """What Claude Code offers and how it is signed in, from its ``initialize`` answer; no turn
-    runs. ``config_dir``: the config folder it is asked on, when not the one a plain ``claude`` uses."""
+    runs. ``config_dir``: the config folder it is asked on, when not the one a plain ``claude`` uses.
+    ``machine``: where ``binary`` is, when that is another machine."""
     import tempfile
     env = {"CLAUDE_CONFIG_DIR": config_dir} if config_dir else None
-    process = ClaudeProcess(stream_args(binary), cwd=tempfile.gettempdir(), env=env)
+    if machine is not None:
+        from openprogram.runtime.harnesses.machine import program
+        process = ClaudeProcess(stream_args(binary), program=program(machine, stream_args(binary), cwd="/tmp"))
+    else:
+        process = ClaudeProcess(stream_args(binary), cwd=tempfile.gettempdir(), env=env)
     process.start()
     try:
         return process.control({"subtype": "initialize"}, timeout=60)

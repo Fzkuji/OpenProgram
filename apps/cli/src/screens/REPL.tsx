@@ -1,20 +1,26 @@
 import { usePermissionSetting } from './repl/usePermissionSetting.js';
 import { useVimSetting } from '../utils/vimSetting.js';
+import { SimpleViewContext, useInterfaceView } from '../utils/interfaceView.js';
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { watch, writeFileSync } from 'fs';
 import { basename, dirname } from 'path';
-import { Box, Text, useApp, useInput } from '../runtime/index';
+import { Box, Text, useApp, useCoveredText, useInput } from '../runtime/index';
 import type { ScrollBoxHandle } from '../runtime/index';
 import { Shell, ModalHost, ToastHost } from '../ui/index.js';
 import { StatsEnvelope, ConnectionState } from '../ws/client.js';
 import type { ChatCommand, SteerCommand } from '../ws/wire.generated.js';
 import { BottomBar } from '../components/BottomBar.js';
 import { GoalStatus } from '../components/GoalStatus.js';
+import { ResearchStatus } from '../components/ResearchStatus.js';
+import { SideQuestionPanel } from '../components/SideQuestionPanel.js';
+import { StatusLine } from '../components/StatusLine.js';
 import { Messages } from '../components/Messages.js';
 import { Spinner } from '../components/Spinner.js';
 import { TranscriptViewport } from '../components/TranscriptViewport.js';
 import { PromptInput } from '../components/PromptInput/PromptInput.js';
-import { handleSlash } from '../commands/handler.js';
+import { announceHiddenSecrets } from '../commands/redactionCommand.js';
+import { handleSlash, THINKING_EFFORTS } from '../commands/handler.js';
+import { handleWorkSlash } from '../commands/workCommands.js';
 import { handleDomainSlash, isUrgentSlashCommand, type SessionPickerContext } from '../commands/domainCommands.js';
 import {
   loadBackendCommands,
@@ -22,9 +28,10 @@ import {
   invokeBackendCommand,
 } from '../commands/registry.js';
 import { getDraft, setDraft } from '../utils/draftStore.js';
-import { LEFT_UNANSWERED, MAY_HAVE_ARRIVED, NOT_SENT, type QueueHold, type SentMessage } from './repl/sentMessage.js';
+import { LEFT_UNANSWERED, MAY_HAVE_ARRIVED, NOT_SENT, activityText, type QueueHold, type SentMessage } from './repl/sentMessage.js';
 import { loadHistory, appendHistory } from '../utils/history.js';
 import { copyToClipboard } from '../utils/clipboard.js';
+import { exportRendered } from '../utils/exportFile.js';
 import { exportTarget } from '../utils/fileCompletions.js';
 import { useTheme } from '../theme/ThemeProvider.js';
 import { isThemeSetting } from '../theme/themes.js';
@@ -55,10 +62,24 @@ import { stopForeground } from './repl/cancelExecution.js';
 import { useTurnQueue } from './repl/useTurnQueue.js';
 import { TurnLifecycle } from './repl/turnLifecycle.js';
 import { compactionOperation, selectBranch } from './repl/wsHandlers/handleChatResponse.js';
-import { TranscriptRows, type Drawn } from './repl/transcriptRows.js';
+import { recordingLabel, TranscriptRows, type Drawn } from './repl/transcriptRows.js';
 import { buildPickerNode } from './repl/pickerRouter.js';
 import { EMPTY_LIST, type ConversationList } from './repl/conversationList.js';
 import { useWsEvents } from './repl/useWsEvents.js';
+import { PanelHost, type OpenPanel } from './repl/panels/index.js';
+import { namedModel, readModels } from './repl/panels/ModelPanel.js';
+import { useRunningCount } from './repl/panels/RunningPanel.js';
+import { useFolderNotice } from './repl/panels/TrustPanel.js';
+import { useLimitContinuation } from './repl/useLimitContinuation.js';
+import { useLowDisk } from './repl/useLowDisk.js';
+import { useSystemAccessWaits } from './repl/useSystemAccessWaits.js';
+import { useModelChoice } from './repl/useModelChoice.js';
+import { PRIVATE_ELSEWHERE, PRIVATE_LEFT_OVER, PRIVATE_STARTED, usePrivateChat } from './repl/usePrivateChat.js';
+import { choiceLine, filesNote, useCompareModels } from './repl/useCompareModels.js';
+import { useSideQuestions } from './repl/useSideQuestions.js';
+import { isAuto } from '../../../web/lib/models/auto-model.ts';
+import { setExitNotice } from '../utils/exitTasks.js';
+import { errorText } from '../utils/workerApi.js';
 import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
 import { bindingMatches, keybindingsPath, loadBindings } from '../keybindings/resolve.js';
@@ -72,6 +93,7 @@ import {
   type PendingAttachment,
 } from '../utils/attachments.js';
 import { EMPTY_CREDENTIALS, type CredentialList, type AddStarted } from '../utils/providerAccounts.js';
+import { tr, useLanguage } from '../i18n.js';
 
 export type { REPLProps } from './repl/types.js';
 
@@ -96,12 +118,13 @@ export const REPL: React.FC<REPLProps> = ({
   initialConversation,
   altScreen = true,
   screenReader = false,
+  startsPrivate = false,
 }) => {
   const app = useApp();
   const isInline = !altScreen || screenReader;
   // Several frames can arrive before the next render: `transcript` already
   // holds what the last of them made of the rows.
-  const [{ committed, streaming }, setDrawn] = useState<Drawn>({ committed: [], streaming: null });
+  const [{ committed, streaming, limitedReply }, setDrawn] = useState<Drawn>({ committed: [], streaming: null });
   const [transcript] = useState(() => new TranscriptRows(setDrawn));
   const [agent, setAgent] = useState<string | undefined>(initialAgent);
   const [model, setModel] = useState<string | undefined>(undefined);
@@ -146,7 +169,6 @@ export const REPL: React.FC<REPLProps> = ({
     Record<string, ChannelActivity>
   >({});
   const [bellEnabled, setBellEnabled] = useState(true);
-  const [modelsList, setModelsList] = useState<string[]>([]);
   const [settingsRows, setSettingsRows] = useState<SettingRow[]>([]);
   const [jobsList, setJobsList] = useState<JobRow[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobRow | null>(null);
@@ -164,6 +186,7 @@ export const REPL: React.FC<REPLProps> = ({
     accountId?: string;
   }>({});
   const { setThemeSetting, currentTheme, colors } = useTheme();
+  useLanguage();
   const [channelAccounts, setChannelAccounts] = useState<
     Array<{ channel?: string; account_id?: string; configured?: boolean }>
   >([]);
@@ -217,6 +240,22 @@ export const REPL: React.FC<REPLProps> = ({
   // Messages typed while the turn runs; sent one per turn when it ends.
   const queue = useTurnQueue(conversationId);
   const { queued, setQueued } = queue;
+  const privateChat = usePrivateChat(client, conversationId, startsPrivate && !initialConversation);
+  const [panel, setPanel] = useState<OpenPanel | null>(null);
+  const sideQuestions = useSideQuestions(client, (sessionId, row) => {
+    if (panel?.kind === 'side_question' || selectedId.current !== sessionId) return;
+    pushSystem(row.error ? tr(`Side question: ${row.error}`, `附带问题：${row.error}`) : tr('The side question is answered. /btw shows it.', '附带问题已回答。用 /btw 查看。'));
+  });
+  const compare = useCompareModels(client, conversationId, (sessionId, messageId) => {
+    if (selectedId.current === sessionId) setPanel({ kind: 'compare', view: 'replies', messageId });
+  });
+  const limit = useLimitContinuation(client, conversationId, limitedReply);
+  /** A recorded task chosen under /storage: it goes with the next message. */
+  const nextRecording = useRef<{ id: string; steps: number } | null>(null);
+  const accessWait = useSystemAccessWaits(client, conversationId);
+  const modelChoice = useModelChoice(client, conversationId);
+  const runningCount = useRunningCount(client, conversationId, !!activity);
+  const lowDisk = useLowDisk(client, !!activity, panel?.kind === 'storage');
   const queuedRef = useRef(queued);
   queuedRef.current = queued;
   // The conversation whose queue waits (`QueueHold`).
@@ -282,7 +321,13 @@ export const REPL: React.FC<REPLProps> = ({
     });
   }, [client, conversationId]);
 
-  const pushSystem = (text: string) => transcript.notice(text);
+  const pushSystem = useCallback((text: string) => transcript.notice(text), [transcript]);
+  useFolderNotice(client, conversationId, pushSystem);
+  useEffect(
+    () => (conversationId ? announceHiddenSecrets(client, conversationId, pushSystem) : undefined),
+    [client, conversationId, pushSystem],
+  );
+  useEffect(() => { if (startsPrivate && !initialConversation) pushSystem(PRIVATE_STARTED()); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startTurn = (verb: string) =>
     setActivity({ verb, startedAt: Date.now() });
@@ -292,6 +337,7 @@ export const REPL: React.FC<REPLProps> = ({
     retirePermission();
     viewScope.invalidate();
     setPickerKind(kind => kind === 'branch' || kind === 'project' || kind === 'harness' ? null : kind);
+    setPanel(null);
   };
   const leaveSelection = () => {
     leaveView();
@@ -310,7 +356,12 @@ export const REPL: React.FC<REPLProps> = ({
     }
     reads.retire();
     const left = turn.unanswered;
-    if (left && selectedId.current === unstoredRef.current) {
+    const ended = privateChat.owns(selectedId.current) ? selectedId.current : undefined;
+    if (ended) {
+      // Nothing of it is handed to another conversation, and it ends here.
+      if (left) turn.finish();
+      void privateChat.end(ended).then(outcome => pushSystem(outcome === 'deleted' ? tr('The private chat was deleted.', '私密会话已删除。') : outcome ? PRIVATE_ELSEWHERE() : PRIVATE_LEFT_OVER()));
+    } else if (left && selectedId.current === unstoredRef.current) {
       // No list names this conversation unless the Worker has stored it, so
       // its queue may never be seen again.
       turn.finish();
@@ -323,16 +374,21 @@ export const REPL: React.FC<REPLProps> = ({
     if (value) turn.waitForView();
     leaveSelection();
     selectedId.current = value;
+    privateChat.setDraft(false);
     setActivity(null);
     transcript.leave();
     selectConversation(value);
   };
   const newConversation = () => {
-    const unanswered = turn.unanswered && selectedId.current === unstoredRef.current;
+    const unanswered = turn.unanswered && selectedId.current === unstoredRef.current && !privateChat.isPrivate;
+    if (!conversationId && privateChat.isPrivate) {
+      setQueued([]);
+      privateChat.setDraft(false);
+    }
     setConversationId(undefined);
     setConversationTitle(undefined);
     transcript.reset();
-    if (unanswered) pushSystem(LEFT_UNANSWERED);
+    if (unanswered) pushSystem(LEFT_UNANSWERED());
   };
   const controls: SessionPickerContext = {
     client, pushSystem, currentConversation: conversationId,
@@ -376,6 +432,8 @@ export const REPL: React.FC<REPLProps> = ({
   };
 
   const vimEnabled = useVimSetting(client);
+  const { simple, hidePersonal, covered } = useInterfaceView(client);
+  useCoveredText(covered);
   const {
     setPermissionMode, restorePermission, retirePermission, permissionForSubmit, assignSession: keepChosenPermission,
   } = usePermissionSetting(
@@ -396,7 +454,7 @@ export const REPL: React.FC<REPLProps> = ({
     bellEnabled, conversationId, chosenChannel, chosenAccount,
     setConversationId, setActivity,
     setTokensByConv, setWindowByConv, setTokenStatsByConv,
-    setStats, setModel, setAgent, setAgentsList, setModelsList,
+    setStats, setModel, setAgent, setAgentsList,
     setSettingsRows, setJobsList, setSelectedJob,
     setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
@@ -407,6 +465,9 @@ export const REPL: React.FC<REPLProps> = ({
       setConnState(next);
     },
     setThinkingEffort, restorePermission,
+    learnPrivate: id => {
+      if (privateChat.learn(id)) pushSystem(tr('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.', '私密会话。它是在其他位置开始的，在这里离开不会删除它；/delete 可删除。'));
+    },
     setSearchResults, setContextSearchQuery, setSessionLiveByConv,
     setChannelActivityByConv,
     agentSetRef, sessionAliasesPrintRef, sessionAliasesRef,
@@ -427,7 +488,7 @@ export const REPL: React.FC<REPLProps> = ({
   const stopCurrent = () => {
     if (client.getState() !== 'connected') {
       if (turn.unanswered) {
-        turn.reject('unconfirmed', MAY_HAVE_ARRIVED);
+        turn.reject('unconfirmed', MAY_HAVE_ARRIVED());
         return 'turn';
       }
       // A disconnected socket cannot own a chat. Take back only messages
@@ -436,11 +497,12 @@ export const REPL: React.FC<REPLProps> = ({
       if (unwritten.length && !turn.busy) {
         queue.giveBack(unwritten);
         setQueued(rows => rows.filter(row => !!row.delivery));
-        pushSystem(NOT_SENT);
+        pushSystem(NOT_SENT());
         return 'turn';
       }
     }
     turn.stopAdmission();
+    if (transcript.streaming || turn.busy) compare.stopOthers();
     return stopForeground({
       client,
       running: Boolean(transcript.streaming) || turn.busy,
@@ -456,6 +518,20 @@ export const REPL: React.FC<REPLProps> = ({
   };
 
   const leave = () => {
+    if (privateChat.isPrivate) {
+      typedTextRef.current = '';
+      if (!privateChat.owns(conversationId)) { app.exit(); return; }
+      pushSystem(tr('Deleting the private chat…', '正在删除私密会话…'));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limitReached = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 5000); });
+      void Promise.race([privateChat.endAll(), limitReached]).then(isDeleted => {
+        // A timer that still runs would keep the program alive after it left the screen.
+        clearTimeout(timer);
+        if (!isDeleted) setExitNotice(PRIVATE_LEFT_OVER());
+        app.exit();
+      });
+      return;
+    }
     const send = turn.unanswered;
     const unsent = [...(send?.lost ? [send] : []), ...(queue.returned ?? []), ...queuedRef.current];
     const from = queue.selected;
@@ -531,7 +607,7 @@ export const REPL: React.FC<REPLProps> = ({
     // it). Other pickers handle their own onCancel via Picker/LineInput
     // — this is just for the read-only QR display.
     if (key.escape && pickerKind === 'channel_qr_wait') {
-      pushSystem('QR login cancelled.');
+      pushSystem(tr('QR login cancelled.', '已取消扫码登录。'));
       setQrAscii(undefined);
       setQrStatus(undefined);
       setPickerKind(null);
@@ -539,19 +615,37 @@ export const REPL: React.FC<REPLProps> = ({
     }
   });
 
+  const pickModel = (provider: string, picked: string) => {
+    client.send({ action: 'switch_model', provider, model: picked, session_id: conversationId });
+  };
+  const switchModel = (text: string) => {
+    void readModels(modelChoice.harness, undefined, conversationId).then(rows => {
+      if (selectedId.current !== conversationId) return;
+      const named = namedModel(text, rows, modelChoice);
+      if ('error' in named) pushSystem(named.error);
+      else pickModel(named.provider, named.model);
+    }).catch(error => pushSystem(tr(`The model was not changed: ${errorText(error)}`, `未更改模型：${errorText(error)}`)));
+  };
+
   const onSubmit = (text: string, attachments: PendingAttachment[] = [], queuedRow?: QueuedMessage) => {
     if (!text.trim()) return;
+    // The models chosen with /compare are for the next message typed.
+    const several = queuedRow ? queuedRow.compare : compare.chosen ?? undefined;
+    const park = (parked: string, placed: PendingAttachment[]) => {
+      queue.park(parked, placed, queuedRow, several);
+      if (several && !queuedRow) compare.choose(null);
+    };
     const expanding = !queuedRow && queuedRef.current.some(row => row.rendering && !row.delivery);
     const sendChat = (chatText: string, placed: PendingAttachment[] = [], typed?: string) => {
       if (expanding || selectedId.current !== conversationId || !queue.stillSelected()
         || client.getState() !== 'connected' || turn.waitingForView || turn.busy) {
-        queue.park(chatText, placed, queuedRow);
+        park(chatText, placed);
         return;
       }
       const expectedBranch = queue.expectedBranch();
       if (expectedBranch === undefined) {
-        queue.park(chatText, placed, queuedRow);
-        pushSystem('Message queued until the conversation’s branch loads.');
+        park(chatText, placed);
+        pushSystem(tr('Message queued until the conversation’s branch loads.', '消息已排队，等待会话分支加载。'));
         return;
       }
       // `@path` to an image or PDF attaches it, like a pasted path.
@@ -579,6 +673,7 @@ export const REPL: React.FC<REPLProps> = ({
       const sessionId = conversationId ?? `local_${randomLocalId()}`;
       if (!conversationId) {
         unstoredRef.current = sessionId;
+        if (privateChat.isPrivate) privateChat.assign(sessionId);
         queue.assignSession(sessionId);
         keepChosenPermission(sessionId);
         leaveSelection();
@@ -596,8 +691,16 @@ export const REPL: React.FC<REPLProps> = ({
         attachments: outgoing.attachments.length ? outgoing.attachments : undefined,
         thinking_effort: thinkingEffort,
         permission_mode: permissionForSubmit(sessionId),
+        ...(privateChat.owns(sessionId) ? { private: true } : {}),
+        ...(several ? { compare: several } : {}),
+        ...(nextRecording.current ? { recording: nextRecording.current.id } : {}),
       };
-      transcript.sent(rowId, requestId, shown);
+      const drawn = !retry && nextRecording.current ? `${shown}\n${recordingLabel(nextRecording.current.steps)}` : shown;
+      if (!retry) nextRecording.current = null;
+      if (frame.compare) compare.sentAs(requestId);
+      const unreadFiles = several ? filesNote(several.tools ?? 'none', '', files.filter(({ kind }) => kind !== 'image').length, tr) : null;
+      if (unreadFiles) pushSystem(unreadFiles);
+      transcript.sent(rowId, requestId, drawn);
       const message: SentMessage = {
         frame, text: typed ?? shown, attachments: files, rowId, attempts: 1, resent: !!retry,
         lost: false, waitingSince: Date.now(),
@@ -612,6 +715,7 @@ export const REPL: React.FC<REPLProps> = ({
             id: requestId, text: message.text, attachments: files,
             retry: issue === 'unconfirmed' ? frame : undefined,
           }], sessionId);
+          if (frame.compare) compare.choose({ tools: 'none', ...frame.compare });
           pushSystem(reason);
         } else recover(issue);
         setActivity(null);
@@ -628,7 +732,9 @@ export const REPL: React.FC<REPLProps> = ({
     // to up-arrow history. Previously only non-slash-handled inputs
     // landed in history; slash commands like `/channel` would
     // disappear after submit and ↑ wouldn't bring them back.
-    setHistory((h) => {
+    // A token in a command is not written down.
+    if (privateChat.isPrivate || /\s--bearer\s/.test(text)) privateChat.remember(text);
+    else setHistory((h) => {
       if (h[h.length - 1] === text) return h;
       appendHistory(text);
       return [...h, text].slice(-500);
@@ -652,6 +758,23 @@ export const REPL: React.FC<REPLProps> = ({
             setPickerKind('acct_list');
           });
       };
+      if (privateChat.isPrivate && /^\/(rename|export|e)(\s|$)/i.test(text)) {
+        pushSystem(/^\/rename/i.test(text) ? tr('A private chat has no title to change.', '私密会话没有可更改的标题。') : tr('A private chat is not exported. /copy copies the last reply.', '私密会话不能导出。/copy 可复制最近一条回复。'));
+        return;
+      }
+      const isWork = handleWorkSlash(text, {
+        client, pushSystem, currentConversation: conversationId,
+        openPanel: next => { if (selectedId.current === conversationId) setPanel(next); },
+        askSideQuestion: question => !!conversationId && sideQuestions.ask(conversationId, question),
+        stopComparing: () => { compare.choose(null); return !!compare.chosen; },
+        startPrivateChat: () => {
+          newConversation();
+          privateChat.setDraft(true);
+          pushSystem(PRIVATE_STARTED());
+        },
+        limit,
+      });
+      if (isWork) return;
       const handledDomain = handleDomainSlash(text, {
         ...controls,
         openPicker: kind => {
@@ -666,7 +789,7 @@ export const REPL: React.FC<REPLProps> = ({
           }
           if (!conversationId || selectedId.current !== conversationId || !queue.stillSelected()
             || queue.expectedBranch() === undefined || turn.waitingForView || client.getState() !== 'connected') {
-            pushSystem('Goal command not sent. Wait for this conversation to load and try again.');
+            pushSystem(tr('Goal command not sent. Wait for this conversation to load and try again.', '目标命令未发送。请等待此会话加载后重试。'));
             return;
           }
           turn.submitControl(conversationId, id => client.sendNow({
@@ -675,7 +798,7 @@ export const REPL: React.FC<REPLProps> = ({
           }), pushSystem);
         },
         setConversationTitle,
-        resetConversation: newConversation,
+        resetConversation: () => { privateChat.disown(conversationId); newConversation(); },
         setHarnessesList,
         setProjectsList,
       });
@@ -692,6 +815,7 @@ export const REPL: React.FC<REPLProps> = ({
         currentThinkingEffort: thinkingEffort,
         setThinkingEffort,
         currentPermissionMode: permissionMode,
+        switchModel,
         setPermissionMode,
         toggleBell: () => {
           let next = bellEnabled;
@@ -703,31 +827,31 @@ export const REPL: React.FC<REPLProps> = ({
         },
         showWelcome: () => {
           if (!stats) {
-            pushSystem('Stats not loaded yet — try again in a moment.');
+            pushSystem(tr('Stats not loaded yet — try again in a moment.', '统计信息尚未加载，请稍后重试。'));
             return;
           }
           const lines = [
             `OpenProgram · ${stats.agent?.name ?? '—'} · ${stats.agent?.model ?? '—'}`,
-            `${stats.programs_count ?? 0} programs · ${stats.skills_count ?? 0} skills · ${stats.agents_count ?? 0} agents · ${stats.conversations_count ?? 0} sessions`,
+            tr(`${stats.programs_count ?? 0} programs · ${stats.skills_count ?? 0} skills · ${stats.agents_count ?? 0} agents · ${stats.conversations_count ?? 0} sessions`, `${stats.programs_count ?? 0} 个程序 · ${stats.skills_count ?? 0} 个技能 · ${stats.agents_count ?? 0} 个 Agent · ${stats.conversations_count ?? 0} 个会话`),
           ];
           if (stats.top_programs?.length) {
-            lines.push(`programs: ${stats.top_programs.map((p) => p.name).filter(Boolean).join(' · ')}`);
+            lines.push(`${tr('programs:', '程序：')} ${stats.top_programs.map((p) => p.name).filter(Boolean).join(' · ')}`);
           }
           if (stats.top_skills?.length) {
-            lines.push(`skills: ${stats.top_skills.map((s) => s.name).filter(Boolean).join(' · ')}`);
+            lines.push(`${tr('skills:', '技能：')} ${stats.top_skills.map((s) => s.name).filter(Boolean).join(' · ')}`);
           }
           pushSystem(lines.join('\n'));
         },
         showAgentInfo: () => {
           const a = agentsList.find((x) => x.id === agent);
           if (!a) {
-            pushSystem('No active agent.');
+            pushSystem(tr('No active agent.', '没有活动的 Agent。'));
             return;
           }
           const lines = [
-            `agent: ${a.name ?? a.id}  (${a.id})`,
-            `model: ${renderModel(a.model) ?? '—'}`,
-            `default: ${a.default ? 'yes' : 'no'}`,
+            `${tr('agent:', 'Agent：')} ${a.name ?? a.id}  (${a.id})`,
+            `${tr('model:', '模型：')} ${renderModel(a.model) ?? '—'}`,
+            `${tr('default:', '默认：')} ${a.default ? tr('yes', '是') : tr('no', '否')}`,
           ];
           pushSystem(lines.join('\n'));
         },
@@ -739,14 +863,20 @@ export const REPL: React.FC<REPLProps> = ({
         },
         copyToClipboard: copyToClipboard,
         exportTranscript: async (filename) => {
+          const format = /(?:^|\.)(html|pdf)$/i.exec(filename ?? '')?.[1]?.toLowerCase() as 'html' | 'pdf' | undefined;
+          if (format) {
+            if (!conversationId) throw new Error(tr('there is nothing to export yet', '还没有可导出的内容'));
+            const name = filename!.includes('.') ? filename! : `openprogram-${Date.now()}.${format}`;
+            return exportRendered(conversationId, format, exportTarget(name));
+          }
           const fname = filename ?? `openprogram-${Date.now()}.md`;
           const path = exportTarget(fname);
           // Turns that were not scrolled to are read first.
           while (transcript.before) {
-            if (!await reads.older() || selectedId.current !== conversationId) throw new Error('the older messages could not be read');
+            if (!await reads.older() || selectedId.current !== conversationId) throw new Error(tr('the older messages could not be read', '未能读取更早的消息'));
           }
           const lines: string[] = [
-            `# OpenProgram session ${conversationId ?? '(unsaved)'}`,
+            tr(`# OpenProgram session ${conversationId ?? '(unsaved)'}`, `# OpenProgram 会话 ${conversationId ?? '(unsaved)'}`),
             `agent: ${agent ?? '—'}`,
             `model: ${model ?? '—'}`,
             '',
@@ -757,7 +887,7 @@ export const REPL: React.FC<REPLProps> = ({
             lines.push(t.text);
             lines.push('');
             for (const tc of t.tools ?? []) {
-              lines.push(`- tool: \`${tc.tool}\` ${tc.input ? `· ${tc.input}` : ''}`);
+              lines.push(tr(`- tool: \`${tc.tool}\` ${tc.input ? `· ${tc.input}` : ''}`, `- 工具：\`${tc.tool}\` ${tc.input ? `· ${tc.input}` : ''}`));
             }
             if ((t.tools ?? []).length) lines.push('');
           }
@@ -810,7 +940,7 @@ export const REPL: React.FC<REPLProps> = ({
           } else {
             complete();
             if (selectedId.current === conversationId && queue.stillSelected()) {
-              pushSystem(res?.error || `/${head}: command failed to render.`);
+              pushSystem(res?.error || tr(`/${head}: command failed to render.`, `/${head}：命令处理失败。`));
             }
           }
         });
@@ -857,7 +987,7 @@ export const REPL: React.FC<REPLProps> = ({
     client, colors, pushSystem,
     pickerKind, pendingAttach, pendingDecisions,
     chosenChannel, chosenAccount, conversationId,
-    modelsList, model, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
+    modelChoice, pickModel, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
     settingsRows, jobsList, selectedJob,
     registerForm, qrAscii, qrStatus, conversations,
     contextSearchQuery, searchResults, searchBaseDraft,
@@ -877,8 +1007,48 @@ export const REPL: React.FC<REPLProps> = ({
     setRecordingAction,
   });
 
+  // A panel that ends late, after an import, leaves the one opened since alone.
+  const closePanel = () => setPanel(open => (open === panel ? null : open));
+  const reloadConversation = (notice?: string) => {
+    // An answer can come after another conversation was opened.
+    if (selectedId.current !== conversationId) return;
+    transcript.leave();
+    reads.reload(notice);
+  };
+  const panelNode = panel?.kind === 'side_question' ? (
+    <SideQuestionPanel
+      asked={sideQuestions.of(conversationId)}
+      initialDraft={conversationId && sideQuestions.draft(conversationId)}
+      onDraft={text => { if (conversationId) sideQuestions.keepDraft(conversationId, text); }}
+      onClear={() => { if (conversationId) sideQuestions.clear(conversationId); }}
+      onAsk={question => !!conversationId && sideQuestions.ask(conversationId, question)}
+      onStop={() => { if (conversationId) sideQuestions.stop(conversationId); }}
+      onAskAgain={() => { if (conversationId) sideQuestions.askAgain(conversationId); }}
+      onCopy={answer => { void copyToClipboard(answer).then(ok => pushSystem(ok ? tr('Copied the answer to the side question.', '已复制附带问题的回答。') : tr('The clipboard is not available.', '剪贴板不可用。'))); }}
+      onClose={closePanel}
+    />
+  ) : panel ? (
+    <PanelHost
+      panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft}
+      giveBack={message => queue.giveBack([{ id: randomLocalId(), ...message }])}
+      reload={reloadConversation}
+      sendRecording={recording => { nextRecording.current = recording; }}
+      open={id => { setConversationId(id); if (conversationId !== id) transcript.reset(); setPanel(null); }}
+      compare={{
+        chosen: compare.chosen, choose: compare.choose,
+        onTaken: (notice, effort) => {
+          // Every message carries the terminal's effort: it is the reply's from here on.
+          const own = THINKING_EFFORTS.find(level => level === effort);
+          if (own) setThinkingEffort(own);
+          reloadConversation(notice);
+        },
+      }}
+    />
+  ) : null;
+
   return (
     <KeybindingsProvider bindings={keybindings}>
+    <SimpleViewContext.Provider value={simple}>
     <ToolExpansionContext.Provider value={toolsExpanded}>
     <Shell mouseTracking={altScreen && !screenReader} mode={altScreen && !screenReader ? 'alt' : 'inline'}>
       <TranscriptViewport
@@ -890,17 +1060,17 @@ export const REPL: React.FC<REPLProps> = ({
         <Messages
           committed={committed}
           streaming={streaming}
-          welcome={pickerNode ? undefined : (stats ?? {})}
-          fillWelcome={committed.length === 0 && !streaming && !pickerNode}
+          welcome={pickerNode || panelNode ? undefined : (stats ?? {})}
+          fillWelcome={committed.length === 0 && !streaming && !pickerNode && !panelNode}
         />
       </TranscriptViewport>
       {activity ? (
         <Spinner
-          verb={activity.verb}
+          verb={activityText(activity.verb)}
           detail={
             streamRate !== undefined
-              ? `${streamRate} chars/s${activity.detail ? ` · ${activity.detail}` : ''}`
-              : activity.detail
+              ? tr(`${streamRate} chars/s${activity.detail ? ` · ${activity.detail}` : ''}`, `${streamRate} 字符/秒${activity.detail ? ` · ${activity.detail}` : ''}`)
+              : activity.detail && activityText(activity.detail)
           }
           elapsed={elapsed}
         />
@@ -914,9 +1084,12 @@ export const REPL: React.FC<REPLProps> = ({
           they don't get clipped by the bottom-anchored chrome. */}
       <ToastHost />
       <GoalStatus client={client} sessionId={conversationId} />
-      {pickerNode ? (
-        pickerNode
-      ) : (
+      <ResearchStatus client={client} sessionId={conversationId} />
+      {limit.line ? <StatusLine text={limit.line} /> : null}
+      {lowDisk ? <StatusLine text={lowDisk} /> : null}
+      {accessWait ? <StatusLine text={accessWait} /> : null}
+      {compare.chosen ? <StatusLine text={choiceLine(compare.chosen)} /> : null}
+      {pickerNode ?? panelNode ?? (
         <PromptInput
           key={queue.selected}
           onSubmit={onSubmit}
@@ -928,17 +1101,19 @@ export const REPL: React.FC<REPLProps> = ({
               onSubmit(text, files);
               return;
             }
-            queue.park(text, files);
+            queue.park(text, files, undefined, compare.chosen ?? undefined);
+            compare.choose(null);
           }}
           onTakeQueued={(index) => {
             const [row, rest] = takeAt(queuedRef.current, index);
             queue.edit(row);
+            if (row?.compare) compare.choose({ tools: 'none', ...row.compare });
             setQueued(rest);
             return row;
           }}
           onRemoveQueued={(index) => setQueued((q) => removeAt(q, index))}
           onAttachError={pushSystem}
-          history={history}
+          history={privateChat.isPrivate ? [...history, ...privateChat.history] : history}
           initialDraft={promptDraft}
           onDraftApplied={() => setPromptDraft(undefined)}
           typedText={typedTextRef}
@@ -946,6 +1121,7 @@ export const REPL: React.FC<REPLProps> = ({
           onReturnedApplied={queue.clearReturned}
           draftKey={queue.selected}
           drafts={queue.drafts}
+          conversationId={conversationId}
           onContextSearch={(draft) => {
             setSearchBaseDraft(draft);
             setContextSearchQuery('');
@@ -962,7 +1138,10 @@ export const REPL: React.FC<REPLProps> = ({
       />
       <BottomBar
           agent={agent}
-          model={model}
+          model={isAuto(modelChoice.provider) ? 'Auto' : model}
+          isPrivate={privateChat.isPrivate}
+          hidesPersonal={hidePersonal}
+          runningCount={runningCount}
           conversationId={conversationId}
           conversationTitle={conversationTitle}
           busy={!!activity}
@@ -979,6 +1158,7 @@ export const REPL: React.FC<REPLProps> = ({
         />
     </Shell>
     </ToolExpansionContext.Provider>
+    </SimpleViewContext.Provider>
     </KeybindingsProvider>
   );
 };

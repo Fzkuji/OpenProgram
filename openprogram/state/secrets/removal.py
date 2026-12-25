@@ -5,13 +5,18 @@ Two families of shapes, each used where it fits:
 * :func:`remove_secret_values` walks dicts and lists: a key named like a
   secret (:data:`SECRET_FIELD_NAMES`, or ending in ``token``/``key``/
   ``secret``/``password``) loses its whole value, and strings lose bearer
-  tokens, ``sk-`` keys and credentials carried in URLs. Provider
-  recordings, exported transcripts and diagnostics bundles go through it.
-* :func:`remove_secrets` replaces the high-precision shapes of
-  :data:`SECRET_PATTERNS` and :data:`SECRET_ASSIGNMENT_PATTERNS` in free
-  text: the same shapes request redaction swaps for placeholders
-  (``models.providers.request_hygiene.redaction``), without keeping the value, for
-  copies that must never hold it, such as an imported transcript.
+  tokens, ``sk-`` keys, credentials carried in URLs and every secret
+  ``shapes.py`` finds. Provider recordings, exported transcripts and
+  diagnostics bundles go through it.
+* :func:`remove_secrets` replaces every token format of ``shapes.py``, the
+  secrets it finds behind a name, and any value given to a name of
+  :data:`SECRET_ASSIGNMENT_PATTERNS`, random or not: for copies that must
+  never hold a secret, such as an imported transcript, where a lost word
+  costs less than a kept password.
+
+Both also remove the values and patterns the user added
+(``choices.py``). What counts as a secret is ``shapes.py``'s to say, for
+request redaction (``models.providers.request_hygiene.redaction``) too.
 
 Both live in the state layer because the store's import and export paths
 need them as much as the provider layer above does.
@@ -23,6 +28,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import re
 from typing import Any, Iterable, Iterator, Mapping
+
+from . import choices
+from .shapes import SHAPES, Shape, secret_values, shapes_in
 
 PLACEHOLDER = "[secret removed]"
 _ACTIVE_RUNTIME_SECRETS: ContextVar[frozenset[str]] = ContextVar(
@@ -52,7 +60,8 @@ def active_secret_redaction_scope(
         _ACTIVE_RUNTIME_SECRETS.reset(token)
 
 
-def _scrub_active_secrets(text: str, replacement: str = PLACEHOLDER) -> str:
+def remove_active_secrets(text: str, replacement: str = PLACEHOLDER) -> str:
+    """``text`` without the values of the :func:`active_secret_redaction_scope` it runs in."""
     active = _ACTIVE_RUNTIME_SECRETS.get()
     if not active or not text:
         return text
@@ -100,8 +109,8 @@ def remove_secret_values(value: Any) -> Any:
 
     Recurses through dicts and lists. Dict keys are matched case-insensitively
     against :data:`SECRET_FIELD_NAMES`; matching keys lose their whole value.
-    Remaining strings are scanned for bearer tokens, ``sk-`` keys and secrets
-    carried in URL query parameters.
+    Remaining strings lose bearer tokens, ``sk-`` keys, secrets carried in
+    URLs and every secret ``shapes.py`` finds.
     """
     if isinstance(value, dict):
         return {
@@ -112,7 +121,7 @@ def remove_secret_values(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [remove_secret_values(item) for item in value]
     if isinstance(value, str):
-        cleaned = _scrub_active_secrets(value)
+        cleaned = remove_active_secrets(value)
         for pattern in _SECRET_VALUE_PATTERNS:
             cleaned = pattern.sub(
                 lambda match: (
@@ -124,8 +133,22 @@ def remove_secret_values(value: Any) -> Any:
                 ),
                 cleaned,
             )
-        return cleaned
+        return found_removed(cleaned)
     return value
+
+
+#: As in ``_SECRET_VALUE_PATTERNS``, for prose, where "the key idea" and "basic usage" are words:
+#: what follows the word has to be as long as a token and to hold a digit (or a mark, after "bearer").
+_SECRET_IN_PROSE = re.compile(
+    r"(?i)\b(?:bearer\s+(?=\S*[\d_.\-])[\w.:\-~+/]{8,}|(?:basic|bot|token|key)\s+(?=\S*\d)[\w.:\-~+/]{16,})=*")
+
+
+def remove_secrets_from_prose(text: str) -> str:
+    """:func:`remove_secret_values` for a text somebody reads: a message, a title, a tool's output."""
+    cleaned = _SECRET_IN_PROSE.sub(PLACEHOLDER, remove_active_secrets(text))
+    _, sk_key, parameter, credentials = _SECRET_VALUE_PATTERNS
+    cleaned = parameter.sub(lambda match: match[1] + PLACEHOLDER, sk_key.sub(PLACEHOLDER, cleaned))
+    return found_removed(credentials.sub(lambda match: f"{match[1]}{PLACEHOLDER}@", cleaned))
 
 
 def is_secret_field_name(value: Any) -> bool:
@@ -133,20 +156,8 @@ def is_secret_field_name(value: Any) -> bool:
     return name in SECRET_FIELD_NAMES or _SECRET_FIELD_SUFFIX.search(name) is not None
 
 
-# High-precision shapes only: a false positive breaks the request it hides
-# (a placeholder where a hash or id was needed), so generic long strings are
-# not treated as secrets.
-SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
-    re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}"),
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
-)
+#: The token formats alone, for places that ask whether a text holds one.
+SECRET_PATTERNS: tuple[re.Pattern[str], ...] = tuple(shape.pattern for shape in SHAPES)
 # ``Bearer <token>`` and ``password=…`` style assignments: only the value
 # (group 1) is a secret.
 SECRET_ASSIGNMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -158,19 +169,6 @@ SECRET_ASSIGNMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-# Exact mandatory substrings aligned 1:1 with SECRET_PATTERNS so clean text
-# skips regex scans completely via C-level Boyer-Moore substring checks.
-_SECRET_PATTERN_NEEDLES: tuple[tuple[str, ...], ...] = (
-    ("-----BEGIN ",),
-    ("sk-ant-",),
-    ("sk-",),
-    ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
-    ("github_pat_",),
-    ("AKIA", "ASIA"),
-    ("AIza",),
-    ("xox",),
-    ("eyJ",),
-)
 # Case-folded field keywords required by SECRET_ASSIGNMENT_PATTERNS[1] (secret
 # also covers secret_key / client_secret).
 _ASSIGNMENT_NEEDLES: tuple[str, ...] = (
@@ -191,17 +189,16 @@ _ASSIGNMENT_NEEDLES: tuple[str, ...] = (
 
 
 def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
-    """``text`` with every secret shape above replaced for good.
-
-    The same high-precision shapes as a request, without a vault: for
-    copies that must never hold the value (an imported transcript), where
-    nothing will ask for it back. Emails are not secrets and stay."""
+    """``text`` with every secret replaced for good: for copies that must
+    never hold the value (an imported transcript), where nothing will ask
+    for it back. Emails are not secrets and stay."""
     if not text or len(text) < 12:
         return text
-    text = _scrub_active_secrets(text, replacement)
-    for pattern, needles in zip(SECRET_PATTERNS, _SECRET_PATTERN_NEEDLES):
-        if any(needle in text for needle in needles):
-            text = pattern.sub(replacement, text)
+    text = remove_active_secrets(text, replacement)
+    shapes = shapes_in(text)
+    text = found_removed(text, replacement, shapes)
+    for shape in shapes:
+        text = shape.pattern.sub(replacement, text)
     folded = text.lower() if text.isascii() else text.casefold()
     if "bearer" in folded:
         text = SECRET_ASSIGNMENT_PATTERNS[0].sub(
@@ -211,6 +208,15 @@ def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
         text = SECRET_ASSIGNMENT_PATTERNS[1].sub(
             lambda m: _replace_group(m, replacement), text,
         )
+    return text
+
+
+def found_removed(text: str, replacement: str = PLACEHOLDER, shapes: tuple[Shape, ...] | None = None) -> str:
+    """``text`` without what ``shapes.py`` finds and what the user added.
+    ``shapes``: what ``shapes_in`` answers for it, when the caller asked."""
+    values = [*secret_values(text, shapes), *(value for value, _ in choices.own_values(text))]
+    for value in sorted(set(values), key=len, reverse=True):
+        text = text.replace(value, replacement)
     return text
 
 
@@ -328,8 +334,11 @@ __all__ = [
     "SECRET_FIELD_NAMES",
     "SECRET_PATTERNS",
     "active_secret_redaction_scope",
+    "found_removed",
     "is_secret_field_name",
     "redact_pii_and_secrets",
+    "remove_active_secrets",
     "remove_secret_values",
     "remove_secrets",
+    "remove_secrets_from_prose",
 ]

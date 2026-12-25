@@ -230,10 +230,10 @@ export function RemoteSharing({
     },
     {
       key: "connect_agents" as const,
-      label: text("Agents", "智能体"),
+      label: text("Agents", "Agent"),
       description: text(
         `Connect agents that are connected on ${name} and installed here.`,
-        `在 ${name} 上已连接、这里也安装的智能体会一起连接。`,
+        `在 ${name} 上已连接、这里也安装的 Agent 会一起连接。`,
       ),
     },
     {

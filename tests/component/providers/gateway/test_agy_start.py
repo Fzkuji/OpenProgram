@@ -14,6 +14,7 @@ import pytest
 
 from openprogram.models.gateway.agents import shellfn
 from openprogram.models.gateway.agents.shellfn import Profile
+from tests.support.started_command import recorded_command
 
 
 @pytest.fixture
@@ -113,6 +114,7 @@ def test_a_linked_profile_stays_a_link(tmp_path, monkeypatch) -> None:
     keeps its link, the file it names written; one with other hard links is
     written in place, every name getting the block."""
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     real = tmp_path / "dotfiles" / "zshrc"
     real.parent.mkdir()
     real.write_text("export A=1\n")
@@ -191,7 +193,7 @@ def test_agy_gets_its_function_on_connect_and_loses_it_on_disconnect(home) -> No
     assert text.startswith("# mine\n\n# >>> openprogram agy >>>\nunalias agy 2>/dev/null || true\nagy() {\n")
     assert "'-m' 'openprogram' agy run \"$@\"" in text and "command agy \"$@\"" in text
     status = engine.status("agy")
-    assert status["notice"].startswith("Type agy in a new terminal: OpenProgram added it to ~/.zshrc")
+    assert status["notice"].startswith("Type agy in a new terminal: OpenProgram added it to " + os.path.join("~", ".zshrc"))
     assert status["launch"] in status["notice"]
     assert not (home / ".config" / "fish" / "config.fish").exists()
 
@@ -220,21 +222,16 @@ def test_agy_env_and_run(home, monkeypatch) -> None:
                                "GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18100/gateway/gemini",
                                f"settings={over}", "model=openprogram/openai/gpt-5"]
 
-    bin_dir = home / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "agy").write_text("#!/bin/sh\n")
-    (bin_dir / "agy").chmod(0o755)
-    started = []
-    monkeypatch.setattr(os, "execve", lambda path, argv, env: started.append((argv, env)))
+    started = recorded_command(home / "bin", "agy", monkeypatch)
     monkeypatch.setenv("gemini_api_key", "mine")
     agy.run(["-p", "hi"])
-    argv, env = started[-1]
+    argv, env = started()[-1]
     assert argv == ["agy", "--settings", str(over), "--model", "openprogram/openai/gpt-5", "-p", "hi"]
     assert env["GEMINI_API_KEY"] == token_for("agy") and "gemini_api_key" not in env
     agy.run(["--model=openprogram/deepseek/deepseek-chat"])
-    assert started[-1][0] == ["agy", "--settings", str(over), "--model=openprogram/deepseek/deepseek-chat"]
+    assert started()[-1][0] == ["agy", "--settings", str(over), "--model=openprogram/deepseek/deepseek-chat"]
     agy.run(["remote-control"])
-    assert started[-1][0] == ["agy", "remote-control"] and "GOOGLE_GEMINI_BASE_URL" not in started[-1][1]
+    assert started()[-1][0] == ["agy", "remote-control"] and "GOOGLE_GEMINI_BASE_URL" not in started()[-1][1]
 
 
 def test_agy_model_picked_in_agy_moves_into_openprograms_file(home) -> None:
@@ -394,6 +391,7 @@ def test_route_takes_the_choices(home, monkeypatch) -> None:
 
     families = devin.parse_models(json.dumps(DEVIN_LIST))
     monkeypatch.setattr(devin, "families", lambda wait=False: families)
+    monkeypatch.delenv("APPDATA", raising=False)  # Devin's folder on Windows when it is set
     path = home / ".config" / "devin" / "config.json"
     path.parent.mkdir(parents=True)
     path.write_text('{"agent": {"model": "swe-2-max"}}')

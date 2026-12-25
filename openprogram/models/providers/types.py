@@ -275,6 +275,19 @@ class AudioContent(BaseModel):
     mime_type: str  # e.g. "audio/mp3"
 
 
+class UnreadableArguments(BaseModel):
+    """Arguments a model wrote that are not one JSON object (``streams/tool_arguments.py``).
+
+    A call that carries this is never run: its ``arguments`` are empty because
+    nothing was read, not because the model gave none.
+    """
+    #: What the model wrote. Only the model gateway hands it on; it is not stored.
+    text: str = Field(default="", exclude=True, repr=False)
+    #: What the model is told: where reading stopped, and the text around that
+    #: place without the secrets in it.
+    reading_error: str
+
+
 class ToolCall(BaseModel):
     type: Literal["toolCall"] = "toolCall"
     id: str
@@ -282,6 +295,7 @@ class ToolCall(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     thought_signature: str | None = None  # Google-specific
     caller: dict[str, Any] | None = None  # Provider PTC caller attribution
+    unreadable: UnreadableArguments | None = None
 
 
 class ServerToolUse(BaseModel):

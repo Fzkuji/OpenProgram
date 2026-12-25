@@ -10,11 +10,13 @@
  * look like a name never turns into a dead link.
  */
 
+import { withoutPlace } from "./file-place.ts";
+
 /** First path segments the app's own routes use; a link to one of them
  *  (`/settings`, `/s/<chat>#<message>`) is a page of the app, not a file. */
 const APP_ROUTES = new Set([
-  "agents", "applications", "chat", "chats", "functions", "history", "mcp", "memory",
-  "pending", "plugins", "programs", "projects", "s", "scheduler", "settings", "skills",
+  "agents", "applications", "chat", "chats", "functions", "history", "knowledge", "mcp", "memory",
+  "pending", "plugins", "programs", "projects", "research", "s", "scheduler", "settings", "skills",
 ]);
 
 const MAX_PATH = 1024;
@@ -35,17 +37,24 @@ export function isAbsolutePath(path: string): boolean {
   return path.startsWith("/") || isWindowsPath(path);
 }
 
-/** A trailing `:12`, `:12:3` or `#L12` (an editor location) is not part of the file name. */
+/** A trailing `:12`, `:12:3`, `#L12` or `#page=12` (a place in the file) is not part of the file name. */
 function withoutLocation(path: string): string {
-  return path.replace(/:\d+(?::\d+)?$/, "").replace(/#L\d+(?:-L?\d+)?$/, "");
+  return withoutPlace(path.replace(/:\d+(?::\d+)?$/, ""));
+}
+
+/** The line such a location names (`app.py:12`, `app.py#L12-L20`). */
+export function locationLine(path: string): number | undefined {
+  const match = /:(\d+)(?::\d+)?$/.exec(path.trim()) ?? /#L(\d+)(?:-L?\d+)?$/.exec(path.trim());
+  return Number(match?.[1]) || undefined;
 }
 
 /** Whether a string has a path's shape: a folder separator, or a name
  *  with an extension. Spaces are allowed (folder names have them); line
- *  breaks, shell and markup characters are not. */
-function pathShaped(path: string): boolean {
+ *  breaks, shell and markup characters are not. An absolute path that a
+ *  link holds (`written`) may name any file: `cost=5;  {a}.txt`. */
+function pathShaped(path: string, written = false): boolean {
   if (!path || path.length > MAX_PATH) return false;
-  if (/[\x00-\x1f\x7f<>|"`*?$={};]/.test(path)) return false;
+  if ((written ? /[\x00-\x1f\x7f<>|"*?]/ : /[\x00-\x1f\x7f<>|"`*?$={};]/).test(path)) return false;
   const hasDrive = DRIVE.test(path);
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !hasDrive) return false;
   const sep = hasDrive ? /[\\/]/ : /\//;
@@ -53,6 +62,7 @@ function pathShaped(path: string): boolean {
   if (!name || name === "." || name === "..") return false;
   // A trailing slash names a folder, which nothing here opens.
   if (path.endsWith("/") || (hasDrive && path.endsWith("\\"))) return false;
+  if (written) return true;
   if (sep.test(path)) return !/\s{2,}/.test(path) && !/^\s|\s$/.test(path);
   return /^[^\s/][^/]*\.[A-Za-z0-9]{1,8}$/.test(name) && !/\s/.test(name.slice(name.lastIndexOf(".")));
 }
@@ -83,17 +93,18 @@ export function linkHrefPath(href: string): string | null {
   path = withoutLocation(withoutFileScheme(path));
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !DRIVE.test(path)) return null;
   if (isAppRoute(path)) return null;
-  return pathShaped(path) ? path : null;
+  return pathShaped(path, isAbsolutePath(path)) ? path : null;
 }
 
 /** The path an href names when it can only be a local file: `file://`, a
  *  root (`/`, not an app page), the home folder (`~/`), the current or
- *  parent folder (`./`, `../`) or a drive (`C:\`). Such a link has no
+ *  parent folder (`./`, `../`), a drive (`C:\`) or a network folder
+ *  (`\\server\share`). Such a link has no
  *  page to go to, so a click is kept from the router and looked up, and
  *  a file that is gone says so. Anything else is null. */
 export function localPathHref(href: string): string | null {
   const raw = href.trim();
-  if (!/^(?:file:\/\/|\/(?!\/)|~\/|\.\.?\/|[a-z]:(?:[\\/]|%5c))/i.test(raw)) return null;
+  if (!/^(?:file:\/\/|\/(?!\/)|~\/|\.\.?\/|[a-z]:(?:[\\/]|%5c)|(?:\\|%5c){2})/i.test(raw)) return null;
   return linkHrefPath(raw);
 }
 

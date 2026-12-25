@@ -109,12 +109,15 @@ def execute(
     # / ``<stdin>`` frames read as <string>); remote backends fall
     # back to ``python -`` + stdin since the tempfile lives on the
     # host filesystem and isn't reachable from docker/ssh.
-    from openprogram.host.backend import LocalBackend
+    from openprogram.host.backend import LocalBackend, keeps_own_files
     from openprogram.host.backend.workdir import prepare_command
     from openprogram.host.machines import get_active_backend
     from openprogram.host._platform.command_shell import resolve_shell
     from openprogram.host.sandbox import SandboxPathDenied, resolve_policy, unconfined_note
     from openprogram.runtime.permissions import refusal
+    from openprogram.state.store.snapshot.checkpoint.helpers import (
+        note_unrecorded_changes, prepare_bash_checkpoint, record_bash_mutations,
+    )
     from openprogram.state.worktree.context import current_worktree_path
 
     backend = get_active_backend()
@@ -144,6 +147,7 @@ def execute(
         # than an unvalidated caller-supplied cwd, so sandboxed execution never
         # triggers unsandboxed host writes outside the workspace.
         stage_dir = run_cwd or os.getcwd()
+        before = prepare_bash_checkpoint(stage_dir, worktree=worktree, tool=NAME)
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".py", prefix=".openprogram-execute-",
             dir=stage_dir, delete=False, encoding="utf-8",
@@ -180,6 +184,7 @@ def execute(
                 os.unlink(script_path)
             except OSError:
                 pass
+            record_bash_mutations(stage_dir, before, tool=NAME)
     elif not getattr(backend, "spawns", True):
         # No process to write to: the source is an argument. A Windows peer
         # runs exactly this form in OpenProgram's own interpreter.
@@ -194,6 +199,8 @@ def execute(
             raise refusal.sandbox("execute_code", exc.violation) from exc
         except (OSError, ValueError, RuntimeError) as exc:
             return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
+        if keeps_own_files(backend):
+            note_unrecorded_changes("other_machine")
         completed = backend.run(shell_cmd, timeout=timeout, cwd=run_cwd)
         if completed.timed_out:
             return ToolReturn(text=(
@@ -222,10 +229,18 @@ def execute(
                 raise refusal.sandbox("execute_code", exc.violation) from exc
             except (OSError, ValueError, RuntimeError) as exc:
                 return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
-        proc = backend.spawn(shell_cmd)
+        folder = backend.host_folder(cwd)  # What a container has mounted of this computer.
+        before = prepare_bash_checkpoint(folder, worktree=current_worktree_path(), tool=NAME)
+        if keeps_own_files(backend):
+            note_unrecorded_changes("other_machine")
+        marked = getattr(backend, "marked", None)
+        shell_cmd, ending = marked(shell_cmd) if marked is not None else (shell_cmd, None)
         try:
+            proc = backend.spawn(shell_cmd)
             stdout_text, _ = proc.communicate(input=code, timeout=timeout)
         except subprocess.TimeoutExpired as e:
+            elapsed = time.time() - started
+            still = ""
             try:
                 proc.kill()
                 proc.wait(timeout=5)
@@ -233,6 +248,12 @@ def execute(
                 # The process may have exited at the deadline; partial output is still returned.
                 _log.debug("timed-out code process not killed", exc_info=True)
             finally:
+                if ending is not None:
+                    # The end of the client does not end the program on its machine.
+                    from openprogram.host.processes.supervisor import end_on_machine
+
+                    if not end_on_machine(ending):
+                        still = "\nThe program could not be ended there and may still be running."
                 for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                     if stream is not None:
                         try:
@@ -241,12 +262,13 @@ def execute(
                             pass
             partial = (e.stdout or "") if isinstance(e.stdout, str) \
                       else (e.stdout or b"").decode("utf-8", errors="replace")
-            elapsed = time.time() - started
             return ToolReturn(text=(
                 f"Error: timed out after {timeout:.1f}s "
-                f"(elapsed {elapsed:.1f}s) via {backend.backend_id}\n\n"
+                f"(elapsed {elapsed:.1f}s) via {backend.backend_id}{still}\n\n"
                 f"## stdout (partial)\n{partial[:4000]}"
             ), is_error=True)
+        finally:
+            record_bash_mutations(folder, before, tool=NAME)
         return_code = proc.returncode
         stdout_b = stdout_text.encode("utf-8") if isinstance(stdout_text, str) \
                    else (stdout_text or b"")
@@ -271,14 +293,14 @@ def execute(
         ]
     text = "\n".join(parts)
     if sandbox_error == "denied":
+        from openprogram.host.sandbox import WRITE_LIMIT_DENIAL, denial_backend, limits_writing_only
         return ToolReturn(
-            text=text,
+            text=f"{text}\n{WRITE_LIMIT_DENIAL}" if limits_writing_only() else text,
             is_error=True,
             json_data={
                 "sandbox": {
                     "kind": sandbox_error,
-                    "backend": "seatbelt" if sys.platform == "darwin"
-                    else "bubblewrap",
+                    "backend": denial_backend(),
                 }
             },
         )

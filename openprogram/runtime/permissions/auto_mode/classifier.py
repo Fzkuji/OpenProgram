@@ -13,12 +13,14 @@ SAFE_AUTO_ALLOWLIST = frozenset({
     "read", "grep", "glob", "list",
     "web_search", "web_fetch", "tool_search", "help",
     "task_start", "task_step", "task_list", "open_work",
-    "ask_user_question", "send_message", "chat_send",
+    "ask_user_question", "request_secure_input", "send_message", "chat_send",
     # Attaching a file to this conversation is part of the reply; the
     # tool's own root check is the boundary, as for ``read``.
     "send_file",
     "exit_plan_mode",
-    "memory_search", "memory_get", "memory_update",
+    "memory_search", "memory_get", "memory_update", "search_knowledge",
+    # The plan, sources and report of a research are documents of its own conversation.
+    "research_plan", "research_sources", "research_report",
     # Always-on check-ins run unattended with only these readers plus the
     # always-on tools, which write only the conversation's own report and
     # next wake. A check-in must never need an approval for any of them.

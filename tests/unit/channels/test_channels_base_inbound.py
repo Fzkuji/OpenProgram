@@ -531,7 +531,7 @@ def test_new_conversation_answers_busy_within_the_bound(
     finally:
         lock.release()
 
-    assert receipt == C.BUSY_REPLY
+    assert receipt == C.fixed_reply("busy")
     assert started == []
 
 
@@ -540,7 +540,7 @@ def test_busy_new_conversation_keeps_the_room_history(
 ) -> None:
     from openprogram.interfaces.channels.inbound import _conversation as C, _room
 
-    monkeypatch.setattr(C, "start_new_conversation", lambda **kw: C.BUSY_REPLY)
+    monkeypatch.setattr(C, "start_new_conversation", lambda **kw: C.fixed_reply("busy"))
     cleared: list[object] = []
     monkeypatch.setattr(_room, "clear_pending", cleared.append)
 
@@ -549,7 +549,7 @@ def test_busy_new_conversation_keeps_the_room_history(
         ("faketg", "acct1", "42"), True,
     )
 
-    assert receipt == C.BUSY_REPLY
+    assert receipt == C.fixed_reply("busy")
     assert cleared == []
 
 

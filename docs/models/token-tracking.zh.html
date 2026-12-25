@@ -26,7 +26,7 @@
 <tr><th scope="row">Bedrock Converse Stream</th><td><code translate="no">amazon_bedrock</code></td><td><code translate="no">inputTokens</code> <code translate="no">outputTokens</code> <code translate="no">cacheReadInputTokens</code> <code translate="no">cacheWriteInputTokens</code> <code translate="no">totalTokens</code></td><td>读、写</td></tr>
 </tbody>
 </table>
-<p class="note">费用在提取后立即计算。OpenAI Responses 上返回的 <code translate="no">service_tier</code> 会调整费用，所以 <a href="fast-tier.html">Fast</a> 请求按 priority 费率计算。</p>
+<p class="note">费用在提取后立即计算。OpenAI Responses 上返回的 <code translate="no">service_tier</code> 会调整费用，所以 <a href="fast-tier.zh.html">Fast</a> 请求按 priority 费率计算。</p>
 <h2>显示在哪里</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">显示</th></tr></thead>
@@ -37,6 +37,9 @@
 <tr><th scope="row">函数卡片</th><td>按执行统计，来自函数自己的运行时，与聊天数字无关</td></tr>
 </tbody>
 </table>
+<h3>暂停</h3>
+<p>Anthropic 把对话在缓存中保留五分钟。你暂停期间，OpenProgram 每隔几分钟重新发送一次该对话的上一个请求，最长 30 分钟，这样你的下一条消息仍能从缓存读取。只有在至少能省 $0.05、且按你平时的停顿来看划算时才会发送。</p>
+<p>用量页把这些请求列为<strong>保持提示词缓存</strong>。可在“设置 → 模型服务 → 行为 → <strong>暂停期间保持 5 分钟缓存</strong>”关闭。</p>
 <h3>上下文面板</h3>
 <p>点圆环。新聊天发第一条消息前，显示那条消息将携带的内容，按所选模型的窗口计算。</p>
 <table class="stack fixed">

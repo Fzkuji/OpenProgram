@@ -6,6 +6,7 @@
 import type { WsEnvelope } from '../../ws/client.js';
 import type { PickerItem, PickerMark } from '../../components/Picker.js';
 import type { PastConversation } from './types.js';
+import { tr } from '../../i18n.js';
 
 export type ConversationState = 'needs_input' | 'failed' | 'working' | 'unread' | 'idle';
 
@@ -86,7 +87,7 @@ export function conversationState(row: PastConversation, running: ReadonlySet<st
 }
 
 const MARKS: Record<ConversationState, PickerMark> = {
-  needs_input: { glyph: '!', tone: 'warning', word: 'needs you' },
+  needs_input: { glyph: '!', tone: 'warning', get word() { return tr('needs you', '需要你处理'); } },
   failed: { glyph: '✕', tone: 'error', word: 'failed' },
   working: { glyph: '◐', tone: 'success', word: 'running' },
   unread: { glyph: '●', tone: 'primary', word: 'unread' },
@@ -98,7 +99,7 @@ export function ago(then: number, now: number): string {
   for (const [size, unit] of [[604800, 'w'], [86400, 'd'], [3600, 'h'], [60, 'm']] as const) {
     if (seconds >= size) return `${Math.floor(seconds / size)}${unit}`;
   }
-  return 'now';
+  return tr('now', '刚刚');
 }
 
 /** The picker's rows: "Needs you" from every computer, then each computer's
@@ -113,8 +114,8 @@ export function conversationItems(list: ConversationList, now: number): PickerIt
     const state = conversationState(row, list.running);
     const machine = row.machine_id || LOCAL;
     const known = list.machines.get(machine);
-    const computer = machine === LOCAL ? 'This computer' : `${known?.name ?? machine}${known?.away ? ' (not connected)' : ''}`;
-    const place = [several ? computer : '', row.project || 'No project'].filter(Boolean).join(' › ');
+    const computer = machine === LOCAL ? tr('This computer', '本机') : `${known?.name ?? machine}${known?.away ? tr(' (not connected)', '（未连接）') : ''}`;
+    const place = [several ? computer : '', row.project || tr('No project', '无项目')].filter(Boolean).join(' › ');
     const source = row.channel ? `[${row.channel}${row.peer_display ? `:${row.peer_display}` : ''}] ` : '';
     const needsUser = state === 'needs_input' || state === 'failed';
     const mark = MARKS[state];
@@ -123,7 +124,7 @@ export function conversationItems(list: ConversationList, now: number): PickerIt
       description: [mark.word, needsUser ? place : '', ago(at(row), now)].filter(Boolean).join(' · '),
       value: row.id!,
       mark,
-      section: needsUser ? 'Needs you' : place,
+      section: needsUser ? tr('Needs you', '需要你处理') : place,
       // Typing finds a conversation by its project, computer and id too.
       keywords: `${place} ${row.id}`,
     };

@@ -116,7 +116,7 @@ export function runMenuRowsCheck(baseDir = root) {
 
   // Every tab menu row has its icon.
   const tabMenu = read("components/center-tabs/tab-actions/use-tab-menu.ts", baseDir);
-  assert.equal(tabMenu.match(/glyph: "/g)?.length, 8, "every tab menu row has its icon");
+  assert.equal(tabMenu.match(/glyph: "/g)?.length, 9, "every tab menu row has its icon");
 
   // Browser menus are owned by a per-pane useId(), never by the tab id: a web
   // tab id carries the page URL, and overlay action ids travel to the desktop

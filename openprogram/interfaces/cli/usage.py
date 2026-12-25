@@ -8,6 +8,7 @@ import argparse
 import sys
 from typing import Any
 
+from openprogram.host._platform.language import current, tr
 from openprogram.interfaces.cli import terminal
 
 #: The verbs of a large command by what they are for; any other one changes something.
@@ -19,6 +20,7 @@ _GROUPS = (
     ("Remove", {"delete", "remove", "rm", "uninstall", "disconnect", "disconnect-all", "revoke", "workspace-purge", "logout"}),
 )
 _ORDER = ("See", "Talk", "Change", "Remove")
+_GROUP_ZH = {"See": "查看", "Talk": "对话", "Change": "更改", "Remove": "移除"}
 #: From this many on, the verbs stand in groups without their descriptions.
 _MANY = 10
 
@@ -27,14 +29,22 @@ def _commands(parser: argparse.ArgumentParser) -> dict[str, str]:
     """The sub-commands of ``parser`` that its help lists, with their descriptions."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
-            return {str(choice.dest): str(choice.help or "") for choice in action._choices_actions
+            return {str(choice.dest): _said(str(choice.help or "")) for choice in action._choices_actions
                     if choice.help != argparse.SUPPRESS}
     return {}
 
 
+def _said(text: str) -> str:
+    if current() != "zh":
+        return text
+    from openprogram.interfaces.cli.help_language import in_chinese
+
+    return in_chinese(text)
+
+
 def _first(text: str) -> str:
     """The description's first clause, without the detail in brackets."""
-    return text.split(". ")[0].split(" (")[0].rstrip(".")
+    return text.split(". ")[0].split("。")[0].split(" (")[0].split("（")[0].rstrip(".")
 
 
 def _near(word: str, known: list[str], *, most: int = 3) -> list[str]:
@@ -54,14 +64,16 @@ def unknown_command(parser: argparse.ArgumentParser, word: str) -> None:
     """``word`` is no command of ``parser``: the closest ones."""
     pen, known = terminal.style(sys.stderr), _commands(parser)
     under = parser.prog.partition(" ")[2]
-    print(f'{pen.mark("failed")} There is no command "{f"{under} {word}" if under else word}".', file=sys.stderr)
+    typed = f"{under} {word}" if under else word
+    print(f'{pen.mark("failed")} ' + tr(f'There is no command "{typed}".', f"没有命令“{typed}”。"), file=sys.stderr)
     near = _near(str(word).lower(), list(known))
     size = max(map(len, near), default=0)
     for index, name in enumerate(near):
-        lead = "  Closest: " if index == 0 else "           "
-        about = terminal.clip(_first(known[name]), max(12, pen.width - len(lead) - size - 3), pen.ellipsis)
+        first = tr("  Closest: ", "  相近的：  ")
+        lead = first if index == 0 else " " * terminal.cells(first)
+        about = terminal.clip(_first(known[name]), max(12, pen.width - terminal.cells(lead) - size - 3), pen.ellipsis)
         print(f"{lead}{pen.bold(name)}{' ' * (size - len(name))}  {pen.dim(about)}".rstrip(), file=sys.stderr)
-    print(f"  {pen.dim('All commands:')} {pen.bold(f'{parser.prog} --help')}", file=sys.stderr)
+    print(f"  {pen.dim(tr('All commands:', '所有命令：'))} {pen.bold(f'{parser.prog} --help')}", file=sys.stderr)
 
 
 def print_commands(parser: argparse.ArgumentParser) -> None:
@@ -80,14 +92,14 @@ def print_commands(parser: argparse.ArgumentParser) -> None:
                     lines.append("")
                 lines[-1] += f"  {name}" if lines[-1] else name
             for index, line in enumerate(lines):
-                print(f"{pen.bold(terminal.fit(group if index == 0 else '', 9))}{line}")
+                print(f"{pen.bold(terminal.fit(tr(group, _GROUP_ZH[group]) if index == 0 else '', 9))}{line}")
     else:
         size = max(map(len, known), default=0)
         for name, about in known.items():
             print(f"{pen.bold(name)}{' ' * (size - len(name))}  "
                   f"{pen.dim(terminal.clip(_first(about), max(12, pen.width - size - 2), pen.ellipsis))}".rstrip())
     example = next(iter(known), "")
-    print(f"\n{pen.dim('What one does:')} {pen.bold(f'{parser.prog} {example} --help'.replace('  ', ' '))}")
+    print(f"\n{pen.dim(tr('What one does:', '查看某个命令的说明：'))} {pen.bold(f'{parser.prog} {example} --help'.replace('  ', ' '))}")
 
 
 def _typed(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -122,9 +134,13 @@ def refuse(parser: argparse.ArgumentParser, message: str) -> None:
     if unknown:
         flags = [flag for action in parser._actions for flag in action.option_strings if action.help != argparse.SUPPRESS]
         near = _near(unknown[0].partition("=")[0], flags, most=2) if unknown[0].startswith("-") else []
-        more = {"detail": f"Closest: {', '.join(near)}"} if near else {}
-    elif missing:
-        message = f"{parser.prog} needs {missing}"
+        more = {"detail": tr(f"Closest: {', '.join(near)}", f"相近的：{'、'.join(near)}")} if near else {}
+    if missing and not unknown:
+        message = tr(f"{parser.prog} needs {missing}", f"{parser.prog} 缺少参数 {missing}")
+    elif current() == "zh":
+        from openprogram.interfaces.cli.help_language import error_text
+
+        message = error_text(message.removeprefix("argument "))
     terminal.say("failed", message.removeprefix("argument "), hint=f"{parser.prog} --help", stream=sys.stderr, **more)
 
 

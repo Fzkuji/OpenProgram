@@ -114,7 +114,7 @@ def test_edit_ambiguous_reports_exact_and_normalized_line_numbers(worktree):
     assert out_exact.startswith(f"Error: old_string occurs 2 times in {exact_file} (at lines 2, 4).")
 
     ws_file = worktree / "ws_dup.py"
-    ws_file.write_text("x = 1  \ny = 0\nx = 1\t\n", encoding="utf-8")
+    ws_file.write_text("x = 1  \ny = 0\nx = 1\t\n", encoding="utf-8", newline="\n")
     out_norm = _run(
         "edit",
         {
@@ -191,6 +191,7 @@ def test_remote_and_mesh_edit_include_closest_match_and_ambiguous_lines():
     @dataclass
     class _Machine:
         id: str = "ssh-fake-node"
+        method: str = "ssh"
 
     class _FakeRemoteFS:
         machine = _Machine()
@@ -205,7 +206,7 @@ def test_remote_and_mesh_edit_include_closest_match_and_ambiguous_lines():
         def read_bytes(self, _path: str) -> bytes:
             return self.data
 
-        def write_bytes(self, _path: str, payload: bytes) -> None:
+        def write_bytes(self, _path: str, payload: bytes, **_checked) -> None:
             self.data = payload
 
     content = (

@@ -15,6 +15,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from openprogram.host._platform.language import said, tr
+
 from .chat_input import parse_chat_input
 
 
@@ -64,18 +66,20 @@ def resolve(text: str, session_id: str, *, project: Any = None):
     return resolved if resolved.kind == "untrusted" and not _taken_by_the_surface(text) else None
 
 
-def run(resolved, session_id: str, *, branch_id: str | None = None) -> LocalOutcome:
+def run(resolved, session_id: str, *, branch_id: str | None = None, scoped: bool = False) -> LocalOutcome:
     """Run a command :func:`resolve` found; a failing command answers with
     its error instead of raising. ``branch_id`` names the branch the command
-    was sent on when it is not the selected one. One that is not trusted is
-    answered with the reason."""
+    was sent on when it is not the selected one; ``scoped`` says that someone
+    else than the owner sent it. One that is not trusted is answered with the
+    reason."""
     if resolved.kind == "untrusted":
         return LocalOutcome(command=resolved.command_name, text=resolved.error, refused=True)
-    context = {"session_id": session_id, **({"branch_id": branch_id} if branch_id else {})}
+    context = {"session_id": session_id, **({"branch_id": branch_id} if branch_id else {}),
+               **({"scoped": True} if scoped else {})}
     try:
         out = resolved.local_handler(context, resolved.raw_args) or {}
     except Exception as exc:  # noqa: BLE001 - answered, not raised
-        out = {"text": f"/{resolved.command_name} failed: {type(exc).__name__}: {exc}"}
+        out = {"text": tr(f"/{resolved.command_name} failed: ", f"/{resolved.command_name} 失败：") + f"{type(exc).__name__}: {said(exc)}"}
     invoke = out.get("invoke")
     send_text = out.get("send_text")
     return LocalOutcome(

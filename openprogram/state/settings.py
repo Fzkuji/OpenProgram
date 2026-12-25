@@ -26,7 +26,6 @@ import logging
 from dataclasses import dataclass
 import os
 import re
-import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -62,6 +61,8 @@ class SettingSpec:
     help_zh: str = ""
     secret: bool = False
     minimum: int | None = None
+    # The default read from the stored config, for one that depends on another setting.
+    default_from: Optional[Callable[[dict], Any]] = None
 
 
 # validators / choice providers
@@ -91,6 +92,16 @@ def _validate_fallback_models(value: Any) -> Optional[str]:
         for spec in value
     ):
         return 'must be a JSON list of "provider/model" strings'
+    return None
+
+
+def _validate_compared_models(value: Any) -> Optional[str]:
+    if not isinstance(value, list) or len(value) > 4 or not all(
+        isinstance(entry, dict) and isinstance(entry.get("model"), str)
+        and all(entry["model"].partition("/")[::2]) and (entry.get("effort") is None or isinstance(entry["effort"], str))
+        for entry in value
+    ):
+        return 'must be a JSON list of at most four {"model": "provider/model", "effort": "high"} objects'
     return None
 
 
@@ -127,7 +138,7 @@ def _output_styles() -> list[str]:
     with the trusted ones of the folder it runs in. Best-effort: a broken
     discovery degrades to just ``default``."""
     try:
-        from openprogram.state.user.output_style import DEFAULT_STYLE, list_styles
+        from openprogram.state.output_style import DEFAULT_STYLE, list_styles
         names = sorted(n for n in list_styles(os.getcwd()) if n != DEFAULT_STYLE)
         return [DEFAULT_STYLE] + names
     except Exception:
@@ -172,6 +183,30 @@ def _validate_auto_compact_percent(v: Any) -> Optional[str]:
     if not isinstance(v, int) or not 50 <= v <= 95:
         return "must be a whole number from 50 to 95"
     return None
+
+
+#: Where automatic compaction runs at the latest, in tokens, on a window whose
+#: share is more. Claude Code starts near 400,000 on a one-million window,
+#: OpenCode at 367,200.
+AUTO_COMPACT_TOKEN_LIMIT = 400_000
+#: A compaction can leave some 85,000 tokens on a long window, so a lower limit
+#: would compact over and over; Claude Code's least is the same.
+AUTO_COMPACT_TOKEN_LIMIT_MIN = 100_000
+
+
+def _validate_auto_compact_token_limit(v: Any) -> Optional[str]:
+    if type(v) is not int or (v != 0 and v < AUTO_COMPACT_TOKEN_LIMIT_MIN):
+        return f"must be 0 (no limit) or a whole number from {AUTO_COMPACT_TOKEN_LIMIT_MIN}"
+    return None
+
+
+def _default_auto_compact_token_limit(cfg: dict) -> int:
+    """No limit beside a compaction share the user set: theirs alone holds."""
+    try:
+        own = _coerce("number", _get_at(cfg, ("context", "auto_compact_percent"), None))
+    except (TypeError, ValueError):
+        return AUTO_COMPACT_TOKEN_LIMIT
+    return AUTO_COMPACT_TOKEN_LIMIT if _validate_auto_compact_percent(own) else 0
 
 
 def _validate_limit(v: Any) -> Optional[str]:
@@ -257,9 +292,20 @@ def _validate_hooks(v: Any) -> Optional[str]:
         if not isinstance(entries, list):
             return f"{event}: must map to a list of entries"
         for e in entries:
-            if not isinstance(e, dict) or not isinstance(e.get("command"), str) \
-                    or not e["command"].strip():
-                return f'{event}: each entry needs a non-empty "command" string'
+            needs = {"http": "url", "prompt": "prompt"}.get(e.get("type"), "command") if isinstance(e, dict) else "command"
+            if not isinstance(e, dict) or not isinstance(e.get(needs), str) or not e[needs].strip():
+                return f'{event}: each entry needs a non-empty "{needs}" string'
+            if (m := e.get("matcher")) is not None:
+                try:
+                    re.compile(m if m != "*" else "")
+                except (re.error, TypeError):
+                    return f'{event}: matcher must name tools ("Bash|Edit") or be a regular expression'
+            if e.get("if") is not None and not isinstance(e["if"], str):
+                return f'{event}: if must be a permission rule such as "Bash(git *)"'
+            if e.get("enabled") is not None and not isinstance(e["enabled"], bool):
+                return f"{event}: enabled must be true or false"
+            if e.get("cwd") is not None and not isinstance(e["cwd"], str):
+                return f"{event}: cwd must be a folder"
             if e.get("shell") is not None and e.get("shell") not in ("bash", "powershell"):
                 return f'{event}: shell must be "bash" or "powershell"'
             a = e.get("args")
@@ -283,7 +329,7 @@ SETTINGS: list[SettingSpec] = [
              "Read at the next execution; the display may still sleep. Linux needs systemd-inhibit, "
              "and a suspend you ask for waits for the execution there.",
         label_zh="执行时阻止系统休眠",
-        help_zh="智能体执行期间阻止系统因空闲而休眠。默认关闭。下一次执行时读取；显示器仍可能熄灭。Linux 需要 systemd-inhibit，你主动要求的休眠会等执行结束。",
+        help_zh="Agent 执行期间阻止系统因空闲而休眠。默认关闭。下一次执行时读取；显示器仍可能熄灭。Linux 需要 systemd-inhibit，你主动要求的休眠会等执行结束。",
     ),
     SettingSpec(
         key="execution.instant_steer", path=("execution", "instant_steer"),
@@ -294,7 +340,7 @@ SETTINGS: list[SettingSpec] = [
              "message. Tools that already started still finish first. Off: the message waits until the "
              "current response ends.",
         label_zh="新消息打断当前回复",
-        help_zh="默认开启。智能体回复期间发来的消息会停止正在生成的回复（文字、思考或还没写完的工具调用），接着处理你的消息；已经开始的工具会先完成。关闭：消息等当前回复结束后再处理。",
+        help_zh="默认开启。Agent 回复期间发来的消息会停止正在生成的回复（文字、思考或还没写完的工具调用），接着处理你的消息；已经开始的工具会先完成。关闭：消息等当前回复结束后再处理。",
     ),
     SettingSpec(
         key="execution.code_change_policy", path=("execution", "code_change_policy"),
@@ -330,11 +376,26 @@ SETTINGS: list[SettingSpec] = [
              "brings back, on this computer, in Docker containers and on SSH hosts. On: commands "
              "started from then on delete for good. The sandbox and permission rules are unchanged.",
         label_zh="删除时不经过回收站",
-        help_zh="默认关闭：智能体删除的文件（rm、rmdir、unlink、find -delete、git clean，以及 Python 和 Node 的删除调用）移入回收站，可用 `openprogram trash restore` 恢复，本机、Docker 容器和 SSH 主机上都如此。开启：此后启动的命令会永久删除。沙箱和权限规则不变。",
+        help_zh="默认关闭：Agent 删除的文件（rm、rmdir、unlink、find -delete、git clean，以及 Python 和 Node 的删除调用）移入回收站，可用 `openprogram trash restore` 恢复，本机、Docker 容器和 SSH 主机上都如此。开启：此后启动的命令会永久删除。沙箱和权限规则不变。",
+    ),
+    SettingSpec(
+        key="execution.file_snapshots", path=("execution", "file_snapshots"),
+        group="Execution", label="Record files around commands", widget="enum",
+        apply=APPLY_LIVE, default="snapshots", choices=lambda: ["snapshots", "compare", "scan"],
+        choice_labels={"snapshots": ("Snapshots of the project", "项目快照"),
+                       "compare": ("Both, and log differences", "两种都做并记录差异"),
+                       "scan": ("Scan for small files", "扫描小文件")},
+        help="How the files a command, a tool of an MCP server or a plugin, or an outside agent such as Claude Code "
+             "deletes or overwrites are kept for Rewind. snapshots: a copy of the project folder before and after each command or turn, for 30 days. "
+             "scan: only files up to 512 KB, 64 for each command or turn. compare: both, and what only the scan found is written to the log.",
+        label_zh="记录命令前后的文件",
+        help_zh="命令、MCP 服务器或插件的工具、外部 Agent（例如 Claude Code）删除或覆盖的文件怎样保存，供回退使用。"
+                "snapshots：每条命令或每一轮前后各保存一份项目文件夹的快照，保留 30 天。"
+                "scan：只保存 512 KB 以内的文件，每条命令或每一轮最多 64 个。compare：两种都做，只有扫描发现的改动写入日志。",
     ),
     SettingSpec(
         key="execution.trash_retention_days", path=("execution", "trash_retention_days"),
-        group="Execution", label="Keep deleted files (days)", widget="number",
+        group="Storage", label="Keep deleted files (days)", widget="number",
         apply=APPLY_LIVE, default=30, minimum=0,
         validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (keep) or a positive whole number",
         help="A run's deleted files are removed from the trash this many days after its last "
@@ -344,7 +405,7 @@ SETTINGS: list[SettingSpec] = [
     ),
     SettingSpec(
         key="execution.trash_max_mb", path=("execution", "trash_max_mb"),
-        group="Execution", label="Trash size limit (MB)", widget="number",
+        group="Storage", label="Trash size limit (MB)", widget="number",
         apply=APPLY_LIVE, default=5120, minimum=0,
         validate=lambda v: None if type(v) is int and v >= 0 else "must be 0 (no limit) or a positive whole number",
         help="When the trash on this computer holds more than this, the oldest runs' deleted "
@@ -421,6 +482,18 @@ SETTINGS: list[SettingSpec] = [
         label_zh="在局域网内始终可被发现",
         help_zh="打开后，同一网络中运行 OpenProgram 的其他电脑始终能找到这台电脑并与它配对。默认关闭："
                 "只有已配对电脑时，或在这台电脑上查找电脑、开始配对后的几分钟内，它才会在网络上声明自己。",
+    ),
+    SettingSpec(
+        key="own_computers.give_keys", path=("own_computers", "give_keys"), group="Security",
+        label="Let my paired computers copy the keys here", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="Another computer of yours that is paired with this one can keep its setup the same as here. With this "
+             "on, and only when Keys is chosen there and the connection is encrypted, that includes the API keys of "
+             "model services and the secrets of MCP servers. A computer that is not among your devices gets none. "
+             "Sign-ins are never copied. Off: the keys stay on this computer.",
+        label_zh="允许我配对的电脑复制这里的密钥",
+        help_zh="与这台电脑配对的、你自己的其他电脑可以保持与这里相同的配置。打开后，如果那台电脑选择了“密钥”且连接已加密，"
+                "模型服务的 API 密钥和 MCP 服务器的机密也包括在内。不在你的设备中的电脑不会得到。登录状态从不复制。关闭时，密钥只留在这台电脑上。",
     ),
     SettingSpec(
         key="projects.auto_generate_logo",
@@ -570,6 +643,72 @@ SETTINGS: list[SettingSpec] = [
         help_zh="留空使用引擎的默认模型：gpt-4o-mini-transcribe（OpenAI）、whisper-large-v3-turbo（Groq）、large-v3-turbo-q5_0（本机）。只在指定了引擎时生效。",
     ),
     SettingSpec(
+        key="tts.provider", path=("tts", "provider"),
+        group="Voice", label="Text-to-speech engine", label_zh="文字转语音服务", widget="enum",
+        apply=APPLY_LIVE, default="none",
+        choices=lambda: ["none", "openai", "elevenlabs"],
+        choice_labels={"none": ("None", "无"), "openai": ("OpenAI", "OpenAI"), "elevenlabs": ("ElevenLabs", "ElevenLabs")},
+        help="Reads answers aloud. `none` uses the voices of the operating system in the App and the browser; "
+             "any other engine also speaks each reply of the terminal's plain chat. `openai` and `elevenlabs` "
+             "need a key and receive the text.",
+        help_zh="朗读回答。`none` 在 App 和浏览器里使用操作系统的语音；选择其他服务后，终端的纯文本聊天也会读出每条回复。"
+                "`openai` 和 `elevenlabs` 需要 API key 并会收到文字。",
+    ),
+    SettingSpec(
+        key="tts.voice", path=("tts", "voice"),
+        group="Voice", label="Text-to-speech voice", label_zh="朗读语音", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="The engine's voice name or id. Empty uses the engine's default: alloy (OpenAI) or Rachel "
+             "(ElevenLabs). The system voices of the App and the browser are chosen in Settings > Voice, per device.",
+        help_zh="该服务的语音名称或 ID。留空使用默认语音：alloy（OpenAI）、Rachel（ElevenLabs）。"
+                "App 和浏览器的系统语音在 设置 > 语音 里按设备选择。",
+    ),
+    SettingSpec(
+        key="backup.automatic", path=("backup", "automatic"),
+        group="Backup", label="Automatic backup", label_zh="自动备份", widget="enum",
+        apply=APPLY_LIVE, default="off",
+        choices=lambda: ["off", "daily", "weekly"],
+        choice_labels={"off": ("Off", "关闭"), "daily": ("Daily", "每天"), "weekly": ("Weekly", "每周")},
+        help="Makes a backup without keys or sign-ins while OpenProgram runs, and keeps the newest five automatic ones.",
+        help_zh="OpenProgram 运行时自动创建一份不含密钥和登录信息的备份，只保留最新的五份自动备份。",
+    ),
+    SettingSpec(
+        key="knowledge.automatic_update", path=("knowledge", "automatic_update"),
+        group="Knowledge", label="Update collections when they are searched", label_zh="搜索时更新知识库", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="A conversation that searches a knowledge collection has its files looked at again when the last look is "
+             "older than ten minutes, and its web pages fetched again once a day. Off: only the update on the Knowledge "
+             "page and openprogram knowledge update read them again.",
+        help_zh="会话搜索知识库时，若距上次检查已超过十分钟，会重新检查其中的文件，网页每天重新抓取一次。关闭后，只有知识库页面上的更新和 "
+                "openprogram knowledge update 会重新读取。",
+    ),
+    SettingSpec(
+        key="storage.warn_free_gb", path=("storage", "warn_free_gb"),
+        group="Storage", label="Warn when less than this is free (GB)", label_zh="可用空间低于此值时提醒（GB）",
+        widget="number", apply=APPLY_LIVE, default=2, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="OpenProgram says when the disk that holds its data has less free space than this. 0 turns the "
+             "warning off. With less than 50 MB free no message is sent, because the reply might not fit any more.",
+        help_zh="存放 OpenProgram 数据的磁盘可用空间低于此值时会提醒。0 表示不提醒。可用空间不足 50 MB 时不会发送消息，"
+                "因为回复可能已经存不下。",
+    ),
+    SettingSpec(
+        key="documents.glossary", path=("documents", "glossary"),
+        group="Documents", label="Glossary for translations", label_zh="翻译术语表", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="Terms with a fixed translation, used whenever a document is translated: one `term = translation` on each line, "
+             "or several with semicolons between them. A term is used for the texts that have it.",
+        help_zh="翻译文档时固定使用的译法：每行一条 `术语 = 译文`，也可以用分号隔开。只用于包含该术语的文字。",
+    ),
+    SettingSpec(
+        key="documents.language", path=("documents", "language"),
+        group="Documents", label="Translate documents into", label_zh="文档翻译的目标语言", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="The language that is offered when a document is translated, such as `German` or `zh-CN`. Empty: the language "
+             "of the interface. The one chosen last is kept here.",
+        help_zh="翻译文档时默认选中的语言，例如 `德语` 或 `zh-CN`。留空时为界面语言。上次选择的语言会保存在这里。",
+    ),
+    SettingSpec(
         key="live_control.voice_model", path=("live_control", "voice_model"),
         group="Voice", label="Live Control voice model", widget="enum",
         label_zh="实时控制语音模型",
@@ -619,7 +758,7 @@ SETTINGS: list[SettingSpec] = [
              "operated with your real pointer and keyboard. It works on macOS, Windows 10 version 2004 and "
              "later, and Linux under X11. Off by default: the agent operates one application at a time.",
         label_zh="整个屏幕",
-        help_zh="开启后，computer_use 还提供 type=\"screen\"：用你真实的指针和键盘操作这台电脑的整个显示器。支持 macOS、Windows 10 2004 及以上，以及 X11 下的 Linux。默认关闭：智能体一次只操作一个应用。",
+        help_zh="开启后，computer_use 还提供 type=\"screen\"：用你真实的指针和键盘操作这台电脑的整个显示器。支持 macOS、Windows 10 2004 及以上，以及 X11 下的 Linux。默认关闭：Agent 一次只操作一个应用。",
     ),
     SettingSpec(
         key="computer_use.locked_use", path=("computer_use", "locked_use"),
@@ -654,6 +793,19 @@ SETTINGS: list[SettingSpec] = [
         help_zh="开启后，computer_use 操作本机桌面应用时不再逐个询问。密码框、系统认证窗口、OpenProgram 自己的窗口、浏览器和拒绝列表里的应用仍受保护或仍会询问。默认关闭。",
     ),
     SettingSpec(
+        key="computer_use.ask_on_sensitive_pages", path=("computer_use", "ask_on_sensitive_pages"),
+        group="Computer use", label="Ask on sign-in and payment pages", widget="toggle",
+        label_zh="登录页和付款页先询问",
+        apply=APPLY_LIVE, default=False,
+        help="When on, computer_use asks before it opens, reads or acts on a sign-in or payment page in the "
+             "built-in browser or your own browser, in every permission mode. A page counts by its address "
+             "(/login, /checkout, accounts.google.com, paypal.com) and, in the built-in browser, by a visible "
+             "password or card field. A website set to Allow is not asked about. Off by default.",
+        help_zh="打开后，computer_use 在内置浏览器或你自己的浏览器里打开、读取或操作登录页、付款页之前先询问，"
+                "在每种权限模式下都是如此。按地址判断（/login、/checkout、accounts.google.com、paypal.com），"
+                "内置浏览器里还看页面上可见的密码框或银行卡输入框。设为“允许”的网站不询问。默认关闭。",
+    ),
+    SettingSpec(
         key="computer_use.chrome_extension_token", path=("computer_use", "chrome_extension_token"),
         group="Computer use", label="Playwright Extension token", widget="text",
         apply=APPLY_LIVE, default="", secret=True,
@@ -686,10 +838,11 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default="background",
         choices=lambda: ["background", "dry-run"],
         help="Default mode when opening Live Control: `background` operates the target window without moving "
-             "your pointer or taking focus; `dry-run` (Guide) only highlights targets on screen without clicking. "
-             "Drive mode is never remembered and always requires consent per session.",
+             "your pointer or taking focus (on Windows, a program that takes only real input comes forward for a "
+             "moment while you use neither the mouse nor the keyboard); `dry-run` (Guide) only highlights targets on "
+             "screen without clicking. Drive mode is never remembered and always requires consent per session.",
         label_zh="实时控制默认模式",
-        help_zh="打开实时控制时的默认模式。后台：操作目标窗口，不移动你的指针，也不抢占焦点。引导：只在屏幕上高亮目标，不点击。接管模式不会被记住，每次都需要同意。",
+        help_zh="打开实时控制时的默认模式。后台：操作目标窗口，不移动你的指针，也不抢占焦点；在 Windows 上，只接受真实输入的程序会在你没有使用鼠标和键盘时短暂切换到前台。引导：只在屏幕上高亮目标，不点击。接管模式不会被记住，每次都需要同意。",
         choice_labels={
             "background": ("In the background", "后台"),
             "dry-run": ("Guide", "引导"),
@@ -727,7 +880,7 @@ SETTINGS: list[SettingSpec] = [
              "Agent's. Set provider/model to use one model for all "
              "background memory writing and organizing.",
         label_zh="记忆写入模型",
-        help_zh="留空：每段对话用它自己聊天的模型写入，整理时用最近使用的模型，再否则用默认智能体的模型。填写 provider/model 则所有后台写入和整理都用这一个模型。",
+        help_zh="留空：每段对话用它自己聊天的模型写入，整理时用最近使用的模型，再否则用默认 Agent 的模型。填写 provider/model 则所有后台写入和整理都用这一个模型。",
     ),
     SettingSpec(
         key="memory.writer.enabled", path=("memory", "writer", "enabled"),
@@ -810,7 +963,7 @@ SETTINGS: list[SettingSpec] = [
              "organizing waits for the next day and resumes where it "
              "stopped; writing is not limited. 0 turns the cap off.",
         label_zh="每日整理上限",
-        help_zh="每份记忆（个人、每个项目、每个智能体）每天整理时最多使用的 token 数。达到后等到第二天从停下的地方继续；写入不受限制。0 表示不设上限。",
+        help_zh="每份记忆（个人、每个项目、每个 Agent）每天整理时最多使用的 token 数。达到后等到第二天从停下的地方继续；写入不受限制。0 表示不设上限。",
     ),
     SettingSpec(
         key="memory.retrieval.method",
@@ -822,7 +975,7 @@ SETTINGS: list[SettingSpec] = [
         label_zh="检索方法",
         help_zh="自动检索和记忆搜索使用的方法。",
         choice_labels={
-            "agent": ("Agent, on demand", "智能体按需查看"),
+            "agent": ("Agent, on demand", "Agent 按需查看"),
             "bm25": ("Keywords (BM25)", "关键词（BM25）"),
             "embedding": ("Meaning (embeddings)", "语义（向量）"),
             "hybrid": ("Hybrid", "混合"),
@@ -952,6 +1105,96 @@ SETTINGS: list[SettingSpec] = [
         help_zh="备用模型设为 `list` 时使用：按顺序尝试的 \"provider/model\" id，例如 [\"anthropic/claude-sonnet-5-5\"]。",
     ),
     SettingSpec(
+        key="auto_model.exclude", path=("auto_model", "exclude"),
+        group="Models", label="Models Auto does not use", widget="json",
+        apply=APPLY_LIVE, default=[],
+        validate=_validate_fallback_models,
+        help="Auto picks one of your enabled models for each message. The \"provider/model\" ids "
+             "here are left out; a model you enable later may be used. "
+             "`openprogram models auto` lists each model with its class.",
+        label_zh="自动不使用的模型",
+        help_zh="“自动”为每条消息从已启用的模型里选一个。这里列出的 \"provider/model\" id 不参与选择；"
+                "以后启用的模型默认可以使用。`openprogram models auto` 列出每个模型和它的等级。",
+    ),
+    SettingSpec(
+        key="compare.tools", path=("compare", "tools"),
+        group="Models", label="Tools when comparing models", widget="enum",
+        apply=APPLY_LIVE, default="none", choices=lambda: ["none", "read_only"],
+        choice_labels={"none": ("Off", "关闭"), "read_only": ("Read only", "只读")},
+        help="What the models may use when one message goes to several of them (/compare). Off: they only "
+             "answer. Read only: they may also read files and the web. Tools that change something are never "
+             "offered there, because every model would make the same change.",
+        label_zh="比较模型时的工具",
+        help_zh="一条消息发给多个模型（/compare）时，这些模型可以使用什么。关闭：只回答。只读：还可以读取文件和网页。"
+                "会改动内容的工具在比较时始终不提供，因为每个模型都会做同样的改动。",
+    ),
+    SettingSpec(
+        key="compare.models", path=("compare", "models"),
+        group="Models", label="Models compared last", widget="json",
+        apply=APPLY_LIVE, default=[],
+        validate=_validate_compared_models,
+        help="The models offered first the next time you compare, each with its thinking effort, for example "
+             '[{"model": "anthropic/claude-sonnet-5-5", "effort": "high"}]. Set by each comparison; empty: the '
+             "conversation's model and one of another provider.",
+        label_zh="上次比较的模型",
+        help_zh="下次比较时先列出的模型和各自的思考强度，例如 "
+                '[{"model": "anthropic/claude-sonnet-5-5", "effort": "high"}]。每次比较后自动更新；'
+                "为空时先列出对话当前的模型和另一家提供商的一个模型。",
+    ),
+    SettingSpec(
+        key="research.review_plan", path=("research", "review_plan"),
+        group="Research", label="Show the plan before researching", widget="toggle", apply=APPLY_LIVE, default=True,
+        help="/research shows its plan, which you can change, and waits until you start it. Off: it begins at "
+             "once; /research --now does that for one research.",
+        label_zh="研究前先显示计划",
+        help_zh="/research 先显示计划，你可以修改，由你开始后才进行研究。关闭后立即开始；只想让某一次立即开始时用 /research --now。",
+    ),
+    SettingSpec(
+        key="research.ask_first", path=("research", "ask_first"),
+        group="Research", label="Ask back before planning", widget="toggle", apply=APPLY_LIVE, default=True,
+        help="When the answer would change what is researched, the agent asks up to three questions before it writes the plan.",
+        label_zh="制定计划前可以提问",
+        help_zh="如果回答会影响研究内容，Agent 在写计划之前最多问三个问题。",
+    ),
+    SettingSpec(
+        key="research.max_minutes", path=("research", "max_minutes"),
+        group="Research", label="Time limit (minutes)", widget="number", apply=APPLY_LIVE, default=30, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="How long a research may search and read. Then the report is written from what was read. 0 means no limit. "
+             "Each research can have its own limits.",
+        label_zh="时间上限（分钟）",
+        help_zh="一次研究可以搜索和阅读多久。到时间后根据已阅读的内容写报告。0 表示不限。每次研究可以单独设置上限。",
+    ),
+    SettingSpec(
+        key="research.max_cost_usd", path=("research", "max_cost_usd"),
+        group="Research", label="Cost limit (USD)", widget="number", apply=APPLY_LIVE, default=5, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="What the models of a research may cost at list prices before the report is written. The report itself comes on "
+             "top. A model without a known price does not count. 0 means no limit.",
+        label_zh="费用上限（美元）",
+        help_zh="一次研究的模型费用（按标价计算）达到此值后开始写报告，写报告本身的费用另计。没有价格信息的模型不计入。0 表示不限。",
+    ),
+    SettingSpec(
+        key="research.max_sources", path=("research", "max_sources"),
+        group="Research", label="Sources at most", widget="number", apply=APPLY_LIVE, default=60, minimum=0,
+        validate=_validate_nonnegative_number,
+        help="How many pages and files a research reads at most before the report is written. 0 means no limit.",
+        label_zh="来源数量上限",
+        help_zh="一次研究最多阅读多少个网页和文件，然后开始写报告。0 表示不限。",
+    ),
+    SettingSpec(
+        key="limits.auto_continue", path=("limits", "auto_continue"),
+        group="Models", label="Continue after a usage limit resets", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="On by default. When a plan or rate limit ends a reply and says when it resets, "
+             "the conversation continues by itself then, at most three times in a row, also "
+             "after a restart. Holds for OpenProgram's own models and for Claude Code, Codex "
+             "and the other agents that run in it. A scheduled task's run starts again then. "
+             "The reply's card shows the time and cancels it.",
+        label_zh="用量限制重置后继续",
+        help_zh="默认开启。套餐用量或速率限制中断了回复、并且给出重置时间时，对话到时间后自动继续，连续最多三次，重启后仍然有效。对 OpenProgram 自己的模型和在其中运行的 Claude Code、Codex 等 Agent 都有效。定时任务的那一次运行也会重新开始。回复的卡片会显示时间，也可以在那里取消。",
+    ),
+    SettingSpec(
         key="context.auto_compact_percent", path=("context", "auto_compact_percent"),
         group="Models", label="Summarize long conversations at (% full)", widget="number",
         apply=APPLY_LIVE, default=80, minimum=50,
@@ -963,6 +1206,20 @@ SETTINGS: list[SettingSpec] = [
              "message uses more tokens. Most people can leave this at 80.",
         label_zh="对话占满多少时自动摘要（%）",
         help_zh="对话占到模型能容纳内容的这个比例时，较早的消息会换成一段简短摘要，让对话能继续下去。调低：每条消息用的 token 更少，但模型更早丢失细节。调高：模型记得更多，但每条消息用的 token 更多。大多数人保持 80 即可。",
+    ),
+    SettingSpec(
+        key="context.auto_compact_token_limit", path=("context", "auto_compact_token_limit"),
+        group="Models", label="Summarize long conversations no later than (tokens)", widget="number",
+        apply=APPLY_LIVE, default=AUTO_COMPACT_TOKEN_LIMIT, minimum=0,
+        validate=_validate_auto_compact_token_limit,
+        default_from=_default_auto_compact_token_limit,
+        help="For models that can hold very long conversations, such as one million tokens: "
+             "the summary is made at this many tokens even when the percentage above is not "
+             "reached, because every message sends the whole conversation again. Models with "
+             "smaller windows follow the percentage alone. 0 turns the limit off. Once you set "
+             "the percentage yourself, it is used alone until you set a limit here too.",
+        label_zh="对话最迟到多少 token 时自动摘要",
+        help_zh="用于能容纳很长对话的模型，例如一百万 token：即使还没达到上面的比例，对话到这个 token 数时也会摘要，因为每条消息都会重新发送整个对话。窗口较小的模型只按比例。填 0 关闭这个上限。你自己设置过比例后，只按你的比例，除非你在这里也设置上限。",
     ),
     SettingSpec(
         key="models.prompt_cache_ttl", path=("models", "prompt_cache_ttl"),
@@ -982,14 +1239,27 @@ SETTINGS: list[SettingSpec] = [
         },
     ),
     SettingSpec(
+        key="models.prompt_cache_refresh", path=("models", "prompt_cache_refresh"),
+        group="Models", label="Keep the 5-minute cache while you pause", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        help="For Anthropic models, including through Amazon Bedrock. While a "
+             "conversation rests, its last request is sent again every few "
+             "minutes, for 30 minutes at most, so your next message still reads "
+             "it from the cache. This happens only when it can save at least "
+             "$0.05, and as often as your own pauses of the last 30 days make "
+             "worthwhile. Token usage lists these requests as Keeping the prompt cache.",
+        label_zh="暂停期间保持 5 分钟缓存",
+        help_zh="用于 Anthropic 模型，包括通过 Amazon Bedrock 使用时。对话暂停期间，每隔几分钟重新发送一次它的上一个请求，最长 30 分钟，这样你的下一条消息仍能从缓存读取。只在至少能省 $0.05 时才发送，次数按你最近 30 天的实际停顿决定。用量页把这些请求记为“保持提示词缓存”。",
+    ),
+    SettingSpec(
         key="usage.third_party_harnesses", path=("usage", "third_party_harnesses"),
         group="Harnesses", label="Read Claude Code, Codex and Antigravity sessions", widget="toggle",
         apply=APPLY_LIVE, default=True,
         help="Read the session files Claude Code, Codex and Antigravity keep on this computer "
              "and show their sessions, tokens, estimated cost and Codex plan quota "
-             "on the Third-Party Harnesses page. Read only; the files never leave this computer.",
+             "on the Third-Party Clients page. Read only; the files never leave this computer.",
         label_zh="读取 Claude Code、Codex 和 Antigravity 的会话",
-        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方 Harness”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
+        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方客户端”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
     ),
     # The model each harness uses outside a chat (Settings → Third-Party
     # Harnesses → Models; routes/settings/harness_models.py). "" is the
@@ -1034,8 +1304,8 @@ SETTINGS: list[SettingSpec] = [
         help="The model Codex's subagents start on and the one it writes its memories with, each "
              "left out for Codex's own; scope profile wires only `codex -p openprogram`; async turns on "
              "Codex's background compaction, at its own 65% of the window or at the share given.",
-        label_zh="Codex 子智能体与记忆模型、适用范围和后台压缩",
-        help_zh="Codex 的子智能体起始所用的模型和它写记忆所用的模型，省略则用 Codex 自己的；scope 为 profile 时只接入 `codex -p openprogram`；async 开启 Codex 的后台压缩，按它自己的 65% 窗口或给定的比例触发。",
+        label_zh="Codex 子 Agent 与记忆模型、适用范围和后台压缩",
+        help_zh="Codex 的子 Agent 起始所用的模型和它写记忆所用的模型，省略则用 Codex 自己的；scope 为 profile 时只接入 `codex -p openprogram`；async 开启 Codex 的后台压缩，按它自己的 65% 窗口或给定的比例触发。",
     ),
     SettingSpec(
         key="harnesses.claude_code.model", path=("harnesses", "claude_code", "model"),
@@ -1069,8 +1339,8 @@ SETTINGS: list[SettingSpec] = [
             k in {"opus", "sonnet", "haiku", "subagent"} and not _validate_model_ref(m) for k, m in v.items())
             else "must map opus, sonnet, haiku and subagent to provider/model refs"),
         help="The model each Claude Code tier and its subagents run on; one left out uses the Claude Code model.",
-        label_zh="Claude Code 的 Opus、Sonnet、Haiku 和子智能体模型",
-        help_zh="Claude Code 各档位及其子智能体所用的模型；省略的使用 Claude Code 模型。",
+        label_zh="Claude Code 的 Opus、Sonnet、Haiku 和子 Agent 模型",
+        help_zh="Claude Code 各档位及其子 Agent 所用的模型；省略的使用 Claude Code 模型。",
     ),
     SettingSpec(
         key="harnesses.claude_code.terminal", path=("harnesses", "claude_code", "terminal"),
@@ -1091,8 +1361,8 @@ SETTINGS: list[SettingSpec] = [
         help="Every model's window an outside agent is told is held to this many tokens at most, a model "
              "whose window isn't known included (the agent's own default for one, such as ZCode's 200000). "
              "It only lowers: a shorter window is told as it is. 0 is no cap.",
-        label_zh="告知外部智能体的最大上下文窗口（token）",
-        help_zh="告知外部智能体的每个模型窗口最多为这么多 token，窗口未知的模型也一样（按该智能体自己的默认值，例如 ZCode 的 200000）。只会降低：更短的窗口照原样告知。0 表示不设上限。",
+        label_zh="告知外部 Agent 的最大上下文窗口（token）",
+        help_zh="告知外部 Agent 的每个模型窗口最多为这么多 token，窗口未知的模型也一样（按该 Agent 自己的默认值，例如 ZCode 的 200000）。只会降低：更短的窗口照原样告知。0 表示不设上限。",
     ),
     SettingSpec(
         key="harnesses.sync_archive", path=("harnesses", "sync_archive"),
@@ -1136,14 +1406,23 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="privacy.redact_requests", path=("privacy", "redact_requests"),
         group="Models", label="Redact secrets in requests", widget="toggle",
-        apply=APPLY_LIVE, default=False,
+        apply=APPLY_LIVE, default=True,
         help="Before a request goes to the model provider, replace API keys, "
-             "tokens, passwords, private keys and email addresses with "
-             "placeholders such as [[SECRET_1]], and put the real values back "
-             "into the reply and the tool calls it makes. The provider never "
-             "sees them.",
+             "tokens, passwords and private keys with placeholders such as "
+             "[[SECRET_3f9a1c2b]], and put the real values back into the reply "
+             "and the tool calls it makes. Files and commands always get the "
+             "real values.",
         label_zh="隐去请求里的密钥",
-        help_zh="请求发给模型服务商之前，把 API key、token、密码、私钥和邮箱地址换成 [[SECRET_1]] 这样的占位符，再把真实值放回回复和它发起的工具调用里。服务商永远看不到它们。",
+        help_zh="请求发给模型服务商之前，把 API key、token、密码和私钥换成 [[SECRET_3f9a1c2b]] 这样的占位符，再把真实值放回回复和它发起的工具调用里。文件和命令得到的始终是真实值。",
+    ),
+    SettingSpec(
+        key="privacy.redact_emails", path=("privacy", "redact_emails"),
+        group="Models", label="Redact email addresses in requests", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="With secret redaction on, also replace email addresses with "
+             "placeholders such as [[EMAIL_3f9a1c2b]] and put them back the same way.",
+        label_zh="隐去请求里的邮箱地址",
+        help_zh="隐去密钥已开启时，把邮箱地址也换成 [[EMAIL_3f9a1c2b]] 这样的占位符，并以同样方式放回。",
     ),
     SettingSpec(
         key="agent.output_style", path=("agent", "output_style"),
@@ -1174,8 +1453,8 @@ SETTINGS: list[SettingSpec] = [
              "helper spawn its own helper; 0 = no limit. Only creating an "
              "agent counts, so an agent that reads a helper's result can "
              "still create the next wave.",
-        label_zh="新建智能体的最大层数",
-        help_zh="一条链最多可以创建几代新智能体。1（默认）：主智能体创建助手，助手自己完成工作，没有创建智能体的工具。2 允许助手再创建自己的助手；0 表示不限。只计算创建，读取了助手结果的智能体仍可创建下一批。",
+        label_zh="新建 Agent 的最大层数",
+        help_zh="一条链最多可以创建几代新 Agent。1（默认）：主 Agent 创建助手，助手自己完成工作，没有创建 Agent 的工具。2 允许助手再创建自己的助手；0 表示不限。只计算创建，读取了助手结果的 Agent 仍可创建下一批。",
     ),
     SettingSpec(
         key="agent.max_messages", path=("agent", "max_messages"),
@@ -1186,7 +1465,7 @@ SETTINGS: list[SettingSpec] = [
              "agent.max_sends_per_hour now bound agent-to-agent messages. "
              "0 (default) = no limit.",
         label_zh="每条链的最大消息数",
-        help_zh="较早的限制：一条协作链最多可以传递多少条消息。设置后仍然有效；智能体之间的消息现在由 agent.max_hops 和 agent.max_sends_per_hour 限制。0（默认）表示不限。",
+        help_zh="较早的限制：一条协作链最多可以传递多少条消息。设置后仍然有效；Agent 之间的消息现在由 agent.max_hops 和 agent.max_sends_per_hour 限制。0（默认）表示不限。",
     ),
     SettingSpec(
         key="agent.max_hops", path=("agent", "max_hops"),
@@ -1196,7 +1475,7 @@ SETTINGS: list[SettingSpec] = [
              "another agent with send_message (A to B to C counts 2). A "
              "reply coming back does not count. 4 (default); 0 = no limit.",
         label_zh="消息最大转发次数",
-        help_zh="一条工作链最多可以用 send_message 把消息转给其他智能体多少次（A 到 B 到 C 计为 2 次）。返回的回复不计。默认 4；0 表示不限。",
+        help_zh="一条工作链最多可以用 send_message 把消息转给其他 Agent 多少次（A 到 B 到 C 计为 2 次）。返回的回复不计。默认 4；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_sends_per_hour", path=("agent", "max_sends_per_hour"),
@@ -1204,8 +1483,8 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=20, validate=_validate_limit,
         help="How many messages one conversation may send to other agents "
              "with send_message in an hour. 20 (default); 0 = no limit.",
-        label_zh="每个智能体每小时最多消息数",
-        help_zh="一个对话每小时最多用 send_message 向其他智能体发送多少条消息。默认 20；0 表示不限。",
+        label_zh="每个 Agent 每小时最多消息数",
+        help_zh="一个对话每小时最多用 send_message 向其他 Agent 发送多少条消息。默认 20；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_running_agents", path=("agent", "max_running_agents"),
@@ -1216,8 +1495,8 @@ SETTINGS: list[SettingSpec] = [
              "worker pool (OPENPROGRAM_JOB_WORKERS, 8 by default) still "
              "bounds all conversations together. 6 (default); 0 = only the "
              "pool bounds it.",
-        label_zh="每个对话同时运行的智能体数",
-        help_zh="一个对话同时运行多少个助手智能体；其余排队，等其他完成后再开始。所有对话合计仍受工作池限制（OPENPROGRAM_JOB_WORKERS，默认 8）。默认 6；0 表示只受工作池限制。",
+        label_zh="每个对话同时运行的 Agent 数",
+        help_zh="一个对话同时运行多少个助手 Agent；其余排队，等其他完成后再开始。所有对话合计仍受工作池限制（OPENPROGRAM_JOB_WORKERS，默认 8）。默认 6；0 表示只受工作池限制。",
     ),
     SettingSpec(
         key="agent.max_tree_usd", path=("agent", "max_tree_usd"),
@@ -1239,7 +1518,7 @@ SETTINGS: list[SettingSpec] = [
              "marked stalled and the conversation that started it is told; it "
              "keeps running. 10 (default); 0 = never.",
         label_zh="判定停滞的时间（分钟）",
-        help_zh="助手智能体这么久没有模型或工具活动时，会被标为停滞并告知启动它的对话；它会继续运行。默认 10；0 表示从不。",
+        help_zh="助手 Agent 这么久没有模型或工具活动时，会被标为停滞并告知启动它的对话；它会继续运行。默认 10；0 表示从不。",
     ),
     SettingSpec(
         key="agent.max_agent_hours", path=("agent", "max_agent_hours"),
@@ -1248,7 +1527,7 @@ SETTINGS: list[SettingSpec] = [
         help="A helper agent still running after this many hours is stopped "
              "and reported as timed out. 2 (default); 0 = no limit.",
         label_zh="助手最长运行时间（小时）",
-        help_zh="助手智能体运行超过这么多小时会被停止，并报告为超时。默认 2；0 表示不限。",
+        help_zh="助手 Agent 运行超过这么多小时会被停止，并报告为超时。默认 2；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_spawn_fanout", path=("agent", "max_spawn_fanout"),
@@ -1260,8 +1539,8 @@ SETTINGS: list[SettingSpec] = [
              "the task pool still bounds how many run at once. A spawn past "
              "the limit is refused and points the agent at the ones it "
              "already has.",
-        label_zh="单个回合最多创建的智能体数",
-        help_zh="一个回合最多可以创建多少个智能体，按（会话，回合）计算。链的限制管的是深度和距离，不是一个回合同时展开多少。0（默认）表示不限；任务池仍限制同时运行的数量。超出时创建会被拒绝，并提示智能体使用已有的那些。",
+        label_zh="单个回合最多创建的 Agent 数",
+        help_zh="一个回合最多可以创建多少个 Agent，按（会话，回合）计算。链的限制管的是深度和距离，不是一个回合同时展开多少。0（默认）表示不限；任务池仍限制同时运行的数量。超出时创建会被拒绝，并提示 Agent 使用已有的那些。",
     ),
     *[
         SettingSpec(
@@ -1291,23 +1570,32 @@ SETTINGS: list[SettingSpec] = [
     ],
     SettingSpec(
         key="hooks", path=("hooks",), group="Hooks",
-        label="Event hook commands", widget="json",
-        apply=APPLY_NEXT_START, default={},
+        label="Event hook commands", widget="json", label_zh="事件钩子命令",
+        apply=APPLY_LIVE, default={},
         validate=_validate_hooks,
         help='Shell commands subscribed to bus events, as {"<event>": '
              '[{"command": "...", "timeout": 60}]}. An entry may add '
+             '"matcher": "Bash|Edit" to run for these tools only, '
              '"shell": "bash" (the default) or "powershell", or "args": '
-             '[...] to run the command directly without a shell. The event arrives as '
+             '[...] to run the command directly without a shell, "if": "Bash(git *)" '
+             'to narrow it to the calls a permission rule names, or "enabled": false '
+             "to keep it without running it. The event arrives as "
              "JSON on the command's stdin. Gate events (tool.before, "
-             "turn.stop) follow the Claude Code hooks exit-code protocol: "
+             "tool.finished, turn.before, turn.stop) follow the Claude Code hooks "
+             "exit-code protocol: "
              "exit 0 allows, exit 2 denies with stderr as the reason, any "
              "other exit code is ignored (fail-open). Notify events "
              "(turn.start, turn.end, session.start, goal.update) run the "
              "command in the background and ignore the exit code. Timeout "
-             "defaults to 60 seconds per command. Read once at worker "
-             "start — restart to apply.",
-        label_zh="事件钩子命令",
-        help_zh="订阅总线事件的 shell 命令，格式为 {\"<event>\": [{\"command\": \"...\", \"timeout\": 60}]}。每项可加 \"shell\": \"bash\"（默认）或 \"powershell\"，或用 \"args\": [...] 不经 shell 直接运行。事件以 JSON 从命令的标准输入传入。把关事件（tool.before、turn.stop）遵循 Claude Code 钩子的退出码约定：0 允许，2 拒绝并以标准错误为理由，其他退出码忽略（放行）。通知事件（turn.start、turn.end、session.start、goal.update）在后台运行命令并忽略退出码。每条命令默认超时 60 秒。只在 Worker 启动时读取，重启后生效。",
+             "defaults to 60 seconds per command. A change applies within "
+             "seconds.",
+        help_zh='订阅事件的 Shell 命令，写作 {"<事件>": [{"command": "...", "timeout": 60}]}。'
+                '每项可以加上 "matcher": "Bash|Edit"（只对这些工具运行）、"shell": "bash"（默认）或 "powershell"，'
+                '用 "args": [...] 不经 shell 直接运行，用 "if": "Bash(git *)" 限定为权限规则所指的调用，'
+                '或用 "enabled": false 保留但不运行。事件以 JSON 从命令的标准输入传入。'
+                "可拦截的事件（tool.before、tool.finished、turn.before、turn.stop）按退出码决定：0 放行；2 拒绝，标准错误的内容作为理由；"
+                "其他退出码不影响执行。其余事件（turn.start、turn.end、session.start、goal.update）在后台运行命令，"
+                "不看退出码。每条命令默认最长 60 秒。修改在几秒内生效。",
     ),
     SettingSpec(
         key="tools.default_permission_mode", path=("tools", "default_permission_mode"),
@@ -1342,22 +1630,37 @@ SETTINGS: list[SettingSpec] = [
         },
     ),
     SettingSpec(
+        key="tools.review_new_folders", path=("tools", "review_new_folders"),
+        group="Security", label="Review the files of new folders", widget="toggle", apply=APPLY_LIVE,
+        label_zh="查看新文件夹中的文件", default=True,
+        help="A folder opened for the first time can bring files that instruct the agent or run something: "
+             "AGENTS.md, slash commands, agents, and the settings, hooks and MCP servers of an outside agent. "
+             "They stay off until you have seen the list and agreed, and a changed file asks again. "
+             "Off: they take effect at once in every folder, except its skills, slash commands and agents, "
+             "which wait until you trust them.",
+        help_zh="首次打开的文件夹可能带有给 Agent 下指令或会运行程序的文件：AGENTS.md、斜杠命令、Agent，"
+                "以及外部 Agent 的设置、hook 和 MCP 服务器。你查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
+                "关闭后，它们在任何文件夹中都立即生效；但技能、斜杠命令和 Agent 仍要等你信任之后才生效。",
+    ),
+    SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
         label="Sandbox mode", widget="enum", apply=APPLY_LIVE,
         label_zh="沙箱模式",
-        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2 或 Job Object）；`workspace-write` 强制启用系统原生沙箱；`danger-full-access` 以完整用户权限运行命令。实时生效。",
+        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2）；`workspace-write` 强制启用系统原生沙箱，没有 WSL2 的 Windows 上只限制写入（工作目录和一个临时文件夹），不限制读取和网络；`danger-full-access` 以完整用户权限运行命令。实时生效。",
         default=sandbox_settings.MODE_OFF, choices=lambda: list(sandbox_settings.MODES),
         help="`off` (the default) runs local commands without a sandbox unless a "
              "conversation turns Sandbox on in its composer menu. "
              "`auto` confines local commands in every conversation when an "
              "OS sandbox backend is available (macOS sandbox-exec, Linux "
-             "bubblewrap or kernel Landlock fallback, Windows WSL2 bubblewrap "
-             "or native Job Object) and stays usable otherwise. "
+             "bubblewrap or kernel Landlock fallback, Windows WSL2 bubblewrap) "
+             "and stays usable otherwise. "
              "`danger-full-access` runs local model-driven commands with "
              "your full user authority. "
              "`workspace-write` enforces the host-native sandbox, restricts writes "
              "to the working directory and configured roots, blocks the paths "
-             "listed under Blocked read paths, and disables network. Read per "
+             "listed under Blocked read paths, and disables network. On Windows "
+             "without WSL2 it limits writing only: to the working directory, "
+             "configured roots and a temporary folder. Read per "
              "command, so a change applies to the next command everywhere "
              "— including background threads and spawned subprocesses.",
         choice_labels={
@@ -1471,17 +1774,14 @@ SETTINGS: list[SettingSpec] = [
         group="Sandbox", label="When the sandbox cannot run", widget="enum",
         label_zh="沙箱不可用时的策略",
         help_zh="当开启沙箱但当前平台缺少隔离后端时的处理方式：`refuse` 拒绝执行命令并说明原因；`warn` 降级为无沙箱运行并记录警告。",
-        apply=APPLY_LIVE, default="warn" if sys.platform == "win32" else "refuse",
+        apply=APPLY_LIVE, default="refuse",
         choices=lambda: list(sandbox_settings.UNAVAILABLE_POLICY),
         help="What happens when the mode is on but the platform backend is "
              "missing or cannot create its required isolation. `refuse` "
              "fails the command and says why. `warn` "
              "runs it unsandboxed and logs a warning — convenient, and "
              "the reason a security setting can end up doing nothing "
-             "without anyone noticing. The default is `refuse`, except on "
-             "Windows, where the sandbox needs WSL2 that most machines do "
-             "not have: there it is `warn`, and the Sandbox switch and "
-             "`openprogram doctor` say the sandbox needs WSL2.",
+             "without anyone noticing. The default is `refuse`.",
         choice_labels={
             "refuse": ("Refuse the command", "拒绝执行"),
             "warn": ("Run it and warn", "执行并警告"),
@@ -1579,6 +1879,41 @@ SETTINGS: list[SettingSpec] = [
         help_zh="默认关闭。开启：TUI 和网页输入框按 Vim 方式编辑，起始为 INSERT 模式；Esc 切换到 NORMAL 模式，输入框上显示 NORMAL/INSERT。/vim 可开关。",
     ),
     SettingSpec(
+        key="interface.language", path=("interface", "language"), group="Interface",
+        label="Language of the command line and terminal", widget="enum", apply=APPLY_LIVE,
+        default="auto", choices=lambda: ["auto", "en", "zh"],
+        choice_labels={"auto": ("Automatic", "自动"), "en": ("English", "English"), "zh": ("中文", "中文")},
+        help="Of the command line, the terminal interface, and chat channels where a message does not tell its "
+             "language. Automatic follows this computer. The web page and the phone App have their own choice.",
+        label_zh="命令行和终端界面的语言",
+        help_zh="用于命令行、终端界面，以及无法从消息判断语言的聊天渠道。自动：跟随这台电脑的语言。"
+                "网页和手机 App 各有自己的语言选项。",
+    ),
+    SettingSpec(
+        key="interface.view", path=("interface", "view"), group="Interface",
+        label="View", widget="enum", apply=APPLY_LIVE,
+        default="full", choices=lambda: ["full", "simple"],
+        choice_labels={"full": ("Full", "完整"), "simple": ("Simple", "简洁")},
+        help="Simple: steps are told in ordinary words, and branches, diffs, tool details, "
+             "worktrees, terminals and technical controls are left out. Full: everything is shown. "
+             "Holds in the web page, the desktop App, on the phone and in the terminal; the Agent works "
+             "the same way in both. /simple-view switches.",
+        label_zh="视图",
+        help_zh="简洁：用平常的话说明每一步，不显示分支、差异、工具细节、worktree、终端和技术性控件。完整：全部显示。"
+                "对网页、桌面 App、手机和终端界面都有效；Agent 的工作方式在两种视图里相同。/simple-view 可以切换。",
+    ),
+    SettingSpec(
+        key="interface.hide_personal", path=("interface", "hide_personal"), group="Interface",
+        label="Hide personal information on screen", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        help="For sharing your screen: covers your name and picture, e-mail addresses, account "
+             "labels and computer names in every open window. Nothing is changed or deleted, and text you copy "
+             "stays complete. Web pages in browser tabs and pictures are not covered. /hide-personal switches.",
+        label_zh="在屏幕上隐藏个人信息",
+        help_zh="用于共享屏幕：在所有打开的窗口里遮住你的姓名和头像、邮箱地址、账号标签和电脑名称。"
+                "不会更改或删除任何内容，复制的文字仍然完整。浏览器标签页里的网页和图片不会被遮住。/hide-personal 可以切换。",
+    ),
+    SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",
         label="Update channel", widget="enum", apply=APPLY_LIVE,
         default="stable", choices=_update_channels,
@@ -1598,6 +1933,8 @@ _BY_KEY = {s.key: s for s in SETTINGS}
 # The groups in Chinese, those of the dynamic rows of ``get_settings`` too.
 GROUPS_ZH = {
     "Execution": "执行",
+    "Storage": "存储",
+    "Backup": "备份",
     "Ports": "端口与访问",
     "Projects": "项目",
     "Sessions": "会话",
@@ -1607,16 +1944,20 @@ GROUPS_ZH = {
     "Computer use": "电脑操作",
     "Search": "搜索",
     "Memory": "记忆",
+    "Knowledge": "知识库",
+    "Documents": "文档",
+    "Research": "深度研究",
     "Recordings": "录制",
     "Models": "模型",
     "Harnesses": "第三方客户端",
     "Harness Models": "第三方客户端的模型",
-    "Agent": "智能体",
-    "Agent resources": "智能体资源",
+    "Agent": "Agent",
+    "Agent resources": "Agent 资源",
     "Hooks": "钩子",
     "Sandbox": "沙箱",
     "Telemetry": "遥测",
     "Editor": "编辑器",
+    "Interface": "界面",
     "Updates": "更新",
     "Providers": "模型服务商",
     "Tools": "工具",
@@ -1676,7 +2017,7 @@ def get_settings(
     for s in SETTINGS:
         if key_prefix is not None and not s.key.startswith(key_prefix):
             continue
-        raw = _get_at(cfg, s.path, s.default)
+        raw = _get_at(cfg, s.path, s.default_from(cfg) if s.default_from else s.default)
         row: dict = {
             "key": s.key,
             "group": s.group,
@@ -1769,16 +2110,53 @@ def setting_value(key: str) -> Any:
     """One setting's stored value, or its default when none is stored or
     the stored one is not valid for it (a hand-edited config)."""
     spec = _BY_KEY[key]
-    raw = _get_at(user_config.read_config(), spec.path, spec.default)
+    cfg = user_config.read_config()
+    default = spec.default_from(cfg) if spec.default_from else spec.default
+    raw = _get_at(cfg, spec.path, default)
     try:
         value = _coerce(spec.widget, raw)
     except (TypeError, ValueError):
-        return spec.default
+        return default
     if spec.validate is not None and spec.validate(value):
-        return spec.default
+        return default
     if spec.widget == "enum" and spec.choices is not None and value not in spec.choices():
-        return spec.default
+        return default
     return value
+
+
+def setting_default(key: str) -> Any:
+    """The setting's value while the user's config holds none."""
+    spec = _BY_KEY[key]
+    return spec.default_from(user_config.read_config()) if spec.default_from else spec.default
+
+
+def forget_setting(key: str) -> None:
+    """Remove the setting's stored value; its default holds again."""
+    path = _BY_KEY[key].path
+
+    def remove(cfg: dict) -> None:
+        node: Any = cfg
+        for part in path[:-1]:
+            node = node.get(part)
+            if not isinstance(node, dict):
+                return
+        node.pop(path[-1], None)
+
+    user_config.update_config(remove)
+
+
+def setting_is_stored(key: str) -> bool:
+    """Whether the user's config holds a value for the setting."""
+    return _get_at(user_config.read_config(), _BY_KEY[key].path, None) is not None
+
+
+def auto_compact_tokens(window: int) -> int:
+    """Where automatic compaction runs in a ``window``-token context, the
+    reply's reserve counted in: at ``context.auto_compact_percent`` of it, or
+    at ``context.auto_compact_token_limit`` where that is less."""
+    share = window * int(setting_value("context.auto_compact_percent")) // 100
+    limit = int(setting_value("context.auto_compact_token_limit") or 0)
+    return min(share, limit) if limit else share
 
 
 def set_setting(key: str, value: Any) -> dict:

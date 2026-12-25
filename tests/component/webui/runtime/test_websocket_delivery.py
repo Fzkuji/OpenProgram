@@ -8,9 +8,12 @@ from starlette.websockets import WebSocketDisconnect
 
 from openprogram.interfaces.server import server, ws_delivery
 from openprogram.interfaces.server.ws_delivery import MAX_QUEUE_FRAMES, QueuedWebSocket
+from tests.support.owner_client import OWNER_SCOPE
 
 
 class _SlowWebSocket:
+    scope = OWNER_SCOPE
+
     def __init__(self) -> None:
         self.accepted = asyncio.Event()
         self.blocked = asyncio.Event()

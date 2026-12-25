@@ -7,6 +7,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+#: Starts the command in its arguments in this console and presses Ctrl+C there once it said READY.
+#: Windows has no signal for one process: Ctrl+C reaches every process of a console, and the console here
+#: is one without a window that only the two processes share.
+_PRESS_CTRL_C = """
+import ctypes, signal, subprocess, sys
+signal.signal(signal.SIGINT, lambda *_: None)
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+child = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, text=True)
+print(child.stdout.readline(), end="", flush=True)
+assert ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+sys.exit(child.wait())
+"""
+
 
 def _run_python(code: str, *, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
@@ -90,17 +103,22 @@ def test_cli_sigint_triggers_check_cancelled_clean_exit(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    command = [sys.executable, str(script), "spin"]
+    if sys.platform == "win32":
+        command = [sys.executable, "-c", _PRESS_CTRL_C, *command]
     proc = subprocess.Popen(
-        [sys.executable, str(script), "spin"],
+        command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         ready = proc.stdout.readline().strip() if proc.stdout else ""
         assert ready == "READY"
-        proc.send_signal(signal.SIGINT)
-        _, stderr = proc.communicate(timeout=5)
+        if sys.platform != "win32":
+            proc.send_signal(signal.SIGINT)
+        _, stderr = proc.communicate(timeout=20 if sys.platform == "win32" else 5)
     finally:
         if proc.poll() is None:
             proc.kill()

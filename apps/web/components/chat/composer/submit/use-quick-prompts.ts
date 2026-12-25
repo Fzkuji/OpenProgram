@@ -3,16 +3,18 @@
 /**
  * Prompts that arrive for this composer's chat from outside it (the Quick
  * Entry window, lib/chat/composer-inbox.ts). An auto-send prompt is sent
- * with its own text only, one after another; the draft, attachments and
+ * with its own text and pictures only, one after another; the draft, attachments and
  * recording in the composer stay. Any other prompt is added to the draft, and
  * so is one that could not be sent (no enabled model). While a function form
  * covers the composer they wait in the inbox.
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 
-import { onComposerPrompts, takeComposerPrompt } from "@/lib/chat/composer-inbox";
+import { addToDraft } from "@/lib/chat/add-to-draft";
+import { onComposerPrompts, queueComposerFiles, takeComposerPrompt } from "@/lib/chat/composer-inbox";
 import { isDraftSession } from "@/lib/tabs/center-tabs-store";
-import { addToDraft, type RunningSendMode, type SubmitPayload } from "./use-chat-submit";
+import { readImageFile } from "../attach/image/image-attach";
+import type { RunningSendMode, SubmitPayload } from "./use-chat-submit";
 
 export function useQuickPrompts({ activeChatKey, owner, blocked, submit, textareaRef }: {
   activeChatKey: string | null;
@@ -31,8 +33,10 @@ export function useQuickPrompts({ activeChatKey, owner, blocked, submit, textare
     if (sending.current || blocked) return;
     const prompt = takeComposerPrompt(activeChatKey, !activeChatKey || isDraftSession(activeChatKey));
     if (!prompt) return;
+    const files = prompt.files ?? [];
     const toDraft = () => {
       addToDraft(owner, prompt.text);
+      queueComposerFiles(activeChatKey, files);
       requestAnimationFrame(() => textareaRef.current?.focus());
     };
     const next = () => setTurn((n) => n + 1);
@@ -42,7 +46,11 @@ export function useQuickPrompts({ activeChatKey, owner, blocked, submit, textare
       return;
     }
     sending.current = true;
-    void submit("steer", { text: prompt.text })
+    const own = async (): Promise<SubmitPayload> => files.length
+      ? { text: prompt.text, images: await Promise.all(files.map((file) => readImageFile(file, file.name))) }
+      : { text: prompt.text };
+    void own()
+      .then((payload) => submit("steer", payload))
       .catch(() => false)
       .then((sent) => {
         if (!sent) toDraft();

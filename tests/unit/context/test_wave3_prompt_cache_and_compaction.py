@@ -139,6 +139,11 @@ def test_request_compactor_step4_updates_checkpoint_after_multimsg_prefix(monkey
     # using pre-replacement `stop` (>= prev_replacement_len) rather than post-replacement cut_idx=1.
     from openprogram.models.providers.types import ImageContent
 
+    async def no_summary(*_args, **_kwargs):
+        raise RuntimeError("the model for the summary cannot be reached")
+
+    # With the providers loaded the request would go out, and a computer that cannot be reached is asked for minutes.
+    monkeypatch.setattr("openprogram.runtime.context.compaction.bounded_summary.summarize_text", no_summary)
     model = Model(
         id="compact-step4", name="fixture", api="openai-completions", provider="openai",
         base_url="https://example.invalid", context_window=900, max_tokens=200,

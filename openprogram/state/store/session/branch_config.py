@@ -12,6 +12,8 @@ BRANCH_CONFIG_FIELDS = (
     # its agent-like choice (a Codex profile or personality), and the
     # OpenProgram model and effort the branch goes back to when switched back.
     "harness", "harness_agent", "harness_return",
+    # The knowledge collections the branch searches, by id (None: those of its project and Agent).
+    "knowledge",
 )
 BRANCH_UNSET = object()
 
@@ -128,6 +130,24 @@ def reserve_task_branch(meta: dict, session_id: str, *, task_id: str, msg_id: st
     refs[branch_id] = {**ref, "head_id": msg_id, "config": config, "status": "active"}
     meta["branch_refs"] = refs
     return branch_id
+
+
+def open_side_branch(meta: dict, branch_id: str, *, head: str, parent_branch_id: str | None,
+                     changes: dict, label=None) -> None:
+    """Record a new branch beside the selected one, which ends at ``head``.
+
+    It starts with the settings its parent branch has now and ``changes``,
+    as a fork does; the selected branch and its settings stay as they are.
+    """
+    refs = deepcopy(meta.get("branch_refs") or {})
+    parent = refs.get(parent_branch_id) if parent_branch_id else None
+    config = snapshot(parent["config"] if isinstance(parent, dict) and isinstance(parent.get("config"), dict) else meta)
+    config.update(deepcopy(changes))
+    refs[branch_id] = {"branch_id": branch_id, "head_id": head, "config": config, "status": "active",
+                       **({"parent_branch_id": parent_branch_id} if parent_branch_id else {})}
+    meta["branch_refs"] = refs
+    if label:
+        meta["branches"] = {**(meta.get("branches") or {}), head: _as_record(label)}
 
 
 def reserved_branch(meta: dict, msg_id: str | None) -> str | None:

@@ -131,6 +131,8 @@ def export_session_to_mesh(
         return {"session_id": sid, "exported": 0, "skipped_remote_owner": True}
 
     meta = ss.get_session(sid)
+    if (meta or {}).get("private"):
+        return {"session_id": sid, "exported": 0}
     msgs = ss.get_messages(sid, limit=max(1, int(max_messages)))
     if meta is None and not msgs:
         return {"session_id": sid, "exported": 0}

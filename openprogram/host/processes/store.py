@@ -11,6 +11,8 @@ import threading
 import time
 import uuid
 
+from openprogram.host._platform.processes import process_identity
+
 from .output import (
     HEAD_BYTES, TAIL_BYTES, TRIM_STEP_BYTES, Increment, assemble, increment, is_open, pieces, redrawn_from,
 )
@@ -29,25 +31,6 @@ PUBLIC_FIELDS = (
     "status", "started_at", "ended_at", "pid", "exit_code", "backend_id", "truncated",
     "tty", "background", "title",
 )
-
-
-def process_identity(pid: int | None) -> str | None:
-    """Read birth identity only; recorded PIDs are never used to send signals.
-
-    Compare it with ``host._platform.processes.same_start``: records written
-    by earlier versions hold the text ``ps`` printed instead.
-    """
-    if not pid:
-        return None
-    from openprogram.host._platform.processes import process_start_token
-    token = process_start_token(pid)
-    if token and sys.platform.startswith("linux"):
-        # Linux counts from the computer's start, and a record outlives that.
-        try:
-            return f"{token}:{Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()}"
-        except OSError:
-            pass
-    return token
 
 
 def _use_wal(db: sqlite3.Connection) -> None:
@@ -199,6 +182,11 @@ class ProcessStore:
             os.chmod(self.path, 0o600)
         _SCHEMA_READY[str(self.path)] = (made.st_ino, made.st_dev)
 
+    def _overwrite_deleted(self, db) -> None:
+        """A removed record leaves neither its row nor its bytes: it holds a command and its output."""
+        if self._rel is None:
+            db.execute("PRAGMA secure_delete=ON")
+
     def _begin_immediate(self, db) -> None:
         if self._rel is None:
             db.execute("BEGIN IMMEDIATE")
@@ -305,7 +293,9 @@ class ProcessStore:
                       detached=0,
                       # The supervisor's doorbell (``channel.py``); private,
                       # never in ``public_record``.
-                      notify_port=None, notify_token=None)
+                      notify_port=None, notify_token=None,
+                      # Whether the supervisor types a private value (``channel.type_private``).
+                      private_input=False)
         with self.connect() as db:
             db.execute("INSERT INTO processes(id,session_id,execution_id,record) VALUES(?,?,?,?)",
                        (record["id"], session_id, execution_id, json.dumps(record)))
@@ -608,6 +598,7 @@ class ProcessStore:
         ended_expr = self._json_num("ended_at")
         lost_expr = self._json_num("lost_at")
         with self.connect() as db:
+            self._overwrite_deleted(db)
             self._begin_immediate(db)
             ids = [row[0] for row in db.execute(
                 f"SELECT id FROM processes WHERE"
@@ -622,6 +613,7 @@ class ProcessStore:
 
     def remove(self, process_id):
         with self.connect() as db:
+            self._overwrite_deleted(db)
             self._begin_immediate(db)
             row = db.execute("SELECT record FROM processes WHERE id=?", (process_id,)).fetchone()
             if row and json.loads(row[0])["status"] in ACTIVE:
@@ -637,5 +629,9 @@ def public_record(record):
     return {**{key: record.get(key) for key in PUBLIC_FIELDS},
             "can_stop": record["status"] in LIVE,
             "display": command_display(record.get("command") or ""),
+            # The page a web preview serves (host/web_preview.py), once its server answers.
+            "page": (record.get("preview") or {}).get("url") or None,
             "progress": public(record.get("progress")),
+            # The images of a tool call's result, as files of the conversation.
+            "images": [{"path": image["path"], "mime": image["mime"]} for image in record.get("images") or ()],
             "last_line": record.get("last_line")}

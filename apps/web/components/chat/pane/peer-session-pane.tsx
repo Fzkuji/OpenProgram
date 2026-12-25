@@ -41,6 +41,7 @@ import { DecisionOutputs } from "../messages/runtime/decision-output";
 import { SystemAccessWaits } from "../messages/runtime/system-access-waits";
 import { AgentBranchBanner } from "../messages/cards/agent-branch-banner";
 import { BranchedFromBanner } from "../messages/cards/branched-from-banner";
+import { ContinuedBanner } from "../messages/cards/continued-banner";
 import { WorktreeBranchMarker } from "../messages/cards/worktree-branch-marker";
 import { BotStatus, BotTyping } from "../messages/bubbles/bot-message";
 import { OperationStatusIndicator, PendingReplyIndicator, TranscriptSkeleton } from "../messages/list/rows/list-states";
@@ -243,6 +244,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
         >
           <SelectionQuote key={`quote-${sessionId}`} sessionId={sessionId} />
           <BranchedFromBanner sessionId={sessionId} />
+          <ContinuedBanner sessionId={sessionId} />
           <AgentBranchBanner sessionId={sessionId} />
           <WorktreeBranchMarker sessionId={sessionId} />
           {ids.length > 0 ? (

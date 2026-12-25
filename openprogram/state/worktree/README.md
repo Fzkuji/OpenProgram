@@ -25,11 +25,18 @@ repositories. See ``docs/design/runtime/agent-worktree.md`` Part 1 D4.
 
 - **`context.py`** — ``_current_worktree_path`` ContextVar
 - **`folder_git.py`** — Per-folder Git state for the composer's git pills
+- **`git_hosts.py`** — Which service hosts the repository of a folder, and the GitLab servers it can be
+- **`github_problems.py`** — What a refusal of ``gh`` or of a push to GitHub means
+- **`gitlab_api.py`** — Requests to the API of the GitLab server a folder's repository is on
 - **`include_sync.py`** — ``.worktreeinclude``
 - **`manager.py`** — WorktreeManager
+- **`merge_requests.py`** — The merge requests of a folder's GitLab project, in the form of :mod:`.pull_requests`
 - **`merge_train.py`** — Multi-worktree merge train: overlap matrix, isolated integration worktree, and 3-way conflict extraction
 - **`path_resolve.py`** — Path resolution helper for worktree-aware tools
-- **`pull_request_reference.py`** — Resolve a PR reference (``123`` / ``#123`` / a GitHub PR URL) into a
+- **`problem_words.py`** — A refusal of Git, GitHub or a GitLab server for a person, by its code
+- **`pull_request_reference.py`** — Resolve a PR reference (``123`` / ``#123`` / ``!123`` / the address of a
+- **`pull_requests.py`** — The pull requests of a folder's GitHub repository, read and changed with ``gh``
+- **`results.py`** — What Git ignores in a worktree that is about to be removed, such as the results of an experiment
 - **`store.py`** — Worktree persistence
 - **`types.py`** — Worktree entity + state machine
 

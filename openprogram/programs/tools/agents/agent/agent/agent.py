@@ -40,6 +40,7 @@ from collections import OrderedDict
 
 from openprogram.host._platform.process_ownership import run_with_deadline
 from openprogram.programs._host.runtime import ToolReturn, function
+from openprogram.runtime.harnesses.acp.agents import BUILT_IN as _ACP_AGENTS
 from openprogram.runtime.permissions import refusal
 from openprogram.runtime.jobs.chain_budgets import (
     delegation_budget_left as _delegation_budget_left,
@@ -243,6 +244,9 @@ def _isolated_worktree(session_id: str, label: str, job_id: str):
         )
     except WorktreeError as exc:
         return None, f"[agent error] {exc}"
+    # The sub-agent's prompt says that it runs (``project_commands.standing_note``).
+    from openprogram.host.project_commands import prepare_new
+    prepare_new(wt.worktree_path)
     return wt, None
 
 
@@ -306,8 +310,9 @@ def _resolve_agent(ref: str, parent_agent: str | None) -> tuple[str, object, str
     return spec.id, spec, None
 
 
-#: Outside agents a helper or standalone session can run on: all 7 supported
-#: external harnesses (`runtime/harnesses/`). A saved Agent of the same name wins.
+#: Outside agents a helper or standalone session can run on: the supported external
+#: harnesses (`runtime/harnesses/`; the general ACP engine's are added below).
+#: A saved Agent of the same name wins.
 OUTSIDE_HELPERS = {
     "codex": (("codex", "codex cli", "codex-harness"), "codex-harness/default"),
     "claude-code": (("claude-code", "claude code", "claude_code", "claude", "claude-code-harness"), "claude-code-harness/default"),
@@ -355,6 +360,22 @@ OUTSIDE_INSTALL_HINT = {
     "deepseek-harness": "Install `deepseek-harness` and configure it before delegating to it.",
     "hermes": "Install `hermes` CLI and configure a provider before delegating to it.",
 }
+for _agent in _ACP_AGENTS.values():
+    OUTSIDE_HELPERS[_agent.id] = ((_agent.id, *_agent.aliases, _agent.provider), f"{_agent.provider}/default")
+    OUTSIDE_LABELS[_agent.id] = _agent.label
+    OUTSIDE_ABOUT[_agent.id] = (f"{_agent.label} on this computer with the person's own setup: runs a "
+                                "self-contained task or standalone session in the target folder")
+    OUTSIDE_INSTALL_HINT[_agent.id] = _agent.install
+
+
+def _added_agents() -> dict:
+    """The ACP agents the person added, as the config has them now, by harness id."""
+    try:
+        from openprogram.runtime.harnesses.acp.agents import custom_agents
+        return custom_agents()
+    except Exception:  # noqa: BLE001 - an unreadable config offers none
+        _log.debug("added ACP agents not read", exc_info=True)
+        return {}
 
 
 def _outside_installed(name: str, *, quick: bool = False) -> bool:
@@ -379,6 +400,13 @@ def _outside_installed(name: str, *, quick: bool = False) -> bool:
     if name == "hermes":
         from openprogram.runtime.harnesses.hermes import client
         return client.binary_path() is not None
+    if name in _ACP_AGENTS:
+        from openprogram.runtime.harnesses.acp import client
+        return client.binary_path(_ACP_AGENTS[name]) is not None
+    added = _added_agents().get(name)
+    if added is not None:
+        from openprogram.runtime.harnesses.acp import client
+        return client.binary_path(added) is not None
     return False
 
 
@@ -387,24 +415,63 @@ def outside_helper(ref: str) -> str | None:
     and no saved Agent; an ``[agent error]`` when that agent is not installed; else None."""
     folded = " ".join((ref or "").split()).casefold()
     match = next((name for name, (names, _) in OUTSIDE_HELPERS.items() if folded in names), None)
+    added = None
     if match is None:
-        return None
+        from openprogram.runtime.harnesses.acp.agents import CUSTOM_PREFIX, named, sync
+        sync()
+        added = named(ref)
+        if added is None or not added.id.startswith(CUSTOM_PREFIX):
+            return None
+        match = added.id
     try:
         from openprogram.runtime.agent_registry import delegation
         if delegation.find(ref):
             return None
     except Exception:  # noqa: BLE001 - no registry: the outside agent is meant
         _log.debug("saved Agents not read for %r", ref, exc_info=True)
+    label = added.label if added else OUTSIDE_LABELS.get(match, match)
+    from openprogram.runtime.harnesses import machine as machines
+    try:
+        machine = _project_machine()
+        if machine is not None:
+            machines.binary(machine, match, label)  # says what is missing there
+            return f"{added.provider}/default" if added else OUTSIDE_HELPERS[match][1]
+    except machines.MachineAgentError as exc:
+        return f"[agent error] {exc} Until then, pick another agent or do the work yourself."
     if not _outside_installed(match):
-        label = OUTSIDE_LABELS.get(match, match)
-        hint = OUTSIDE_INSTALL_HINT.get(match, f"Install {label} first.")
+        hint = (f"Its command `{added.command}` was not found; it is set in Settings, Third-Party Clients." if added
+                else OUTSIDE_INSTALL_HINT.get(match, f"Install {label} first."))
         return (f"[agent error] {label} is not installed on this computer. {hint} "
                 "Until then, pick another agent or do the work yourself.")
-    return OUTSIDE_HELPERS[match][1]
+    return f"{added.provider}/default" if added else OUTSIDE_HELPERS[match][1]
+
+
+def _project_machine() -> Any:
+    """The WSL distribution or SSH host of the calling conversation's project, where an outside
+    helper runs; None for this computer."""
+    from openprogram.runtime.execution.run_control.binding import _current_session_id
+    from openprogram.runtime.harnesses.machine import of_session
+    from openprogram.state.store import _store
+    session_id = _current_session_id.get(None) or getattr(_store.get(), "session_id", None)
+    return of_session(session_id) if session_id else None
 
 
 def outside_roster() -> list[tuple[str, str, str]]:
-    """``(id, name, description)`` of the outside agents installed here, for the roster."""
+    """``(id, name, description)`` of the outside agents installed where the conversation's project
+    is, for the roster. Another machine is not asked: what was found there before is listed."""
+    from openprogram.runtime.harnesses.machine import MachineAgentError, listed_there
+    try:
+        machine = _project_machine()
+    except MachineAgentError:
+        return []
+    if machine is not None:
+        there = f"on {machine.name}, where the project is"
+        agents = [(name, OUTSIDE_LABELS.get(name, name), OUTSIDE_ABOUT[name].replace("on this computer", there))
+                  for name in OUTSIDE_HELPERS]
+        agents += [(agent.id, agent.label, f"{agent.label}, an ACP agent the person added, {there}: runs a self-contained "
+                                           "task or standalone session in the target folder")
+                   for agent in _added_agents().values()]
+        return [row for row in agents if listed_there(machine, row[0])]
     rows = []
     for name in OUTSIDE_HELPERS:
         try:
@@ -412,6 +479,11 @@ def outside_roster() -> list[tuple[str, str, str]]:
                 rows.append((name, OUTSIDE_LABELS.get(name, name), OUTSIDE_ABOUT[name]))
         except Exception:  # noqa: BLE001 - left off the roster
             _log.debug("outside agent %s not checked", name, exc_info=True)
+    for agent in _added_agents().values():
+        if _outside_installed(agent.id, quick=True):
+            rows.append((agent.id, agent.label,
+                         f"{agent.label}, an ACP agent the person added on this computer: runs a self-contained "
+                         "task or standalone session in the target folder"))
     return rows
 
 
@@ -444,6 +516,9 @@ def _create_standalone_session(
         parent_cfg = dict(parent_row)
 
     session_fields: dict = {}
+    if parent_row.get("private"):
+        # It is private as the conversation it comes from, and ends with it.
+        session_fields.update(private=True, private_of=parent_sid, _user_titled=True)
 
     if working_dir:
         base_cwd: str | None = None
@@ -584,12 +659,15 @@ def _create_standalone_session(
         values["permission_rules"] = narrowed["permission_rules"]
     if isinstance(narrowed["sandbox_enabled"], bool):
         values["sandbox_enabled"] = narrowed["sandbox_enabled"]
+    if parent_cfg.get("knowledge") is not None:
+        values["knowledge"] = list(parent_cfg["knowledge"])
     if values:
         db.update_branch_config(new_sid, None, values)
 
     try:
         from openprogram.runtime import interface_link
-        interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
+        if not parent_row.get("private"):
+            interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
     except Exception:  # noqa: BLE001 - UI refresh only
         _log.debug("standalone session broadcast failed for %s", new_sid, exc_info=True)
     return new_sid, None

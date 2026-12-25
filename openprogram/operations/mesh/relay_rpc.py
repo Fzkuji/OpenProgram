@@ -75,6 +75,7 @@ _MESH_WS_READ_ACTIONS = frozenset({
     "project_file_read",
     "project_file_info",
     "project_file_search",
+    "project_text_search",
 })
 _MESH_WS_WRITE_ACTIONS = frozenset({
     "chat",

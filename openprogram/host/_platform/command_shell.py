@@ -44,6 +44,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from openprogram.host._platform.git_locks import NO_SIGN_IN_WINDOW
+
 SUPPORTED = "supported"
 PARTIAL = "partial"
 UNSUPPORTED = "unsupported"
@@ -177,6 +179,8 @@ class ShellProfile:
     @property
     def syntax(self) -> str:
         syntax = _SYNTAX.get((self.kind, self.edition), "")
+        if self.is_powershell and self.sandboxed:
+            syntax += "; Git Bash and its tools (bash, sh, git's own ssh) cannot start in this sandbox"
         return syntax + _batch_file_rule() if syntax else ""
 
     @property
@@ -356,6 +360,19 @@ def windows_powershell(environ: Mapping[str, str] | None = None) -> ShellProfile
     return _powershell_on(os.environ if environ is None else environ, _exists)
 
 
+def _windows_sandbox_shell(host: ShellProfile) -> ShellProfile:
+    """The shell of the Windows sandbox without WSL2: PowerShell, whatever the host shell is.
+
+    All MSYS programs of a user, Git Bash among them, share memory that the first
+    of them makes. While one runs outside the sandbox, that memory is closed to
+    the lower integrity level inside, and an MSYS program ends at start. A
+    PowerShell from the Store starts through an execution alias, which was not
+    tried in the sandbox and is passed over.
+    """
+    shell = _powershell_on(os.environ, lambda path: _exists(path) and "\\windowsapps\\" not in path.lower())
+    return ShellProfile(shell.kind, shell.path, "sandbox", edition=shell.edition, sandboxed=True, host=host)
+
+
 def _probe_windows(*, environ: Mapping[str, str] | None = None,
                    isfile: Optional[Callable[[str], bool]] = None,
                    override: str | None = None,
@@ -472,6 +489,8 @@ def resolve_shell(environment: Any = None, *, sandboxed: bool | None = None,
 
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return ShellProfile("wsl-bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
+        if not platform_environment.windows_native_sandbox_off():
+            return _windows_sandbox_shell(host)
         return ShellProfile(host.kind, host.path, "sandbox", sandboxed=True, host=host)
     return ShellProfile("bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
 
@@ -489,8 +508,10 @@ def environment_without_terminal(env: Mapping[str, str] | None = None,
     is closed: a ``git commit`` without ``-m`` would wait for ever. ``EDITOR``
     is the last place Git looks, after ``GIT_EDITOR``, ``core.editor`` and
     ``VISUAL``, so any editor the user chose is still used and only the
-    fallback is replaced, by one that fails and says why. On POSIX, where the
-    editor ends by itself, ``env`` is returned unchanged.
+    fallback is replaced, by one that fails and says why. Git's credential
+    manager opens no sign-in window either, unless the user set how it asks
+    (``git_locks.NO_SIGN_IN_WINDOW``). On POSIX, where the editor ends by
+    itself, ``env`` is returned unchanged.
     """
     if (platform or sys.platform) != "win32":
         return env  # type: ignore[return-value]
@@ -498,6 +519,8 @@ def environment_without_terminal(env: Mapping[str, str] | None = None,
     names = {name.upper() for name, value in child.items() if value}
     if not names & {"EDITOR", "VISUAL", "GIT_EDITOR"}:
         child["EDITOR"] = _NO_EDITOR
+    if "GCM_INTERACTIVE" not in names:
+        child.update(NO_SIGN_IN_WINDOW)
     return child
 
 

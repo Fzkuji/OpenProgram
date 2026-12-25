@@ -513,6 +513,7 @@ export function ManageRow({
 
 /** Shared card anatomy for Plugin, Skill, and MCP discovery catalogs. */
 export function ManageCatalogCard({
+  icon,
   title,
   subtitle,
   description,
@@ -520,6 +521,7 @@ export function ManageCatalogCard({
   status,
   actions,
 }: {
+  icon?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   description?: ReactNode;
@@ -530,6 +532,7 @@ export function ManageCatalogCard({
   return (
     <article className={styles.catalogCard}>
       <div className={styles.catalogHeader}>
+        {icon && <span className="shrink-0 text-text-secondary">{icon}</span>}
         <div className={styles.catalogTitles}>
           <div className={styles.catalogTitle}>{title}</div>
           {subtitle && <div className={styles.catalogSubtitle}>{subtitle}</div>}

@@ -308,3 +308,10 @@ test('an MCP tool reads as its words, with its server before a one-word tool', (
   assert.equal(summarizeToolGroup([tool('mcp__ccd_turn__update_plan', {})], { text: en }).label, 'Used update plan');
   assert.equal(summarizeToolGroup([tool('mcp__Claude_Browser__computer', {})], { text: en }).label, 'Used Claude Browser computer');
 });
+
+test('a translation is named by its document', () => {
+  const block = tool('translate_document', { file_path: '/p/report.docx', language: 'German' });
+  assert.equal(summarizeToolGroup([block], { text: en }).label, 'Translated report.docx');
+  assert.equal(summarizeToolGroup([block], { text: zh, plain: true }).label, '翻译了 report.docx');
+  assert.match(summarizeToolGroup([block], { text: en, active: true, runningIds: new Set([block.tool_call_id]) }).label, /translating report\.docx/i);
+});

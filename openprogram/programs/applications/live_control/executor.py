@@ -8,7 +8,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
     hidden_from_capture,
@@ -16,16 +16,22 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
-from .commands import Command, CoordinateSpace, to_frame_pixels
+from . import own_page
+from .commands import MUTATING, Command, CoordinateSpace, to_frame_pixels
 from .elements import ElementTracker, ResolvedTarget
 from .frames import Frame, crop_jpeg
 from .killswitch import LIVE_CONTROL_EVENT_TAG
 from .macos_capture import read_refused_apps
+from .programs import Program, ProgramApprovals
 
 _log = logging.getLogger(__name__)
 
 InputMode = Literal["dry-run", "background", "drive"]
 LOCK_WAIT_SECONDS = 3.0
+# A key or a button that is held stays down between steps. It is let go this long after the last step, and at the
+# latest this long after it was pressed: a model that forgot it would change what the user types and clicks.
+HOLD_IDLE_SECONDS = 30.0
+HOLD_LONGEST_SECONDS = 300.0
 _SCREEN_BUSY_ERROR = "screen_busy: another agent is operating this; nothing was sent"
 
 
@@ -153,13 +159,98 @@ class LiveExecutor:
         self._held_lock_guard = threading.Lock()
         self._held_stack: ExitStack | None = None
         self._epoch: int = 0
-        self._screen = MacScreen(event_tag=LIVE_CONTROL_EVENT_TAG)
-        self._screen._cg_provider = lambda: _cg_module()
+        # The hold limit: when the first of ``held`` went down, when the last step ended, how many steps are being
+        # sent, the pending check, and what the limit let go of, until the model has been told.
+        self._held_since = 0.0
+        self._last_step = 0.0
+        self._sending = 0
+        self._hold_check: asyncio.TimerHandle | None = None
+        self.let_go = ""
+        self.on_holds_ended: Callable[[], None] | None = None
+        # Set by the session: which programs may be operated, the question about one, what the user is told,
+        # and for how long the mouse and the keyboard have not been used.
+        self.programs: ProgramApprovals | None = None
+        self.ask_program: Callable[[Program], Awaitable[bool]] | None = None
+        self.on_notice: Callable[[str, str], None] | None = None
+        self.quiet_seconds: Callable[[], float] = lambda: float("inf")
+        # Returns while a window shows the session; a step is not sent before.
+        self.watched: Callable[[], Awaitable[Any]] | None = None
+        self._open_screen()
         self._last_pid: int | None = None
         self._last_window_id: int | None = None
         self._last_cursor: tuple[float, float] | None = None
         self._pending_inspect_jpeg: bytes | None = None
         self._pending_inspect_rect: tuple[int, int, int, int] | None = None
+
+    def _open_screen(self) -> None:
+        self._screen = MacScreen(event_tag=LIVE_CONTROL_EVENT_TAG)
+        self._screen._cg_provider = lambda: _cg_module()
+
+    def _notice(self, code: str, app: str = "") -> None:
+        if self.on_notice is not None:
+            self.on_notice(code, app)
+
+    def _program_for(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> Program | None:
+        """The program a step would operate, for the question asked before the first one; None to let the step
+        itself say why it is refused."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
+
+        screen = screen_backend()
+        if self.target_app:
+            return Program(0, self.target_app, self.target_app)
+        owner = None
+        if "ref" in cmd.args:
+            window = self.elements.peek_window() if self.elements is not None else None
+            if window is None or self._is_protected(window.bundle, window.pid, window.app_name):
+                return None
+            return Program(window.pid, window.app_name or window.bundle, f"pid:{window.pid}", (window.bundle,))
+        if cursor is not None:
+            owner = screen.owner_at(cursor)
+        elif self.mode != "drive" and self._last_pid is not None and hasattr(screen, "_owner"):
+            owner = screen._owner(self._last_pid)
+        else:
+            owner = screen.front()
+        if owner is None or owner.own or self._is_protected(owner.bundle, owner.pid, owner.name):
+            return None
+        if own_page.mac_page_at(cursor, owner) if cursor is not None else (
+                self.mode == "drive" and own_page.mac_page_in_use(owner)):
+            return None
+        return Program(owner.pid, owner.name or owner.bundle, f"pid:{owner.pid}", (owner.bundle,))
+
+    async def _program_refused(self, cmd: Command, frame: Frame | None,
+                               cursor: tuple[float, float] | None) -> ExecResult | None:
+        """Ask before the first step in a program; the refusal when the user or a rule does not allow it."""
+        if self.programs is None or self.ask_program is None or cmd.verb not in MUTATING or cmd.verb == "release":
+            return None
+        places = [cursor]
+        if cmd.verb == "drag":
+            # What is dragged can be let go in another program.
+            places.append(self._map_point(cmd.args["x2"], cmd.args["y2"], frame))
+        for place in places:
+            refused = await self._place_refused(cmd, frame, place)
+            if refused is not None:
+                return refused
+        return None
+
+    async def _place_refused(self, cmd: Command, frame: Frame | None,
+                             cursor: tuple[float, float] | None) -> ExecResult | None:
+        epoch = self._epoch
+        program = await asyncio.to_thread(self._program_for, cmd, frame, cursor)
+        if program is None or self.programs is None or self.ask_program is None:
+            return None
+        decision = await asyncio.to_thread(self.programs.decide, program)
+        if decision == "ask":
+            decision = "allow" if await self.ask_program(program) else "deny"
+        if self.let_go and not self._should_stop():
+            # The question took longer than the keys may be held.
+            return self._hold_ended()
+        if self._epoch != epoch or self._should_stop():
+            return ExecResult(ok=False, via="permission", error="stopped", cursor=cursor)
+        if decision == "allow":
+            return None
+        self._notice("not_allowed", program.name)
+        return ExecResult(ok=False, via="permission", cursor=cursor,
+                          error=f"refused: the user has not allowed operating {program.name}")
 
     def _drive_screen(self, probe: Any) -> MacScreen:
         screen = self._screen
@@ -389,6 +480,7 @@ class LiveExecutor:
 
     def release_all(self) -> None:
         """Abort active HID loops, release all depressed inputs, and drop held locks without blocking."""
+        self.let_go = ""
         with self._held_lock_guard:
             self._epoch += 1
             self.held.clear()
@@ -401,7 +493,49 @@ class LiveExecutor:
             if held_stack is not None:
                 held_stack.close()
 
+    def _check_holds(self) -> None:
+        """Let go of what is held once its time is over; otherwise look again when it will be."""
+        if self._hold_check is not None:
+            self._hold_check.cancel()
+            self._hold_check = None
+        if not self.held:
+            return
+        wait = min(self._last_step + HOLD_IDLE_SECONDS, self._held_since + HOLD_LONGEST_SECONDS) - time.monotonic()
+        if self._sending or wait > 0:
+            # A step that is being sent ends first.
+            self._hold_check = asyncio.get_running_loop().call_later(max(wait, 0.5), self._check_holds)
+            return
+        held = ", ".join(sorted(self.held))
+        self.release_all()
+        self.let_go = held
+        if self.on_holds_ended is not None:
+            self.on_holds_ended()
+        if self.mode != "dry-run":
+            self._notice("hold_ended", held)
+
+    def _hold_ended(self) -> ExecResult:
+        """Tell the model once that the keys it means to use with a step are up."""
+        let_go, self.let_go = self.let_go, ""
+        return ExecResult(ok=False, via="hold", error=(
+            f"hold_ended: {let_go} was held for too long and has been let go; nothing was sent. Hold it again if this "
+            "step needs it"))
+
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
+        """Carry out one command; a key or a button it leaves held is let go after a time."""
+        if cmd.verb in ("hold", "release"):
+            self.let_go = ""
+        elif cmd.verb in MUTATING and self.let_go:
+            return self._hold_ended()
+        held_before = bool(self.held)
+        try:
+            return await self._execute(cmd, frame)
+        finally:
+            self._last_step = time.monotonic()
+            if not held_before:
+                self._held_since = self._last_step
+            self._check_holds()
+
+    async def _execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         verb = cmd.verb
         if verb == "wait":
             await asyncio.sleep(cmd.args["ms"] / 1000.0)
@@ -478,9 +612,26 @@ class LiveExecutor:
                     self.held.discard(str(cmd.args["key"]))
             return ExecResult(ok=True, via="dry-run", cursor=cursor)
 
-        if self.mode == "drive":
-            return await asyncio.to_thread(self._exec_drive, cmd, frame, cursor)
-        return await asyncio.to_thread(self._exec_background, cmd, frame, cursor)
+        if self.watched is not None:
+            await self.watched()
+        if self.mode == "drive" and verb == "hold" and cmd.args["key"] == "mouse" and cursor is None:
+            # The button goes down where the pointer is, so that place is the one to check.
+            cursor = await asyncio.to_thread(self._pointer)
+        refused = await self._program_refused(cmd, frame, cursor)
+        if refused is not None:
+            return refused
+        if self.let_go:
+            return self._hold_ended()
+        self._sending += 1
+        try:
+            run = self._exec_drive if self.mode == "drive" else self._exec_background
+            return await asyncio.to_thread(run, cmd, frame, cursor)
+        finally:
+            self._sending -= 1
+
+    def _pointer(self) -> tuple[float, float]:
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
+        return self._drive_screen(screen_backend()).pointer()
 
     def _is_protected(self, bundle: str, pid: int | None = None, name: str = "") -> bool:
         return _is_protected_bundle(bundle, pid, name, refused=self.refused)
@@ -492,6 +643,22 @@ class LiveExecutor:
             owner = screen.owner_at(point)
             if owner is not None and (owner.own or self._is_protected(owner.bundle, owner.pid, owner.name)):
                 return f"refused: target application {owner.label} is protected"
+            if own_page.mac_page_at(point, owner):
+                self._notice("covered", owner.name)
+                return ("covered: OpenProgram's own page lies over this point; use another place, or ask the user to "
+                        "move its window aside")
+        return None
+
+    def _refuse_front(self, probe: Any) -> str | None:
+        """Why keys must not go to the window in front, or None."""
+        front = probe.front()
+        if front is None:
+            return None
+        if front.own or self._is_protected(front.bundle, front.pid, front.name):
+            return "protected_target_window"
+        if own_page.mac_page_in_use(front):
+            self._notice("own_page", front.name)
+            return "own_page: OpenProgram's own page has the keyboard; click the window the keys are for first"
         return None
 
     def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
@@ -520,12 +687,8 @@ class LiveExecutor:
                     if self._should_stop() or self._epoch != start_epoch or self.mode != "drive":
                         raise _Stopped()
                     probe = screen_backend()
-                    if cursor is None:
-                        front_owner = probe.front()
-                        if front_owner is not None and (
-                            front_owner.own or self._is_protected(front_owner.bundle, front_owner.pid, front_owner.name)
-                        ):
-                            return ExecResult(ok=False, via="hid", error="protected_target_window", cursor=cursor)
+                    if cursor is None and (err := self._refuse_front(probe)):
+                        return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
                     if err := self._check_safe_target(probe, cursor):
                         return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
 
@@ -564,14 +727,12 @@ class LiveExecutor:
                     self._last_cursor = cursor
                     self._emit_cue(self.target_app or "Desktop", cursor, verb)
                 probe = screen_backend()
-                if cursor is None:
-                    front_owner = probe.front()
-                    if front_owner is not None and (
-                        front_owner.own or self._is_protected(front_owner.bundle, front_owner.pid, front_owner.name)
-                    ):
-                        return ExecResult(ok=False, via="hid", error="protected_target_window", cursor=cursor)
-                if err := self._check_safe_target(probe, cursor):
-                    return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
+                # A key or a button that is down goes up whatever is in front now.
+                if verb != "release":
+                    if cursor is None and (err := self._refuse_front(probe)):
+                        return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
+                    if err := self._check_safe_target(probe, cursor):
+                        return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
 
                 driver = self._drive_screen(probe)
                 if verb == "move":
@@ -752,6 +913,11 @@ class LiveExecutor:
                     if (resolved_ref is not None and resolved_ref.window_id)
                     else (int(win_row.get("kCGWindowNumber", 0) or 0) if win_row is not None else 0)
                 )
+                if win_row is not None and own_page.mac_page_titled(
+                        pid, str(win_row.get("kCGWindowName") or ""), target_bundle, target_name):
+                    self._notice("own_page", target_name)
+                    return ExecResult(ok=False, via="ax+pid", cursor=cursor,
+                                      error="own_page: this window shows OpenProgram's own page; click another first")
                 held_flags = self._held_modifier_flags()
 
                 blocker_fn = getattr(comp, "background_blocker", None)

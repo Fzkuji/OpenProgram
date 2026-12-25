@@ -53,7 +53,7 @@
 <thead><tr><th scope="col">层级</th><th scope="col">核心职责</th><th scope="col">权威实现与专题文档</th></tr></thead>
 <tbody>
 <tr><th scope="row">1. 入口与控制面认证</th><td>Owner 持票令牌、回环与跨域 Origin 拦截、禁止 Agent 通过框架命令自改权限配置</td><td><code translate="no">openprogram/host/security/remote_access.py</code>、<code translate="no">openprogram/runtime/permissions/refusal.py</code>（<a href="../../ui/remote-web-access.zh.html">远程 Web 访问</a>）</td></tr>
-<tr><th scope="row">2. 主体身份与委托降权</th><td>Principal 校验、已配对渠道能力封顶、非 Owner 与常驻检查限制、子 Agent 单调不扩权快照</td><td><code translate="no">openprogram/runtime/permissions/authority.py</code>、<code translate="no">identity.py</code>、<code translate="no">delegation.py</code></td></tr>
+<tr><th scope="row">2. 主体身份与委托降权</th><td>Principal 校验、已配对渠道能力封顶、非 Owner 与常驻检查限制、子 Agent 单调不扩权快照。有范围限制的 API 密钥只能操作其工作区的会话、项目和文件夹；按路径指定文件夹的 Git 和 PR 操作先对应到项目再判断</td><td><code translate="no">openprogram/runtime/permissions/authority.py</code>、<code translate="no">identity.py</code>、<code translate="no">delegation.py</code>、<code translate="no">openprogram/interfaces/server/rbac.py</code></td></tr>
 <tr><th scope="row">3. 权限决策、规则与预设</th><td>唯一 13 步裁决、复合命令 deny/ask 拆段、域名与 MCP 通配符、安全预设、Auto 审查、外发暂扣</td><td><code translate="no">openprogram/runtime/permissions/policy.py</code>、<code translate="no">rule.py</code>、<code translate="no">presets.py</code>（<a href="permission-decision.zh.html">权限判定</a>、<a href="outbound-hold.zh.html">外发暂扣</a>）</td></tr>
 <tr><th scope="row">4. 文件安全、锁定写与回收站</th><td>危险文件与目录检测、Windows 路径绕过识别、只读引用保护、TOCTOU 文件锁写入、每次运行回收站</td><td><code translate="no">openprogram/runtime/permissions/file_safety.py</code>、<code translate="no">approvals/file_state.py</code>（<a href="recoverable-delete.zh.html">可恢复删除</a>）</td></tr>
 <tr><th scope="row">5. OS 进程沙箱</th><td>Seatbelt / bubblewrap 隔离、不可配置保护写路径、凭据环境变量过滤、高危守护进程 socket 屏蔽、域名代理映射与显式提权</td><td><code translate="no">openprogram/host/sandbox/__init__.py</code>、<code translate="no">protected_writes.py</code>（<a href="sandbox-architecture.zh.html">执行身份与沙箱</a>）</td></tr>
@@ -67,6 +67,10 @@
 <ul>
 <li><strong>控制面防自改：</strong>Agent 无法通过框架命令修改 <code translate="no">permission_mode</code>、<code translate="no">permission_rules</code>、<code translate="no">tools.default_permission_mode</code>、应用预设或改写沙箱开关（<code translate="no">openprogram/runtime/permissions/refusal.py</code> 中的 <code translate="no">framework_permission_settings</code>）；沙箱同时禁止读取 ~/.openprogram/web/** 与 ~/.openprogram-*/web/** 下的 Owner 登录令牌。</li>
 <li><strong>消息携带的设置：</strong><code translate="no">chat</code> 帧带来的权限模式、沙箱开关或额外工作目录，只对可以使用 <code translate="no">set_permission</code>、<code translate="no">set_sandbox</code>、<code translate="no">set_working_dirs</code> 的调用方生效（需要 <code translate="no">system:reload</code>，由 <code translate="no">openprogram/interfaces/server/rbac.py</code> 的 <code translate="no">authorize_ws_action</code> 判断）。只有 <code translate="no">chat:write</code> 的密钥发来的消息按对话自己的设置运行；指定本轮权限模式的消息会被拒绝。<code translate="no">POST /api/sessions/{id}/branch_settings</code> 修改 <code translate="no">sandbox_enabled</code> 需要同样的权限。</li>
+<li><strong>受限密钥的轮次和列表：</strong>轮次使用密钥自己的权限，而不是所有者的权限（<code translate="no">openprogram/interfaces/server/caller.py</code> 的 <code translate="no">authority_of</code>）：member 密钥的轮次可以回答和读取记忆，不能执行命令，也不能打开文件。密钥也不能读取整台电脑的列表：<code translate="no">list_sessions</code> 和 <code translate="no">search_messages</code> 必须带 <code translate="no">project_id</code>，<code translate="no">list_projects</code> 会被拒绝。</li>
+<li><strong>仅限所有者：</strong>无论权限范围如何，密钥都不能使用任何 <code translate="no">git_pull_request</code> 操作、<code translate="no">side_question</code>、<code translate="no">compare_retry</code>、<code translate="no">compare_stop</code>、<code translate="no">compare_take</code>，也不能在用量限制后继续轮次、修改研究或选择项目的规则文件（<code translate="no">_WS_OWNER_ACTIONS</code>、<code translate="no">limited_access</code>）。</li>
+<li><strong>受限密钥提到的文件：</strong>密钥发送的消息或导出的对话不会读取文字中仅提到路径的本机文件；为它创建的工作树也不运行项目的准备命令。</li>
+<li><strong>受限调用者的文件路由：</strong>按路径读取、搜索或解析文件的路由，只就各项目的文件夹和它指明的会话作答；主目录项目不在其中（<code translate="no">routes/files/limited_callers.py</code>）。WebSocket 的文件操作指明一个项目和其中的路径，同样拒绝主目录项目（<code translate="no">rbac.py</code>）。</li>
 <li><strong>复合 Shell 与包装命令防绕过：</strong><code translate="no">openprogram/runtime/permissions/rule.py</code> 对 <code translate="no">deny</code> 与 <code translate="no">ask</code> 规则按分隔符、换行、子 shell 与命令替换拆段，剥离透明包装（env、command、exec、nohup、sudo、xargs）及二进制目录前缀，同时对 <code translate="no">allow</code> 保持严格不放宽。</li>
 <li><strong>默认 Auto 档与预设基线：</strong>产品开箱默认为 <code translate="no">auto</code>（后台分类审查，设置页保持无告警干扰），Owner 可在实例或项目级设为 <code translate="no">bypass</code>；<code translate="no">openprogram/runtime/permissions/presets.py</code> 提供含 deny/ask/allow 的 <code translate="no">standard</code>、<code translate="no">strict</code> 与 <code translate="no">readonly</code> 预设。</li>
 <li><strong>规则沙盘、安全态势与审计隐私：</strong><code translate="no">explain_rules</code> 驱动网页端规则沙盘测试与 <code translate="no">openprogram permissions check</code>；<code translate="no">security_posture_summary</code> 与 <code translate="no">read_security_audit_events</code> 在“设置 &gt; 通用”与 CLI（<code translate="no">status</code> / <code translate="no">audit</code>）展示安全体检与仅含元数据的 <code translate="no">security.permission_denied</code> 审计流。</li>
@@ -75,7 +79,7 @@
 </details>
 
 <h2 id="project-files">项目里的文件</h2>
-<p>项目文件夹常常随仓库而来，里面的文件由别人编写。会给对话下指令的文件，只有在 <code translate="no">extension-pins.json</code> 里有一条固定记录正好对应它的文本时才有效。这条记录由用户在看过文本之后写下。</p>
+<p>项目文件夹常常随仓库而来，里面的文件由别人编写。会给对话下指令的文件，只有在 <code translate="no">extension-pins.json</code> 里有一条固定记录正好对应它的文本，或用户在<a href="../execution/project-folder.zh.html#trust">查看文件夹</a>时同意了它的时候才有效。两者都在用户看过文本之后作出；信任整个文件夹则包含其中的所有文件。</p>
 <p>文件改动后重新等待信任；等待中的文件不进入任何提示和列表，也不遮盖同名的其他内容。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
@@ -83,18 +87,18 @@
 <tr><th scope="row">哪些文件</th><td><code translate="no">skills/**/SKILL.md</code>、<code translate="no">.openprogram/commands/**/*.md</code>、<code translate="no">.claude/agents/*.md</code>、<code translate="no">.agents/agents/*.md</code>、<code translate="no">output-styles/*.md</code>。指向项目之外的链接不列出</td></tr>
 <tr><th scope="row">询问</th><td><code translate="no">openprogram projects trust &lt;file&gt;</code> 打印文本，并询问终端前的用户；不带文件时列出当前文件夹所属项目的这些文件，<code translate="no">--withdraw</code> 撤回信任。主目录不是项目，里面的文件属于用户自己。技能还可以在它的页面上和用 <code translate="no">openprogram skills trust</code> 信任</td></tr>
 <tr><th scope="row">API</th><td><code translate="no">GET /api/project-files</code>（<code translate="no">project_id</code> 或 <code translate="no">session_id</code>）列出文件，未信任的带原文。<code translate="no">POST /api/project-files/trust</code> 接受 <code translate="no">{project_id, path, sha256}</code>；文件在读过之后变过则返回 409，<code translate="no">trusted: false</code> 撤回。API key 和权限受限的登录用户不能给予信任</td></tr>
-<tr><th scope="row">固定记录</th><td>文件的种类和路径，加上文本的 SHA-256。在链接的 Git worktree 里，主检出中受信任的文本同样有效；在那里撤回信任时，主检出中的信任一并撤回。只有主仓库记录了这个文件夹（<code translate="no">.git/worktrees/&lt;id&gt;/gitdir</code>），它才算链接的 worktree；文件夹自己的 <code translate="no">.git</code> 文件不能作为证明</td></tr>
+<tr><th scope="row">固定记录</th><td>文件的种类和路径，加上文本的 SHA-256。文本引用的、位于该文件夹中的脚本一并记录，脚本有改动时信任失效。在链接的 Git worktree 里，主检出中受信任的文本同样有效；在那里撤回信任时，主检出中的信任一并撤回。只有主仓库记录了这个文件夹（<code translate="no">.git/worktrees/&lt;id&gt;/gitdir</code>），它才算链接的 worktree；文件夹自己的 <code translate="no">.git</code> 文件不能作为证明</td></tr>
 <tr><th scope="row">权限规则</th><td>项目设置保存在状态目录。文件夹里的 <code translate="no">.openprogram/settings.json</code> 只在由 0.9.0 之前的版本写入时才读取：文件和项目都早于 2026 年 9 月 14 日，并且 Git 没有跟踪这个文件。其他的不读取，并在日志里记一行。仍有一种情况无法区分：在该日期之前从压缩包解出的文件，所在项目也在该日期之前打开过，它看起来与 OpenProgram 自己写的文件相同</td></tr>
 </tbody>
 </table>
-<p>下面这些不经过这个询问：</p>
+<p>下面这些遵守其他规则：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">由什么约束</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">AGENTS.md</code>、<code translate="no">CLAUDE.md</code></th><td>和各家编程 Agent 一样读入提示（<a href="../../context/composition.zh.html">上下文组成</a>）。它们不给予任何权限：每次工具调用仍由上面各层决定</td></tr>
-<tr><th scope="row"><code translate="no">.openprogram/plugins.json</code></th><td>按路径列出插件。插件只有按名称启用并受信任之后才运行，已安装的插件还要求文件与固定记录一致（<a href="../../integrations/extensions/skills-and-plugins.zh.html">插件</a>）</td></tr>
+<tr><th scope="row"><code translate="no">AGENTS.md</code>、<code translate="no">CLAUDE.md</code></th><td>首次打开的文件夹，在<a href="../execution/project-folder.zh.html#trust">查看文件夹</a>时同意之后才读取。和各家编程 Agent 一样读入提示（<a href="../../context/composition.zh.html">上下文组成</a>）。它们不给予任何权限：每次工具调用仍由上面各层决定</td></tr>
+<tr><th scope="row"><code translate="no">.openprogram/plugins.json</code></th><td>同样在查看文件夹时询问。按路径列出插件。插件只有按名称启用并受信任之后才运行，已安装的插件还要求文件与固定记录一致（<a href="../../integrations/extensions/skills-and-plugins.zh.html">插件</a>）</td></tr>
 <tr><th scope="row">语言服务器</th><td>读取项目自己的构建配置；沙箱开启时在沙箱内运行</td></tr>
-<tr><th scope="row">Codex、Claude Code 等外部引擎</th><td>按它们自己的规则读取各自的项目文件</td></tr>
+<tr><th scope="row">Codex、Claude Code 等外部引擎</th><td>经过同样的查看之后，按它们自己的规则读取各自的项目文件</td></tr>
 </tbody>
 </table>
 

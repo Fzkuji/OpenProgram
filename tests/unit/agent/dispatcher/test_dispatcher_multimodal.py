@@ -288,6 +288,38 @@ def test_per_turn_tools_override_beats_profile(
     assert seen_tools[0] == ["read"]
 
 
+def test_images_of_a_background_result_are_left_out_for_a_text_only_model(tmp_db, monkeypatch, tmp_path):
+    import openprogram.programs.tools.interaction.send_file  # noqa: F401 - registers the reply's files
+
+    monkeypatch.setattr(D, "_load_agent_profile", lambda agent_id: {"id": agent_id, "system_prompt": "", "tools": []})
+    monkeypatch.setattr(D, "_resolve_model", lambda *args, **kwargs: Model(
+        id="text-only", name="Text only", api="completion", provider="openai",
+        base_url="https://unused.invalid", input=["text"],
+    ))
+    drawn = tmp_path / "drawn.png"
+    drawn.write_bytes(b"png")
+    sent = []
+
+    async def provider(_model, context, *args, **kwargs):
+        sent.append(str(context.messages))
+        yield EventDone(reason="stop", message=_build_final("seen"))
+
+    original = D._run_loop_blocking
+
+    def run(*, req, history, on_event, cancel_event, **kwargs):
+        return original(req=req, history=history, on_event=on_event, cancel_event=cancel_event, stream_fn=provider)
+
+    with patch.object(D, "_run_loop_blocking", run):
+        result = D.process_user_turn(agent_turn_request.TurnRequest(
+            session_id="notice", user_text="[image/png, kept at drawn.png]", agent_id="main", source="process_exit",
+            authority_tier="owner",
+            attachments=[{"type": "image", "data": "QUJDRA==", "media_type": "image/png", "path": str(drawn)}],
+        ))
+    assert result.error is None and sent
+    assert "drawn.png" in sent[0] and "QUJDRA==" not in sent[0]
+    assert "drawn.png" in result.final_text, "the reply shows the image"
+
+
 def test_new_image_is_rejected_for_text_only_model_before_provider_call(tmp_db, monkeypatch):
     monkeypatch.setattr(D, "_load_agent_profile", lambda agent_id: {
         "id": agent_id, "system_prompt": "", "tools": [],

@@ -233,7 +233,7 @@ def test_a_new_name_is_not_offered_when_the_old_one_cannot_come_back(store, work
     _run(store, work, lambda: os.rename(work / "src", work / "lib"))
     (work / "src").write_text("a file of the user in the place of the folder")
     plan = plan_rewind("s", "u1")
-    assert _offers(plan, work) == {"src/a.py": "unsafe_path", "lib/a.py": "only_copy"}
+    assert _offers(plan, work) == {"src/a.py": "in_the_way", "lib/a.py": "only_copy"}
     assert plan_rewind("s", "u1", restore_observed=[str(work / "lib/a.py")])["status"] == "blocked"
 
 
@@ -423,7 +423,7 @@ def test_a_chain_whose_end_cannot_come_back_is_not_offered(store, work):
     _run(store, work, lambda: _chain(work))
     (work / "src").write_text("a file of the user in the place of the folder")
     assert _offers(plan_rewind("s", "u1"), work) == {
-        "src/a.py": "unsafe_path", "lib/a.py": "only_copy", "old/a.py": "only_copy"}
+        "src/a.py": "in_the_way", "lib/a.py": "only_copy", "old/a.py": "only_copy"}
 
 
 def test_records_that_hold_only_new_names_offer_no_deletion(store, work):
@@ -461,7 +461,7 @@ def test_a_folder_replaced_by_a_link_to_another_is_left_alone(store, work, tmp_p
         link_directory(outside, work / "src")
 
     _run(store, work, change)
-    assert set(_offers(plan_rewind("s", "u1"), work).values()) <= {"unsafe_path"}
+    assert set(_offers(plan_rewind("s", "u1"), work).values()) <= {"in_the_way"}
     assert _files(outside) == {"a.py": "another\n"}
 
 

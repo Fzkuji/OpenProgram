@@ -22,6 +22,7 @@ _behaviours: dict[str, Callable[..., Any]] = {}
 BEHAVIOURS = frozenset({
     "web_search", "web_fetch", "browsers", "browser", "runtime_tools", "call_runtime_tool",
     "sessions_list", "session_send", "session_create", "session_manage", "session_stop",
+    "conversation_tools", "call_conversation_tool",
 })
 
 
@@ -83,6 +84,17 @@ async def call_runtime_tool(client: str, name: str, arguments: dict[str, Any]) -
     gates: ``{"content": [MCP content], "isError"}``. Raises ``LookupError``
     for a tool not exposed, ``ValueError`` for arguments its schema refuses."""
     return await _get("call_runtime_tool")(client, name, arguments)
+
+
+def conversation_tools(turn: str) -> list[dict[str, Any]]:
+    """The tools the agent running ``turn`` is given; ``LookupError`` for a turn that ended."""
+    return _get("conversation_tools")(turn)
+
+
+def call_conversation_tool(turn: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The MCP result of ``name`` run for ``turn``; ``LookupError`` for a turn that ended or
+    a tool it is not given. Blocks until the call is decided and done."""
+    return _get("call_conversation_tool")(turn, name, arguments)
 
 
 def sessions_list(**kwargs: Any) -> str:

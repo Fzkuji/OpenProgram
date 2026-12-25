@@ -218,20 +218,22 @@ def _headers(ua: str) -> dict[str, str]:
 
 
 def _fetch_with_cf_fallback(
-    url: str, timeout: float
+    url: str, timeout: float, *, owner: bool | None = None,
 ) -> tuple[str, str, bytes, bool]:
     """Fetch ``url`` trying Chrome UA first, honest UA on Cloudflare 403.
 
     Cloudflare emits ``cf-mitigated: challenge`` for bot-challenged
     responses. If we see that with a 403, retry once with our honest UA
     — being transparent is the right move when the spoof doesn't buy us
-    anything anyway.
+    anything anyway. ``owner`` says whether private addresses are allowed,
+    where no turn does: the owner added the address to a knowledge collection.
     """
     # Imported at the first request: the HTTP client takes 0.06 s to import,
     # and this module is loaded with the Programs by every command.
     from openprogram.host.security.safe_http import safe_client
 
-    client_context = safe_client("tool.web_fetch.owner") if owner_open() else safe_client("tool.web_fetch")
+    unlimited = owner_open() if owner is None else owner
+    client_context = safe_client("tool.web_fetch.owner") if unlimited else safe_client("tool.web_fetch")
     with client_context as client:
         for ua in (CHROME_UA, HONEST_UA):
             body = bytearray()

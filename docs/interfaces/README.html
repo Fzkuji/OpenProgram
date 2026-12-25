@@ -30,9 +30,10 @@
 <table class="stack">
 <thead><tr><th scope="col">Interface</th><th scope="col">Open with</th><th scope="col">Best for</th></tr></thead>
 <tbody>
-<tr><th scope="row"><a href="desktop.html">macOS Desktop</a></th><td><code translate="no">/Applications/OpenProgram.app</code></td><td>Multi-pane chat, Files, built-in Browser, Terminal, Agent control of visible internal webpages</td></tr>
+<tr><th scope="row"><a href="desktop.html">Desktop App</a></th><td>OpenProgram in Applications on macOS, in the Start menu on Windows, in the application list on Linux</td><td>Multi-pane chat, Files, built-in Browser, Terminal, Agent control of visible internal webpages, Quick Entry and dictation in any program</td></tr>
 <tr><th scope="row"><a href="web.html">Web UI</a></th><td><code translate="no">openprogram web</code>, then <code translate="no">http://localhost:18100</code></td><td>Chat, DAG branch view, function, skill, MCP and memory management, settings</td></tr>
-<tr><th scope="row"><a href="tui.html">Terminal TUI</a></th><td><code translate="no">openprogram tui</code>; bare <code translate="no">openprogram</code> first asks terminal or web</td><td>Chat in the terminal: slash commands, permission profiles, scrollable history</td></tr>
+<tr><th scope="row"><a href="tui.html">Terminal TUI</a></th><td><code translate="no">openprogram tui</code>; bare <code translate="no">openprogram</code> first asks terminal or web</td><td>Chat in the terminal: slash commands, permission profiles, pull requests, scrollable history</td></tr>
+<tr><th scope="row"><a href="other-devices.html">Phone or tablet</a></th><td>Settings → Devices → <strong>Add device</strong>, then scan the code</td><td>The same conversations away from the computer: read, answer, approve, start new ones</td></tr>
 <tr><th scope="row"><a href="cli.html">CLI one-shot</a></th><td><code translate="no">openprogram --print "..."</code></td><td>Scripts, other programs, quick questions</td></tr>
 <tr><th scope="row"><a href="sdk.html">Python SDK</a></th><td><code translate="no">from openprogram.interfaces.sdk import OpenProgram</code></td><td>Programs that stream replies, answer approvals, stop turns or run Programs</td></tr>
 </tbody></table>
@@ -41,10 +42,9 @@
 <thead class="sr"><tr><th scope="col">From</th><th scope="col">How</th></tr></thead>
 <tbody>
 <tr><th scope="row">Terminal to Web</th><td>It is in the sidebar; click it</td></tr>
-<tr><th scope="row">Web to terminal</th><td><code translate="no">/resume</code> inside the TUI, or <code translate="no">openprogram --resume &lt;session-id&gt; --print "..."</code></td></tr>
+<tr><th scope="row">Web to terminal</th><td><code translate="no">/resume</code> inside the TUI, or <code translate="no">openprogram --resume &lt;session-id&gt;</code>; with <code translate="no">--print "..."</code> one reply without the TUI</td></tr>
 <tr><th scope="row">One-shot</th><td>Stored too; revisit in any interface</td></tr>
 </tbody></table>
-<p class="note"><code translate="no">--resume</code> does not yet select the session when launching the interactive TUI: use <code translate="no">/resume</code>.</p>
 <h2 id="worker">Worker</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>

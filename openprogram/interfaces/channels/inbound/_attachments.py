@@ -207,7 +207,10 @@ def _download_one(
 def _dest_name(name: str, mime: str) -> str:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     uid = uuid.uuid4().hex[:8]
-    safe = _SAFE_NAME.sub("_", name or "").strip("._")[:80]
+    safe = _SAFE_NAME.sub("_", name or "").strip("._")
+    # A long name is cut before its suffix, by which the file is read.
+    stem, suffix = os.path.splitext(safe)
+    safe = stem[:80 - len(suffix)] + suffix if len(suffix) <= 12 else safe[:80]
     if not safe:
         ext = mimetypes.guess_extension(mime or "") or ""
         safe = f"file{ext}"

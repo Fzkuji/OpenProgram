@@ -3,8 +3,9 @@
 A deletion there cannot reach this computer's trash, so the trash is kept
 where the file was: under ``$HOME/.openprogram/trash`` on an SSH host, and
 in a folder of this computer mounted into a Docker container at its own
-path (``recoverable_delete.container_trash_dir``), which outlives the
-container being recreated. The layout and the manifest are the ones this
+path, or below ``/mnt/<drive>`` from Windows
+(``recoverable_delete.container_trash_dir``), which outlives the container
+being recreated. The layout and the manifest are the ones this
 computer uses (``<base>/<owner>/<run>/manifest.jsonl`` and ``items/``).
 
 Every command the backend runs while agent work is bound is prefixed with
@@ -30,6 +31,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import container_path
 from openprogram.host.sandbox import recoverable_delete as rd
 
 #: An SSH host's trash, expanded by its shell.
@@ -190,7 +192,8 @@ def _parse_listing(output: str, where: str) -> list[dict[str, Any]]:
 def list_on_machine(backend: Any, *, where: str, base: str = SSH_TRASH_BASE,
                     timeout: float = 60.0) -> list[dict[str, Any]]:
     """The deletions kept in a machine's own trash, read through its backend."""
-    result = backend.run(_list_script(base), timeout=timeout)
+    # In ``sh``: a login shell that is zsh ends at a pattern that matches no file, and an empty trash has none.
+    result = backend.run(f"exec sh -c {shlex.quote(_list_script(base))}", timeout=timeout)
     if result.exit_code != 0:
         raise OSError(result.stderr.strip() or f"listing the trash exited {result.exit_code}")
     return _parse_listing(result.stdout, where)
@@ -248,7 +251,7 @@ def restore_in_container(container: str, root: Path, entry: dict[str, Any]) -> s
     Its path may exist only in the container; files in the folders mounted
     from this computer come back there too.
     """
-    record = {**entry, "run_root": str(root)}
+    record = {**entry, "trash_path": container_path(str(entry["trash_path"])), "run_root": container_path(str(root))}
 
     def docker(*argv: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
         from openprogram.host._platform.process_ownership import no_window_creation_flags

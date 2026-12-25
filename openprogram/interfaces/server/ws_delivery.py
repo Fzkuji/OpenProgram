@@ -76,6 +76,7 @@ _REPLACEABLE_TYPES = {
     "execution.updated",
     "goal_update",
     "progress",
+    "research_update",
     "tree_update",
 }
 

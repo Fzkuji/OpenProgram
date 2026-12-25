@@ -4,7 +4,7 @@
  * Hosts the read-only details, the action buttons (restart / enable /
  * disable / delete / re-auth), the catalog-update widget, the tool
  * list, and the formatting helpers (``ConfigChip``, ``ToolRow``,
- * ``ReauthButton``, ``Sep``). Pulled out of mcp-page.tsx so the page
+ * ``SignInAgainButton``, ``Sep``). Pulled out of mcp-page.tsx so the page
  * file is a clean shell + state + list, ~250 lines instead of ~1300.
  *
  * Types (``ServerStatus``, ``ServerDetail``, ``BusyAction``) and the
@@ -26,6 +26,8 @@ import { useTranslation } from "@/lib/i18n";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { showToast } from "@/lib/format-utils/toast";
 import { errorDetailText } from "@/lib/net/error-text";
+import { concernsClient, isConnecting, reasonText } from "./mcp-words";
+import { SignInWaiting } from "./sign-in-waiting";
 
 /**
  * A stored `env` / `header` value as the API returns it: presence and
@@ -51,6 +53,8 @@ export interface ServerAuthInfo {
   client_id?: string;
   scope?: string;
   redirect_port?: number;
+  /** Registered with a client of the user's own; there while the port is fixed. */
+  redirect_address?: string;
   has_client_secret?: boolean;
   masked_client_secret?: string;
 }
@@ -64,7 +68,19 @@ export interface ServerStatus {
   /** The limit in force: how long a call may stay silent. */
   call_limit_seconds?: number;
   always_load: boolean;        // ship full schemas on turn 1 (vs defer via tool_search)
+  /** The projects whose conversations may use it; empty for every conversation. */
+  projects?: { id: string; name: string; path: string }[];
+  /** The folder a local server starts in; "" is OpenProgram's own. */
+  cwd?: string;
+  /** Started with OpenProgram and never stopped when idle (a local server). */
+  keep_running?: boolean;
+  /** What is configured; null is the default. */
+  idle_minutes?: number | null;
+  /** The time in force: unused this long, a local server is stopped. */
+  idle_limit_minutes?: number;
   ready: boolean;
+  /** Not running; its tools are listed and the first call starts it. */
+  standby?: boolean;
   error: string | null;
   /** What is known of the error's cause: "HTTP 503 Service Unavailable (https://…)". */
   error_detail?: string | null;
@@ -81,6 +97,8 @@ export interface ServerStatus {
   url?: string;
   headers?: SecretMap;
   auth?: ServerAuthInfo;
+  /** The page the user signs in on, while a sign-in waits for them. */
+  sign_in_url?: string;
 }
 export interface ToolSchema {
   name: string;
@@ -94,19 +112,23 @@ export interface ServerDetail extends ServerStatus {
 
 export type BusyAction = null | "enable" | "disable" | "restart" | "delete";
 
-export function stateBadge(s: ServerStatus): { label: "ready" | "disabled" | "error" | "starting"; variant: BadgeVariant } {
+export function stateBadge(s: ServerStatus): { label: "ready" | "standby" | "disabled" | "error" | "starting"; variant: BadgeVariant } {
   if (s.ready) return { label: "ready", variant: "success" };
+  if (s.standby) return { label: "standby", variant: "muted" };
   if (s.error === "disabled") return { label: "disabled", variant: "muted" };
   if (s.error) return { label: "error", variant: "destructive" };
   return { label: "starting", variant: "warning" };
 }
 
 export function DetailView({
-  server, detail, onRestart,
+  server, detail, onChanged, onCancel,
 }: {
   server: ServerStatus;
   detail: ServerDetail | null;
-  onRestart: () => void;
+  /** An action here gave the server this status. */
+  onChanged: (server: ServerStatus) => void;
+  /** Stop waiting for the connection. */
+  onCancel?: () => void;
 }) {
   const { text } = useTranslation();
   // Background-check whether the catalog has a newer version of this
@@ -147,7 +169,7 @@ export function DetailView({
         return;
       }
       setUpdateAvailable(false);
-      onRestart();   // refresh the row + detail panel
+      onChanged(await r.json() as ServerStatus);
     } finally {
       setUpdateBusy(false);
     }
@@ -176,19 +198,38 @@ export function DetailView({
         </div>
       )}
 
+      {isConnecting(server) && (
+        <div className="flex items-start gap-3 rounded-md border border-border bg-bg-secondary p-3 text-fs-xs" role="status">
+          <div className="min-w-0 flex-1">
+            {server.sign_in_url ? (
+              <>
+                <div className="mb-1 text-fs-2xs font-semibold">{text("Waiting for your sign-in", "等待你登录")}</div>
+                <SignInWaiting name={server.name} url={server.sign_in_url} />
+              </>
+            ) : text("Connecting...", "连接中...")}
+          </div>
+          {onCancel && (
+            <Button variant="elevated" size="xs" onClick={onCancel}>{text("Cancel", "取消")}</Button>
+          )}
+        </div>
+      )}
+
       {server.error && server.error !== "disabled" && (
         <div className="flex flex-col gap-2 rounded-md border border-accent-red p-3">
           <div className="flex items-center gap-2 text-fs-2xs font-semibold text-accent-red">
-            {server.error_kind === "needs_reauth" && text("Re-authentication required", "需要重新认证")}
+            {server.error_kind === "needs_reauth" && (concernsClient(server.error_detail)
+              ? text("Another OAuth client is needed", "需要更换 OAuth 客户端") : text("Re-authentication required", "需要重新认证"))}
             {server.error_kind === "transient" && text("Reconnecting...", "正在重连...")}
             {server.error_kind === "fatal" && text("Connection failed", "连接失败")}
             {!server.error_kind && text("Error", "错误")}
           </div>
           <div className="break-words text-fs-2xs text-accent-red">
-            {server.error_detail || server.error}
+            {reasonText(text, server.error_detail || server.error)}
           </div>
-          {server.error_kind === "needs_reauth" && (
-            <ReauthButton name={server.name} onDone={onRestart} />
+          {concernsClient(server.error_detail) ? (
+            <div className="text-fs-2xs text-text-secondary">{text("Enter the client under Edit.", "请在“编辑”中填写客户端。")}</div>
+          ) : server.error_kind === "needs_reauth" && (
+            <SignInAgainButton name={server.name} onDone={onChanged} />
           )}
         </div>
       )}
@@ -241,6 +282,40 @@ export function DetailView({
               }
             />
           </>
+        )}
+        {server.projects?.length ? (
+          <ConfigChip
+            className="sm:col-span-2"
+            k={text("Only in", "仅用于")}
+            v={server.projects.map((project) => project.name || project.id).join(", ")}
+          />
+        ) : null}
+        {server.cwd ? (
+          <ConfigChip className="sm:col-span-2" k={text("Starts in", "启动文件夹")} v={<code className="break-all">{server.cwd}</code>} />
+        ) : null}
+        {server.type === "local" && (
+          <ConfigChip
+            k={text("Running", "运行方式")}
+            v={server.keep_running ? text("always", "始终运行") : (
+              <>
+                {text("when used", "使用时运行")}
+                {server.idle_limit_minutes !== undefined && (
+                  <span className="ml-1.5 text-text-muted">
+                    {text(`stops after ${server.idle_limit_minutes} min without use`, `${server.idle_limit_minutes} 分钟没有使用后停止`)}
+                  </span>
+                )}
+              </>
+            )}
+          />
+        )}
+        {server.auth?.kind === "oauth" && server.ready && (
+          <SignInAgainButton connected name={server.name} onDone={onChanged} />
+        )}
+        {server.auth?.client_id && (
+          <ConfigChip className="sm:col-span-2" k={text("Client ID", "客户端 ID")} v={<code className="break-all">{server.auth.client_id}</code>} />
+        )}
+        {server.auth?.client_id && server.auth.redirect_address && (
+          <ConfigChip className="sm:col-span-2" k={text("Redirect address", "重定向地址")} v={<code className="break-all">{server.auth.redirect_address}</code>} />
         )}
         <ConfigChip k={text("Start timeout", "启动超时")} v={`${server.timeout_seconds}s`} />
         {server.call_limit_seconds !== undefined && (
@@ -295,7 +370,7 @@ export function DetailView({
             ? text("Tool list will appear here after you enable the server.", "启用服务器后，工具列表会显示在这里。")
             : server.error
               ? text("Tool list unavailable. See error above.", "工具列表不可用。请查看上方错误。")
-              : !server.ready
+              : !server.ready && !server.standby
                 ? text("Server starting. Tools will load shortly.", "服务器正在启动，工具稍后会加载。")
                 : text("This server exposes no tools.", "这个服务器没有提供工具。")}
         </div>
@@ -310,11 +385,21 @@ export function DetailView({
   );
 }
 
-function ReauthButton({ name, onDone }: { name: string; onDone: () => void }) {
+/** A new sign-in: the server does not accept the present one, or, `connected`, the user wants another account. */
+function SignInAgainButton({ name, connected, onDone }: {
+  name: string; connected?: boolean; onDone: (server: ServerStatus) => void;
+}) {
   const { text } = useTranslation();
   const [busy, setBusy] = useState(false);
   async function go() {
-    if (!(await confirmAction({
+    if (!(await confirmAction(connected ? {
+      title: text(`Sign in to "${name}" again?`, `重新登录“${name}”？`),
+      description: text(
+        "The browser opens the sign-in page, where you can choose another account. If you cancel, the present sign-in is used again.",
+        "浏览器会打开登录页面，可以在那里换一个账号。如果取消，会继续使用现在的登录。",
+      ),
+      confirmLabel: text("Sign in again", "重新登录"),
+    } : {
       title: text(`Re-authenticate "${name}"?`, `重新认证“${name}”？`),
       description: text(
         "This wipes stored tokens and re-opens the browser to complete a fresh OAuth flow.",
@@ -326,24 +411,32 @@ function ReauthButton({ name, onDone }: { name: string; onDone: () => void }) {
     try {
       const r = await fetch(`/api/mcp/servers/${encodeURIComponent(name)}/auth/reauth`,
         { method: "POST" });
+      if (r.status === 409) return;  // cancelled, or changed meanwhile: the list shows the result
       if (!r.ok) {
         const d = await r.json().catch(() => ({})) as { detail?: unknown };
         const why = errorDetailText(d.detail, `HTTP ${r.status}`);
         showToast(text(`Re-auth failed: ${why}`, `重新认证失败：${why}`), { tone: "error" });
         return;
       }
-      onDone();
+      const status = await r.json() as ServerStatus & { sign_in_error?: string };
+      if (status.sign_in_error) {
+        const why = reasonText(text, status.sign_in_error);
+        showToast(text(`The present sign-in stays in use: ${why}`, `继续使用现在的登录：${why}`), { tone: "error" });
+      }
+      onDone(status);
     } finally {
       setBusy(false);
     }
   }
   return (
     <Button
-      className="self-start"
+      className="self-start justify-self-start"
+      {...(connected ? { variant: "elevated" as const, size: "xs" as const } : {})}
       onClick={() => void go()}
       disabled={busy}
     >
-      {busy ? text("Opening browser...", "正在打开浏览器...") : text("Re-authenticate", "重新认证")}
+      {busy ? text("Opening browser...", "正在打开浏览器...")
+        : connected ? text("Sign in again", "重新登录") : text("Re-authenticate", "重新认证")}
     </Button>
   );
 }

@@ -31,6 +31,11 @@ const videoExtensions = new Set(["mp4", "m4v", "webm", "mov", "ogv"]);
 const modelExtensions = new Set(["glb", "gltf", "obj", "stl", "ply", "fbx", "3mf", "spz", "splat", "ksplat", "sog"]);
 const officeExtensions = new Set(["docx", "pptx", "xlsx", "odt", "odp", "ods"]);
 const legacyOfficeExtensions = new Set(["doc", "ppt", "xls"]);
+/** Shown by their content alone, without the editor: files with macros, templates, slide shows, RTF, WPS Office. */
+const contentOnlyOfficeExtensions = new Set([
+  "docm", "dotx", "dotm", "xlsm", "xltx", "xltm", "xlsb", "pptm", "potx", "potm", "ppsx", "ppsm", "pps",
+  "ott", "ots", "otp", "rtf", "wps", "et", "dps",
+]);
 export function fileExtension(path: string): string {
   const name = path.replace(/\\/g, "/").split("/").pop() ?? "";
   const dot = name.lastIndexOf(".");
@@ -46,7 +51,7 @@ export function fileCapabilities(path: string): { preview: FilePreviewKind; text
   else if (ext === "pdf") preview = "pdf";
   else if (audioExtensions.has(ext)) preview = "audio";
   else if (videoExtensions.has(ext)) preview = "video";
-  else if (officeExtensions.has(ext) || legacyOfficeExtensions.has(ext)) preview = "office";
+  else if (officeExtensions.has(ext) || legacyOfficeExtensions.has(ext) || contentOnlyOfficeExtensions.has(ext)) preview = "office";
   else if (modelExtensions.has(ext)) preview = "model3d";
   return { preview, textEditable: preview === "text" };
 }
@@ -119,6 +124,7 @@ export function isUtf8TextBytes(bytes: Uint8Array): boolean {
   }
 }
 
+/** What the ONLYOFFICE editor does with a file; null for one it is not asked to open. */
 export function officeCapability(path: string): OfficeCapability | null {
   const ext = fileExtension(path);
   if (officeExtensions.has(ext)) return { format: ext as OfficeDocumentFormat, editable: true, conversionRequired: false };

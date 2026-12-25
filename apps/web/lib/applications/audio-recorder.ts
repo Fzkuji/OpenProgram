@@ -6,11 +6,12 @@
  * own; when it asks for a recording (`openprogramApp.audio.start`) the page
  * records the microphone with the browser's echo cancellation and posts it
  * to the worker, which records the computer's sound itself
- * (ScreenCaptureKit) and hands both tracks to the application's
+ * (ScreenCaptureKit, WASAPI on Windows) and hands both tracks to the application's
  * operations (programs/_host/ui/audio.py). The microphone runs a
  * MediaRecorder restarted every CHUNK_MS so every chunk is a complete WebM
  * file the worker can convert on its own (a timeslice chunk after the
- * first has no header). Chunks upload in order, with retries, timed from
+ * first has no header). Where the worker has no ffmpeg for that, the page
+ * uploads each chunk as WAV instead. Chunks upload in order, with retries, timed from
  * the worker's recording start so both tracks share one clock.
  *
  * The store lives at module level, keyed by application instance, so
@@ -20,6 +21,8 @@
 import { create } from "zustand";
 
 import { applicationRequest } from "@/lib/net/applications";
+import { chosenMicrophone } from "@/lib/voice/microphone-choice";
+import { encodeWav } from "@/lib/voice/segmenter";
 
 /** Chunk length each track is recorded in (the page's microphone, the worker's computer sound). */
 export const CHUNK_MS = 30_000;
@@ -48,6 +51,12 @@ export interface RecordingStatus {
   system_audio: "recording" | "unavailable" | "";
   system_audio_reason: string;
   system_audio_message: string;
+  /** The one program whose sound is recorded; "" for the whole computer. */
+  system_audio_program?: string;
+  /** That program was closed: nothing more of it is recorded. */
+  system_audio_program_ended?: boolean;
+  /** The answer to a start: the form the microphone is uploaded in. */
+  microphone_format?: "webm" | "wav";
 }
 
 /** The page's side of one instance's recording. */
@@ -69,6 +78,8 @@ export interface StartOptions {
   key: string;
   tracks?: AudioTrack[];
   max_seconds?: number;
+  /** Record this program's sound instead of the computer's: an id of `audio.programs()`. */
+  program?: string;
 }
 
 const IDLE: MicrophoneStatus = { phase: "idle", uploaded: 0, uploadFailures: 0, startedAt: null };
@@ -97,6 +108,21 @@ export function createChunkClock(startedAt: number) {
   };
 }
 
+/** The sample rate speech recognition takes. */
+const SPEECH_RATE = 16_000;
+
+/** A recorded chunk as 16 kHz mono WAV; the chunk itself when this browser cannot decode it. */
+async function speechWav(blob: Blob): Promise<Blob> {
+  try {
+    // Decoding resamples to the context's rate.
+    const context = new OfflineAudioContext(1, 1, SPEECH_RATE);
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    return new Blob([encodeWav(decoded.getChannelData(0), decoded.sampleRate)], { type: "audio/wav" });
+  } catch {
+    return blob;
+  }
+}
+
 /** One track: a MediaRecorder restarted every chunk, uploads in order. */
 class TrackRecorder {
   private recorder: MediaRecorder | null = null;
@@ -113,6 +139,7 @@ class TrackRecorder {
     private readonly report: (ok: boolean) => void,
     /** The worker refused a chunk: its recording ended (Stop elsewhere, the time limit). */
     private readonly ended: () => void,
+    private readonly asWav: boolean,
   ) {
     this.clock = createChunkClock(startedAt);
   }
@@ -144,7 +171,8 @@ class TrackRecorder {
     this.start();
   }
 
-  private async upload(seq: number, t_ms: number, blob: Blob): Promise<void> {
+  private async upload(seq: number, t_ms: number, recorded: Blob): Promise<void> {
+    const blob = this.asWav ? await speechWav(recorded) : recorded;
     const url = `${this.url}?track=mic&seq=${seq}&t_ms=${t_ms}`;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -227,7 +255,7 @@ export const useAudioRecorder = create<AudioRecorderState>((set, get) => {
         if (!navigator.mediaDevices?.getUserMedia || !pickMime()) return fail({ kind: "capture", name: "NotSupportedError" });
         try {
           mic = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...chosenMicrophone() },
           });
         } catch (reason) {
           return fail({ kind: "capture", name: (reason as DOMException)?.name || "Error" });
@@ -239,6 +267,7 @@ export const useAudioRecorder = create<AudioRecorderState>((set, get) => {
       try {
         recording = await applicationRequest<RecordingStatus>(base(instanceId), "POST", {
           key: options.key, tracks, max_seconds: options.max_seconds,
+          ...(options.program ? { program: options.program } : {}),
         });
       } catch (reason) {
         return fail({ kind: "server", message: reason instanceof Error ? reason.message : String(reason) }, mic ? [mic] : []);
@@ -259,7 +288,7 @@ export const useAudioRecorder = create<AudioRecorderState>((set, get) => {
           release(entry);
           setMicrophone(instanceId, IDLE);
         };
-        entry.tracks.push(new TrackRecorder(mic, `${base(instanceId)}/${recording.id}/chunks`, startedAt, pickMime(), report, ended));
+        entry.tracks.push(new TrackRecorder(mic, `${base(instanceId)}/${recording.id}/chunks`, startedAt, pickMime(), report, ended, recording.microphone_format === "wav"));
       }
       live.set(instanceId, entry);
       for (const track of entry.tracks) track.start();

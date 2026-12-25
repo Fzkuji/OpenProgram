@@ -20,6 +20,7 @@ from tests.component.self_update.delivery import test_install_transaction as _te
 from tests.component.config.test_distribution_release._support import MACOS_DESKTOP_INSTALL
 from tests.component.self_update.delivery import test_package_protocol as _test_package_protocol
 from tests.component.self_update.verification.test_verification_plan import _plan
+from tests.support.needs import macos_source_update
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 diagnosis_environment = _test_diagnosis.diagnosis_environment
@@ -787,6 +788,7 @@ def test_submission_and_cancellation_boundaries(diagnosis_environment, monkeypat
         next_candidate.submit(uid, sha)
 
 
+@macos_source_update
 @pytest.mark.parametrize("stage", ["diagnose", "repair"])
 def test_iteration_cancel_reaps_owned_running_job(diagnosis_environment, monkeypatch, stage):
     import asyncio

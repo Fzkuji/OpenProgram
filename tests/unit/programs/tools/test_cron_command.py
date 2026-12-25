@@ -11,6 +11,7 @@ exercised implicitly by other tests; this file pins the new shell path:
 """
 from __future__ import annotations
 
+import shlex
 
 import pytest
 
@@ -138,7 +139,7 @@ def test_worker_spawn_uses_frozen_command_and_the_configured_sandbox(
 
 def test_worker_direct_command_really_runs(sched, tmp_path):
     marker = tmp_path / "real.txt"
-    _create(cron="@hourly", command=f"printf real > {marker}", cwd=str(tmp_path))
+    _create(cron="@hourly", command=f"printf real > {shlex.quote(marker.as_posix())}", cwd=str(tmp_path))
     entry = task_store._load(str(sched))[0]
     log_dir = tmp_path / "real-logs"
     proc = worker._spawn(entry, str(log_dir))
@@ -152,7 +153,7 @@ def test_worker_direct_needs_no_sandbox_when_none_is_configured(
     sched, tmp_path, monkeypatch,
 ):
     marker = tmp_path / "ran"
-    _create(cron="@hourly", command=f"touch {marker}", cwd=str(tmp_path))
+    _create(cron="@hourly", command=f"touch {shlex.quote(marker.as_posix())}", cwd=str(tmp_path))
     entry = task_store._load(str(sched))[0]
     monkeypatch.setattr(worker._sandbox, "unavailable_reason", lambda: "missing")
     proc = worker._spawn(entry, str(tmp_path / "run-logs"))

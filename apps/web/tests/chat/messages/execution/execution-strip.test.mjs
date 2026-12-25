@@ -16,7 +16,7 @@ installLoader({
 // The real i18n module answers in English through the stored locale.
 installDom({ pathname: "/chat" });
 const { createElement: h } = await import("react");
-const { ExecutionStrip, StepRow, SubAgentStep, SubAgentStrip, TreeStep } = await import(
+const { ExecutionStrip, notStartedNote, StepRow, SubAgentStep, SubAgentStrip, TreeStep } = await import(
   "../../../../components/chat/messages/execution/execution-strip.tsx"
 );
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
@@ -56,6 +56,16 @@ describe("ExecutionStrip", () => {
   test("exposes the sub-agent heads it owns so a return can reopen it", async () => {
     view = await render(h(ExecutionStrip, { label: "run", subagentHeads: ["h1", undefined, "h2"] }, null));
     assert.equal($(".tl").getAttribute("data-subagent-heads"), "h1 h2");
+  });
+});
+
+describe("notStartedNote", () => {
+  const english = (en) => en;
+  test("a refused call reads as not allowed, a call that could not be used does not", () => {
+    assert.equal(notStartedNote("[blocked by rule] Bash(rm) did not run: a rule denies it.", english), "Not allowed, so not done");
+    for (const result of ["The arguments of this call are not one JSON object, so nothing was run.", null]) {
+      assert.equal(notStartedNote(result, english), "The call was not usable, so nothing was done");
+    }
   });
 });
 

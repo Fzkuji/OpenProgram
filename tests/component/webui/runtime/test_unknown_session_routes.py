@@ -72,6 +72,11 @@ def test_conversation_held_in_memory_before_its_first_write_is_known(client):
 
 
 def test_a_probe_of_a_missing_conversation_leaves_no_lock_file(client, tmp_path):
+    from openprogram.state.store.session.files import session_lock
+
+    # On Windows the deletion left the lock file it held to the sweep.
+    for path in session_lock.session_lock_files("gone", tmp_path / "state" / "projects"):
+        session_lock.remove_lock_file(path)
     client.get("/api/sessions/never_existed/context")
     client.get("/api/sessions/gone/context")
 

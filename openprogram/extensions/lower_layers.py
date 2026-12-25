@@ -66,7 +66,8 @@ def _project_skill_commands(project):
 def _mcp_servers():
     from openprogram.extensions.mcp import config
 
-    return config.load_configs()
+    # Another agent works for no project of OpenProgram's: a project's own server is not for it.
+    return [server for server in config.load_configs() if not server.projects]
 
 
 def _mcp_token_storage(name: str):
@@ -91,11 +92,12 @@ def _mcp_bearer_token(cfg) -> str:
 
 def _mcp_hub_servers():
     from openprogram.extensions.mcp import registry
+    from openprogram.extensions.mcp.client import available
 
     out = []
     for client in registry.list_clients():
         cfg = client.config
-        if not client.is_ready or not getattr(cfg, "enabled", True):
+        if not available(client) or not getattr(cfg, "enabled", True) or getattr(cfg, "projects", None):
             continue
         out.append({
             "name": cfg.name,
@@ -108,11 +110,17 @@ def _mcp_hub_servers():
     return out
 
 
+def _mcp_tool_name(server: str, tool: str) -> str:
+    from openprogram.extensions.mcp.adapter import namespace_tool_name
+
+    return namespace_tool_name(server, tool)
+
+
 async def _mcp_call_tool(server: str, tool: str, arguments):
     from openprogram.extensions.mcp import registry
 
     client = registry.get_client(server)
-    if client is None or not client.is_ready:
+    if client is None or not registry.available(client) or getattr(client.config, "projects", None):
         raise LookupError(f"OpenProgram isn't connected to an MCP server called {server}")
     result = await client.call_tool(tool, arguments or {})
     return result.model_dump(by_alias=True, exclude_none=True, mode="json")
@@ -133,6 +141,7 @@ def register() -> None:
         bearer_token=_mcp_bearer_token,
         hub_servers=_mcp_hub_servers,
         call_tool=_mcp_call_tool,
+        tool_name=_mcp_tool_name,
     )
 
 

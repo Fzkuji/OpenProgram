@@ -19,12 +19,13 @@
 <tr><th scope="row"><code translate="no">/agents</code></th><td>Create, configure, start conversations: model, abilities, memory, context</td></tr>
 <tr><th scope="row"><code translate="no">/applications</code></th><td>Install from a local folder; open, enable, hide from the new tab page, update, uninstall</td></tr>
 <tr><th scope="row"><code translate="no">/tasks</code></th><td><strong>Inbox</strong>: reports from always-on Agents and scheduled task results across all conversations, awaiting your decision, then new. <strong>Scheduled</strong>: one-time, recurring and monitor tasks and <a href="../capabilities/reminders.html">reminders</a>, filtered by type, as a list or <a href="../capabilities/reminders.html#calendar-view">calendar</a>; pause, resume, delete</td></tr>
-<tr><th scope="row"><code translate="no">/chats</code>, <code translate="no">/history</code></th><td>Projects, home project first; each with Chats, Memory, Settings, Info tabs</td></tr>
+<tr><th scope="row"><code translate="no">/chats</code>, <code translate="no">/history</code></th><td>Projects, home project first; each with Chats, <a href="../capabilities/project-board.html">Board</a>, Workbenches, Memory, Settings, Info tabs</td></tr>
 <tr><th scope="row"><code translate="no">/memory</code></th><td>History on Memory: wiki, journal, core memories</td></tr>
 <tr><th scope="row"><code translate="no">/projects</code></th><td>History on Chats; Settings holds per-project permission rules and defaults</td></tr>
 <tr><th scope="row"><code translate="no">/programs</code></th><td>Abilities hub: Programs catalog with Tools and Applications roots (call tree, graph)</td></tr>
-<tr><th scope="row"><code translate="no">/skills</code></th><td>Installed SKILL.md files, discover, create; detail pages</td></tr>
+<tr><th scope="row"><code translate="no">/skills</code></th><td>Installed SKILL.md files, discover, create; detail pages. <strong>Routines</strong>: <a href="../capabilities/routines.html">saved work</a> to run, schedule and share</td></tr>
 <tr><th scope="row"><code translate="no">/plugins</code></th><td>Installed, Discover (marketplace), Issues</td></tr>
+<tr><th scope="row"><code translate="no">/knowledge</code></th><td><a href="../capabilities/knowledge.html">Knowledge collections</a>: sources, what was read, a search to try, and who uses them</td></tr>
 <tr><th scope="row"><code translate="no">/mcp</code></th><td>Add from the directory, edit configs, per-server status</td></tr>
 <tr><th scope="row"><code translate="no">/settings</code></th><td>Lands on <code translate="no">/settings/general</code></td></tr>
 </tbody>
@@ -32,10 +33,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Settings group</th><th scope="col">Holds</th></tr></thead>
 <tbody>
-<tr><th scope="row">Personal</th><td>General (language, suggestions, user, notifications, web server), Appearance</td></tr>
-<tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage, <a href="../models/third-party-harnesses.html">Third-Party Harnesses</a>, Memory, Web Search, Voice</td></tr>
-<tr><th scope="row">Computers and connections</th><td>Machines (with this computer's system access), Browser, Channels</td></tr>
-<tr><th scope="row">Data</th><td>Import, Versions and Updates (app version and updates, kept versions)</td></tr>
+<tr><th scope="row">Personal</th><td>General (language, <a href="simple-view.html">simple view, hiding personal information</a>, suggestions, code editor, user, <a href="#merge-requests">Git hosting</a>, startup, notifications, web server), Permissions (with this computer's system access), Features, Appearance, Keyboard shortcuts</td></tr>
+<tr><th scope="row">Models and abilities</th><td>Model Services (<a href="../models/README.html">models</a>, credentials, routing, behavior), Token Usage (<strong>Export CSV</strong> saves the calls of the shown period, one row each with its time in UTC, 50,000 at most), <a href="../models/third-party-harnesses.html">Third-Party Clients</a>, <a href="../capabilities/hooks.html">Hooks</a>, Memory, Web Search, Voice</td></tr>
+<tr><th scope="row">Computers and connections</th><td>Devices, <a href="share-by-link.html">Shared links</a> (who can open them, how often they were opened, end them), Browser, Channels</td></tr>
+<tr><th scope="row">Data</th><td>Import (<a href="../reference/session-import.html#setup">setup</a> and conversations of other apps), <a href="../server/backup.html#app">Backup</a> (with the snapshots of project folders), <a href="../server/storage.html">Storage</a> (what uses the disk, clearing it, conversations by size), Versions and Updates (app version and updates, kept versions, Report a problem)</td></tr>
 </tbody>
 </table>
 <details>
@@ -74,7 +75,7 @@
 <tr><th scope="row">Open</th><td>Click <strong>Search</strong> under <strong>New chat</strong> in the top-left of the sidebar, or press <strong>⌘K</strong> (<strong>Ctrl+K</strong>) anywhere except a terminal; press again or Escape to close</td></tr>
 <tr><th scope="row"><strong>Categories</strong></th><td>Switch between <strong>All</strong>, <strong>Sessions</strong>, <strong>Projects</strong>, <strong>Programs</strong>, and <strong>Pages</strong> with the tab bar or <strong>←</strong>/<strong>→</strong></td></tr>
 <tr><th scope="row"><strong>Sessions</strong></th><td>Recent unarchived sessions first with project name and <strong>Running</strong> / relative time; typing searches titles, previews, projects, channels, plus message contents and archived history</td></tr>
-<tr><th scope="row"><strong>Actions</strong></th><td>New chat, projects, programs, and all pages</td></tr>
+<tr><th scope="row"><strong>Actions</strong></th><td>New chat, projects, programs, all pages, and the pull requests of the chat's repository</td></tr>
 </tbody>
 </table>
 
@@ -83,8 +84,9 @@
 <thead class="sr"><tr><th scope="col">Key (Ctrl for Cmd on Windows, Linux)</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><th scope="row">Cmd+N</th><td>New chat</td></tr>
+<tr><th scope="row">Cmd+Shift+N</th><td>New <a href="#private-chat">private chat</a></td></tr>
 <tr><th scope="row">Cmd+T, Cmd+W</th><td>New tab, close tab</td></tr>
-<tr><th scope="row">Cmd+Shift+T</th><td>Reopen the last closed tab</td></tr>
+<tr><th scope="row">Cmd+Shift+T</th><td>Reopen the last closed tab; in the desktop App also the last closed window</td></tr>
 <tr><th scope="row">Cmd+Shift+] Cmd+Shift+[</th><td>Next, previous tab</td></tr>
 <tr><th scope="row">Cmd+1 … Cmd+8, Cmd+9</th><td>That tab, last tab</td></tr>
 <tr><th scope="row">Cmd+Option+U</th><td>Sidebar Activity, and back</td></tr>
@@ -153,6 +155,12 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Slash commands</th><td>Run as commands during a turn or waiting request. <code translate="no">/compact</code>, <code translate="no">/rewind</code> ask you to wait or stop first; <code translate="no">/task</code>, <code translate="no">/merge</code>, <code translate="no">/skill</code> queue for the next turn.</td></tr>
+<tr><th scope="row" id="side-question">Side question</th><td>The button left of Stop, Ctrl+; (⌘; on macOS) or <code translate="no">/btw question</code>. The conversation's model answers at once in a card above the box, with no tools of its own. It reads the conversation, the reply still being written and an extract of each tool call. The running task goes on; neither question nor answer enters the conversation. In a conversation a third-party harness runs, the model you used last answers.</td></tr>
+<tr><th scope="row">Earlier side questions</th><td>Each answer names its model. <strong>Stop</strong> ends a question that takes too long, <strong>Ask again</strong> repeats one that got no answer. The window keeps the last 20 of a conversation, for follow-ups: the button stays, left of Send, and opens them again. Those of a private chat are gone after a reload. On a phone: <strong>Ask on the side</strong> in the settings of the conversation. Token usage lists them as <strong>Side questions</strong>.</td></tr>
+<tr><th scope="row">Compare models</th><td><strong>Compare models</strong> in the <code translate="no">+</code> menu, <code translate="no">/compare</code> or Ctrl+Shift+M (⌘⇧M on macOS) sends the next message to two to four models. See <a href="../models/compare-models.html">Compare models</a>.</td></tr>
+<tr><th scope="row">In-depth research</th><td><strong>In-depth research</strong> in the <code translate="no">+</code> menu or <code translate="no">/research</code>: a plan to change, then a report with numbered sources. See <a href="../capabilities/research.html">In-depth research</a>.</td></tr>
+<tr><th scope="row">Knowledge</th><td><strong>Knowledge</strong> in the <code translate="no">+</code> menu chooses the <a href="../capabilities/knowledge.html">collections</a> this conversation searches</td></tr>
+<tr><th scope="row">Voice conversation</th><td><code translate="no">/voice</code>, Ctrl+Shift+; (⌘⇧; on macOS) or the wave button of an empty box starts it, also during a turn. See <a href="voice-input.html#voice-conversation">Voice conversation</a>.</td></tr>
 <tr><th scope="row">Commands that cannot run</th><td>A warning says why and the text stays in the box: <code translate="no">/skill</code> without a name, <code translate="no">/task</code> without a prompt, a conversation command in a new chat. Return on a bare <code translate="no">/</code> runs nothing.</td></tr>
 <tr><th scope="row">Steer size</th><td>Up to 4,096 characters, counting each attachment's name line; longer stays queued</td></tr>
 <tr><th scope="row">Steer attachments</th><td>Saved like a sent message's, read by path, shown to models that take images</td></tr>
@@ -270,10 +278,11 @@
 <tr><th scope="row">Tuck rows</th><td>Click the box outside its text (pointer becomes a hand): rows slide behind it. Again restores. Per browser; ignored by the function form.</td></tr>
 <tr><th scope="row">Markdown</th><td>Styled as you type; markers hidden away from the cursor. Sends the original.</td></tr>
 <tr><th scope="row">Long paste</th><td>Over 2,000 characters becomes <strong>Pasted · N lines</strong>: hover to preview, Backspace removes. Fully sent; the message shows a chip you can expand. <strong>lost</strong> means re-paste.</td></tr>
-<tr><th scope="row"><code translate="no">@path</code></th><td>Searched in the working directory: worktree or project folder, else the default project; a new chat uses its chosen project. Becomes a chip.</td></tr>
+<tr><th scope="row"><code translate="no">@path</code></th><td>Searched in the working directory: worktree or project folder, else the default project; a new chat uses its chosen project. Ignored files are not listed: <a href="../capabilities/tools.html#files-and-code">rules</a>. The menu says when a folder was too large or slow to list whole, or its machine cannot be reached. Becomes a chip.</td></tr>
 <tr><th scope="row"><code translate="no">@</code> pages, windows and apps</th><td>Above files: every web page this conversation's Resources lists (not other conversations' pages), windows of other applications shown in tabs, and running apps, matching title, address, name or bundle id. <code translate="no">/</code> in the query searches only files. Apps the agent may never operate are hidden.</td></tr>
-<tr><th scope="row">Secrets</th><td>Tokens and keys display masked with an eye toggle: GitHub, OpenAI and Anthropic <code translate="no">sk-</code>, AWS <code translate="no">AKIA</code>, Slack, Stripe, Google, Hugging Face, npm, GitLab, JWTs, PEM. Display only: the model gets the full text.</td></tr>
+<tr><th scope="row">Secrets</th><td>Tokens and keys display masked with an eye toggle: GitHub, OpenAI and Anthropic <code translate="no">sk-</code>, AWS <code translate="no">AKIA</code>, Slack, Stripe, Google, Hugging Face, npm, GitLab, JWTs, PEM. This masks the display. What the model provider gets instead: <a href="../models/providers.html#redacting-secrets-in-requests">Redacting secrets in requests</a></td></tr>
 <tr><th scope="row">Quote</th><td>Select text, <strong>Add to chat</strong>: into that pane's draft</td></tr>
+<tr><th scope="row">Hide a text</th><td>Select it, <strong>Hide from providers</strong>: from the next request on they get a <a href="../models/providers.html#hide-something-of-your-own">placeholder</a></td></tr>
 <tr><th scope="row"><strong>Edit message</strong></th><td>Text, URLs, attachments, <code translate="no">@</code> mentions. Cmd/Ctrl+Enter saves, Escape cancels; failures keep your edits.</td></tr>
 <tr><th scope="row"><strong>Copy link</strong>, conversation menus</th><td>Notifies only on success</td></tr>
 </tbody>
@@ -328,15 +337,85 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Needs or does</th></tr></thead>
 <tbody>
-<tr><th scope="row">Git half</th><td>On a folder inside a Git checkout: branch, and the folder's line counts. Crowded rows shorten names, hide branches, then show a half-coloured dot.</td></tr>
+<tr><th scope="row">Git half</th><td>On a folder inside a Git checkout: branch, and the folder's line counts. Crowded rows shorten names, hide branches, then show a half-coloured dot. <strong>Git blocked</strong>: Git does not open the repository because it belongs to another user, as is usual on a network share. The menu shows Git's reason and the command that allows it; OpenProgram does not run it.</td></tr>
 <tr><th scope="row">Menu</th><td>Opens Review on this folder, counts files changed outside it, switches or creates branches, moves onto a worktree; a started chat adds it as an additional folder</td></tr>
-<tr><th scope="row"><strong>Create pull request</strong></th><td><code translate="no">gh</code> signed in, non-default branch. Pushes and runs <code translate="no">gh pr create --fill</code>.</td></tr>
-<tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; fills the composer, unsent</td></tr>
-<tr><th scope="row"><strong>View pull request</strong></th><td>Shows failed, running and passed CI counts, read on open</td></tr>
-<tr><th scope="row"><strong>Fix failing checks with the agent</strong></th><td>Fills the composer, unsent</td></tr>
+<tr><th scope="row"><strong>Commands</strong></th><td>Beside the folder: runs the <a href="../capabilities/project-commands.html">start, test and build commands</a> of the project, shows how they ended, and prepares a new worktree. <code translate="no">/run</code> opens it</td></tr>
+<tr><th scope="row">Notice above the box</th><td>The folder brings <a href="../capabilities/folder-trust.html">files that instruct the agent or run programs</a>. <code translate="no">/trust</code> opens the review again</td></tr>
+<tr><th scope="row"><strong>Create pull request</strong></th><td>On GitLab, <strong>Create merge request</strong>, and so in the rows below. Opens the form of a new one, on a non-default branch with an <code translate="no">origin</code> remote</td></tr>
+<tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; adds the instruction below what you have typed in the composer, unsent</td></tr>
+<tr><th scope="row"><strong>View pull request</strong></th><td>Opens the branch's own one in the window; under it, failed, running and passed CI counts, read on open, and the state of its automatic repair</td></tr>
+<tr><th scope="row"><strong>Fix failing checks with the agent</strong></th><td>Adds the instruction to the composer in the same way</td></tr>
+<tr><th scope="row"><strong>All pull requests</strong></th><td>Opens the window below. Needs an <code translate="no">origin</code> remote.</td></tr>
 </tbody>
 </table>
 </details>
+<h3 id="pull-requests">Pull requests</h3>
+<p>A window for the pull requests of a folder's GitHub repository, or the <a href="#merge-requests">merge requests of its GitLab project</a>.</p>
+<p>Open it from the folder's Git menu, or with <strong>Pull requests of this repository</strong> in the <a href="#command-palette">command palette</a>. On a phone it is a page of the chat's <strong>Details</strong>. In the terminal interface, <code translate="no">/pr</code> opens them as a list. In chat channels, use <code translate="no">/pull-requests</code>.</p>
+<p>For GitHub it works through the GitHub CLI: install <code translate="no">gh</code> from <a href="https://cli.github.com">cli.github.com</a> and run <code translate="no">gh auth login</code> once. Without it, without a sign-in, without a network or without a right, the window says which it is and what to do. A folder on an SSH host or in WSL uses the <code translate="no">gh</code> and the sign-in there.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">List</th><th scope="col">What you can do</th></tr></thead>
+<tbody>
+<tr><th scope="row"><strong>All</strong>, <strong>Mine</strong>, <strong>Review requested</strong>, <strong>Closed</strong></th><td>Choose which ones are shown, last changed first; Closed has the merged ones too; <strong>Show more</strong> reads the next 50</td></tr>
+<tr><th scope="row">Search</th><td>Words of the title, or a number to open that one</td></tr>
+<tr><th scope="row"><strong>New pull request</strong></th><td>Title, text, base branch, and whether it is a draft. It starts with what your commits say, or with the repository's template. Creating it pushes the branch. Uncommitted files are counted, not included.</td></tr>
+</tbody>
+</table>
+<p>One of them shows:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">What you can do</th></tr></thead>
+<tbody>
+<tr><th scope="row">Description</th><td>Read it; <strong>Edit</strong> changes title and text. When somebody changed them on GitHub meanwhile, nothing is overwritten and you are asked first. Images are links.</td></tr>
+<tr><th scope="row">Changes</th><td><strong>Show the changes</strong>: the files with their diffs, 50 at a time. Point at a line, tap it, or press <kbd>C</kbd> on it to comment. Your comments wait until you send them with your review.</td></tr>
+<tr><th scope="row">Checks</th><td>See each one, and which ones the base branch requires; open its page; hand the failed ones to the agent</td></tr>
+<tr><th scope="row"><strong>Repair failed checks automatically</strong></th><td>Off until you switch it on. When checks of a new commit fail, the agent in this conversation corrects the cause and pushes: one turn for a commit, up to 3. It works while OpenProgram runs, and not for pull requests from a fork.</td></tr>
+<tr><th scope="row">State of the repair</th><td>The line below the switch: in which conversation it runs, how often it tried, what it waits for. It ends when you switch it off, when the pull request is merged or closed, after the third attempt, and as soon as its conversation is deleted, or when the folder it was switched on in is gone.</td></tr>
+<tr><th scope="row">Review comments</th><td>Reply, resolve, reopen; open the line in your editor when the branch is checked out here (Desktop App); hand the unresolved ones to the agent. <strong>Show earlier</strong> reads more than the last 100.</td></tr>
+<tr><th scope="row">Conversation</th><td>Read and write comments</td></tr>
+<tr><th scope="row">Your review</th><td>On someone else's: approve the commit you see, ask for changes, or let the agent review it in the chat. Comments on lines go with it, or alone; on your own pull request, alone.</td></tr>
+<tr><th scope="row">Draft</th><td><strong>Mark ready for review</strong>, <strong>Convert to draft</strong></td></tr>
+<tr><th scope="row">Merge</th><td>Squash, merge or rebase, as the repository allows, and only the commit you see. It asks once more, since a merge cannot be undone. When it is not possible, the reason: a draft, a conflict, a missing review or required check, no right to merge. <strong>Update branch</strong> takes in the base branch's new commits on GitHub.</td></tr>
+<tr><th scope="row">Merge later</th><td><strong>Merge when ready</strong> leaves the merge to GitHub until reviews and required checks are there; <strong>Cancel automatic merge</strong> takes that back. Where the base branch has a merge queue, the pull request enters it, and can leave it again.</td></tr>
+<tr><th scope="row">Close</th><td><strong>Close pull request</strong> ends it without merging. The branch stays, and <strong>Reopen pull request</strong> takes it back.</td></tr>
+</tbody>
+</table>
+<p class="note">What you typed stays when the window closes, and after a restart, until it is sent, for up to a month. To merge or comment from a shell, use <code translate="no">gh pr merge</code> and <code translate="no">gh pr comment</code>.</p>
+<h3 id="merge-requests">Merge requests on GitLab</h3>
+<p>A folder whose <code translate="no">origin</code> is on gitlab.com or on a GitLab server of your own has its merge requests in the same menu and window, written <code translate="no">!12</code>. The table above holds for them too, with these differences:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">On GitLab</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sign in</th><td>The first of: an access token entered in the window or under <strong>Settings → General → Git hosting</strong>; the GitLab CLI (<code translate="no">glab</code>) when it is signed in to the server; none, which reads public projects.</td></tr>
+<tr><th scope="row">The token</th><td>Needs the scope <code translate="no">api</code>. It is kept encrypted on this computer, sent to its server only, and serves pushes over https when Git has no sign-in of its own. A scheduled task that watches a project there uses it when it has no token of its own.</td></tr>
+<tr><th scope="row">Your own server</th><td>gitlab.com, a host whose name begins with <code translate="no">gitlab</code> and the servers <code translate="no">glab</code> knows need nothing. For another one the window asks for its web address, also when remotes name it by another host.</td></tr>
+<tr><th scope="row">Its certificate</th><td>Checked against those of the system and those Git is told to use. For one the company signed itself, paste the certificate or choose its file. On macOS this is also needed for a certificate that only the keychain has.</td></tr>
+<tr><th scope="row">Checks</th><td>The jobs of the newest pipeline. A job that may fail counts as passed. The list shows the pipeline as a whole.</td></tr>
+<tr><th scope="row">Threads</th><td>Those on lines and those on the whole merge request, which a project may want resolved before the merge</td></tr>
+<tr><th scope="row">Your review</th><td>Comments go out one by one. When the server refuses one, the ones after it stay in the window. <strong>Revoke approval</strong> takes an approval back. <strong>Request changes</strong> needs a server that has it.</td></tr>
+<tr><th scope="row">Rebase</th><td>Instead of <strong>Update branch</strong>: puts the branch's commits on top of the base branch, on the server. Your folder keeps the old ones, so pull with rebase afterwards.</td></tr>
+<tr><th scope="row">Merge</th><td>The project's own way (merge commit or fast-forward), squashed or not as the project allows. The reason it waits is GitLab's: approvals still needed, a running or failed pipeline, open threads, a rebase, another merge request. <strong>Merge when the pipeline passes</strong> and merge trains are there.</td></tr>
+<tr><th scope="row">Forks</th><td>A merge request goes to the project the fork came from, unless the fork's settings on GitLab say otherwise</td></tr>
+<tr><th scope="row">Automatic repair</th><td>The same switch. A job that failed because of its runner starts nothing. The turn begins with the end of the failed logs, so it needs neither <code translate="no">glab</code> nor a sign-in of its own.</td></tr>
+<tr><th scope="row">On a phone, in a terminal</th><td>The same page of <strong>Details</strong>, the same <code translate="no">/pr</code> and <code translate="no">/pull-requests</code>. Approve with <code translate="no">/pr</code>, comment with <code translate="no">/pull-requests 12 comment TEXT</code>. <code translate="no">openprogram gitlab</code> lists servers, signs in, and prints a job's log. A review with comments on lines is written in the App.</td></tr>
+</tbody>
+</table>
+<p class="note">Bitbucket and Azure DevOps: their pull requests are not supported. The menu says so and opens the branch's page there. Branches, worktrees and commits work as everywhere.</p>
+
+<h2 id="private-chat">Private chat</h2>
+<p>For a conversation that should leave nothing behind. Closing it deletes the conversation and its files. It cannot be reopened.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start one</th><td>The ghost button above the composer of a new chat, <code translate="no">/private</code>, Cmd+Shift+N, or <strong>New private chat</strong> in the command palette. On a phone, <strong>Private chat</strong> in the settings of a new chat. A chat with messages cannot be turned into one.</td></tr>
+<tr><th scope="row">Mark</th><td><strong>Private chat</strong> above the composer, and as the name of its tab</td></tr>
+<tr><th scope="row">Left out of</th><td>The chat list, search, Memory, automatic titles, exports, backups and the sync between computers. Memory is not read either, and the own memory of Claude Code and Codex is off.</td></tr>
+<tr><th scope="row">End it</th><td>Close its tab or click the mark. On a phone, tap the mark or <strong>End</strong> under <strong>Open private chats</strong> on the Projects page, which also opens a chat you went back from. One that no window has open also ends after 24 hours without a message.</td></tr>
+<tr><th scope="row">Two windows</th><td>It stays while another window, browser or terminal has it open</td></tr>
+<tr><th scope="row">OpenProgram restarts or updates</th><td>It goes on in the windows that show it. One that no window shows is deleted five minutes after the start</td></tr>
+<tr><th scope="row">Deleted with it</th><td>Messages, attachments, the record of its commands and their output, its file history, chats its agent started, and the sessions kept for it by Claude Code, Codex, Antigravity CLI, Gemini CLI, Hermes, OpenCode and every other agent that offers deletion over ACP. Those sessions go a minute or more after the end.</td></tr>
+<tr><th scope="row">Stays</th><td>Files the agent wrote in your project, messages it sent to other chats or channels, token counts and cost, and what the model provider keeps. Cursor, the Antigravity app and other agents without a way to delete a session keep their copy; the hint of the button names the ones you have. Hermes and Gemini CLI have no switch for their own memory for one session: turn it off in their settings.</td></tr>
+</tbody>
+</table>
 
 <h2>Branches and the DAG</h2>
 <figure>
@@ -357,7 +436,7 @@
 <ol class="flow fig-narrow">
   <li><strong>Rewind to here</strong></li>
   <li class="via"><dl class="pairs">
-    <dt>No file would change</dt><dd>Rewinds at once</dd>
+    <dt>No file changed</dt><dd>Rewinds at once</dd>
     <dt>Otherwise</dt><dd>Dialog with file count and lines changed</dd>
   </dl></li>
   <li class="flow-end"><strong>Choose</strong><small>Code and conversation</small><small>Conversation only</small><small>Code only</small></li>
@@ -368,11 +447,13 @@
 <tbody>
 <tr><th scope="row">During a turn</th><td>Regenerate, Save &amp; resend and Rewind on the running branch wait until it ends; other branches act freely, and switching branches is never refused. A rewind that changes files is refused while another branch runs, with a button to stop that branch first.</td></tr>
 <tr><th scope="row"><strong>Copy</strong></th><td>On every message. Copies its text; its attached files and the images it shows come along: paste the text into a composer here and they are attached again. Kept for the last copied message, for a day.</td></tr>
+<tr><th scope="row"><strong>Read aloud</strong></th><td>Speaks the reply without code blocks and addresses; the button then stops it. <a href="voice-input.html#read-aloud">Voices</a></td></tr>
 <tr><th scope="row"><strong>Regenerate</strong></th><td>Reruns the user turn as a sibling</td></tr>
 <tr><th scope="row"><strong>Save &amp; resend</strong>, after Edit message</th><td>Forks the turn. Files stay as they are.</td></tr>
 <tr><th scope="row">Files a command changed</th><td>Listed in the dialog and left as they are unless selected. A deleted file comes back with its folder. Selecting the new path of a moved file deletes it there and puts the file back at its old path.</td></tr>
 <tr><th scope="row"><strong>Rewind to here</strong> availability</th><td>Every sent user message; disabled, with the reason in its tip, while its branch runs or files upload. Message and attachments return above any draft.</td></tr>
-<tr><th scope="row">What it restores</th><td>Edit-tool changes. A file that changed while a shell command ran may be your own work, so the dialog lists it and leaves it as it is unless you select it. Commits stay. Files another conversation changed later are left alone and listed.</td></tr>
+<tr><th scope="row">What it restores</th><td>Edit-tool changes. A file that changed while a shell command or an outside agent such as Claude Code ran may be your own work, so the dialog lists it and leaves it as it is unless you select it. Inside a project that works for every such file up to 10 MB, and for any size when Git tracks the file; elsewhere for small files. Commits stay. Files another conversation changed later are left alone and listed. What a command or an outside agent changed on <a href="../capabilities/environments.html#limits">another machine</a> is not restored; the dialog says so.</td></tr>
+<tr><th scope="row">What the dialog says about the project</th><td>Why there are no <a href="../server/backup.html#project-snapshots">snapshots</a> of it, so that only small files come back: too large, no Git, switched off, or a chat without a project. Which other conversation worked in the folder at the same time: some changes can be its own. <strong>Review changes</strong> says both for a turn. Which link or file has the place of a folder: move or rename it, then rewind again.</td></tr>
 <tr><th scope="row"><strong>Rewound here</strong>, <strong>Undo rewind</strong>, <strong>Redo rewind</strong></th><td>Rewound turns are kept and the row marks the spot. Sending again adds a version beside them. Undo and redo move the conversation only.</td></tr>
 <tr><th scope="row"><strong>Fork from here</strong></th><td>New conversation with the history through this message and its reply; this one stays. Its <strong>Branched from</strong> banner quotes the message, and <strong>Back to original</strong> returns to it. Also, with Rewind, in the right-click menu.</td></tr>
 <tr><th scope="row">‹ N / M ›</th><td>Switches version; never deletes</td></tr>
@@ -401,10 +482,12 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row">Scopes</th><td><strong>This turn</strong>, <strong>Unstaged</strong> (not yet staged, new files included), <strong>Staged</strong>, <strong>Branch</strong>, with diffs. <strong>N uncommitted files</strong> in a folder's Git menu opens Unstaged on that folder: the project's, or one added to the chat, whose name then stands in the header. The rest of a larger repository is left out.</td></tr>
-<tr><th scope="row"><strong>Revert</strong> on a block</th><td>Restores those lines on disk if they still read as shown; otherwise refreshes. File History can undo it. Waits during a turn.</td></tr>
+<tr><th scope="row"><strong>Revert</strong> on a block</th><td>Restores those lines on disk if they still read as shown; otherwise refreshes. <strong>Undo</strong> in the notice brings the change back while the file stays as it is; later, File History does, except on an SSH host or in WSL. Waits during a turn.</td></tr>
 <tr><th scope="row"><strong>Revert</strong> refuses</th><td>Files outside the project and the folders added to the chat, the Staged scope, files on another computer, blocks split across pages, whole added or deleted files</td></tr>
-<tr><th scope="row"><strong>Stage</strong>, <strong>Stage file</strong></th><td>In Unstaged: adds the block or file to the next commit. In Staged they read <strong>Unstage</strong>, <strong>Unstage file</strong>. Git folders on this computer only; not in an SSH conversation. Waits during a turn.</td></tr>
+<tr><th scope="row"><strong>Stage</strong>, <strong>Stage file</strong></th><td>In Unstaged: adds the block or file to the next commit. In Staged they read <strong>Unstage</strong>, <strong>Unstage file</strong>. In a project on an SSH host or in WSL, the Git there stages it. Not for the files of another computer's OpenProgram. Waits during a turn.</td></tr>
 <tr><th scope="row">Comment button on a line</th><td>The comment stays under its line, with <strong>Edit</strong> and <strong>Delete</strong>, and is kept for the conversation until sent. ⌘Enter saves, Escape cancels.</td></tr>
+<tr><th scope="row">File button on a line, or <kbd>F</kbd></th><td>Shows the whole file as it is now, at that line; <strong>Back to the changes</strong> or Escape returns, also to a comment you were writing</td></tr>
+<tr><th scope="row">Editor button on a line, or <kbd>E</kbd></th><td>Opens the line in your code editor (Desktop App); not for a project on an SSH host or in WSL</td></tr>
 <tr><th scope="row">Bottom bar</th><td><strong>N comments</strong>: <strong>Send to agent</strong> sends them all as one message (file, line, quoted line, comment); <strong>Discard</strong> drops them</td></tr>
 <tr><th scope="row"><strong>Review with agent</strong></th><td>The conversation's model reviews the shown scope. Findings appear under their lines with a severity: <strong>Fix</strong> asks the agent to fix one, <strong>Dismiss</strong> hides it. It is in the <strong>…</strong> menu at the right of the header, beside <strong>File type</strong>; the scope menu on the left shows the scope and its totals. While it runs the header shows <strong>Reviewing</strong> with the time so far and a stop button.</td></tr>
 </tbody>
@@ -504,14 +587,20 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">How</th></tr></thead>
 <tbody>
 <tr><th scope="row">Columns</th><td>Name, Size, Date Modified, Kind; narrow shows the first two. Click a header to sort; search keeps relevance.</td></tr>
-<tr><th scope="row">Toolbar</th><td>Search, New File, New Folder, Refresh, Sort and display (hidden, Git-ignored, folders first), Get Info. Settings persist per project.</td></tr>
+<tr><th scope="row">Search</th><td>File names and paths of the whole project, up to 200,000 files and folders. It covers what the agent's search covers: <strong>Ignored files</strong> adds what <code translate="no">.gitignore</code> ignores and <code translate="no">node_modules</code></td></tr>
+<tr><th scope="row"><strong>Text in files</strong></th><td>A button of the same search: every line with the text, under its file, also on the phone page. A click opens the file at that line. <strong>Match case</strong> and <strong>Regular expression</strong> (ripgrep syntax) narrow it. At most 2,000 lines and 60 seconds; the panel says when that left something out. Each new letter ends the search before.</td></tr>
+<tr><th scope="row">Search keys</th><td>With the file list focused, <code translate="no">Ctrl+F</code> (<code translate="no">⌘F</code>) searches names and <code translate="no">Ctrl+Shift+F</code> (<code translate="no">⌘⇧F</code>) text. <code translate="no">↑</code> <code translate="no">↓</code> move through the results, <code translate="no">Enter</code> opens one, <code translate="no">Escape</code> closes the search.</td></tr>
+<tr><th scope="row"><strong>Search in Folder</strong></th><td>In a folder's right-click menu: limits both searches to it, until its name in the search field is clicked</td></tr>
+<tr><th scope="row">Toolbar</th><td>Search, New File, New Folder, Add Files, Refresh, Sort and display (hidden, Git-ignored, folders first), Get Info. Settings persist per project.</td></tr>
 <tr><th scope="row">Move</th><td>Drag onto a folder or empty space. <strong>Move to…</strong> (⇧⌘M, Ctrl+Shift+M): type a name or path, Tab steps in, <strong>Create … and move here</strong> makes it. Each has <strong>Undo</strong>; refused moves revert.</td></tr>
 <tr><th scope="row">Select</th><td>⌘-click, Shift-click</td></tr>
 <tr><th scope="row">Keys</th><td>⌘C ⌘X ⌘V, ⌘Backspace or Delete with confirmation, F2 renames</td></tr>
 <tr><th scope="row">New, Rename</th><td>Inline; Enter or clicking away keeps, Escape or empty cancels</td></tr>
-<tr><th scope="row">Add from the OS</th><td>Drag onto the tree, up to 1 GiB each; existing files are left and counted</td></tr>
+<tr><th scope="row">Add from the OS</th><td>Drag files and folders onto the tree, or <strong>Add Files…</strong> in the toolbar, <strong>Add Files…</strong> and <strong>Add Folder…</strong> in the right-click menu; the phone page has them too. Up to 1 GiB each. Below the tree a bar shows how much has arrived, with <strong>Cancel</strong>. In a project on an SSH host, in WSL or on a paired computer they are copied there</td></tr>
+<tr><th scope="row">Names that are taken</th><td>One question for all of them: <strong>Keep both</strong>, <strong>Replace</strong> (the old file goes to the trash) or <strong>Skip</strong>. Files that could not be added are listed with the reason and <strong>Try again</strong></td></tr>
 <tr><th scope="row">Delete</th><td>Recoverable: <code translate="no">openprogram trash list</code>, <code translate="no">openprogram trash restore &lt;entry_id&gt;</code>, with <code translate="no">--machine &lt;id&gt;</code> for a folder on an SSH machine (<a href="../capabilities/permissions.html#deleted-files">deleted files</a>). Restore never overwrites. Deleting or renaming a symlink acts on the link, not its target.</td></tr>
 <tr><th scope="row">Unsaved file</th><td>Delete asks to save, export or discard. Export keeps the draft; reopen after restoring.</td></tr>
+<tr><th scope="row">Open in your editor</th><td>In the desktop app, right-click a file or folder: <a href="desktop.html#code-editor">code editor</a></td></tr>
 <tr><th scope="row">Copy, Cut</th><td>Keep the source project; paste only there</td></tr>
 <tr><th scope="row">Navigation</th><td>Coming back to the window re-reads open folders. Back and Forward walk locations, restoring tree and scroll. The path's copy button gives the full path; hover a size for bytes.</td></tr>
 </tbody>
@@ -538,6 +627,7 @@
 <tr><th scope="row">Mermaid &amp; SVG</th><td>Zoom, pan, rotate, canvas backgrounds, and PNG export. Mermaid diagrams include <strong>Preview | Split | Edit</strong>; SVG includes an interactive vector canvas editor, an isolated sandbox, and <strong>Source</strong>.</td></tr>
 <tr><th scope="row">HTML</th><td>Sandboxed <strong>Page preview</strong> with responsive viewports and live <strong>Split</strong> editing. In the Desktop App, also opens natively in a browser tab through <code translate="no">file://</code>.</td></tr>
 <tr><th scope="row">PDF</th><td>Continuous reader with thumbnails, outline, fit, search, download. Project files take highlights and notes as standard annotations. Local decoder, up to 64 MiB. Copy removes layout line breaks by default.</td></tr>
+<tr><th scope="row">Office files</th><td>Word, Excel, PowerPoint and OpenDocument: editable with the ONLYOFFICE application, else the content read-only, without the layout. <a href="../capabilities/tools.html#document-versions">Formats and conversion</a>. In these and in PDF files, <a href="../capabilities/documents.html">ask for a change at a place, or translate the file</a></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
