@@ -274,7 +274,6 @@ def with_choices(request: dict, changed: dict) -> dict:
             record.setdefault("sources", {})[key] = "agent" if changed[key] is None else "branch"
         if "model_override" in changed:
             record["model"], record["model_source"] = _effective_model(result, record.get("sources") or {})
-            record.pop("model_changed_from", None)
         result["turn_settings"] = record
     return result
 

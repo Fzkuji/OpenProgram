@@ -1721,34 +1721,32 @@ def _yield_to_user(store, previous_execution_id: str, expected: dict, session_id
 def start_next(store, previous_execution_id: str, *, expected: dict, changed: dict | None = None):
     """Use the original trusted chat envelope; never elevate its authority.
     ``changed`` holds settings the person chose for the branch since."""
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.session_settings.branch_config import with_choices
     from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
     source = store.get_execution_input(previous_execution_id)
     payload = store.get_agent_turn_input(previous_execution_id)
     if not source or not payload or payload.get("kind") != "chat":
         raise ValueError("Goal continuation requires a prior ordinary chat")
-    request = dict(payload["request"])
     sid = source.session_id
     if not _continuation_ready(store, sid, previous_execution_id, expected):
         return
     if _yield_to_user(store, previous_execution_id, expected, sid, changed):
         return
-    if changed:
-        from openprogram.runtime.conversation.session_settings.branch_config import with_choices
-        request = with_choices(request, changed)
     key = "goal:" + json.dumps([previous_execution_id, expected], sort_keys=True)
     from . import verification
     with locked(sid):
         goal = follow_last_turn(store, sid, goals.load_goal(sid), previous_execution_id)
-        request, key = verification.continuation(goal, request, key)
+        verifies, key = verification.continuation(goal, key)
     msg_id = store.admission_execution_id(sid, key) + "_user"
     prompt = continuation_prompt(goal)
     claimed: list[str] = []
     # A repeated start of the same continuation re-validates the admission
     # already made, whose text is fixed: only a first start takes notices.
     first_start = (goal or {}).get("execution_id") != msg_id[:-len("_user")]
-    if first_start and not request.get("goal_verification"):
+    if first_start and not verifies:
         # Background commands that ended while the Goal ran: the sweep never
         # finds the conversation idle between Goal turns, so they come here.
         from openprogram.runtime.conversation import process_notices
@@ -1759,22 +1757,19 @@ def start_next(store, previous_execution_id: str, *, expected: dict, changed: di
             claimed, notices = [], ""
         if notices:
             prompt += "\n\n" + notices
-    request.update(user_text=request["user_text"] if request.get("goal_verification") else prompt,
-                   user_msg_id=msg_id, user_already_persisted=False,
-                   history_override=None, attachments=None, spawn_caller=None,
-                   goal_context=expected, goal_trigger=True,
-                   goal_previous_execution=previous_execution_id)
-    request["surface_context"] = None
-    request.pop("branch_from", None)
-    # The check-in continues the Goal's branch, not the one selected now.
-    if goal.get("branch_id"):
-        request["branch_id"] = goal["branch_id"]
+    before = with_choices(payload["request"], changed or {})
+    request = following_request(before, **{
+        "user_text": prompt, "user_msg_id": msg_id,
+        "goal_context": expected, "goal_trigger": True, "goal_previous_execution": previous_execution_id,
+        # The Goal's branch, not the one selected now.
+        "branch_id": goal.get("branch_id") or before.get("branch_id"), **verifies,
+    })
     adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
     try:
         admission = adapter.admit_payload(
             session_id=sid, payload=dict(payload, request=request),
-            trusted_actor=source.trusted_actor, user_message_id=request["user_msg_id"],
-            assistant_message_id=f"{request['user_msg_id']}_reply",
+            trusted_actor=source.trusted_actor, user_message_id=msg_id,
+            assistant_message_id=f"{msg_id}_reply",
             config_snapshot_ref=source.config_snapshot_ref,
             admission_key=key,
         )

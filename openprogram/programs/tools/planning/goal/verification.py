@@ -133,22 +133,19 @@ def prepare(store, execution, goal) -> None:
     goal["phase"] = "verifying"
 
 
-def continuation(goal, request, key):
+def continuation(goal, key) -> tuple[dict, str]:
+    """What the Goal's next turn is asked, and its admission key, when it verifies a candidate; else nothing and ``key``."""
     candidate = goal.get("verification") or {}
-    request["goal_verification"] = None
-    if candidate.get("status") != "pending":
-        return request, key
-    if candidate.get("control") != control_snapshot(goal):
-        return request, key
-    key = "goal-verify:" + candidate["id"]
+    if candidate.get("status") != "pending" or candidate.get("control") != control_snapshot(goal):
+        return {}, key
     user_text = ("Independently verify the Goal completion candidate. Inspect authoritative "
                  "evidence for every original requirement; do not perform remaining work. "
                  "Return the verification JSON specified in your instructions.")
     if goal.get("origin") == "always_on":
         from .chat import STANDING_GOAL_NOTE
         user_text += "\n\n" + STANDING_GOAL_NOTE
-    request.update(goal_verification=candidate["id"], response_format=None, user_text=user_text)
-    return request, key
+    return ({"goal_verification": candidate["id"], "response_format": None, "user_text": user_text},
+            "goal-verify:" + candidate["id"])
 
 
 def require_candidate(sid, request, *, execution_id=None, admission_key=None):
