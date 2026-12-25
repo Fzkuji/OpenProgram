@@ -206,3 +206,19 @@ def test_a_file_that_could_not_be_put_back_can_be_undone(turn, notes, tmp_path, 
     assert [row["path"] for row in turn.list_mutations(TURN)] == [str(notes)]
     assert turn.apply_history_operation(TURN, "revert", idempotency_key="undo")["status"] == "committed"
     assert (notes.read_bytes(), other.read_bytes()) == (b"a = 1\nb = 1\n", b"x\n")
+
+
+def test_a_patch_deletes_and_moves_a_read_only_file(turn, notes, tmp_path):
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"x\n")
+    _call(read, file_path=str(other))
+    for path in (notes, other):
+        path.chmod(0o444)
+    moved = tmp_path / "moved.txt"
+    try:
+        _patch(f"*** Delete File: {other}\n*** Update File: {notes}\n*** Move to: {moved}\n@@\n-a = 1\n+a = 2")
+        assert (other.exists(), notes.exists(), moved.read_bytes()) == (False, False, b"a = 2\nb = 1\n")
+    finally:
+        for path in (notes, other, moved):
+            if path.exists():
+                path.chmod(0o666)

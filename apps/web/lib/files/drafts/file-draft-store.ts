@@ -67,8 +67,8 @@ function putMetadata(tx: IDBTransaction, record: DocumentDraftRecord, storageVer
     path: record.path, bytes: draftBytes(record), storageVersion } satisfies DocumentDraftMetadata);
 }
 
-/** Move the drafts of the earlier text editor to those of the documents, all or none. The limits do not
- *  apply: their bytes are in this database already. A document that has a draft began it from the earlier one. */
+/** Move the drafts of the earlier text editor to those of the documents, all or none. The limit of
+ *  all drafts does not apply: their bytes are in this database already. A document that has a draft began it from the earlier one. */
 async function moveEarlierDrafts(db: IDBDatabase): Promise<void> {
   const earlier = await requestResult<EarlierTextDraft[]>(db.transaction("drafts").objectStore("drafts").getAll());
   if (!earlier.length) return;
@@ -151,7 +151,6 @@ function openFileDraftDatabase(): Promise<IDBDatabase> {
 export class IndexedDbDocumentDraftStore {
   static readonly maxBytes = 64 * 1024 * 1024;
   static readonly maxTotalBytes = 256 * 1024 * 1024;
-  static readonly maxEntries = 32;
 
   async get(key: string): Promise<DocumentDraftRecord | null> {
     const db = await openFileDraftDatabase();
@@ -190,8 +189,7 @@ export class IndexedDbDocumentDraftStore {
           tx.abort(); return;
         }
         const total = entries.reduce((sum, entry) => sum + (entry.key === record.key ? 0 : entry.bytes), draftBytes(record));
-        if ((!previous && entries.length >= IndexedDbDocumentDraftStore.maxEntries) ||
-            total > IndexedDbDocumentDraftStore.maxTotalBytes) {
+        if (total > IndexedDbDocumentDraftStore.maxTotalBytes) {
           failure = new DraftStoreQuotaError(); tx.abort(); return;
         }
         version = (previous?.storageVersion ?? 0) + 1;

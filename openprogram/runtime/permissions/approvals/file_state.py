@@ -12,8 +12,8 @@ import time
 
 from openprogram.host._platform.locking import flock, LOCK_EX, LOCK_NB
 from openprogram.host._platform.filesystem import (
-    deep_directory, filesystem_path, is_link_metadata, publish_new_file, replace_file,
-    resolved_path,
+    deep_directory, filesystem_path, is_link_metadata, publish_new_file, remove_file,
+    replace_file, resolved_path,
 )
 from openprogram.host.machines.remote import ABSENT, version
 
@@ -166,7 +166,7 @@ def write_checked(path: str, after: bytes | None, expected: str) -> None:
             except OSError as exc:
                 raise PartlyWritten(f'only a part may be written: {exc}') from exc
     if after is None:
-        os.remove(native)
+        remove_file(path, read_only=True)
     if approved is not None:
         files[key] = {'resolved': approved['resolved'], **({'missing': True} if after is None else {
             'sha256': version(after), 'device': st.st_dev, 'inode': st.st_ino})}

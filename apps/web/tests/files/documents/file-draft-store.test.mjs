@@ -36,7 +36,7 @@ async function start(database) {
     new DocumentController({ projectId: "p", path, draftStore: store, fetchImpl, debounceMs: 60000, maxDebounceMs: 60000 }) };
 }
 
-test("a draft of the earlier text editor is the unsaved change of its document, also beside 32 others", async () => {
+test("a draft of the earlier text editor is the unsaved change of its document, also beside many others", async () => {
   const others = Array.from({ length: 32 }, (_, index) => stored(`other-${index}.txt`, "x"));
   const database = fakeDatabase({ document_drafts: others, document_draft_metadata: others.map(metadata), project_index: [],
     drafts: [earlier("a.txt", "typed 改"), earlier("dir/b.txt", "b", { baselineRevision: "b".repeat(64) })] });
@@ -53,6 +53,7 @@ test("a draft of the earlier text editor is the unsaved change of its document, 
   assert.deepEqual([database.stores.drafts.size, database.stores.project_index.size], [0, 0]);
   assert.deepEqual((await store.list("p", "dir")).map((entry) => entry.path), ["dir/b.txt"]);
   assert.equal((await store.get("project:p:dir/b.txt")).baselineRevision, "b".repeat(64));
+  assert.equal(await store.put({ ...stored("new.txt", "n"), storageVersion: 0 }), 1, "their number has no limit");
 
   await controller.flush();
   assert.deepEqual(sent, [["typed 改", sha256("disk"), "true"]]);
