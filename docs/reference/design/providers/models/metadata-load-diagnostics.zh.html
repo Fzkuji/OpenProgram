@@ -1,10 +1,10 @@
-<title>供应商元数据诊断</title>
-<meta name="description" content="哪些供应商元数据加载失败会记警告，警告包含什么。">
-<h1>供应商元数据诊断</h1>
+<title>服务商元数据诊断</title>
+<meta name="description" content="哪些服务商元数据加载失败会记警告，警告包含什么。">
+<h1>服务商元数据诊断</h1>
 <table class="stack">
 <thead><tr><th scope="col">输入</th><th scope="col">返回</th><th scope="col">日志</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">provider.json</code> 不存在</th><td>现有的缺项或别名回退</td><td>无：有些供应商没有目录</td></tr>
+<tr><th scope="row"><code translate="no">provider.json</code> 不存在</th><td>现有的缺项或别名回退</td><td>无：有些服务商没有目录</td></tr>
 <tr><th scope="row"><code translate="no">provider.json</code> 读不了、非法或不是对象</th><td>空端点；调用方继续回退</td><td>一条警告</td></tr>
 <tr><th scope="row"><code translate="no">models_dev.json</code> 不存在</th><td>空缓存</td><td>无：首次拉取前属正常</td></tr>
 <tr><th scope="row"><code translate="no">models_dev.json</code> 读不了、非法或不是对象</th><td>空缓存，短失败 TTL</td><td>一条警告</td></tr>

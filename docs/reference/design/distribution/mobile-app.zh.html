@@ -99,7 +99,7 @@
 <tr><th scope="row">分享与导出</th><td><code translate="no">/share</code>、<code translate="no">/export</code> 和对话设置的最后两行：系统提示框询问<a href="../ui/share-by-link.zh.html">链接</a>包含什么、谁可以打开、有效期和密码，地址或导出的文件交给系统分享菜单</td></tr>
 <tr><th scope="row">文件或差异</th><td>文件夹和文件用 Telegram 的同一种行，互相对齐：文件夹通向下一级，文件在右侧写出大小。文本、Markdown、PDF 和 Office 文件在 Telegram 的浏览器里打开，其他文件用系统的查看器打开，和 Telegram 打开文档的方式一样（<code translate="no">ComputerFiles</code>）。文件保留原来的名字：任何类型的文本都以 <code translate="no">text/plain</code> 交给浏览器（<code translate="no">BrowserUI.patch</code>）。改动的差异也在这个浏览器里，显示为一个代码块。</td></tr>
 <tr><th scope="row">在对话设置里做的选择</th><td>立即显示，电脑的回答里写着这个值才保留（<code translate="no">TelegramWorld.choose</code>）。电脑拒绝，或者没有及时回答时，恢复原来的值，提示框说明原因。电脑没有连接时什么都不改，提示框也会说明。App 不认识的权限模式显示它自己的名字，还没有读到的显示“未知”</td></tr>
-<tr><th scope="row">对话设置里的列表</th><td>立即打开，先显示 Telegram 的加载标志，电脑回答多少就显示多少：各个提供商的模型读到一个显示一个。思考强度列出“默认”和这个对话的模型支持的级别</td></tr>
+<tr><th scope="row">对话设置里的列表</th><td>立即打开，先显示 Telegram 的加载标志，电脑回答多少就显示多少：各个服务商的模型读到一个显示一个。思考强度列出“默认”和这个对话的模型支持的级别</td></tr>
 <tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文。App 自己的界面、回答和提示的文字跟随同一个选择（<code translate="no">AppLanguage</code>），并<a href="../ui/reader-language.zh.html">告诉电脑</a>，电脑的句子也用这种语言</td></tr>
 <tr><th scope="row">链接打开方式</th><td>设置 → 隐私与安全：链接在 App 内还是在浏览器里打开，以及按另一种方式打开的网站。由手机保存（<code translate="no">TelegramBrowserSettings</code>）</td></tr>
 </tbody>

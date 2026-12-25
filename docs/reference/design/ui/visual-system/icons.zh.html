@@ -25,7 +25,7 @@
 <tr><th scope="row">网页搜索、沙箱</th><td><code translate="no">global</code>、<code translate="no">box-minimalistic</code></td></tr>
 <tr><th scope="row">无人值守 关、开</th><td><code translate="no">eye</code>、<code translate="no">eye-closed</code></td></tr>
 <tr><th scope="row">思考力度；快速模式</th><td><code translate="no">fire</code>；快速时变红</td></tr>
-<tr><th scope="row">聊天模型徽章</th><td>供应商标志（<a href="#brand-marks">品牌标志</a>），没有则 <code translate="no">cpu</code></td></tr>
+<tr><th scope="row">聊天模型徽章</th><td>服务商标志（<a href="#brand-marks">品牌标志</a>），没有则 <code translate="no">cpu</code></td></tr>
 <tr><th scope="row">渠道胶囊</th><td>品牌色的渠道标志（<a href="#brand-marks">品牌标志</a>）</td></tr>
 <tr><th scope="row">Agent 徽章</th><td>Agent 头像，按<a href="#the-composers-fill-rule">填充规则</a>放置</td></tr>
 <tr><th scope="row">权限徽章</th><td><code translate="no">shield-check</code></td></tr>
@@ -76,14 +76,14 @@
 </details>
 
 <h2 id="brand-marks">品牌标志</h2>
-<p>供应商标志（<code translate="no">public/images/providers</code>）和渠道标志（<code translate="no">public/images/channels</code>）只由 <code translate="no">BrandMark</code>（<code translate="no">apps/web/components/brand-mark</code>）绘制。单色标志是文字色或品牌色的遮罩；彩色标志就是图片本身。输入框之外：<code translate="no">fit="contain"</code>，悬停不动。</p>
+<p>服务商标志（<code translate="no">public/images/providers</code>）和渠道标志（<code translate="no">public/images/channels</code>）只由 <code translate="no">BrandMark</code>（<code translate="no">apps/web/components/brand-mark</code>）绘制。单色标志是文字色或品牌色的遮罩；彩色标志就是图片本身。输入框之外：<code translate="no">fit="contain"</code>，悬停不动。</p>
 <p>自带背景在深色主题下刺眼的标志（Codex 的白色底块）在 <code translate="no">provider-icons.json</code> 里用 <code translate="no">dark</code> 指定第二张图，深色主题下显示它；品牌底板上仍用第一张。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">尺寸</th></tr></thead>
 <tbody>
 <tr><th scope="row">侧栏渠道行</th><td>14px</td></tr>
 <tr><th scope="row">命令面板、Chats 页</th><td>16px</td></tr>
-<tr><th scope="row">设置的底板，标志内缩 2px</th><td>列表 20px，路由概览 16px，供应商页 40px</td></tr>
+<tr><th scope="row">设置的底板，标志内缩 2px</th><td>列表 20px，路由概览 16px，服务商页 40px</td></tr>
 </tbody>
 </table>
 <p>Harness 胶囊和菜单里，OpenProgram 自己的引擎用小标志 <code translate="no">openprogram-mark.svg</code>：三个圆形细胞由大到小，用逐渐收细的连线串在一起。整体是一片柔和的颜色：靛蓝、紫、青三个细胞，光从左上来，第一根连线下沿带一点粉，第二根下沿带一点蓝。</p>
@@ -161,7 +161,7 @@
 <p class="note">pqoqubbw 图标自己重绘（扳手转动、箭头跳动）；填充图标做不到，所以用预设。</p>
 
 <h2 id="attribution">署名</h2>
-<p><a href="https://github.com/480-Design/Solar-Icon-Set">Solar Icons</a> © 480 Design，CC BY 4.0。两个 Font Awesome 图标：<a href="https://fontawesome.com/license/free">Font Awesome Free</a>，© Fonticons，CC BY 4.0。声明写在 <code translate="no">bodies.ts</code> 文件头和本页。提供商和智能体标志来自 LobeHub（MIT），LobeHub 没有的智能体标志（T3 Code、ZCode、OpenCode 一类、Pi 一类等）来自 yetone/magpie（MIT）；两者都声明在 <code translate="no">public/images/providers/NOTICE.txt</code>。</p>
+<p><a href="https://github.com/480-Design/Solar-Icon-Set">Solar Icons</a> © 480 Design，CC BY 4.0。两个 Font Awesome 图标：<a href="https://fontawesome.com/license/free">Font Awesome Free</a>，© Fonticons，CC BY 4.0。声明写在 <code translate="no">bodies.ts</code> 文件头和本页。服务商和智能体标志来自 LobeHub（MIT），LobeHub 没有的智能体标志（T3 Code、ZCode、OpenCode 一类、Pi 一类等）来自 yetone/magpie（MIT）；两者都声明在 <code translate="no">public/images/providers/NOTICE.txt</code>。</p>
 
 <h2 id="implementation-status">实现状态</h2>
 <table class="stack fixed">

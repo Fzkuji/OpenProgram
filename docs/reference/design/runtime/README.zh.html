@@ -103,9 +103,9 @@
 <p class="note">两个 Runtime 类意味着每个函数两份实现，破坏“函数描述任务，Provider 描述通道”的分层。代价只是一个条件分支。</p>
 
 <h2 id="retry">重试在运行时层</h2>
-<p><code translate="no">exec()</code> / <code translate="no">async_exec()</code> 带 <code translate="no">max_retries</code>，默认 3（<code translate="no">OPENPROGRAM_MAX_RETRIES</code>），对所有 Provider 生效。供应商的流式请求单独计算传输重试次数。传输重试额度耗尽后，运行时停止重试。</p>
+<p><code translate="no">exec()</code> / <code translate="no">async_exec()</code> 带 <code translate="no">max_retries</code>，默认 3（<code translate="no">OPENPROGRAM_MAX_RETRIES</code>），对所有 Provider 生效。服务商的流式请求单独计算传输重试次数。传输重试额度耗尽后，运行时停止重试。</p>
 <ul>
-<li>可重试的超时、限流和服务端错误共用同一策略。重新发起流式请求时，当前草稿作废。一旦供应商报告托管工具操作或发布结构化结果，就禁止重发请求或切换模型。</li>
+<li>可重试的超时、限流和服务端错误共用同一策略。重新发起流式请求时，当前草稿作废。一旦服务商报告托管工具操作或发布结构化结果，就禁止重发请求或切换模型。</li>
 <li>统一的失败格式：<code translate="no">Attempt N: ErrorType: msg</code>。</li>
 <li><code translate="no">TypeError</code>、<code translate="no">NotImplementedError</code> 和 <code translate="no">ImportError</code> 不重试：Provider 的 bug 或缺失的子系统不会因重试消失，走完退避只会推迟失败。</li>
 </ul>

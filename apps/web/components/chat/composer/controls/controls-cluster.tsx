@@ -320,7 +320,7 @@ export const ControlsCluster = memo(function ControlsCluster({
               {webSearchEnabled && !outside && (
                 <HoverTip label={<TipBody title={text("Web search on", "网页搜索已开启")} detail={text(
                   "With a provider that has its own web search (ChatGPT, OpenAI, Claude, Gemini), the model searches through the provider; otherwise it uses the local web_search tool and the search backend set in Settings. Click to turn off.",
-                  "模型的提供商自带网页搜索时（ChatGPT、OpenAI、Claude、Gemini）由提供商搜索；否则使用本地 web_search 工具和设置里配置的搜索后端。点击关闭。",
+                  "模型的服务商自带网页搜索时（ChatGPT、OpenAI、Claude、Gemini）由服务商搜索；否则使用本地 web_search 工具和设置里配置的搜索后端。点击关闭。",
                 ) + (webSearchOrigin ? " " + (webSearchOrigin.follows
                   ? text("Follows the Agent.", "跟随 Agent。")
                   : text(`Set on this branch · Agent default: ${webSearchOrigin.inherited ? "on" : "off"}.`,

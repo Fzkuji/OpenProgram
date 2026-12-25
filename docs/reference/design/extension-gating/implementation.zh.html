@@ -52,7 +52,7 @@
 <tr><th scope="row">名称列表</th><td>恰好这些，除非含 <code translate="no">tool_search</code>，否则都常驻</td></tr>
 </tbody>
 </table>
-<p class="note">配置的 MCP 门控作用于每条路径，包括每轮名称列表。<code translate="no">web_search</code> 由自己的布尔值单独叠加。<code translate="no">required</code> 在过滤之后、调用供应商之前检查。</p>
+<p class="note">配置的 MCP 门控作用于每条路径，包括每轮名称列表。<code translate="no">web_search</code> 由自己的布尔值单独叠加。<code translate="no">required</code> 在过滤之后、调用服务商之前检查。</p>
 
 <h2 id="backward-compatibility">兼容性</h2>
 <p><code translate="no">skills</code>、<code translate="no">tools</code>、<code translate="no">mcp</code> 必须是对象。<code translate="no">AgentSpec.from_dict</code> 用 <code translate="no">dict()</code> 处理它们，因此 <code translate="no">skills: ["pdf", "drawio"]</code> 这类旧列表在加载时抛 <code translate="no">ValueError</code>，不会迁移。只含空列表的 tools 字典视为 <code translate="no">automatic</code>。</p>

@@ -12,7 +12,7 @@
 <tbody>
 <tr><th scope="row">macOS 后台与整屏输入</th><td><code translate="no">MacComputer</code>（Accessibility + SkyLight）、<code translate="no">MacScreen</code>（HID）、<code translate="no">front.kept</code> 无感恢复前台、<code translate="no">window_watch</code> ScreenCaptureKit 标识</td><td>缺少驱动流式逐行动作循环的帧差连续抓屏环</td></tr>
 <tr><th scope="row">快速决策模型</th><td><code translate="no">openprogram/models/gateway/decisions.py</code>（<code translate="no">serve</code>）与 <code translate="no">systemone.py</code>（OpenAI <code translate="no">gpt-6-luna</code>、Google <code translate="no">gemini-decision-1</code>、TypeSafe <code translate="no">jev</code>、百炼、火山方舟、OpenRouter、Ollama）</td><td>尚未接入并发动作风险评估、<code translate="no">is_for_me</code> 语音判定、<code translate="no">step_done</code> 与 <code translate="no">needs_replan</code> 检查</td></tr>
-<tr><th scope="row">流式模型与实时会话</th><td>全提供商统一的 <code translate="no">stream_simple</code> / <code translate="no">complete_simple</code>，以及 <code translate="no">openprogram/models/gateway/realtime.py</code></td><td>缺少流式命令 DSL 循环、部分转写提前启动、执行中语音改向与实时工具桥接</td></tr>
+<tr><th scope="row">流式模型与实时会话</th><td>全服务商统一的 <code translate="no">stream_simple</code> / <code translate="no">complete_simple</code>，以及 <code translate="no">openprogram/models/gateway/realtime.py</code></td><td>缺少流式命令 DSL 循环、部分转写提前启动、执行中语音改向与实时工具桥接</td></tr>
 <tr><th scope="row">桌面浮层与语音</th><td><code translate="no">agent-control.js</code> 浮层窗口、<code translate="no">recording-bar.js</code> 悬浮条、<code translate="no">speech_to_text.py</code>、<code translate="no">VoiceRecorder</code></td><td>缺少实时控制悬浮条、可穿透屏幕高亮标注，以及双击 Esc 或物理输入急停开关</td></tr>
 </tbody>
 </table>

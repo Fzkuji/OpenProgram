@@ -1138,7 +1138,7 @@ SETTINGS: list[SettingSpec] = [
         label_zh="上次比较的模型",
         help_zh="下次比较时先列出的模型和各自的思考强度，例如 "
                 '[{"model": "anthropic/claude-sonnet-5-5", "effort": "high"}]。每次比较后自动更新；'
-                "为空时先列出对话当前的模型和另一家提供商的一个模型。",
+                "为空时先列出对话当前的模型和另一家服务商的一个模型。",
     ),
     SettingSpec(
         key="research.review_plan", path=("research", "review_plan"),

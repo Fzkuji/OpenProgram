@@ -6,7 +6,7 @@
 <ol>
 <li>读取当前分支：压缩后的渲染历史、最新系统提示词、冻结的工具集。消息按下一次请求发送的样子渲染：对话所用模型自己的回复带上推理（加密载荷只算一次），图片只算最新一条消息的。</li>
 <li>本地分类：消息结构、工具 schema、Skills、Memory；从父类中减去嵌套项。</li>
-<li>校准：结合同一 HEAD 的最新供应商总量，算出未分类差额。</li>
+<li>校准：结合同一 HEAD 的最新服务商总量，算出未分类差额。</li>
 </ol>
 <p class="note">每次 API 响应只计算一次分类。若在一次响应内重读动态工具注册表，分类与 <code translate="no">estimated</code> 可能描述不同时刻。</p>
 
@@ -14,16 +14,16 @@
 <p>原始估算包含 <code translate="no">history_by_role</code>。用户、助手、工具结果和其他四项之和等于本地估算的历史令牌数。它们由同一次分词计算，只保存数字。用户部分包含发给模型的输入块，按用户角色渲染的摘要也计在这里。</p>
 <p><code translate="no">history_by_turn</code> 以最后一条渲染出的用户消息为界，拆分同一个总数。它分别记录此前的历史、这条用户输入，以及之后的助手消息、工具结果和其他输入。由此可见最新请求和相关证据的开销。两种拆分均不从正文推断意图。</p>
 <p>显示时各项按比例缩放至校准后的历史令牌数。尚未记录角色的回合内新增令牌归入其他。</p>
-<p><code translate="no">output_reserve</code> 表示给回复预留的空间。实际输出用量以提供商上报为准。预留空间和分项估算均不重复计入输入总量。</p>
+<p><code translate="no">output_reserve</code> 表示给回复预留的空间。实际输出用量以服务商上报为准。预留空间和分项估算均不重复计入输入总量。</p>
 <table class="stack">
 <thead><tr><th scope="col">分类</th><th scope="col">来源</th><th scope="col">边界</th></tr></thead>
 <tbody>
 <tr><th scope="row">Messages</th><td>渲染历史：可见文本、思考、工具输入与结果、记忆预取。轮次进行中还包括这一轮自己的各次往返（“本轮进行中”一行）</td><td>未持久化的原始图片计入差额</td></tr>
 <tr><th scope="row">System prompt</th><td>最新记录的完整系统提示词</td><td>先算全量，再减去 Skills、常驻 Memory 和延迟目录</td></tr>
 <tr><th scope="row">Skills、Memory</th><td>注入系统提示词的索引和常驻块</td><td>属于系统提示词的组成部分，不再重复计入总量</td></tr>
-<tr><th scope="row">System tools、MCP tools</th><td>本轮冻结工具集的供应商 schema</td><td>由 <code translate="no">_mcp_server</code> 决定归入哪一类</td></tr>
+<tr><th scope="row">System tools、MCP tools</th><td>本轮冻结工具集的服务商 schema</td><td>由 <code translate="no">_mcp_server</code> 决定归入哪一类</td></tr>
 <tr><th scope="row">Deferred tools</th><td>工具名目录：对话自己的回合放在用户消息旁，自带提示词的调用写在那份提示词里</td><td>只计实际发送的名称，不计完整描述或 schema</td></tr>
-<tr><th scope="row">Other context（估算）</th><td><code translate="no">provider total - classified estimate</code>，减去运行中轮次自己的往返</td><td>未持久化图片、供应商包装开销、临时界面提示词。显示出来，不隐藏</td></tr>
+<tr><th scope="row">Other context（估算）</th><td><code translate="no">provider total - classified estimate</code>，减去运行中轮次自己的往返</td><td>未持久化图片、服务商包装开销、临时界面提示词。显示出来，不隐藏</td></tr>
 </tbody>
 </table>
 
@@ -32,9 +32,9 @@
 other = max(0, provider_total - classified)
 displayed_used = provider_total if measured else classified
 free = max(0, window - displayed_used) if window else none</code></pre>
-<p>运行中的轮次里实测的请求包含这一轮的回复、工具调用和结果，它们在轮次结束时才写进图。这部分按请求自己的估算（<code translate="no">request_input_estimate</code>）减去图的估算计入 Messages，最多等于全部差额；其余差额（供应商包装、估算误差）仍是 Other context。</p>
+<p>运行中的轮次里实测的请求包含这一轮的回复、工具调用和结果，它们在轮次结束时才写进图。这部分按请求自己的估算（<code translate="no">request_input_estimate</code>）减去图的估算计入 Messages，最多等于全部差额；其余差额（服务商包装、估算误差）仍是 Other context。</p>
 <p>窗口取请求所用模型的窗口（<a href="occupancy-status.zh.html#window">窗口</a>）；没有窗口时不算剩余空间，也不显示百分比。</p>
-<p>优先用实测输入 token，没有实测时才用本地估算。本地估算超过实测时，保留供应商总量，显示的分类按比例缩小；响应保留原始估算和校准系数。差额不会为负。</p>
+<p>优先用实测输入 token，没有实测时才用本地估算。本地估算超过实测时，保留服务商总量，显示的分类按比例缩小；响应保留原始估算和校准系数。差额不会为负。</p>
 
 <h2 id="acceptance">验收</h2>
 <ul>

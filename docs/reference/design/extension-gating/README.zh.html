@@ -41,7 +41,7 @@
 skills: {categories: [customer-service, writing]}
 mcp:    {disabled: ["*"]}</code></pre></td><td>没有编辑工具，只有这些技能分类，没有 MCP</td></tr>
 <tr><th scope="row">DevOps</th><td><pre translate="no"><code>skills: {disabled: [prod-deploy, drop-database]}
-mcp:    {required: ["github*", "k8s*"]}</code></pre></td><td>除两个技能外全部可用。缺少 GitHub 和 k8s MCP 时，本轮在调用供应商前失败</td></tr>
+mcp:    {required: ["github*", "k8s*"]}</code></pre></td><td>除两个技能外全部可用。缺少 GitHub 和 k8s MCP 时，本轮在调用服务商前失败</td></tr>
 <tr><th scope="row">研究</th><td><pre translate="no"><code>tools:  {allowed: [read, grep, glob, web_fetch], web_search: true}
 skills: {categories: [research]}
 mcp:    {allowed: ["arxiv*", "scholar*"]}</code></pre></td><td>这些工具加网页搜索、研究技能、这些 MCP 服务</td></tr>

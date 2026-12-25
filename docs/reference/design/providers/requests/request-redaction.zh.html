@@ -1,5 +1,5 @@
 <title>请求脱敏</title>
-<meta name="description" content="不让凭据进入提供商收到的内容，而 Agent 继续使用真实值。">
+<meta name="description" content="不让凭据进入服务商收到的内容，而 Agent 继续使用真实值。">
 <h1>请求脱敏</h1>
 <p>对密钥、令牌和密码默认开启；<code translate="no">privacy.redact_requests</code> 设置可关闭。邮箱地址只在 <code translate="no">privacy.redact_emails</code> 开启时包含，默认关闭。<a href="../../../../models/providers.zh.html#redacting-secrets-in-requests">产品说明</a>。</p>
 
@@ -12,7 +12,7 @@
 <p class="note"><a href="../../integrations/model-gateway.zh.html">模型网关</a>对外部 Agent 的请求同样遵循该设置，在路由之前脱敏：<code translate="no">masked</code> 在事件循环之外脱敏，Agent 通过 <code translate="no">restoring_stream</code> 拿回真实值。代码：<code translate="no">openprogram/models/gateway/masking.py</code>。</p>
 <pre translate="no"><code>agent ─ /gateway/… ─ masked_json / masked_bytes ─ provider
                      restored_bytes  ◀───────────</code></pre>
-<p class="note">网关按提供商自己的协议转发的请求体：提供商的原生 API、Codex 使用的 ChatGPT 自有模型（HTTP 和 WebSocket）、远程压缩、嵌入、重排序、图像、视频、语音和决策。Realtime 对每个文本帧脱敏（<code translate="no">realtime.Mask</code>）。没有内容要隐去的请求体和它的回答逐字节传递。</p>
+<p class="note">网关按服务商自己的协议转发的请求体：服务商的原生 API、Codex 使用的 ChatGPT 自有模型（HTTP 和 WebSocket）、远程压缩、嵌入、重排序、图像、视频、语音和决策。Realtime 对每个文本帧脱敏（<code translate="no">realtime.Mask</code>）。没有内容要隐去的请求体和它的回答逐字节传递。</p>
 <p class="note"><code translate="no">Content-Encoding</code> 不是 gzip、deflate 或 zstd 的请求体无法检查，以状态码 415 拒绝。代码：<code translate="no">request_hygiene/raw_requests.py</code>、<code translate="no">gateway/masking.py</code>。</p>
 
 <h2 id="redacting">脱敏</h2>
@@ -58,7 +58,7 @@
 <p><a href="../../runtime/reliability/agent-loop-guards.zh.html#unreadable-arguments">不是 JSON 对象</a>的参数通过 <code translate="no">reading_error</code> 引用给模型，这个字段不恢复真实值，保留模型写的占位符。旁边的全文会恢复，只交给模型网关后面的智能体。</p>
 
 <h2 id="lifetime">生命周期</h2>
-<p>每次提供商调用一个 vault，从真实值的历史构建。进程还会记住最多 4096 个替换过的值，供回复提到来源已离开对话的值时使用。回复只会得到为同一方隐去的值：模型网关上的同一个 Agent，或 OpenProgram 自己的会话。</p>
+<p>每次服务商调用一个 vault，从真实值的历史构建。进程还会记住最多 4096 个替换过的值，供回复提到来源已离开对话的值时使用。回复只会得到为同一方隐去的值：模型网关上的同一个 Agent，或 OpenProgram 自己的会话。</p>
 <p>含有加密内容（带签名的思考、加密的推理、远程压缩）的请求还会把它的值用占位符密钥加密后保存，下一个进程因此可以还原。每个会话保留自己的一份，随会话一起删除，或在该会话最后一次发送含加密内容的请求 30 天后删除。</p>
 
 <h2 id="records-and-allowances">记录与允许</h2>
@@ -84,10 +84,10 @@
 <h2 id="limits">限制</h2>
 <ul>
 <li>没有可识别形态或名字的自由文本密钥会原样发送，由普通单词组成的密码也是。</li>
-<li>直接连接自己提供商的 Agent 不经过 OpenProgram，它的请求无法修改。</li>
+<li>直接连接自己服务商的 Agent 不经过 OpenProgram，它的请求无法修改。</li>
 <li>作为文件发送的内容（表单上传、音频、图像）不读取。</li>
 <li>在 shell 命令里，没有加引号的值如果含有 shell 会解释的字符，不会自动加引号。说明文字要求模型使用单引号。</li>
 <li>模型在正文里改写占位符（例如 <code translate="no">[[SECRET 3f9a1c2b]]</code>）时，该文本保持原样。</li>
 <li>iPhone App 提供这个设置，不提供会话里已隐去密钥的列表。</li>
-<li>只有提供商侧工具才见到的值（例如托管网页搜索）不经过 <code translate="no">Context</code>。</li>
+<li>只有服务商侧工具才见到的值（例如托管网页搜索）不经过 <code translate="no">Context</code>。</li>
 </ul>

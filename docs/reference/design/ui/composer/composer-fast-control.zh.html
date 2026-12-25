@@ -23,7 +23,7 @@
 <tr><th scope="row">默认</th><td>Standard。按对话分支保存，切换和发送时都会写入，并按连接/模型保存。没见过的连接从 Standard 开始，换模型不会开启付费档位。</td></tr>
 <tr><th scope="row">关闭</th><td>显式发送 Standard，覆盖 Agent 的 priority 默认值。省略字段会继承它。</td></tr>
 <tr><th scope="row">生效范围</th><td>下一次提交的轮次。排队消息保留自己的设置；运行中的请求不变。</td></tr>
-<tr><th scope="row">授权</th><td>后端按轮次实际的提供商和模型解析，派发前再校验。其他执行模型解析自己的能力。</td></tr>
+<tr><th scope="row">授权</th><td>后端按轮次实际的服务商和模型解析，派发前再校验。其他执行模型解析自己的能力。</td></tr>
 <tr><th scope="row">未验证的连接</th><td>可见、可聚焦、不可用的控件，附说明。不支持与未知是两种状态；不说成模型没有 Fast。</td></tr>
 <tr><th scope="row">没有深度滑轨</th><td>同一弹层，有速度控件，无滑轨</td></tr>
 <tr><th scope="row">面板打开时</th><td>隐藏“跳到最新”按钮，避免叠放。切换后面板不关，滑轨不动。</td></tr>
@@ -40,7 +40,7 @@
 <tr><th scope="row">priority 失败</th><td>沿用错误处理；不自动发第二次计费请求</td></tr>
 </tbody>
 </table>
-<p class="note">xAI 文档写明 2 倍<a href="https://docs.x.ai/developers/pricing">优先档溢价</a>，使用前显示对应提供商的说明。计费按返回档位和提供商上报的用量。不给其他厂商套统一倍率，也不承诺延迟。</p>
+<p class="note">xAI 文档写明 2 倍<a href="https://docs.x.ai/developers/pricing">优先档溢价</a>，使用前显示对应服务商的说明。计费按返回档位和服务商上报的用量。不给其他厂商套统一倍率，也不承诺延迟。</p>
 
 <h2>仪表图标</h2>
 <dl class="pairs">

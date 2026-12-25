@@ -86,7 +86,7 @@
 <p>websockets 16 本身会让这条连接留着，迟到的回答到达时记录 <code translate="no">InvalidStateError</code>；代理不回答就关闭时，它还会把回答流结束两次，所以 <code translate="no">host/security/websocket_proxy.py</code> 换掉了它的代理协议。</p>
 <p>websockets 还在 WebSocket 连接建立之前就在隧道里开始 TLS，而 asyncio 已把这条连接当作建立；此时隧道断开会对它调用 <code translate="no">connection_lost</code>，同一文件的 <code translate="no">client_connection()</code> 因为什么都没建立而忽略这次调用。远程电脑连接、mesh 中继、网关的 Realtime 会话和 Responses WebSocket 也用它拨号。</p>
 <p>收到 401 后，可为遭拒的登录凭据刷新一次。HTTP 传输层在刷新前和使用新凭据发送请求前检查取消信号和调用方期限。刷新期间停止时，流以 <code translate="no">aborted</code> 结束。期限已过时，结束请求并停止重试。</p>
-<p class="note">连接中断后，只有尚未提交内容的请求可以自动重试。适配器可保留已收到的部分文本。提供商报告已启动服务端工具时，中断会作为错误返回，避免重复执行。<code translate="no">OPENPROGRAM_CODEX_ZSTD=0</code> 关闭压缩。</p>
+<p class="note">连接中断后，只有尚未提交内容的请求可以自动重试。适配器可保留已收到的部分文本。服务商报告已启动服务端工具时，中断会作为错误返回，避免重复执行。<code translate="no">OPENPROGRAM_CODEX_ZSTD=0</code> 关闭压缩。</p>
 <dl class="pairs">
 <dt>空闲上限</dt><dd><code translate="no">KEEP_IDLE_S</code>，10 分钟</dd>
 <dt>存活上限</dt><dd><code translate="no">KEEP_AGE_S</code>，55 分钟</dd>

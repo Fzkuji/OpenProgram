@@ -21,12 +21,12 @@
 <li class="flow-end"><strong>策略</strong><small><code translate="no">in_order</code>、<code translate="no">evenly</code>、<code translate="no">least_used</code>（今天用得最少）</small></li>
 </ol>
 <p>绑定和固定存在会话 metadata 里（<code translate="no">credential_binding</code>、<code translate="no">credential_pin</code>）；调用先认上下文里的对话，再认 <code translate="no">Runtime</code> 发出的缓存键（<code translate="no">op-…</code>），子会话顺着 <code translate="no">parent_session_id</code> 找到所属对话，所以程序、agent 方法、子 agent 和 Goal 轮次都用对话固定或绑定的密钥。</p>
-<p>Agent 指定是提供商在 <code translate="no">config.json</code> 里的 <code translate="no">agent_accounts</code>，<code translate="no">{agent: credential id}</code>，在<a href="../../integrations/model-gateway.zh.html">模型网关</a>里设置（<code translate="no">PUT /api/gateway/agent-accounts</code>，<code translate="no">models/auth/held_accounts.py</code>）：</p>
+<p>Agent 指定是服务商在 <code translate="no">config.json</code> 里的 <code translate="no">agent_accounts</code>，<code translate="no">{agent: credential id}</code>，在<a href="../../integrations/model-gateway.zh.html">模型网关</a>里设置（<code translate="no">PUT /api/gateway/agent-accounts</code>，<code translate="no">models/auth/held_accounts.py</code>）：</p>
 <ul>
-<li>Codex App（<code translate="no">codex</code>）和 Codex CLI（<code translate="no">codex_cli</code>）可以分别使用同一提供商的不同账号。升级已有的共享网关连接时，终端会沿用原先指定的账号。之后的修改仅对选中的客户端生效。</li>
+<li>Codex App（<code translate="no">codex</code>）和 Codex CLI（<code translate="no">codex_cli</code>）可以分别使用同一服务商的不同账号。升级已有的共享网关连接时，终端会沿用原先指定的账号。之后的修改仅对选中的客户端生效。</li>
 <li>外部 Agent 经网关的请求按它的指定走；其余请求都算作 Agent <code translate="no">openprogram</code>。</li>
-<li>被指定的提供商只用那个凭据：它冷却或停用时，请求走模型回退，不换该提供商的其他密钥。</li>
-<li>对话自己的固定优先于 <code translate="no">openprogram</code> 的指定；提供商已没有的凭据不生效。</li>
+<li>被指定的服务商只用那个凭据：它冷却或停用时，请求走模型回退，不换该服务商的其他密钥。</li>
+<li>对话自己的固定优先于 <code translate="no">openprogram</code> 的指定；服务商已没有的凭据不生效。</li>
 </ul>
 <p>所有 adapter 的流都由同一个 <code translate="no">with_credential()</code>（<code translate="no">models/providers/streaming/credential_failover.py</code>）包住；adapter 的 SDK 自己不重试。</p>
 <h2>出错时怎么办</h2>

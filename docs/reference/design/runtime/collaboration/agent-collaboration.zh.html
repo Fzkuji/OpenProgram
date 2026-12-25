@@ -197,7 +197,7 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">completed</code>、<code translate="no">failed</code>、<code translate="no">stopped</code> 或 <code translate="no">stalled</code>；限制导致的会加 <code translate="no">reason</code>（<code translate="no">user</code>、<code translate="no">spend cap</code>、<code translate="no">timeout</code>、<code translate="no">idle limit</code>）</td></tr>
 <tr><th scope="row">回复</th><td>最终回复，超过 20,000 字符截断并附 <code translate="no">read_conversation</code> 指引；后台派生的回复随通知送达（没有标记的旧卡片自带报告）；被停止的助手无论是等待中还是后台运行，都没有最终回复，结果写 <code translate="no">(no reply) Its work so far: read_conversation("&lt;id&gt;")</code>，分支末端是它正在写的那条回复，和 Claude Code 只告诉调用方任务已停止一样</td></tr>
 <tr><th scope="row">文件</th><td>助手有自己的 worktree 时：改动的文件和行数</td></tr>
-<tr><th scope="row">用量</th><td>时长和工具调用来自助手所在的分支。<code translate="no">agent_result.subtree_jobs</code> 汇总助手及其后代，每个助手只计一次。提供商请求缺少价格时，总成本未知。只要有助手向外部引擎派发了宿主无法完整计量的工作，整组助手的 token 总数和总成本都标为未知。</td></tr>
+<tr><th scope="row">用量</th><td>时长和工具调用来自助手所在的分支。<code translate="no">agent_result.subtree_jobs</code> 汇总助手及其后代，每个助手只计一次。服务商请求缺少价格时，总成本未知。只要有助手向外部引擎派发了宿主无法完整计量的工作，整组助手的 token 总数和总成本都标为未知。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

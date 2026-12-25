@@ -1200,7 +1200,7 @@ class _BlockStreamer:
 
     def flush(self, *, response_ended: bool = True) -> None:
         """工具调用开始: 缓冲全发. ``response_ended`` 为假表示这次响应还在继续
-        (模型供应商自己执行的工具)."""
+        (模型服务商自己执行的工具)."""
         pending = self.streamed[self.sent_upto:]
         if pending.strip() and pending.count("```") % 2 == 0:
             self._emit(len(pending))

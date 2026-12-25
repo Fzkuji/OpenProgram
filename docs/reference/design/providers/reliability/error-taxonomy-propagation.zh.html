@@ -12,8 +12,8 @@
 <tr><th scope="row"><code translate="no">authz</code></th><td><code translate="no">AUTHORIZATION</code></td><td>否</td><td>无权限。请检查套餐和这个模型的访问权限</td></tr>
 <tr><th scope="row"><code translate="no">blocked</code></th><td><code translate="no">NETWORK_BLOCK</code></td><td>否</td><td>模型服务的网络拒绝了你当前的出口地址。请更换代理节点或关闭 VPN 后重试</td></tr>
 <tr><th scope="row"><code translate="no">context</code></th><td><code translate="no">CONTEXT_LENGTH</code></td><td>否</td><td>对话太长。请压缩或新开对话</td></tr>
-<tr><th scope="row"><code translate="no">policy</code></th><td><code translate="no">CONTENT_POLICY</code></td><td>否</td><td>提供商按内容政策拦截了此请求</td></tr>
-<tr><th scope="row"><code translate="no">provider</code></th><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td><td>提供商临时错误，请重试</td></tr>
+<tr><th scope="row"><code translate="no">policy</code></th><td><code translate="no">CONTENT_POLICY</code></td><td>否</td><td>服务商按内容政策拦截了此请求</td></tr>
+<tr><th scope="row"><code translate="no">provider</code></th><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td><td>服务商临时错误，请重试</td></tr>
 <tr><th scope="row"><code translate="no">transport</code></th><td><code translate="no">TRANSPORT</code></td><td>是</td><td>网络临时错误，请重试</td></tr>
 <tr><th scope="row"><code translate="no">timeout</code></th><td><code translate="no">TIMEOUT</code></td><td>否</td><td>请求超时，请重试</td></tr>
 <tr><th scope="row"><code translate="no">invalid</code></th><td><code translate="no">INVALID_REQUEST</code></td><td>否</td><td>没有：显示一句通用的话和原文</td></tr>
@@ -27,7 +27,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">值</th><th scope="col">含义</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">error_detail</code></th><td>模型拒绝工具定义时，是哪个工具的哪个参数：供应商只在这段原文里写明</td></tr>
+<tr><th scope="row"><code translate="no">error_detail</code></th><td>模型拒绝工具定义时，是哪个工具的哪个参数：服务商只在这段原文里写明</td></tr>
 <tr><th scope="row"><code translate="no">error_cause.message</code>、<code translate="no">message_zh</code></th><td>OpenProgram 自己拒绝时的说明</td></tr>
 <tr><th scope="row"><code translate="no">error_cause.cause</code></th><td>是哪一种限制或拒绝：<code translate="no">quota_exhausted</code>、<code translate="no">invalid_key</code>、<code translate="no">not_available</code>、<code translate="no">unreachable</code></td></tr>
 <tr><th scope="row"><code translate="no">error_reason</code></th><td>见上表</td></tr>
@@ -50,8 +50,8 @@
 <thead><tr><th scope="col">新增的内容</th><th scope="col">写在</th></tr></thead>
 <tbody>
 <tr><th scope="row">OpenProgram 自己拒绝</th><td>抛出的位置：<code translate="no">LLMError(message=…, zh=…, reason=…)</code>，或另一个带 <code translate="no">zh</code> 的异常。消息用英文，<code translate="no">zh</code> 是同一句话的中文</td></tr>
-<tr><th scope="row">供应商的拒绝被读错，或读成 <code translate="no">unknown</code></th><td><code translate="no">failures/errors.py</code> 的 <code translate="no">_RULES</code> 里加一条规则：条目、这些文字对哪些状态码有效、文字。<code translate="no">test_read_failure.py</code> 里加一行。含义不取决于文字的状态码写进 <code translate="no">_STATUSES</code></td></tr>
-<tr><th scope="row">外部 Agent 为它发来一个值</th><td>由该 Agent 的引擎把原因交给 <code translate="no">runtime/harnesses/failure.py</code> 的 <code translate="no">agent_failed</code>。没有这样的值时，Agent 的文字按读取供应商文字的同一组规则读取</td></tr>
+<tr><th scope="row">服务商的拒绝被读错，或读成 <code translate="no">unknown</code></th><td><code translate="no">failures/errors.py</code> 的 <code translate="no">_RULES</code> 里加一条规则：条目、这些文字对哪些状态码有效、文字。<code translate="no">test_read_failure.py</code> 里加一行。含义不取决于文字的状态码写进 <code translate="no">_STATUSES</code></td></tr>
+<tr><th scope="row">外部 Agent 为它发来一个值</th><td>由该 Agent 的引擎把原因交给 <code translate="no">runtime/harnesses/failure.py</code> 的 <code translate="no">agent_failed</code>。没有这样的值时，Agent 的文字按读取服务商文字的同一组规则读取</td></tr>
 <tr><th scope="row">外部 Agent 无法运行</th><td><code translate="no">runtime/harnesses/failure.py</code> 里的一句说明，所有 Agent 共用：未安装、未启动、意外退出、未登录</td></tr>
 <tr><th scope="row">某个 reason 或 cause 需要更好的说明</th><td><code translate="no">state/messages/failure_text.py</code> 的 <code translate="no">_SAID</code></td></tr>
 <tr><th scope="row">文件操作或消息被拒绝</th><td>不是失败的回复：见<a href="../../ui/reader-language.zh.html#how-it-travels">如何传递</a></td></tr>
@@ -71,7 +71,7 @@
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">models/providers/failures/errors.py</code></th><td><code translate="no">ErrorReason</code>、<code translate="no">LLMError</code>、<code translate="no">read_failure</code>，以及读取其条目的 <code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>、<code translate="no">failure_cause</code>；<code translate="no">stream_retry</code> 据此退避。<code translate="no">error_kind</code> 沿被包装的原因找出更细的稳定名称（<code translate="no">stream_idle</code>、<code translate="no">stream_total</code>、<code translate="no">model_unavailable</code>、<code translate="no">auth</code>…）</td></tr>
-<tr><th scope="row"><code translate="no">runtime/agent/loop/driver.py</code></th><td>Agent 边界；在消息上设 <code translate="no">error_reason</code>、<code translate="no">error_retryable</code>、<code translate="no">error_retry_after_s</code>。供应商明确说出的拒绝（没有余额或额度、登录被拒或过期、套餐或地区不提供）只记一行 warning 日志，写明供应商和原因；其他失败照旧把 traceback 打到 stderr</td></tr>
+<tr><th scope="row"><code translate="no">runtime/agent/loop/driver.py</code></th><td>Agent 边界；在消息上设 <code translate="no">error_reason</code>、<code translate="no">error_retryable</code>、<code translate="no">error_retry_after_s</code>。服务商明确说出的拒绝（没有余额或额度、登录被拒或过期、套餐或地区不提供）只记一行 warning 日志，写明服务商和原因；其他失败照旧把 traceback 打到 stderr</td></tr>
 <tr><th scope="row"><code translate="no">runtime/conversation/turn_runtime/error_path.py</code></th><td>对话轮；分类、保存 <code translate="no">error_metadata</code>、填 <code translate="no">TurnResult</code></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/server/transcript/rows.py</code></th><td>从存储的消息投影出这些字段，并加上 <code translate="no">errorHeadline</code> 和 <code translate="no">errorHeadlineZh</code></td></tr>
 <tr><th scope="row">手机 App</th><td>显示说明，没有说明时显示通用的一句；原文作为错误详情折叠在下面。通用的一句由 <code translate="no">failure_text.py</code> 的 <code translate="no">UNSAID</code> 生成</td></tr>
@@ -89,5 +89,5 @@
 
 <h2 id="implementation-status">实现状态</h2>
 <ul>
-<li>OpenProgram 自己的一些拒绝没有 <code translate="no">zh</code>：供应商没有密钥、租户的凭据策略，以及外部 Agent 无法执行的要求。它们显示其 cause 或 reason 的说明，或那句通用的话，下方是英文原文。</li>
+<li>OpenProgram 自己的一些拒绝没有 <code translate="no">zh</code>：服务商没有密钥、租户的凭据策略，以及外部 Agent 无法执行的要求。它们显示其 cause 或 reason 的说明，或那句通用的话，下方是英文原文。</li>
 </ul>
