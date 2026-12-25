@@ -280,8 +280,9 @@ export function PermissionsSettings() {
             const ready = row.status === "granted" && !row.restart_required;
             const highlighted = requestedSet.has(row.id) && !ready;
             const what = WHAT_IT_DOES[row.id];
-            const extraHelp = !ready && row.request_mode === "none"
-              ? text(row.instruction || row.detail, row.instruction_zh || row.detail_zh || row.instruction || row.detail) : undefined;
+            const helpText = row.instruction || row.detail;
+            const extraHelp = !ready && row.request_mode === "none" && helpText
+              ? text(helpText, row.instruction_zh || row.detail_zh || helpText) : undefined;
             const descParts = [what ? text(...what) : undefined, extraHelp].filter(Boolean);
             return (
               <SettingsRow
