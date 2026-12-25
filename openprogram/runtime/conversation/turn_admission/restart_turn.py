@@ -37,6 +37,7 @@ def continuation_guard() -> Any:
 
 def start_recovery_turn(store, execution, event):
     """Consume one saved restart intent through ordinary immutable admission."""
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
@@ -83,20 +84,22 @@ def start_recovery_turn(store, execution, event):
         refusal = continuation.check(store, execution, new_id, request)
         if refusal is not None:
             return refusal
+        # It answers the same message: the Goal, a comparison and the count
+        # of limit continuations go on with it.
+        same = {name: request[name] for name in ("goal_context", "goal_trigger", "goal_previous_execution",
+                                                 "compare", "limit_continuation") if name in request}
         from openprogram.runtime.permissions.identity import HANDOFF_TURNS
         if request.get("automation") in HANDOFF_TURNS:
             # A chain knows the first turn's message; a second restart keeps it.
-            request["resumes_message_id"] = request.get("resumes_message_id") or request.get("user_msg_id")
-        request.update(
+            same["resumes_message_id"] = request.get("resumes_message_id") or request.get("user_msg_id")
+        request = following_request(
+            request, **same,
             # The last sentence names the prompt's source, as Codex wraps its
             # recovery input in an internal-context tag: the chat hides this
             # turn's prompt, and the model should not read it as the user.
             user_text="Continue the interrupted task using saved conversation history. Inspect actual state before acting. Prior tool results may be unknown; do not assume failure or repeat an external action without confirmation. This note comes from the runtime after a worker restart, not from the user.",
-            user_msg_id=new_id + "_user", user_already_persisted=False,
-            history_override=None, attachments=None, surface_context=None, spawn_caller=None,
-            goal_verification=None, restart_resume=True,
+            user_msg_id=new_id + "_user", restart_resume=True,
         )
-        request.pop("branch_from", None)
         adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
         admission = adapter.admit_payload(
             session_id=execution.session_id, payload=dict(payload, request=request),
