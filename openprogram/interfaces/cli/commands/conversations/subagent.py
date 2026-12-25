@@ -18,13 +18,15 @@ import json
 import sys
 from typing import Any
 
+from openprogram.host._platform.language import speaking, tr
+
 
 def _print_resource(payload: dict[str, Any]) -> None:
     resource = payload.get("resource") or {}
-    print(f"Execution: {payload.get('execution_id', payload.get('job_id', '-'))}")
-    print(f"Status: {payload.get('status', '-')}")
-    print(f"Resource state: {resource.get('resource_state', 'untracked')}")
-    print("Resource: " + json.dumps(resource, ensure_ascii=False, default=str))
+    print(tr("Execution: ", "执行：") + str(payload.get("execution_id", payload.get("job_id", "-"))))
+    print(tr("Status: ", "状态：") + str(payload.get("status", "-")))
+    print(tr("Resource state: ", "资源状态：") + str(resource.get("resource_state", "untracked")))
+    print(tr("Resource: ", "资源：") + json.dumps(resource, ensure_ascii=False, default=str))
 
 
 def _print(payload: Any, *, as_json: bool) -> None:
@@ -41,7 +43,7 @@ def _print(payload: Any, *, as_json: bool) -> None:
         _print_resource(payload)
         return
     if payload.get("error"):
-        print(f"error: {payload['error']}", file=sys.stderr)
+        print(tr("error: ", "错误：") + str(payload["error"]), file=sys.stderr)
     for k, v in payload.items():
         if k == "error":
             continue
@@ -51,6 +53,13 @@ def _print(payload: Any, *, as_json: bool) -> None:
                 print(f"  - {item}")
         else:
             print(f"{k}: {v}")
+
+
+def _refuse(en: str, zh: str, *, as_json: bool) -> int:
+    """Say why a command cannot run. ``spawn`` and ``merge`` write JSON without being
+    asked for it, so the sentence in it is chosen here and not by the command line."""
+    _print({"error": en if as_json else tr(en, zh)}, as_json=as_json)
+    return 2
 
 
 def _resource_payload(runner: Any, job_id: str) -> dict[str, Any] | None:
@@ -86,8 +95,7 @@ def _cmd_subagent_show(job_id: str, *, as_json: bool = False) -> int:
 
     payload = _resource_payload(get_runner(), job_id)
     if payload is None:
-        _print({"error": f"unknown job: {job_id}"}, as_json=as_json)
-        return 2
+        return _refuse(f"unknown job: {job_id}", f"没有后台任务：{job_id}", as_json=as_json)
     _print(payload, as_json=as_json)
     return 0
 
@@ -119,8 +127,7 @@ def _cmd_subagent_spawn(
     db = default_db()
     sess = _session_meta(db, session) if session else None
     if sess is None:
-        _print({"error": f"unknown session: {session}"}, as_json=as_json)
-        return 2
+        return _refuse(f"unknown session: {session}", f"没有对话：{session}", as_json=as_json)
 
     raw = (context or "inherit").strip().lower() or "inherit"
     # Accept legacy mode names: inline → inherit, detached → clean.
@@ -129,20 +136,17 @@ def _cmd_subagent_spawn(
     elif raw in ("inline", "inherit"):
         ctx = "inherit"
     else:
-        _print({"error": f"unknown context {context!r}"}, as_json=as_json)
-        return 2
+        return _refuse(f"unknown context {context!r}", f"未知的 context {context!r}", as_json=as_json)
 
     if ctx == "inherit":
         branch_from = parent_msg or sess.get("head_id")
         if not branch_from:
-            _print(
-                {"error": (
-                    f"session {session} has no head_id and no --parent-msg "
-                    "was given; nothing to spawn from in inherit mode"
-                )},
+            return _refuse(
+                f"session {session} has no head_id and no --parent-msg "
+                "was given; nothing to spawn from in inherit mode",
+                f"对话 {session} 没有 head_id，也没有指定 --parent-msg；inherit 模式没有可以继承的起点",
                 as_json=as_json,
             )
-            return 2
     else:
         branch_from = None  # clean root
 
@@ -188,9 +192,11 @@ def _resolve_base_peer(
             None,
         )
         if idx is None:
-            return None, f"--base {needle!r} does not match a peer index or peer address"
+            return None, tr(f"--base {needle!r} does not match a peer index or peer address",
+                            f"--base {needle!r} 不是对等分支的索引或地址")
     if idx is not None and not (0 <= idx < len(peers)):
-        return None, f"--base index {idx} out of range (0..{len(peers) - 1})"
+        return None, tr(f"--base index {idx} out of range (0..{len(peers) - 1})",
+                        f"--base 索引 {idx} 超出范围（0..{len(peers) - 1}）")
     return idx, None
 
 
@@ -208,7 +214,7 @@ def run_merge_via_worker_or_local(
 
     clean_branches = [str(b).strip() for b in (branches or []) if str(b or "").strip()]
     if not clean_branches:
-        return 2, {"error": "no branches given"}
+        return 2, {"error": tr("no branches given", "没有指定分支")}
 
     try:
         endpoint = _try_worker_endpoint()
@@ -241,7 +247,7 @@ def run_merge_via_worker_or_local(
     db = default_db()
     target_row, t_err = resolve_session_by_id_or_title(db, target, include_archived=True)
     if t_err or target_row is None:
-        return 2, {"error": f"unknown target session: {target}"}
+        return 2, {"error": tr(f"unknown target session: {target}", f"没有目标对话：{target}")}
     target_sid = str(target_row["id"])
 
     peers: list[dict[str, Any]] = []
@@ -256,7 +262,7 @@ def run_merge_via_worker_or_local(
             continue
         p_sid, p_tip, p_err = resolve_cross_target(db, token, target_sid, allow_archived=True)
         if p_err or not p_sid:
-            return 2, {"error": p_err or f"unknown peer branch: {token}"}
+            return 2, {"error": p_err or tr(f"unknown peer branch: {token}", f"没有对等分支：{token}")}
         peers.append({"session_id": p_sid, "head_id": p_tip or None})
 
     base_idx, base_err = _resolve_base_peer(base_spec, clean_branches, peers)
@@ -296,12 +302,13 @@ def _cmd_subagent_merge(
     Routes through the live Worker when running so open Desktop App windows
     update immediately, falling back to local ``process_merge_turn`` when
     the Worker is stopped."""
-    code, out = run_merge_via_worker_or_local(
-        target=target,
-        branches=branches,
-        message=message,
-        agent_id=agent_id,
-        base_spec=base_branch,
-    )
+    with speaking("en" if as_json else None):
+        code, out = run_merge_via_worker_or_local(
+            target=target,
+            branches=branches,
+            message=message,
+            agent_id=agent_id,
+            base_spec=base_branch,
+        )
     _print(out, as_json=as_json)
     return code

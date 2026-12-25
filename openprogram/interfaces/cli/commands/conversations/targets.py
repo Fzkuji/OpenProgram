@@ -53,7 +53,7 @@ def short_id(session_id: str) -> str:
 
 
 def title_of(row: dict) -> str:
-    return " ".join(str(row.get("title") or row.get("preview") or "(untitled)").split())
+    return " ".join(str(row.get("title") or row.get("preview") or tr("(untitled)", "（无标题）")).split())
 
 
 @dataclass
