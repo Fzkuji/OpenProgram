@@ -73,6 +73,7 @@ jobs:
           & $py -m openprogram worker start
           if ($LASTEXITCODE -ne 0) { exit 1 }
           try {
+            ./scripts/testing/wait-worker-health.ps1 -Port 18100
             $doctorOutput = & $py -m openprogram doctor --json
             $doctorExit = $LASTEXITCODE
             $doctorOutput | Write-Output
@@ -158,6 +159,16 @@ jobs:
               --pattern "OpenProgram-*-win-x64*.exe"
             if ($LASTEXITCODE -ne 0) { throw "could not download the Windows files of $env:OLDER_TAG" }
           }
+      # Actions runs each powershell step from a temporary .ps1 file.
+      # Parse before the bootstrap test sets Restricted for Windows PowerShell.
+      - name: The smoke script parses under Windows PowerShell 5.1
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: |
+          $Errors = $null
+          [void][Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path scripts/release/smoke-windows-desktop.ps1), [ref]$null, [ref]$Errors)
+          if ($Errors) { $Errors | Out-String | Write-Error; exit 1 }
       # The bootstrap reads the published release, which a rehearsal does not have.
       - name: Windows PowerShell 5.1 under Restricted runs the piped bootstrap
         if: inputs.run_id == ''
@@ -199,17 +210,7 @@ jobs:
           & $Command worker start
           if ($LASTEXITCODE -ne 0) { throw "the worker did not start" }
           try {
-            # `worker start` returns once the worker has named itself, before
-            # its web server listens, so wait for it to answer.
-            $Health = $null
-            for ($Attempt = 0; $Attempt -lt 120 -and -not $Health; $Attempt++) {
-              try {
-                $Health = Invoke-RestMethod -TimeoutSec 2 "http://127.0.0.1:$env:OPENPROGRAM_WEB_PORT/healthz"
-              } catch {
-                Start-Sleep -Milliseconds 500
-              }
-            }
-            if (-not $Health -or $Health.status -ne "ok") { throw "the worker is not healthy" }
+            ./scripts/testing/wait-worker-health.ps1 -Port $env:OPENPROGRAM_WEB_PORT
             # One real tool call through the worker, in the shell it resolves.
             python scripts/release/smoke-tool-call.py --openprogram $Command --home $env:USERPROFILE
             if ($LASTEXITCODE -ne 0) { throw "one tool call through the ZIP install failed" }
@@ -235,15 +236,6 @@ jobs:
           ./scripts/release/smoke-windows-desktop.ps1 -Installer (Get-Installer "$env:RUNNER_TEMP\release-assets") `
             -ExpectedVersion $env:TAG.Substring(1) -ToolCall -Uninstall `
             -LogDirectory "$env:RUNNER_TEMP\windows-diagnostics\app-smoke"
-      # Windows PowerShell 5.1 is what a user's machine has; the same script must read there.
-      - name: The smoke script parses under Windows PowerShell 5.1
-        if: ${{ !cancelled() }}
-        shell: powershell
-        run: |
-          $Errors = $null
-          [void][Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path scripts/release/smoke-windows-desktop.ps1), [ref]$null, [ref]$Errors)
-          if ($Errors) { $Errors | Out-String | Write-Error; exit 1 }
       - name: The release ZIP check passed
         if: ${{ !cancelled() && steps.zip.outcome == 'failure' }}
         shell: pwsh

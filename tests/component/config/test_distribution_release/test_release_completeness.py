@@ -362,6 +362,35 @@ def test_the_windows_install_check_can_take_a_rehearsal_runs_files() -> None:
         assert "if" not in steps[name]
 
 
+def test_windows_install_waits_for_a_healthy_worker_before_testing_it() -> None:
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load((ROOT / ".github/workflows/windows-install-smoke.yml").read_text(encoding="utf-8"))["jobs"]
+    for job, check, port in (
+        ("install-ps1", "doctor --json", "18100"),
+        ("release-install", "smoke-tool-call.py", "$env:OPENPROGRAM_WEB_PORT"),
+    ):
+        run = next(step["run"] for step in jobs[job]["steps"] if check in step.get("run", ""))
+        wait = run.index(f"scripts/testing/wait-worker-health.ps1 -Port {port}")
+        assert run.index("worker start") < run.index("try {") < wait < run.index(check)
+        assert run.index(check) < run.index("finally {") < run.index("worker stop")
+    probe = (ROOT / "scripts/testing/wait-worker-health.ps1").read_text(encoding="utf-8-sig")
+    assert "/healthz" in probe and '.status -eq "ok"' in probe
+    assert "-TimeoutSec" in probe and "throw " in probe
+
+
+def test_windows_powershell_scripts_run_before_the_restricted_bootstrap() -> None:
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/windows-install-smoke.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["release-install"]["steps"]
+    shells = [step for step in steps if step.get("shell") == "powershell"]
+    parse = next(step for step in shells if step["name"] == "The smoke script parses under Windows PowerShell 5.1")
+    assert "Language.Parser]::ParseFile" in parse["run"] and "smoke-windows-desktop.ps1" in parse["run"]
+    # Actions starts each shell step from a temporary script. Windows
+    # PowerShell can no longer start one once this step has set Restricted.
+    assert shells[-1]["name"] == "Windows PowerShell 5.1 under Restricted runs the piped bootstrap"
+    assert "Set-ExecutionPolicy -ExecutionPolicy Restricted" in shells[-1]["run"]
+
+
 def test_a_release_without_the_office_archive_is_refused(tmp_path: Path) -> None:
     version, notes = _latest_notes()
     plan = _plan(EVERYTHING)

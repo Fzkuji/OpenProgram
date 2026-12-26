@@ -32,6 +32,12 @@
 </table>
 </details>
 
+<h2 id="install">Windows 安装检查</h2>
+
+<p><code translate="no">worker start</code> 读到进程 ID 就会返回。两种安装检查都等到 <code translate="no">/healthz</code> 返回 <code translate="no">ok</code> 后再继续。源码安装随后运行诊断，ZIP 安装随后通过 Worker 调用工具。Worker 就绪后立即继续，等待超过两分钟就报错并显示最后一次响应或错误。两种检查即使失败也会停止 Worker。</p>
+
+<p>Actions 将每个 PowerShell 步骤写成脚本文件后执行。Windows PowerShell 5.1 先检查桌面版冒烟测试脚本的语法，然后引导安装检查把执行策略设为 <code translate="no">Restricted</code>。引导安装仍在这个策略下通过标准输入执行。</p>
+
 <h2 id="status">实现状态</h2>
 
 <p>最终的 x64 和 ARM64 原生回归确认尚未完成。<code translate="no">PYTHONUTF8=0</code> 这条腿还没有运行过。安装冒烟工作流里的 App 步骤（<code translate="no">scripts/release/smoke-windows-desktop.ps1</code>）、在 Arm 运行器上装 x64 文件和经 worker 的那次工具调用（<code translate="no">scripts/release/smoke-tool-call.py</code>）都已通过。</p>

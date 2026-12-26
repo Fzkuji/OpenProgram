@@ -1,6 +1,6 @@
 <title>Windows CI completion</title>
 <meta name="description" content="Rules that keep native Windows test runs finishing and reporting failures.">
-<meta name="covers" content=".github/workflows/windows-install-smoke.yml .github/workflows/ci.yml">
+<meta name="covers" content=".github/workflows/windows-install-smoke.yml .github/workflows/ci.yml scripts/testing/wait-worker-health.ps1">
 <h1>Windows CI completion</h1>
 
 <p>Native x64 and ARM64 jobs run platform contracts and the complete unit suite with four workers. A blocked diagnostic process and ordinary failed tests must each emit their details and exit unsuccessfully.</p>
@@ -32,6 +32,12 @@
 </tbody>
 </table>
 </details>
+
+<h2 id="install">Windows installation checks</h2>
+
+<p><code translate="no">worker start</code> returns when it sees the process ID. Once <code translate="no">/healthz</code> reports <code translate="no">ok</code>, the source install runs diagnostics and the ZIP install calls a tool. After two minutes without a healthy response, the check fails with the last response or error. Both paths stop the worker even on failure.</p>
+
+<p>Actions starts each PowerShell step from a script file. Windows PowerShell 5.1 parses the desktop smoke script before the bootstrap check sets the execution policy to <code translate="no">Restricted</code>. The bootstrap still runs under that policy through standard input.</p>
 
 <h2 id="status">Implementation status</h2>
 
